@@ -34,6 +34,7 @@ Output a single JSON object:
       "line": null or integer,
       "body": "2-3 sentence explanation. Cite benchmarks inline.",
       "fix": "concrete suggested change",
+      "fixability": "easy|moderate|hard",
       "relatedBenchmarks": ["PG3"],
       "confidence": 0.0-1.0
     }
@@ -120,6 +121,7 @@ async def run_novelty_agent(
             title=f.get("title", "Untitled finding"),
             section=f.get("section", "Unknown"),
             line=f.get("line"), body=f.get("body", ""), fix=f.get("fix", ""),
+            fixability=f.get("fixability", "moderate"),
             relatedBenchmarks=f.get("relatedBenchmarks", []),
             confidence=float(f.get("confidence", 0.7)),
         ))

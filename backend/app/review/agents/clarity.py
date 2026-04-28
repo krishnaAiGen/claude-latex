@@ -34,6 +34,7 @@ Output a single JSON object:
       "line": null or integer,
       "body": "2-3 sentence explanation",
       "fix": "concrete rewrite or structural suggestion",
+      "fixability": "easy|moderate|hard",
       "relatedBenchmarks": [],
       "confidence": 0.0-1.0,
       "auto_fix_possible": true or false,
@@ -104,7 +105,7 @@ async def run_clarity_agent(
     for i, f in enumerate(weakness_list, start=1):
         if not isinstance(f, dict):
             continue
-        findings.append(AtomicFinding(id=f"clarity-{i}", agent="clarity", severity=f.get("severity", "minor"), title=f.get("title", "Untitled"), section=f.get("section", "Unknown"), line=f.get("line"), body=f.get("body", ""), fix=f.get("fix", ""), relatedBenchmarks=f.get("relatedBenchmarks", []), confidence=float(f.get("confidence", 0.7)), auto_fix_possible=bool(f.get("auto_fix_possible", False)), fix_category=f.get("fix_category")))
+        findings.append(AtomicFinding(id=f"clarity-{i}", agent="clarity", severity=f.get("severity", "minor"), title=f.get("title", "Untitled"), section=f.get("section", "Unknown"), line=f.get("line"), body=f.get("body", ""), fix=f.get("fix", ""), fixability=f.get("fixability", "moderate"), relatedBenchmarks=f.get("relatedBenchmarks", []), confidence=float(f.get("confidence", 0.7)), auto_fix_possible=bool(f.get("auto_fix_possible", False)), fix_category=f.get("fix_category")))
 
     sev = {}
     for f in findings:

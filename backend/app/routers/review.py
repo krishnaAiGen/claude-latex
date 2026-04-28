@@ -117,6 +117,40 @@ async def list_reviews(
     ]
 
 
+# ── GET /api/projects/{project_id}/reviews — list reviews for a project ───────
+
+@router.get("/projects/{project_id}/reviews")
+async def list_project_reviews(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all reviews for a specific project, ordered by most recent first."""
+    result = await db.execute(
+        select(Review)
+        .where(Review.project_id == project_id)
+        .order_by(Review.created_at.desc())
+    )
+    reviews = result.scalars().all()
+    return [
+        {
+            "id": r.id,
+            "project_id": r.project_id,
+            "venue": r.venue,
+            "topic": r.topic,
+            "mode": r.mode,
+            "status": r.status,
+            "progress_pct": r.progress_pct,
+            "created_at": r.created_at.isoformat(),
+            "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+            "meta_verdict": json.loads(r.meta_json).get("verdict") if r.meta_json else None,
+            "meta_overall": json.loads(r.meta_json).get("overall") if r.meta_json else None,
+            "finding_count": len(json.loads(r.findings_json or "[]")),
+        }
+        for r in reviews
+    ]
+
+
 # ── POST /api/projects/{project_id}/review ───────────────────────────────────
 
 @router.post("/projects/{project_id}/review")
@@ -318,7 +352,17 @@ async def export_review_pdf(
         for sec, items in sorted(sections.items()):
             story.append(Paragraph(f"{sec} ({len(items)} findings)", styles["SubHead"]))
             for f in items:
-                story.append(Paragraph(f"[{f.get('severity', '').upper()}] {f.get('title', '')}", styles["BulletItem"]))
+                sev = f.get('severity', '').upper()
+                fix_label = f.get('fixability', '')
+                label = f"<b>[{sev}]</b>"
+                if fix_label:
+                    label += f" <i>({fix_label})</i>"
+                story.append(Paragraph(f"{label} {f.get('title', '')}", styles["BulletItem"]))
+                if f.get("body"):
+                    story.append(Paragraph(cite(f["body"]), styles["Body"]))
+                if f.get("fix"):
+                    story.append(Paragraph(f"<i>Suggested fix: {cite(f['fix'])}</i>", styles["BulletItem"]))
+                story.append(Spacer(1, 4))
 
     # Acceptance Criteria (repeated at end)
     if criteria:

@@ -114,6 +114,7 @@ interface EditorStore {
   setReviewConfig: (config: ReviewConfig) => void;
   startReviewRun: (projectId: string, config: ReviewConfig) => Promise<void>;
   setReviewPhase: (phase: ReviewPhase) => void;
+  setReviewId: (id: string | null) => void;
   setReviewResults: (
     findings: ReviewFinding[],
     strengths: ReviewStrength[],
@@ -272,13 +273,13 @@ export const useEditorStore = create<EditorStore>((set) => ({
     appMode: mode,
     // Switch to appropriate sidebar tab when entering review mode
     leftTab: mode === "review" ? "review-agents" : state.leftTab === "review-agents" || state.leftTab === "review-findings" || state.leftTab === "review-benchmarks" ? "files" : state.leftTab,
-    reviewPhase: mode === "review" ? state.reviewPhase : "setup",
+    reviewPhase: mode === "review" ? state.reviewPhase : "history",
   })),
 
   // Review pipeline state
   reviewProjectId: null,
   setReviewProjectId: (id) => set({ reviewProjectId: id }),
-  reviewPhase: "setup",
+  reviewPhase: "history",
   reviewConfig: null,
   reviewId: null,
   reviewFindings: [],
@@ -300,6 +301,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
     }
   },
   setReviewPhase: (phase) => set({ reviewPhase: phase }),
+  setReviewId: (id) => set({ reviewId: id }),
   setReviewResults: (findings, strengths, scores, meta, benchmarks) =>
     set({ reviewFindings: findings, reviewStrengths: strengths, reviewDimensionScores: scores, reviewMetaRecommendation: meta, reviewBenchmarkPapers: benchmarks, reviewPhase: "done" }),
   setActiveReviewFinding: (id) => set({ activeReviewFinding: id }),

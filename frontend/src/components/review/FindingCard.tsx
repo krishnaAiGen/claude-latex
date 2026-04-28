@@ -163,9 +163,18 @@ export default function FindingCard({ finding: f, active, onClick, compact, benc
                 {f.relatedBenchmarks.length > 0 && (
                   <div style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 11, color: "var(--ink-3)", marginLeft: "auto" }}>
                     <span style={{ fontFamily: "var(--font-mono)" }}>related:</span>
-                    {f.relatedBenchmarks.map(bid => (
-                      <span key={bid} className="chip" style={{ fontSize: 10, padding: "1px 6px" }}>{bid}</span>
-                    ))}
+                    {f.relatedBenchmarks.map(bid => {
+                      const paper = benchmarks?.find(b => b.id === bid);
+                      return paper?.link ? (
+                        <a key={bid} href={paper.link} target="_blank" rel="noopener noreferrer"
+                          onClick={e => e.stopPropagation()}
+                          className="chip" style={{ fontSize: 10, padding: "1px 6px", cursor: "pointer", textDecoration: "none", color: "var(--accent-3)", borderColor: "var(--accent-3)" }}
+                          title={paper.title}
+                        >{bid}</a>
+                      ) : (
+                        <span key={bid} className="chip" style={{ fontSize: 10, padding: "1px 6px" }}>{bid}</span>
+                      );
+                    })}
                   </div>
                 )}
               </div>

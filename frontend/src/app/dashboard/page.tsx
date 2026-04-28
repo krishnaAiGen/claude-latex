@@ -282,7 +282,7 @@ export default function DashboardPage() {
   const rawList = activeMode !== "review" ? projects : [];
   const visible = rawList.filter(p => p.name.toLowerCase().includes(filter.toLowerCase()));
   const visibleReviews = reviews.filter(r =>
-    r.project_name.toLowerCase().includes(filter.toLowerCase()) ||
+    (r.project_name || "").toLowerCase().includes(filter.toLowerCase()) ||
     r.venue.toLowerCase().includes(filter.toLowerCase())
   );
 

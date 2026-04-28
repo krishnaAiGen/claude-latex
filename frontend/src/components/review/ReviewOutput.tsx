@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { History, Download, Sparkles } from "lucide-react";
+import { ChevronLeft, History, Download, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import SeverityFilter from "./SeverityFilter";
 import MetaReviewTab from "./MetaReviewTab";
@@ -49,7 +49,7 @@ export default function ReviewOutput() {
             </div>
           </div>
           <div style={{ display: "flex", gap: 6 }}>
-            <button className="btn ghost sm" style={{ gap: 5 }}><History size={13} /> Compare runs</button>
+            <button className="btn ghost sm" style={{ gap: 5 }} onClick={() => setReviewPhase("history")}><ChevronLeft size={13} /> All reviews</button>
             <button
               className="btn ghost sm"
               style={{ gap: 5 }}

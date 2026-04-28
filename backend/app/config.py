@@ -3,11 +3,10 @@ from pathlib import Path
 
 
 class Settings(BaseSettings):
-    # LLM
+    # LLM — OpenRouter
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    heavy_model: str = "anthropic/claude-opus-4.6"
-    light_model: str = "google/gemini-3-flash-preview"
+    heavy_model: str = "anthropic/claude-opus-4.6"         # Chat agent (LaTeX editing, AI assistant)
 
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
@@ -42,8 +41,12 @@ class Settings(BaseSettings):
     # Redis / Celery
     redis_url: str = "redis://localhost:6379/0"
 
-    # Review pipeline
-    review_model: str = "deepseek/deepseek-v3.2"
+    # Review pipeline — model assignments per role
+    agent_model: str = "deepseek/deepseek-v3.2"          # 4 specialist agents (novelty, soundness, rigor, clarity)
+    dedup_model: str = "deepseek/deepseek-v3.2"           # Deduplication of findings across agents
+    meta_model: str = "anthropic/claude-sonnet-4-6"        # Meta-reviewer synthesis + score calibrator
+    light_model: str = "google/gemini-3-flash-preview"     # Benchmark filtering, keywords, digest (cheap calls)
+    fallback_model: str = "anthropic/claude-sonnet-4-6"    # Retry on any model failure
     review_log: bool = False  # Set REVIEW_LOG=true in .env to enable per-review log files
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
 

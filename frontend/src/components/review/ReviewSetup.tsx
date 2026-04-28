@@ -18,7 +18,7 @@ const QUARTILE_COLORS: Record<string, string> = {
 };
 
 export default function ReviewSetup() {
-  const { startReviewRun, setReviewConfig, reviewConfig, currentProjectName, latexContent, currentProjectId, activeFilePath, reviewProjectId, setReviewProjectId } = useEditorStore();
+  const { startReviewRun, setReviewConfig, reviewConfig, currentProjectName, latexContent, currentProjectId, activeFilePath, reviewProjectId, setReviewProjectId, setReviewPhase } = useEditorStore();
 
   // Project selection phase — skip if a project is already selected (returning from mode switch)
   const [setupPhase, setSetupPhase] = useState<SetupPhase>(
@@ -196,6 +196,14 @@ export default function ReviewSetup() {
           <span>start a new review</span>
           <span style={{ flex: 1, height: 1, background: "var(--rule)" }} />
         </div>
+
+        <button
+          onClick={() => setReviewPhase("history")}
+          className="btn ghost sm"
+          style={{ gap: 5, marginBottom: 12, padding: "4px 10px" }}
+        >
+          <ChevronLeft size={13} /> Back to reviews
+        </button>
 
         <h2 style={{ fontFamily: "var(--font-serif)", fontSize: 40, letterSpacing: "-0.02em", lineHeight: 1.05, margin: "0 0 8px" }}>
           {setupPhase === "project"

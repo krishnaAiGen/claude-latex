@@ -141,7 +141,7 @@ export interface AgentResponse {
 // ─── Review Mode ───────────────────────────────────────────────────────────────
 
 export type AppMode = "writing" | "review";
-export type ReviewPhase = "setup" | "running" | "done";
+export type ReviewPhase = "history" | "setup" | "running" | "done";
 
 export interface ReviewFinding {
   id: string;
@@ -194,6 +194,22 @@ export interface BenchmarkPaper {
   abstract?: string;
   link?: string;
   context_type?: "paper_local" | "paper_global" | "paper_methodology" | "not_paper_local";
+}
+
+export interface ReviewSummary {
+  id: string;
+  project_id: string;
+  project_name?: string;
+  venue: string;
+  topic: string;
+  mode: string;
+  status: "pending" | "running" | "done" | "error";
+  progress_pct: number;
+  created_at: string;
+  completed_at: string | null;
+  meta_verdict: string | null;
+  meta_overall: number | null;
+  finding_count?: number;
 }
 
 export interface ReviewVenue {

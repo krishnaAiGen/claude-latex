@@ -20,7 +20,7 @@ import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.config import settings
-from app.review.agents.base import get_llm, TokenTracker
+from app.review.agents.base import get_llm, invoke_with_fallback, TokenTracker
 from app.review.schemas import BenchmarkPaper
 
 if TYPE_CHECKING:
@@ -262,7 +262,7 @@ def _normalize_paper(raw: dict, index: int) -> dict:
 # ─── LLM: filter relevant papers ────────────────────────────────────────────
 
 _FILTER_SYSTEM = """You are an academic paper reviewer assistant.
-Given a paper title and target venue, select which candidate papers are relevant
+Given a paper title, abstract, and target venue, select which candidate papers are relevant
 benchmarks for the review — papers reviewers would expect cited, compared against,
 or discussed.
 
@@ -280,6 +280,7 @@ async def _llm_filter_papers(
     tracker: TokenTracker | None = None,
     context_type: str = "paper_global",
     id_prefix: str = "PG",
+    abstract: str = "",
 ) -> list[BenchmarkPaper]:
     unique = []
     for c in candidates:
@@ -298,8 +299,9 @@ async def _llm_filter_papers(
     for i, p in enumerate(unique, 1):
         lines.append(f'{i}. "{p["title"]}" by {p["authors"]} ({p["venue"]}, {p["year"]}) — {p["citations"]} citations')
 
+    abstract_line = f"\nAbstract: {abstract}\n" if abstract else "\n"
     user_msg = (
-        f'Paper under review: "{paper_title}"\n'
+        f'Paper under review: "{paper_title}"{abstract_line}'
         f"Submitted to: {venue}\n\n"
         f"Candidates:\n" + "\n".join(lines)
     )
@@ -319,14 +321,12 @@ async def _llm_filter_papers(
     llm = get_llm(model=settings.light_model, max_tokens=512)
     t0 = time.monotonic()
     try:
-        response = await llm.ainvoke([
-            SystemMessage(content=_FILTER_SYSTEM),
-            HumanMessage(content=user_msg),
-        ])
-        if tracker:
-            tracker.track("llm_filter", response, model=settings.light_model)
+        response = await invoke_with_fallback(
+            llm, [SystemMessage(content=_FILTER_SYSTEM), HumanMessage(content=user_msg)],
+            "llm_filter", tracker=tracker,
+        )
         elapsed = time.monotonic() - t0
-        content = response.content.strip()
+        content = (response.content or "").strip()
         print(f"[benchmark]   LLM responded in {elapsed:.1f}s")
 
         if rlog:
@@ -381,7 +381,7 @@ async def _llm_filter_papers(
 
 # ─── LLM: extract keywords ──────────────────────────────────────────────────
 
-_KEYWORD_SYSTEM = """Extract 5 ranked search keywords from this paper title for finding related academic papers.
+_KEYWORD_SYSTEM = """Extract 5 ranked search keywords from this paper's title and abstract for finding related academic papers.
 Keywords should help find papers on the SAME core topic.
 Rank them: most specific and important first.
 Each keyword should be 1-4 words.
@@ -393,23 +393,26 @@ async def _llm_extract_keywords(
     paper_title: str,
     rlog: ReviewLogger | None = None,
     tracker: TokenTracker | None = None,
+    abstract: str = "",
 ) -> list[str]:
-    """Extract ranked keywords from the paper title."""
-    print("[benchmark]   Extracting keywords from paper title...")
+    """Extract ranked keywords from the paper title and abstract."""
+    print("[benchmark]   Extracting keywords from paper title + abstract...")
     if rlog:
         rlog._write(f"\n[{rlog._ts()}] KEYWORD_EXTRACTION — REQUEST\n  Title: \"{paper_title}\"")
+
+    prompt = f'Paper: "{paper_title}"'
+    if abstract:
+        prompt += f"\nAbstract: {abstract}"
 
     llm = get_llm(model=settings.light_model, max_tokens=256)
     t0 = time.monotonic()
     try:
-        response = await llm.ainvoke([
-            SystemMessage(content=_KEYWORD_SYSTEM),
-            HumanMessage(content=f'Paper: "{paper_title}"'),
-        ])
-        if tracker:
-            tracker.track("keyword_extract", response, model=settings.light_model)
+        response = await invoke_with_fallback(
+            llm, [SystemMessage(content=_KEYWORD_SYSTEM), HumanMessage(content=prompt)],
+            "keyword_extract", tracker=tracker,
+        )
         elapsed = time.monotonic() - t0
-        content = response.content.strip()
+        content = (response.content or "").strip()
         print(f"[benchmark]   Keywords extracted in {elapsed:.1f}s")
 
         if rlog:
@@ -430,7 +433,7 @@ async def _llm_extract_keywords(
 
 # ─── LLM: extract METHOD keywords ───────────────────────────────────────────
 
-_METHOD_KEYWORD_SYSTEM = """Extract 3 ranked METHOD/TECHNIQUE keywords from this paper title.
+_METHOD_KEYWORD_SYSTEM = """Extract 3 ranked METHOD/TECHNIQUE keywords from this paper's title and abstract.
 Focus on the computational/analytical methods used, NOT the application domain.
 
 Examples:
@@ -445,23 +448,26 @@ async def _llm_extract_method_keywords(
     paper_title: str,
     rlog: ReviewLogger | None = None,
     tracker: TokenTracker | None = None,
+    abstract: str = "",
 ) -> list[str]:
-    """Extract method/technique keywords from the paper title."""
+    """Extract method/technique keywords from the paper title and abstract."""
     print("[benchmark]   Extracting method keywords...")
     if rlog:
         rlog._write(f"\n[{rlog._ts()}] METHOD_EXTRACTION — Title: \"{paper_title}\"")
 
+    prompt = f'Paper: "{paper_title}"'
+    if abstract:
+        prompt += f"\nAbstract: {abstract}"
+
     llm = get_llm(model=settings.light_model, max_tokens=256)
     t0 = time.monotonic()
     try:
-        response = await llm.ainvoke([
-            SystemMessage(content=_METHOD_KEYWORD_SYSTEM),
-            HumanMessage(content=f'Paper: "{paper_title}"'),
-        ])
-        if tracker:
-            tracker.track("method_extract", response, model=settings.light_model)
+        response = await invoke_with_fallback(
+            llm, [SystemMessage(content=_METHOD_KEYWORD_SYSTEM), HumanMessage(content=prompt)],
+            "method_extract", tracker=tracker,
+        )
         elapsed = time.monotonic() - t0
-        content = response.content.strip()
+        content = (response.content or "").strip()
         print(f"[benchmark]   Method keywords extracted in {elapsed:.1f}s")
 
         if rlog:
@@ -483,7 +489,7 @@ async def _llm_extract_method_keywords(
 # ─── LLM: reformulate title for pass 4 ──────────────────────────────────────
 
 _REFORMULATE_SYSTEM = """You are a research assistant.
-Given a paper title, its core keywords, and benchmark papers found so far,
+Given a paper title, abstract, its core keywords, and benchmark papers found so far,
 suggest exactly 5 alternative search queries to find more relevant benchmark papers.
 
 Rules:
@@ -502,12 +508,14 @@ async def _llm_reformulate_title(
     rlog: ReviewLogger | None = None,
     tracker: TokenTracker | None = None,
     keywords: list[str] | None = None,
+    abstract: str = "",
 ) -> list[str]:
     found_list = "\n".join(f"- {p.title}" for p in found_papers) if found_papers else "- (none yet)"
     keywords_str = ", ".join(keywords) if keywords else "(none extracted)"
 
+    abstract_line = f"\nAbstract: {abstract}\n" if abstract else "\n"
     user_msg = (
-        f'Paper under review: "{paper_title}"\n'
+        f'Paper under review: "{paper_title}"{abstract_line}'
         f"Core keywords: {keywords_str}\n"
         f"Submitted to: {venue}\n\n"
         f"Papers found so far:\n{found_list}\n\n"
@@ -530,14 +538,12 @@ async def _llm_reformulate_title(
     llm = get_llm(model=settings.light_model, max_tokens=1024)
     t0 = time.monotonic()
     try:
-        response = await llm.ainvoke([
-            SystemMessage(content=_REFORMULATE_SYSTEM),
-            HumanMessage(content=user_msg),
-        ])
-        if tracker:
-            tracker.track("llm_reformulate", response, model=settings.light_model)
+        response = await invoke_with_fallback(
+            llm, [SystemMessage(content=_REFORMULATE_SYSTEM), HumanMessage(content=user_msg)],
+            "llm_reformulate", tracker=tracker,
+        )
         elapsed = time.monotonic() - t0
-        content = response.content.strip()
+        content = (response.content or "").strip()
         print(f"[benchmark]   LLM responded in {elapsed:.1f}s")
 
         if rlog:
@@ -566,7 +572,7 @@ async def _llm_reformulate_title(
 # ─── Pass 4: Venue benchmarks (global context) ──────────────────────────────
 
 _VENUE_QUERY_SYSTEM = """You are a research assistant.
-Given a paper title, generate 5 short keywords (1-4 words each) for finding
+Given a paper title and abstract, generate 5 short keywords (1-4 words each) for finding
 RELATED (not identical) papers in the same venue.
 
 Generate keywords for:
@@ -585,9 +591,12 @@ async def _generate_venue_queries(
     venue: str,
     rlog: ReviewLogger | None = None,
     tracker: TokenTracker | None = None,
+    abstract: str = "",
 ) -> list[str]:
     """Ask LLM to generate search queries for related papers in the same venue."""
     user_msg = f'Paper: "{paper_title}"\nVenue: "{venue}"'
+    if abstract:
+        user_msg = f'Paper: "{paper_title}"\nAbstract: {abstract}\nVenue: "{venue}"'
 
     print(f"[venue] Generating venue-specific search queries...")
     if rlog:
@@ -600,14 +609,12 @@ async def _generate_venue_queries(
     llm = get_llm(model=settings.light_model, max_tokens=512)
     t0 = time.monotonic()
     try:
-        response = await llm.ainvoke([
-            SystemMessage(content=_VENUE_QUERY_SYSTEM),
-            HumanMessage(content=user_msg),
-        ])
-        if tracker:
-            tracker.track("venue_query_gen", response, model=settings.light_model)
+        response = await invoke_with_fallback(
+            llm, [SystemMessage(content=_VENUE_QUERY_SYSTEM), HumanMessage(content=user_msg)],
+            "venue_query_gen", tracker=tracker,
+        )
         elapsed = time.monotonic() - t0
-        content = response.content.strip()
+        content = (response.content or "").strip()
         print(f"[venue] LLM responded in {elapsed:.1f}s")
 
         if rlog:
@@ -647,6 +654,7 @@ async def fetch_venue_benchmarks(
     rlog: ReviewLogger | None = None,
     on_event: EventCallback | None = None,
     tracker: TokenTracker | None = None,
+    abstract: str = "",
 ) -> list[BenchmarkPaper]:
     """Pass 4: Find related papers in the same venue to establish venue standards."""
 
@@ -665,7 +673,7 @@ async def fetch_venue_benchmarks(
         rlog._write(f"\n{'─'*78}\n[{rlog._ts()}] VENUE BENCHMARKS — PASS 4\n  Venue: {venue}\n  Target: {target}, Min: {minimum}")
 
     # Generate venue-specific queries
-    venue_queries = await _generate_venue_queries(topic, venue, rlog, tracker)
+    venue_queries = await _generate_venue_queries(topic, venue, rlog, tracker, abstract=abstract)
     if not venue_queries:
         await emit("Could not generate venue queries — skipping venue benchmarks")
         return []
@@ -722,13 +730,11 @@ async def fetch_venue_benchmarks(
                 )
 
             llm = get_llm(model=settings.light_model, max_tokens=512)
-            response = await llm.ainvoke([
-                SystemMessage(content=_VENUE_FILTER_SYSTEM),
-                HumanMessage(content=user_msg),
-            ])
-            if tracker:
-                tracker.track("venue_filter", response, model=settings.light_model)
-            content = response.content.strip()
+            response = await invoke_with_fallback(
+                llm, [SystemMessage(content=_VENUE_FILTER_SYSTEM), HumanMessage(content=user_msg)],
+                "venue_filter", tracker=tracker,
+            )
+            content = (response.content or "").strip()
 
             if rlog:
                 rlog._write(f"  LLM response: {content}")
@@ -795,6 +801,7 @@ async def fetch_benchmarks(
     rlog: ReviewLogger | None = None,
     on_event: EventCallback | None = None,
     tracker: TokenTracker | None = None,
+    abstract: str = "",
 ) -> list[BenchmarkPaper]:
     """5-pass benchmark retrieval with abstract enrichment.
 
@@ -844,7 +851,7 @@ async def fetch_benchmarks(
                 await emit(f"  Google Scholar: found {len(raw)} candidates", pct=pct_start + 1)
                 await emit(f"{pass_label}: {len(raw)} candidates — filtering with AI…", pct=pct_start + 2)
                 filtered = await _llm_filter_papers(raw, topic, venue, seen_titles, rlog, tracker,
-                                                    context_type=ctx_type, id_prefix=prefix)
+                                                    context_type=ctx_type, id_prefix=prefix, abstract=abstract)
                 all_papers.extend(filtered)
                 _update_seen(seen_titles, filtered)
                 await emit(f"{pass_label} complete: {len(filtered)} papers ({len(all_papers)}/{target})", pct=pct_end)
@@ -878,7 +885,7 @@ async def fetch_benchmarks(
     # ── Pass 3: keyword extraction + search ──────────────────────────────
     print(f"\n[benchmark] ── PASS 3: keyword search ──")
     await emit(f"Need more ({len(all_papers)}/{target}) — Pass 3: extracting keywords…", pct=9)
-    keywords = await _llm_extract_keywords(topic, rlog, tracker)
+    keywords = await _llm_extract_keywords(topic, rlog, tracker, abstract=abstract)
 
     if keywords:
         await emit(f"Keywords: {', '.join(keywords)}")
@@ -904,9 +911,9 @@ async def fetch_benchmarks(
             if combined:
                 # With venue → paper_local, without venue → paper_global
                 filtered_a = await _llm_filter_papers(raw_a, topic, venue, seen_titles, rlog, tracker,
-                                                      context_type="paper_local", id_prefix="PL")
+                                                      context_type="paper_local", id_prefix="PL", abstract=abstract)
                 filtered_b = await _llm_filter_papers(raw_b, topic, venue, seen_titles, rlog, tracker,
-                                                      context_type="paper_global", id_prefix="PG")
+                                                      context_type="paper_global", id_prefix="PG", abstract=abstract)
                 all_papers.extend(filtered_a)
                 all_papers.extend(filtered_b)
                 _update_seen(seen_titles, filtered_a)
@@ -924,7 +931,7 @@ async def fetch_benchmarks(
     print(f"\n[benchmark] ── PASS 4: reformulated queries ──")
     await emit(f"Still need more ({len(all_papers)}/{target}) — Pass 4: AI reformulating queries…", pct=12)
     try:
-        alt_queries = await _llm_reformulate_title(topic, venue, all_papers, rlog, tracker, keywords=keywords)
+        alt_queries = await _llm_reformulate_title(topic, venue, all_papers, rlog, tracker, keywords=keywords, abstract=abstract)
         if alt_queries:
             await emit(f"AI suggested {len(alt_queries)} alternative queries", pct=12)
             for q in alt_queries:
@@ -948,7 +955,7 @@ async def fetch_benchmarks(
 
             if combined:
                 filtered = await _llm_filter_papers(combined, topic, venue, seen_titles, rlog, tracker,
-                                                    context_type="paper_global", id_prefix="PG")
+                                                    context_type="paper_global", id_prefix="PG", abstract=abstract)
                 all_papers.extend(filtered)
                 _update_seen(seen_titles, filtered)
                 if filtered:
@@ -961,7 +968,7 @@ async def fetch_benchmarks(
     print(f"\n[benchmark] ── PASS 5: method keywords ──")
     await emit(f"Pass 5: extracting method keywords…", pct=14)
     try:
-        method_keywords = await _llm_extract_method_keywords(topic, rlog, tracker)
+        method_keywords = await _llm_extract_method_keywords(topic, rlog, tracker, abstract=abstract)
         if method_keywords:
             await emit(f"Method keywords: {', '.join(method_keywords)}")
             for mk in method_keywords:
@@ -972,7 +979,7 @@ async def fetch_benchmarks(
                 )
                 if raw_m:
                     filtered_m = await _llm_filter_papers(raw_m, topic, venue, seen_titles, rlog, tracker,
-                                                          context_type="paper_methodology", id_prefix="PM")
+                                                          context_type="paper_methodology", id_prefix="PM", abstract=abstract)
                     all_papers.extend(filtered_m)
                     _update_seen(seen_titles, filtered_m)
                     if filtered_m:

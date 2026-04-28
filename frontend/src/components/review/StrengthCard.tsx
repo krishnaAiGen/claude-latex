@@ -85,9 +85,17 @@ export default function StrengthCard({ strength: s, benchmarks }: Props) {
       {s.relatedBenchmarks && s.relatedBenchmarks.length > 0 && (
         <div style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 11, color: "var(--ink-3)", marginTop: 2 }}>
           <span style={{ fontFamily: "var(--font-mono)" }}>cited:</span>
-          {s.relatedBenchmarks.map(bid => (
-            <span key={bid} className="chip" style={{ fontSize: 10, padding: "1px 6px", borderColor: "var(--ok)", color: "var(--ok)" }}>{bid}</span>
-          ))}
+          {s.relatedBenchmarks.map(bid => {
+            const paper = benchmarks?.find(b => b.id === bid);
+            return paper?.link ? (
+              <a key={bid} href={paper.link} target="_blank" rel="noopener noreferrer"
+                className="chip" style={{ fontSize: 10, padding: "1px 6px", borderColor: "var(--ok)", color: "var(--ok)", cursor: "pointer", textDecoration: "none" }}
+                title={paper.title}
+              >{bid}</a>
+            ) : (
+              <span key={bid} className="chip" style={{ fontSize: 10, padding: "1px 6px", borderColor: "var(--ok)", color: "var(--ok)" }}>{bid}</span>
+            );
+          })}
         </div>
       )}
     </div>

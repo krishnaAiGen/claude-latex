@@ -417,24 +417,18 @@ export async function getReview(projectId: string, reviewId: string): Promise<Re
   return res.json();
 }
 
-export interface ReviewSummary {
-  id: string;
-  project_id: string;
-  project_name: string;
-  venue: string;
-  topic: string;
-  mode: string;
-  status: string;
-  progress_pct: number;
-  created_at: string;
-  completed_at: string | null;
-  meta_verdict: string | null;
-  meta_overall: number | null;
-}
+import type { ReviewSummary } from "./types";
+export type { ReviewSummary } from "./types";
 
 export async function listReviews(): Promise<ReviewSummary[]> {
   const res = await fetch(`${API_BASE}/api/reviews`, { headers: authHeaders() });
   if (!res.ok) throw new Error("Failed to list reviews");
+  return res.json();
+}
+
+export async function getProjectReviews(projectId: string): Promise<ReviewSummary[]> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/reviews`, { headers: authHeaders() });
+  if (!res.ok) throw new Error("Failed to list project reviews");
   return res.json();
 }
 

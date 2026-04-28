@@ -7,8 +7,7 @@ from typing import TYPE_CHECKING
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from app.review.schemas import AtomicFinding, AtomicStrength, DimensionScore, BenchmarkPaper, MetaRecommendation
-from app.config import settings
-from app.review.agents.base import get_llm, safe_parse_json, extract_content, AgentEventCallback, TokenTracker
+from app.review.agents.base import get_llm, safe_parse_json, extract_content, invoke_with_fallback, AgentEventCallback, TokenTracker
 
 if TYPE_CHECKING:
     from app.review.review_logger import ReviewLogger
@@ -106,16 +105,13 @@ async def run_meta_reviewer(
         rlog.log_meta_prompt(system_prompt, user_prompt)
 
     await emit("Sending to AI for meta-review synthesis…")
-    llm = get_llm(max_tokens=2048)
+    from app.config import settings as _settings
+    llm = get_llm(model=_settings.meta_model, max_tokens=2048)
+    messages = [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
     t0 = time.monotonic()
-    response = await llm.ainvoke([
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=user_prompt),
-    ])
+    response = await invoke_with_fallback(llm, messages, "meta_reviewer", tracker=tracker)
     elapsed = time.monotonic() - t0
 
-    if tracker:
-        tracker.track("meta_reviewer", response, model=settings.review_model)
     await emit(f"AI responded in {elapsed:.1f}s — parsing verdict…")
     if rlog:
         rlog.log_meta_response(extract_content(response), elapsed)

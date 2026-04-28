@@ -20,11 +20,28 @@ from app.review.agents.rigor import run_rigor_agent
 from app.review.agents.clarity import run_clarity_agent
 from app.review.agents.meta_reviewer import run_meta_reviewer
 from app.review.review_logger import ReviewLogger
-from app.review.agents.base import TokenTracker, digest_benchmarks, format_context_for_agent, deduplicate_findings
+from app.review.agents.base import TokenTracker, digest_benchmarks, format_context_for_agent, deduplicate_findings, calibrate_score
 
 logger = logging.getLogger("review.pipeline")
 
 CACHE_DIR = Path(__file__).resolve().parents[2] / "cache" / "reviews"
+
+
+def _extract_abstract(text: str) -> str:
+    """Extract abstract from LaTeX or plain text (PDF-extracted), capped at 2000 chars."""
+    # LaTeX pattern
+    match = re.search(r'\\begin\{abstract\}(.*?)\\end\{abstract\}', text, re.DOTALL)
+    if match:
+        return match.group(1).strip()[:2000]
+    # Plain text pattern (PDF): "Abstract" heading → next section heading
+    match = re.search(
+        r'(?:^|\n)\s*(?:ABSTRACT|Abstract)\s*\n(.*?)'
+        r'(?=\n\s*(?:1[\.\s]|I[\.\s]|Introduction|INTRODUCTION|Keywords|Index [Tt]erms|CCS Concepts))',
+        text, re.DOTALL,
+    )
+    if match:
+        return match.group(1).strip()[:2000]
+    return ""
 
 
 def _cache_slug(topic: str, venue: str) -> str:
@@ -67,6 +84,13 @@ async def run_review_pipeline(
         logger.info("[review:%s] pipeline started  venue=%s topic=%s mode=%s  doc_len=%d",
                      review_id, venue, topic, mode, len(latex))
         rlog.log_pipeline_start(venue, topic, mode, len(latex))
+
+        # Extract abstract for better keyword/query generation
+        paper_abstract = _extract_abstract(latex)
+        if paper_abstract:
+            print(f"[pipeline] Extracted abstract: {len(paper_abstract)} chars")
+        else:
+            print("[pipeline] No abstract found in LaTeX")
 
         # Wait for frontend WebSocket to connect before streaming events
         await asyncio.sleep(1.5)
@@ -165,6 +189,7 @@ async def run_review_pipeline(
         benchmarks = await fetch_benchmarks(
             venue, topic, mode=mode, rlog=rlog,
             on_event=publish_event, tracker=tracker,
+            abstract=paper_abstract,
         )
         bench_elapsed = int((time.monotonic() - bench_t0) * 1000)
 
@@ -193,6 +218,7 @@ async def run_review_pipeline(
         # ── Stage 1b: venue benchmarks (Pass 4) ─────────────────────────────
         venue_benchmarks = await fetch_venue_benchmarks(
             venue, topic, benchmarks, rlog=rlog, on_event=publish_event, tracker=tracker,
+            abstract=paper_abstract,
         )
         if venue_benchmarks:
             benchmarks = benchmarks + venue_benchmarks
@@ -234,14 +260,23 @@ async def run_review_pipeline(
         digests = await digest_benchmarks(benchmarks, topic, venue, tracker)
         context_text = format_context_for_agent(digests, benchmarks)
 
-        # Prepend venue metrics from ScimagoJR
-        from app.review.venue_lookup import format_venue_profile
+        # Prepend venue metrics + reviewer persona from ScimagoJR
+        from app.review.venue_lookup import format_venue_profile, lookup_venue
         venue_profile = format_venue_profile(venue)
+        venue_info = lookup_venue(venue)
+        venue_categories = venue_info.get("categories", "") if venue_info else ""
+
+        persona = (
+            f"You are a senior reviewer for {venue} with deep expertise in "
+            f"{venue_categories or 'this field'}. "
+            f"You calibrate your standards to this venue's tier and expectations."
+        )
+        context_text = persona + "\n\n" + (venue_profile + "\n\n" if venue_profile else "") + context_text
+
         if venue_profile:
-            context_text = venue_profile + "\n\n" + context_text
-            print(f"[pipeline] Venue profile injected: {venue_profile.splitlines()[0]}")
+            print(f"[pipeline] Venue profile + persona injected: {venue_profile.splitlines()[0]}")
         else:
-            print(f"[pipeline] Venue '{venue}' not found in ScimagoJR data")
+            print(f"[pipeline] Venue '{venue}' not found in ScimagoJR data — using generic persona")
 
         print(f"[pipeline] Context digest: {len(context_text)} chars across {len(digests)} categories")
 
@@ -384,15 +419,20 @@ async def run_review_pipeline(
         meta = await run_meta_reviewer(all_findings, dimension_scores, benchmarks, rlog=rlog, on_event=publish_event, tracker=tracker, all_strengths=all_strengths, venue_context=venue_profile)
         meta_elapsed = int((time.monotonic() - meta_t0) * 1000)
 
-        # Override verdict and overall with computed score (prevents LLM hallucination)
-        computed_score = dimension_scores.get("overall", DimensionScore(score=2.5, label="Overall")).score
-        computed_verdict = _verdict_from_score(computed_score)
-        meta.overall = computed_score
-        meta.verdict = computed_verdict
+        # Calibrate score — LLM-based area chair verifying meta-reviewer's score
+        meta_raw_overall = meta.overall  # LLM's suggested score (for logging)
+        calibrated = await calibrate_score(
+            all_strengths, all_findings, meta.overall, meta.summary, tracker=tracker,
+        )
+        meta.overall = calibrated["score"]
+        meta.verdict = _verdict_from_score(meta.overall)
 
-        logger.info("[review:%s] meta-reviewer done: verdict=%s (computed) overall=%.1f/5 in %dms",
-                     review_id, computed_verdict, computed_score, meta_elapsed)
-        print(f"[pipeline] Score: {computed_score}/5 → Verdict: {VERDICT_LABELS.get(computed_verdict, computed_verdict)}")
+        # Update the "overall" dimension score to match calibrated value
+        dimension_scores["overall"] = DimensionScore(score=meta.overall, label="Overall")
+
+        logger.info("[review:%s] meta-reviewer done: verdict=%s overall=%.1f/5 (meta=%.1f, calibrated=%.1f) in %dms",
+                     review_id, meta.verdict, meta.overall, meta_raw_overall, calibrated["score"], meta_elapsed)
+        print(f"[pipeline] Meta: {meta_raw_overall:.1f}/5 → Calibrated: {meta.overall}/5 → Verdict: {VERDICT_LABELS.get(meta.verdict, meta.verdict)}")
 
         await publish_event({
             "type": "meta_done", "stage": "meta_review", "pct": 90,

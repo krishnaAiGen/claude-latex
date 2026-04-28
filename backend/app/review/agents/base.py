@@ -14,7 +14,7 @@ AgentEventCallback = Callable[[dict], Awaitable[None]]
 
 
 def get_llm(model: str | None = None, max_tokens: int = 4096) -> ChatOpenAI:
-    resolved = model or settings.review_model
+    resolved = model or settings.agent_model
     kwargs: dict = {
         "model": resolved,
         "api_key": settings.openrouter_api_key,
@@ -36,6 +36,30 @@ def extract_content(response) -> str:
     return ""
 
 
+async def invoke_with_fallback(
+    llm: ChatOpenAI,
+    messages: list,
+    source_name: str,
+    tracker: "TokenTracker | None" = None,
+) -> object:
+    """Try primary model, fall back to Sonnet on failure or empty response."""
+    try:
+        response = await llm.ainvoke(messages)
+        content = extract_content(response)
+        if not content.strip():
+            raise ValueError("Empty response from primary model")
+        if tracker:
+            tracker.track(source_name, response, model=getattr(llm, "model_name", ""))
+        return response
+    except Exception as e:
+        print(f"[{source_name}] Primary model failed: {e} — retrying with fallback (Sonnet 4.6)")
+        fallback = get_llm(model=settings.fallback_model)
+        response = await fallback.ainvoke(messages)
+        if tracker:
+            tracker.track(f"{source_name}_fallback", response, model=settings.fallback_model)
+        return response
+
+
 async def stream_llm(
     llm: ChatOpenAI,
     messages: list,
@@ -44,25 +68,32 @@ async def stream_llm(
     tracker: "TokenTracker | None" = None,
     chunk_size: int = 200,
 ) -> str:
-    """Stream LLM output, emitting agent_reasoning events, return full text."""
+    """Stream LLM output, emitting agent_reasoning events, return full text.
+
+    If the streamed output fails JSON parsing, retries with fallback model (Sonnet 4.6).
+    """
     chunks: list[str] = []
     buffer = ""
     last_chunk = None
 
-    async for chunk in llm.astream(messages):
-        last_chunk = chunk
-        delta = chunk.content or ""
-        if not delta:
-            continue
-        chunks.append(delta)
-        buffer += delta
-        if on_event and len(buffer) >= chunk_size:
-            await on_event({
-                "type": "agent_reasoning",
-                "agent": agent_name,
-                "chunk": buffer,
-            })
-            buffer = ""
+    try:
+        async for chunk in llm.astream(messages):
+            last_chunk = chunk
+            delta = chunk.content or ""
+            if not delta:
+                continue
+            chunks.append(delta)
+            buffer += delta
+            if on_event and len(buffer) >= chunk_size:
+                await on_event({
+                    "type": "agent_reasoning",
+                    "agent": agent_name,
+                    "chunk": buffer,
+                })
+                buffer = ""
+    except Exception as e:
+        print(f"[{agent_name}] Streaming failed: {e} — retrying with fallback")
+        chunks = []
 
     # Flush remaining buffer
     if on_event and buffer:
@@ -76,7 +107,25 @@ async def stream_llm(
     if tracker and last_chunk:
         tracker.track(agent_name, last_chunk, model=getattr(llm, "model_name", ""))
 
-    return "".join(chunks)
+    full_text = "".join(chunks)
+
+    # Validate JSON — if parsing fails, retry with fallback model
+    parsed = safe_parse_json(full_text, expect_array=False)
+    if not parsed and full_text.strip():
+        print(f"[{agent_name}] Primary model returned invalid JSON — retrying with fallback (Sonnet 4.6)")
+        if on_event:
+            await on_event({
+                "type": "agent_reasoning",
+                "agent": agent_name,
+                "chunk": "\n\n[Retrying with fallback model...]\n",
+            })
+        fallback = get_llm(model=settings.fallback_model)
+        response = await fallback.ainvoke(messages)
+        full_text = extract_content(response)
+        if tracker:
+            tracker.track(f"{agent_name}_fallback", response, model=settings.fallback_model)
+
+    return full_text
 
 
 def strip_json_fences(content: str) -> str:
@@ -252,12 +301,11 @@ async def digest_benchmarks(
         print(f"[digest] Sending {ct} digest request ({len(papers)} papers, {len(user_msg)} chars)...")
         llm = get_llm(model=_settings.light_model, max_tokens=512)
         try:
-            response = await llm.ainvoke([
+            messages = [
                 SystemMessage(content="You are a research analyst. Extract structured insights from academic papers for peer review purposes."),
                 HumanMessage(content=user_msg),
-            ])
-            if tracker:
-                tracker.track(f"digest_{ct}", response, model=_settings.light_model)
+            ]
+            response = await invoke_with_fallback(llm, messages, f"digest_{ct}", tracker=tracker)
             digests[ct] = extract_content(response).strip()
             print(f"[digest] ✓ {ct}: {len(digests[ct])} chars")
         except Exception as e:
@@ -325,14 +373,10 @@ async def deduplicate_findings(
     if rlog:
         rlog._write(f"\n{'─'*78}\n[{rlog._ts()}] DEDUPLICATION — {len(all_strengths)} strengths + {len(all_findings)} weaknesses")
 
-    llm = get_llm(model=_settings.review_model, max_tokens=16384)
+    llm = get_llm(model=_settings.dedup_model, max_tokens=16384)
     try:
-        response = await llm.ainvoke([
-            SystemMessage(content=_DEDUP_SYSTEM),
-            HumanMessage(content=user_msg),
-        ])
-        if tracker:
-            tracker.track("deduplication", response, model=_settings.review_model)
+        messages = [SystemMessage(content=_DEDUP_SYSTEM), HumanMessage(content=user_msg)]
+        response = await invoke_with_fallback(llm, messages, "deduplication", tracker=tracker)
 
         raw = safe_parse_json(extract_content(response), expect_array=False)
 
@@ -433,12 +477,85 @@ def format_context_for_agent(digests: dict[str, str], benchmarks: list) -> str:
     return "\n\n" + "\n\n".join(sections) if sections else "(no context available)"
 
 
+_CALIBRATOR_SYSTEM = """You are a score calibration reviewer (like an area chair at a top venue).
+A meta-reviewer has scored this paper. Your job is to verify the score is consistent with the actual findings.
+
+CALIBRATION GUIDELINES:
+- ≥2 critical (hard-to-fix): should not exceed 2.0
+- ≥1 critical (hard): should not exceed 2.5
+- ≥1 critical (moderate/easy): should not exceed 3.5
+- ≥3 major (hard): should not exceed 2.5
+- ≥3 major (moderate): should not exceed 3.0-3.2
+- ≥3 major (easy/fixable): can go up to 3.5 if strengths are strong
+- 1-2 major only: can reach 3.8 if strengths outweigh
+- No major, only minor/nit: can reach 4.0-4.5
+- Max score is 4.5 (no paper is perfect)
+- Min score is 1.0
+
+Consider: are the weaknesses fundamental flaws or addressable methodology gaps?
+If the meta-reviewer's score is reasonable given the issues, keep it.
+If inflated given the weaknesses, lower it.
+If too harsh given fixable issues + strong contributions, raise it slightly.
+
+Return ONLY a JSON object: {"score": X.X, "reasoning": "one sentence justification"}
+No markdown fences, no prose."""
+
+
+async def calibrate_score(
+    strengths: list,
+    findings: list,
+    meta_score: float,
+    meta_summary: str,
+    tracker: "TokenTracker | None" = None,
+) -> dict:
+    """LLM-based score calibration — verifies meta-reviewer's score against findings."""
+    from app.config import settings as _settings
+
+    # Build strengths summary with full titles
+    s_lines = []
+    for s in strengths:
+        s_lines.append(f"- [{s.significance}] {s.title}")
+
+    # Build weaknesses summary with full titles + fixability
+    w_lines = []
+    for f in findings:
+        w_lines.append(f"- [{f.severity}, {f.fixability}] {f.title}")
+
+    user_msg = (
+        f"STRENGTHS ({len(strengths)}):\n" + ("\n".join(s_lines) or "- (none)") +
+        f"\n\nWEAKNESSES ({len(findings)}):\n" + ("\n".join(w_lines) or "- (none)") +
+        f"\n\nMETA-REVIEWER SCORE: {meta_score}/5"
+        f"\nMETA-REVIEWER SUMMARY: {meta_summary}"
+    )
+
+    print(f"\n[calibrator] Calibrating meta score {meta_score}/5 with {len(strengths)} strengths + {len(findings)} weaknesses...")
+
+    llm = get_llm(model=_settings.meta_model, max_tokens=256)
+    try:
+        response = await invoke_with_fallback(
+            llm,
+            [SystemMessage(content=_CALIBRATOR_SYSTEM), HumanMessage(content=user_msg)],
+            "calibrator", tracker=tracker,
+        )
+        raw = safe_parse_json(extract_content(response), expect_array=False)
+        score = float(raw.get("score", meta_score))
+        reasoning = raw.get("reasoning", "")
+        # Enforce hard bounds
+        score = round(max(1.0, min(4.5, score)), 1)
+        print(f"[calibrator] Meta: {meta_score}/5 → Calibrated: {score}/5 — {reasoning}")
+        return {"score": score, "reasoning": reasoning}
+    except Exception as e:
+        print(f"[calibrator] Failed: {e} — keeping meta score {meta_score}")
+        return {"score": round(max(1.0, min(4.5, meta_score)), 1), "reasoning": "calibration failed, using meta score"}
+
+
 class TokenTracker:
     """Accumulates token usage across all LLM calls in a review pipeline."""
 
     # Per-million-token pricing (OpenRouter)
     MODEL_PRICING: dict[str, tuple[float, float]] = {
         "deepseek/deepseek-v3.2": (0.25, 0.38),
+        "anthropic/claude-sonnet-4-6": (3.0, 15.0),
         "google/gemini-3-flash-preview": (0.10, 0.40),
     }
 
