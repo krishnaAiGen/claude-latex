@@ -1,15 +1,15 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
   BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { listSharedProjects, createProject, deleteProject, listReviews, uploadForReview } from "@/lib/api";
-import type { ReviewSummary } from "@/lib/api";
-import type { Project } from "@/lib/types";
+import { createProject, deleteProject, uploadForReview } from "@/lib/api";
+import { useProjects, useReviews } from "@/lib/hooks/useApi";
+import type { Project, ReviewSummary } from "@/lib/types";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -200,15 +200,24 @@ export default function DashboardPage() {
   const router  = useRouter();
   const { user, logout, theme, toggleTheme } = useEditorStore();
 
-  const [activeMode, setActiveMode]         = useState<DashMode>("writing");
+  const [activeMode, setActiveMode]         = useState<DashMode>(() => {
+    if (typeof window !== "undefined") {
+      const saved = sessionStorage.getItem("dash_tab");
+      if (saved === "research" || saved === "writing" || saved === "review") return saved;
+    }
+    return "writing";
+  });
   const [view, setView]                     = useState<"grid" | "list">("grid");
   const [filter, setFilter]                 = useState("");
   const [creating, setCreating]             = useState(false);
   const [newName, setNewName]               = useState("");
-  const [projects, setProjects]             = useState<Project[]>([]);
-  const [sharedProjects, setSharedProjects] = useState<Project[]>([]);
-  const [reviews, setReviews]               = useState<ReviewSummary[]>([]);
-  const [loading, setLoading]               = useState(true);
+  const { data: projData, isLoading: projLoading } = useProjects();
+  const { data: reviewData, isLoading: revLoading } = useReviews();
+  const projects: Project[] = projData?.projects ?? [];
+  const sharedProjects: Project[] = projData?.shared_projects ?? [];
+  const reviews: ReviewSummary[] = reviewData ?? [];
+  const loading = projLoading || revLoading;
+
   const [creatingLoading, setCreatingLoading] = useState(false);
   const [deletingId, setDeletingId]         = useState<string | null>(null);
   const [toast, setToast]                   = useState<string | null>(null);
@@ -221,19 +230,6 @@ export default function DashboardPage() {
     setTimeout(() => setToast(null), 2500);
   };
 
-  const loadData = useCallback(() => {
-    Promise.all([listSharedProjects(), listReviews()])
-      .then(([projData, reviewData]) => {
-        setProjects(projData.projects);
-        setSharedProjects(projData.shared_projects || []);
-        setReviews(reviewData);
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, []);
-
-  useEffect(() => { loadData(); }, [loadData]);
-
   const handleCreate = useCallback(async () => {
     const name = newName.trim();
     if (!name) return;
@@ -241,22 +237,20 @@ export default function DashboardPage() {
     try {
       await createProject(name);
       setNewName(""); setCreating(false);
-      loadData();
       showToast(`"${name}" created`);
     } catch { showToast("Failed to create"); }
     finally { setCreatingLoading(false); }
-  }, [newName, loadData]);
+  }, [newName]);
 
   const handleDelete = useCallback(async (id: string, name: string) => {
     if (!confirm(`Delete "${name}"? This cannot be undone.`)) return;
     setDeletingId(id);
     try {
       await deleteProject(id);
-      loadData();
       showToast(`"${name}" deleted`);
     } catch { showToast("Failed to delete"); }
     finally { setDeletingId(null); }
-  }, [loadData]);
+  }, []);
 
   const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -302,7 +296,7 @@ export default function DashboardPage() {
   ];
 
   return (
-    <div className="min-h-screen paper-bg" style={{ display: "flex", flexDirection: "column" }}>
+    <div className="min-h-screen paper-bg" style={{ display: "flex", flexDirection: "column", height: "100vh", overflow: "hidden" }}>
 
       {/* ── Header ── */}
       <header style={{
@@ -381,7 +375,7 @@ export default function DashboardPage() {
             return (
               <button
                 key={id}
-                onClick={() => { setActiveMode(id); setFilter(""); setCreating(false); setNewName(""); }}
+                onClick={() => { setActiveMode(id); sessionStorage.setItem("dash_tab", id); setFilter(""); setCreating(false); setNewName(""); }}
                 style={{
                   border: "none", background: "transparent", cursor: "pointer",
                   display: "flex", alignItems: "center", gap: 10,
@@ -416,6 +410,9 @@ export default function DashboardPage() {
           </div>
         </div>
       </nav>
+
+      {/* Scrollable content area */}
+      <div style={{ flex: 1, overflowY: "auto" }}>
 
       {/* ── Hero ── */}
       <section style={{ padding: "36px 28px 14px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
@@ -528,34 +525,43 @@ export default function DashboardPage() {
       {/* Review mode: project picker + file upload */}
       {creating && activeMode === "review" && (
         <section style={{ padding: "8px 28px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
-          <div className="card rise" style={{ padding: 14, borderColor: "var(--accent-3)" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <div className="card rise" style={{ padding: 16, borderColor: "var(--accent-3)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
               <MessageSquare size={16} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
-              <span style={{ fontSize: 13, color: "var(--ink-3)", flexShrink: 0 }}>Review paper:</span>
-              {projects.length === 0 ? (
-                <span style={{ fontSize: 13, color: "var(--ink-3)", flex: 1 }}>No papers yet — upload a file or create one in the Writing tab.</span>
-              ) : (
+              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)" }}>Review paper</span>
+              <div style={{ flex: 1 }} />
+              <button className="btn ghost sm" onClick={() => { setCreating(false); setPickerProjectId(""); }} style={{ gap: 4 }}>
+                <X size={13} /> Cancel
+              </button>
+            </div>
+            {projects.length === 0 ? (
+              <p style={{ fontSize: 13, color: "var(--ink-3)", margin: 0 }}>No papers yet — upload a file or create one in the Writing tab.</p>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <select
                   className="input"
                   value={pickerProjectId}
                   onChange={e => setPickerProjectId(e.target.value)}
-                  style={{ flex: 1, height: 36, fontSize: 13 }}
+                  title={projects.find(p => p.id === pickerProjectId)?.name || ""}
+                  style={{ width: "100%", height: 38, fontSize: 13 }}
                 >
-                  {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  {projects.map(p => <option key={p.id} value={p.id} title={p.name}>{p.name}</option>)}
                 </select>
-              )}
-              <button
-                className="btn sm"
-                disabled={!pickerProjectId}
-                onClick={() => { setCreating(false); router.push(`/editor/${pickerProjectId}?mode=review`); }}
-                style={{ background: "var(--accent-3)", borderColor: "var(--accent-3)", color: "white", gap: 5 }}
-              >
-                <Check size={13} /> Start Review
-              </button>
-              <button className="btn ghost sm" onClick={() => { setCreating(false); setPickerProjectId(""); }}>
-                <X size={13} /> Cancel
-              </button>
-            </div>
+                <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginTop: 2, wordBreak: "break-all", lineHeight: 1.4 }}>
+                  {projects.find(p => p.id === pickerProjectId)?.name || ""}
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button
+                    className="btn sm"
+                    disabled={!pickerProjectId}
+                    onClick={() => { setCreating(false); router.push(`/editor/${pickerProjectId}?mode=review`); }}
+                    style={{ background: "var(--accent-3)", borderColor: "var(--accent-3)", color: "white", gap: 5 }}
+                  >
+                    <Check size={13} /> Start Review
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Divider */}
             <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "12px 0" }}>
@@ -566,15 +572,24 @@ export default function DashboardPage() {
 
             {/* File upload */}
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <Upload size={16} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
               <input
                 ref={fileInputRef}
                 type="file"
                 accept=".tex,.pdf"
                 onChange={handleFileUpload}
                 disabled={uploading}
-                style={{ flex: 1, fontSize: 13, color: "var(--ink)" }}
+                style={{ display: "none" }}
               />
+              <button
+                className="btn ghost sm"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploading}
+                style={{ gap: 6, flex: 1, justifyContent: "center", padding: "10px 16px", border: "1px dashed var(--rule)", borderRadius: 8 }}
+              >
+                <Upload size={14} />
+                <span style={{ fontSize: 13 }}>Choose file</span>
+                <span style={{ fontSize: 11, color: "var(--ink-4)" }}>No file chosen</span>
+              </button>
               {uploading && (
                 <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink-3)", fontSize: 12 }}>
                   <Loader2 size={13} className="animate-spin" /> Uploading…
@@ -693,7 +708,7 @@ export default function DashboardPage() {
 
         {/* Review tab: review cards */}
         {!loading && activeMode === "review" && visibleReviews.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: view === "grid" ? "grid" : "flex", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : undefined, flexDirection: view === "grid" ? undefined : "column", gap: view === "grid" ? 16 : 12 }}>
             {visibleReviews.map((r, i) => {
               const statusColor = r.status === "done" ? "var(--ok)" : r.status === "error" ? "var(--err)" : "var(--warn)";
               const verdictColors: Record<string, string> = {
@@ -707,7 +722,7 @@ export default function DashboardPage() {
                   key={r.id}
                   className="card rise"
                   style={{ padding: 18, cursor: "pointer", animationDelay: `${i * 40}ms` }}
-                  onClick={() => router.push(`/editor/${r.project_id}`)}
+                  onClick={() => router.push(`/editor/${r.project_id}?mode=review`)}
                   onMouseEnter={e => { e.currentTarget.style.borderColor = "color-mix(in oklab, var(--accent-3) 40%, var(--rule))"; }}
                   onMouseLeave={e => { e.currentTarget.style.borderColor = "var(--rule)"; }}
                 >
@@ -789,6 +804,8 @@ export default function DashboardPage() {
           </div>
         )}
       </section>
+
+      </div>{/* end scrollable content */}
 
       {/* ── Toast ── */}
       {toast && <div className="toast animate-fadeIn">{toast}</div>}

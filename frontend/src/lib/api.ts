@@ -1,4 +1,9 @@
 import { getToken } from "@/lib/auth";
+import {
+  invalidateProjects, invalidateFileTree, invalidateVersionHistory,
+  invalidateComments, invalidateProjectMembers, invalidateProjectInvitations,
+  invalidateProjectReviews, invalidateChatMessages,
+} from "@/lib/hooks/useApi";
 import type {
   FileNode, Project, DocumentDraft, DocumentVersion,
   ProjectMember, Comment, MemberDraft,
@@ -68,7 +73,9 @@ export async function createProject(name: string, description?: string): Promise
     body: JSON.stringify({ name, description }),
   });
   if (!res.ok) throw new Error("Failed to create project");
-  return res.json();
+  const data = await res.json();
+  invalidateProjects();
+  return data;
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
@@ -76,6 +83,7 @@ export async function deleteProject(projectId: string): Promise<void> {
     method: "DELETE",
     headers: authHeaders(),
   });
+  invalidateProjects();
 }
 
 // Document APIs (project-scoped)
@@ -162,6 +170,7 @@ export async function createFile(projectId: string, name: string, parentPath: st
     body: JSON.stringify({ name, parent_path: parentPath, type: "file" }),
   });
   const data = await res.json();
+  invalidateFileTree(projectId);
   return data.path;
 }
 
@@ -172,6 +181,7 @@ export async function createFolder(projectId: string, name: string, parentPath: 
     body: JSON.stringify({ name, parent_path: parentPath, type: "folder" }),
   });
   const data = await res.json();
+  invalidateFileTree(projectId);
   return data.path;
 }
 
@@ -180,6 +190,7 @@ export async function deleteFile(projectId: string, path: string): Promise<void>
     method: "DELETE",
     headers: authHeaders(),
   });
+  invalidateFileTree(projectId);
 }
 
 export async function uploadFile(projectId: string, file: File, parentPath: string = ""): Promise<string> {
@@ -192,6 +203,7 @@ export async function uploadFile(projectId: string, file: File, parentPath: stri
     body: formData,
   });
   const data = await res.json();
+  invalidateFileTree(projectId);
   return data.path;
 }
 
@@ -241,7 +253,9 @@ export async function pushToMain(
     body: JSON.stringify({ ai_summary: aiSummary }),
   });
   if (!res.ok) throw new Error("Failed to push to main");
-  return res.json();
+  const data = await res.json();
+  invalidateVersionHistory(projectId);
+  return data;
 }
 
 export async function getVersionHistory(projectId: string): Promise<{ versions: DocumentVersion[] }> {
@@ -278,7 +292,10 @@ export async function inviteToProject(projectId: string, email: string, role: st
     body: JSON.stringify({ email, role }),
   });
   if (!res.ok) throw new Error("Failed to send invite");
-  return res.json();
+  const data = await res.json();
+  invalidateProjectMembers(projectId);
+  invalidateProjectInvitations(projectId);
+  return data;
 }
 
 export async function removeMember(projectId: string, userId: string): Promise<void> {
@@ -286,6 +303,7 @@ export async function removeMember(projectId: string, userId: string): Promise<v
     method: "DELETE",
     headers: authHeaders(),
   });
+  invalidateProjectMembers(projectId);
 }
 
 export async function updateMemberRole(projectId: string, userId: string, role: string): Promise<void> {
@@ -294,6 +312,7 @@ export async function updateMemberRole(projectId: string, userId: string, role: 
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ role }),
   });
+  invalidateProjectMembers(projectId);
 }
 
 export async function getProjectInvitations(projectId: string): Promise<{ invitations: import("./types").ProjectInvitation[] }> {
@@ -307,6 +326,7 @@ export async function revokeInvitation(projectId: string, invitationId: string):
     method: "DELETE",
     headers: authHeaders(),
   });
+  invalidateProjectInvitations(projectId);
 }
 
 export async function acceptInvitation(token: string): Promise<{ project_id: string; role: string }> {
@@ -335,7 +355,9 @@ export async function createComment(
     body: JSON.stringify({ content, line_number: lineNumber, parent_id: parentId }),
   });
   if (!res.ok) throw new Error("Failed to create comment");
-  return res.json();
+  const data = await res.json();
+  invalidateComments(projectId);
+  return data;
 }
 
 export async function resolveComment(projectId: string, commentId: string, resolved = true): Promise<void> {
@@ -344,6 +366,7 @@ export async function resolveComment(projectId: string, commentId: string, resol
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ resolved }),
   });
+  invalidateComments(projectId);
 }
 
 export async function deleteComment(projectId: string, commentId: string): Promise<void> {
@@ -351,6 +374,7 @@ export async function deleteComment(projectId: string, commentId: string): Promi
     method: "DELETE",
     headers: authHeaders(),
   });
+  invalidateComments(projectId);
 }
 
 export async function getMemberDrafts(projectId: string): Promise<{ member_drafts: MemberDraft[] }> {
@@ -379,6 +403,7 @@ export async function saveChatMessage(projectId: string, role: string, content: 
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ role, content, context }),
   });
+  invalidateChatMessages(projectId);
 }
 
 export async function clearChatMessages(projectId: string) {
@@ -386,6 +411,7 @@ export async function clearChatMessages(projectId: string) {
     method: "DELETE",
     headers: authHeaders(),
   });
+  invalidateChatMessages(projectId);
 }
 
 // ─── Review APIs ─────────────────────────────────────────────────────────────
@@ -406,7 +432,9 @@ export async function startReview(projectId: string, config: ReviewConfig): Prom
     body: JSON.stringify(config),
   });
   if (!res.ok) throw new Error("Failed to start review");
-  return res.json();
+  const data = await res.json();
+  invalidateProjectReviews(projectId);
+  return data;
 }
 
 export async function getReview(projectId: string, reviewId: string): Promise<ReviewResult> {

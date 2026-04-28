@@ -79,12 +79,18 @@
 /* ── Base ── */
 *, *::before, *::after { box-sizing: border-box; }
 
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
 body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-ui);
+  font-weight: 420;
   font-feature-settings: "ss01","cv11","calt";
-  -webkit-font-smoothing: antialiased;
 }
 
 ::selection {

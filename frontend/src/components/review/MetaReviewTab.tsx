@@ -58,11 +58,14 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
             <div style={{ fontSize: 11, color: "var(--accent-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
               <span>What&apos;s needed to get accepted</span>
             </div>
-            <ol style={{ margin: 0, paddingLeft: 20, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.6, display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {meta.acceptance_criteria.map((c, i) => (
-                <li key={i} style={{ paddingLeft: 4 }}>{c}</li>
+                <div key={i} style={{ display: "flex", gap: 8, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55 }}>
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--accent-3)", fontWeight: 700, flexShrink: 0, marginTop: 2 }}>{i + 1}.</span>
+                  <span>{c}</span>
+                </div>
               ))}
-            </ol>
+            </div>
           </div>
         )}
 

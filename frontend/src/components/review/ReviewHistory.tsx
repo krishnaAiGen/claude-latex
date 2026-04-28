@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Plus, Clock, CheckCircle, AlertCircle, Loader2, FileText, Download } from "lucide-react";
-import { getProjectReviews, getReview } from "@/lib/api";
+import { useState } from "react";
+import { Plus, Clock, CheckCircle, AlertCircle, Loader2, FileText } from "lucide-react";
+import { getReview } from "@/lib/api";
+import { useProjectReviews } from "@/lib/hooks/useApi";
 import { useEditorStore } from "@/store/editorStore";
 import type { ReviewSummary } from "@/lib/types";
 
@@ -51,16 +52,8 @@ export default function ReviewHistory({ projectId }: Props) {
   const { setReviewPhase, setReviewResults, reviewProjectId } = useEditorStore();
   const effectiveProjectId = reviewProjectId || projectId;
 
-  const [reviews, setReviews] = useState<ReviewSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data: reviews = [], isLoading: loading } = useProjectReviews(effectiveProjectId) as { data: ReviewSummary[]; isLoading: boolean };
   const [loadingReviewId, setLoadingReviewId] = useState<string | null>(null);
-
-  useEffect(() => {
-    getProjectReviews(effectiveProjectId)
-      .then(setReviews)
-      .catch(() => setReviews([]))
-      .finally(() => setLoading(false));
-  }, [effectiveProjectId]);
 
   const handleLoadReview = async (review: ReviewSummary) => {
     if (review.status !== "done") return;
