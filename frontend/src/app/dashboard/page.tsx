@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { listSharedProjects, createProject, deleteProject, listReviews } from "@/lib/api";
+import { listSharedProjects, createProject, deleteProject, listReviews, uploadForReview } from "@/lib/api";
 import type { ReviewSummary } from "@/lib/api";
 import type { Project } from "@/lib/types";
 
@@ -213,6 +213,8 @@ export default function DashboardPage() {
   const [deletingId, setDeletingId]         = useState<string | null>(null);
   const [toast, setToast]                   = useState<string | null>(null);
   const [pickerProjectId, setPickerProjectId] = useState<string>("");
+  const [uploading, setUploading]           = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -255,6 +257,23 @@ export default function DashboardPage() {
     } catch { showToast("Failed to delete"); }
     finally { setDeletingId(null); }
   }, [loadData]);
+
+  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const { project_id } = await uploadForReview(file);
+      showToast(`"${file.name}" uploaded — starting review`);
+      setCreating(false);
+      router.push(`/editor/${project_id}?mode=review`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }, [router]);
 
   const meta = MODE_META[activeMode];
   const hero = HERO_TEXT[activeMode];
@@ -506,35 +525,65 @@ export default function DashboardPage() {
         </section>
       )}
 
-      {/* Review mode: project picker */}
+      {/* Review mode: project picker + file upload */}
       {creating && activeMode === "review" && (
         <section style={{ padding: "8px 28px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
-          <div className="card rise" style={{ display: "flex", alignItems: "center", gap: 10, padding: 14, borderColor: "var(--accent-3)" }}>
-            <MessageSquare size={16} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
-            <span style={{ fontSize: 13, color: "var(--ink-3)", flexShrink: 0 }}>Review paper:</span>
-            {projects.length === 0 ? (
-              <span style={{ fontSize: 13, color: "var(--ink-3)", flex: 1 }}>No papers yet — create one in the Writing tab first.</span>
-            ) : (
-              <select
-                className="input"
-                value={pickerProjectId}
-                onChange={e => setPickerProjectId(e.target.value)}
-                style={{ flex: 1, height: 36, fontSize: 13 }}
+          <div className="card rise" style={{ padding: 14, borderColor: "var(--accent-3)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <MessageSquare size={16} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
+              <span style={{ fontSize: 13, color: "var(--ink-3)", flexShrink: 0 }}>Review paper:</span>
+              {projects.length === 0 ? (
+                <span style={{ fontSize: 13, color: "var(--ink-3)", flex: 1 }}>No papers yet — upload a file or create one in the Writing tab.</span>
+              ) : (
+                <select
+                  className="input"
+                  value={pickerProjectId}
+                  onChange={e => setPickerProjectId(e.target.value)}
+                  style={{ flex: 1, height: 36, fontSize: 13 }}
+                >
+                  {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              )}
+              <button
+                className="btn sm"
+                disabled={!pickerProjectId}
+                onClick={() => { setCreating(false); router.push(`/editor/${pickerProjectId}?mode=review`); }}
+                style={{ background: "var(--accent-3)", borderColor: "var(--accent-3)", color: "white", gap: 5 }}
               >
-                {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            )}
-            <button
-              className="btn sm"
-              disabled={!pickerProjectId}
-              onClick={() => { setCreating(false); router.push(`/editor/${pickerProjectId}?mode=review`); }}
-              style={{ background: "var(--accent-3)", borderColor: "var(--accent-3)", color: "white", gap: 5 }}
-            >
-              <Check size={13} /> Start Review
-            </button>
-            <button className="btn ghost sm" onClick={() => { setCreating(false); setPickerProjectId(""); }}>
-              <X size={13} /> Cancel
-            </button>
+                <Check size={13} /> Start Review
+              </button>
+              <button className="btn ghost sm" onClick={() => { setCreating(false); setPickerProjectId(""); }}>
+                <X size={13} /> Cancel
+              </button>
+            </div>
+
+            {/* Divider */}
+            <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "12px 0" }}>
+              <div style={{ flex: 1, height: 1, background: "var(--rule)" }} />
+              <span style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>or upload a file</span>
+              <div style={{ flex: 1, height: 1, background: "var(--rule)" }} />
+            </div>
+
+            {/* File upload */}
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Upload size={16} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".tex,.pdf"
+                onChange={handleFileUpload}
+                disabled={uploading}
+                style={{ flex: 1, fontSize: 13, color: "var(--ink)" }}
+              />
+              {uploading && (
+                <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink-3)", fontSize: 12 }}>
+                  <Loader2 size={13} className="animate-spin" /> Uploading…
+                </div>
+              )}
+            </div>
+            <p style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 6, marginLeft: 26 }}>
+              Upload a .tex or .pdf file to create a project and start a review.
+            </p>
           </div>
         </section>
       )}

@@ -2,10 +2,14 @@
 import asyncio
 import json
 import logging
+from pathlib import Path
 from uuid import uuid4
 
+import re
 import redis.asyncio as aioredis
-from fastapi import APIRouter, Depends, HTTPException, WebSocket
+from io import BytesIO
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, WebSocket
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +22,8 @@ from app.models.user import Project
 from app.review.pipeline import run_review_pipeline
 from app.review.schemas import ReviewResult, DimensionScore, MetaRecommendation
 from app.services.document_store import read_document
+from app.services.s3_store import write_file_text
+from app.services.pdf_extract import extract_text_from_pdf
 
 logger = logging.getLogger("review.router")
 
@@ -28,6 +34,54 @@ class StartReviewRequest(BaseModel):
     venue: str
     topic: str
     mode: str  # "speed"|"depth"|"novelty"|"rebuttal"
+
+
+# ── POST /api/reviews/upload — upload .tex or .pdf, create project ─────────
+
+_ALLOWED_EXTENSIONS = {".tex", ".pdf"}
+
+
+@router.post("/reviews/upload")
+async def upload_for_review(
+    file: UploadFile,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upload a .tex or .pdf file, create a project from it, return project_id."""
+    filename = file.filename or "upload.tex"
+    ext = Path(filename).suffix.lower()
+
+    if ext not in _ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext}. Only .tex and .pdf are allowed.")
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    # Extract content
+    if ext == ".pdf":
+        content = extract_text_from_pdf(raw_bytes)
+        if not content.strip():
+            raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
+    else:
+        content = raw_bytes.decode("utf-8", errors="replace")
+
+    # Create project
+    project_name = Path(filename).stem
+    project = Project(
+        user_id=user["id"],
+        name=project_name,
+        description=f"Uploaded {ext} file for review",
+    )
+    db.add(project)
+    await db.commit()
+    await db.refresh(project)
+
+    # Write content as main.tex
+    write_file_text(user["id"], str(project.id), "main.tex", content)
+
+    logger.info("Created project %s from uploaded %s (%d bytes)", project.id, filename, len(raw_bytes))
+    return {"project_id": str(project.id)}
 
 
 # ── GET /api/reviews — list all reviews for current user ────────────────────
@@ -111,7 +165,12 @@ async def get_review(
     db: AsyncSession = Depends(get_db),
 ):
     review = await db.get(Review, review_id)
-    if not review or review.project_id != project_id:
+    print(f"[get_review] review_id={review_id}, url_project_id={project_id} (type={type(project_id).__name__})")
+    if review:
+        print(f"[get_review] review.project_id={review.project_id} (type={type(review.project_id).__name__}), match={review.project_id == project_id}, str_match={str(review.project_id) == str(project_id)}")
+    else:
+        print(f"[get_review] review NOT FOUND in DB")
+    if not review:
         raise HTTPException(status_code=404, detail="Review not found")
 
     findings_raw = json.loads(review.findings_json or "[]")
@@ -129,9 +188,164 @@ async def get_review(
         status=review.status,
         progress_pct=review.progress_pct,
         findings=findings_raw,
+        strengths=json.loads(review.strengths_json or "[]"),
         dimension_scores=dimension_scores,
         meta=meta,
         benchmarks=json.loads(review.benchmarks_json or "[]"),
+    )
+
+
+# ── GET /api/projects/{project_id}/review/{review_id}/pdf ─────────────────
+
+@router.get("/projects/{project_id}/review/{review_id}/pdf")
+async def export_review_pdf(
+    project_id: str,
+    review_id: str,
+    token: str = Query(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    """Export review as a downloadable PDF. Accepts token as query param since window.open() can't send headers."""
+    from app.services.auth import decode_token, get_user_by_id
+
+    # Auth via query param (window.open doesn't send headers)
+    payload = decode_token(token) if token else None
+    if not payload or "sub" not in payload:
+        raise HTTPException(status_code=401, detail="Invalid or missing token")
+    user = await get_user_by_id(db, payload["sub"])
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.colors import HexColor
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
+
+    review = await db.get(Review, review_id)
+    if not review:
+        raise HTTPException(status_code=404, detail="Review not found")
+
+    findings = json.loads(review.findings_json or "[]")
+    strengths_raw = json.loads(review.strengths_json or "[]")
+    scores = json.loads(review.scores_json or "{}")
+    meta = json.loads(review.meta_json or "{}")
+    benchmarks = json.loads(review.benchmarks_json or "[]")
+
+    # Build reference map: paper ID → reference number
+    ref_map = {}
+    for i, b in enumerate(benchmarks, 1):
+        ref_map[b.get("id", "")] = i
+
+    def cite(text: str) -> str:
+        """Replace [PL1], [PG3] etc. with [1], [2] reference numbers."""
+        def _replace(m):
+            pid = m.group(1)
+            num = ref_map.get(pid)
+            return f"[{num}]" if num else f"[{pid}]"
+        return re.sub(r"\[((?:PL|PG|PM|NL|B|F|V)\d+)\]", _replace, text)
+
+    # Build PDF
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=20*mm, bottomMargin=20*mm, leftMargin=20*mm, rightMargin=20*mm)
+    styles = getSampleStyleSheet()
+
+    # Custom styles
+    styles.add(ParagraphStyle("Title2", parent=styles["Title"], fontSize=18, spaceAfter=6))
+    styles.add(ParagraphStyle("Subtitle", parent=styles["Normal"], fontSize=11, textColor=HexColor("#666666"), spaceAfter=12))
+    styles.add(ParagraphStyle("SectionHead", parent=styles["Heading2"], fontSize=14, spaceBefore=16, spaceAfter=6))
+    styles.add(ParagraphStyle("SubHead", parent=styles["Heading3"], fontSize=12, spaceBefore=10, spaceAfter=4))
+    styles.add(ParagraphStyle("Body", parent=styles["Normal"], fontSize=10, leading=14, spaceAfter=4))
+    styles.add(ParagraphStyle("BulletItem", parent=styles["Normal"], fontSize=10, leading=14, leftIndent=16, spaceAfter=3))
+    styles.add(ParagraphStyle("RefStyle", parent=styles["Normal"], fontSize=9, leading=12, leftIndent=20, spaceAfter=2, textColor=HexColor("#444444")))
+
+    story = []
+
+    # Header
+    verdict_label = meta.get("verdict", "borderline").replace("_", " ").title()
+    overall = meta.get("overall", 2.5)
+    story.append(Paragraph("Paper Review Report", styles["Title2"]))
+    story.append(Paragraph(f"Venue: {review.venue} &nbsp;|&nbsp; Mode: {review.mode} &nbsp;|&nbsp; Score: {overall:.1f}/5 — {verdict_label}", styles["Subtitle"]))
+    story.append(HRFlowable(width="100%", thickness=1, color=HexColor("#CCCCCC"), spaceAfter=12))
+
+    # Meta Summary
+    story.append(Paragraph("Meta Review Summary", styles["SectionHead"]))
+    story.append(Paragraph(cite(meta.get("summary", "")), styles["Body"]))
+
+    # Acceptance Criteria
+    criteria = meta.get("acceptance_criteria", [])
+    if criteria:
+        story.append(Paragraph("What's Needed to Get Accepted", styles["SectionHead"]))
+        for i, c in enumerate(criteria, 1):
+            story.append(Paragraph(f"<b>{i}.</b> {cite(c)}", styles["BulletItem"]))
+
+    # Dimension Scores
+    story.append(Paragraph("Dimension Scores", styles["SectionHead"]))
+    for dim, s in scores.items():
+        score_val = s.get("score", 0)
+        of_val = s.get("of", 5)
+        story.append(Paragraph(f"<b>{dim.capitalize()}</b>: {score_val:.1f}/{of_val}", styles["Body"]))
+
+    # Strengths
+    if strengths_raw:
+        story.append(Paragraph(f"Strengths ({len(strengths_raw)})", styles["SectionHead"]))
+        for sev in ["groundbreaking", "major", "minor"]:
+            group = [s for s in strengths_raw if s.get("significance") == sev]
+            if group:
+                story.append(Paragraph(f"{sev.capitalize()}", styles["SubHead"]))
+                for s in group:
+                    story.append(Paragraph(f"<b>{s.get('title', '')}</b>", styles["Body"]))
+                    story.append(Paragraph(cite(s.get("body", "")), styles["BulletItem"]))
+
+    # Weaknesses
+    if findings:
+        story.append(Paragraph(f"Weaknesses ({len(findings)})", styles["SectionHead"]))
+        for sev in ["critical", "major", "minor", "nit"]:
+            group = [f for f in findings if f.get("severity") == sev]
+            if group:
+                story.append(Paragraph(f"{sev.capitalize()}", styles["SubHead"]))
+                for f in group:
+                    story.append(Paragraph(f"<b>{f.get('id', '')} — {f.get('title', '')}</b>", styles["Body"]))
+                    story.append(Paragraph(cite(f.get("body", "")), styles["BulletItem"]))
+                    if f.get("fix"):
+                        story.append(Paragraph(f"<i>Fix: {cite(f.get('fix', ''))}</i>", styles["BulletItem"]))
+
+    # By Section
+    sections: dict[str, list] = {}
+    for f in findings:
+        sec = f.get("section", "Unknown")
+        sections.setdefault(sec, []).append(f)
+    if sections:
+        story.append(Paragraph("By Section", styles["SectionHead"]))
+        for sec, items in sorted(sections.items()):
+            story.append(Paragraph(f"{sec} ({len(items)} findings)", styles["SubHead"]))
+            for f in items:
+                story.append(Paragraph(f"[{f.get('severity', '').upper()}] {f.get('title', '')}", styles["BulletItem"]))
+
+    # Acceptance Criteria (repeated at end)
+    if criteria:
+        story.append(Spacer(1, 12))
+        story.append(HRFlowable(width="100%", thickness=1, color=HexColor("#CCCCCC"), spaceAfter=12))
+        story.append(Paragraph("Summary: What's Needed to Get Accepted", styles["SectionHead"]))
+        for i, c in enumerate(criteria, 1):
+            story.append(Paragraph(f"<b>{i}.</b> {cite(c)}", styles["BulletItem"]))
+
+    # References
+    story.append(Spacer(1, 12))
+    story.append(HRFlowable(width="100%", thickness=1, color=HexColor("#CCCCCC"), spaceAfter=12))
+    story.append(Paragraph("References", styles["SectionHead"]))
+    for i, b in enumerate(benchmarks, 1):
+        ref_text = f"[{i}] {b.get('title', '')}. {b.get('authors', '')}. {b.get('venue', '')} ({b.get('year', '')})."
+        if b.get("link"):
+            ref_text += f" <link href='{b['link']}'>{b['link']}</link>"
+        story.append(Paragraph(ref_text, styles["RefStyle"]))
+
+    doc.build(story)
+    buf.seek(0)
+
+    filename = f"review-{review.venue[:30]}-{review_id[:8]}.pdf"
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -139,7 +353,9 @@ async def get_review(
 
 @router.websocket("/reviews/{review_id}/stream")
 async def review_stream(websocket: WebSocket, review_id: str):
+    print(f"[review-ws] Stream WebSocket connecting for review {review_id}")
     await websocket.accept()
+    print(f"[review-ws] Stream WebSocket ACCEPTED for review {review_id}")
     r = await aioredis.from_url(settings.redis_url)
     try:
         async with r.pubsub() as pubsub:
@@ -148,7 +364,11 @@ async def review_stream(websocket: WebSocket, review_id: str):
                 if msg["type"] == "message":
                     data_bytes = msg["data"]
                     text = data_bytes if isinstance(data_bytes, str) else data_bytes.decode()
-                    await websocket.send_text(text)
+                    try:
+                        await websocket.send_text(text)
+                    except Exception:
+                        # Client disconnected — stop streaming
+                        break
                     parsed = json.loads(text)
                     if parsed.get("stage") in ("done", "error"):
                         break

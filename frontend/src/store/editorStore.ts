@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { startReview as startReviewApi } from "@/lib/api";
 import type {
   ChatMessageData,
   Comment,
@@ -10,6 +11,7 @@ import type {
   AppMode,
   ReviewPhase,
   ReviewFinding,
+  ReviewStrength,
   DimensionScore,
   MetaRecommendation,
   BenchmarkPaper,
@@ -97,19 +99,24 @@ interface EditorStore {
   setAppMode: (mode: AppMode) => void;
 
   // AI Review pipeline state
+  reviewProjectId: string | null;
+  setReviewProjectId: (id: string) => void;
   reviewPhase: ReviewPhase;
   reviewConfig: ReviewConfig | null;
+  reviewId: string | null;
   reviewFindings: ReviewFinding[];
+  reviewStrengths: ReviewStrength[];
   reviewDimensionScores: Record<string, DimensionScore>;
   reviewMetaRecommendation: MetaRecommendation | null;
   reviewBenchmarkPapers: BenchmarkPaper[];
   activeReviewFinding: string | null;
   reviewOutputTab: "meta" | "sections" | "benchmark";
   setReviewConfig: (config: ReviewConfig) => void;
-  startReviewRun: (config: ReviewConfig) => void;
+  startReviewRun: (projectId: string, config: ReviewConfig) => Promise<void>;
   setReviewPhase: (phase: ReviewPhase) => void;
   setReviewResults: (
     findings: ReviewFinding[],
+    strengths: ReviewStrength[],
     scores: Record<string, DimensionScore>,
     meta: MetaRecommendation,
     benchmarks: BenchmarkPaper[]
@@ -269,9 +276,13 @@ export const useEditorStore = create<EditorStore>((set) => ({
   })),
 
   // Review pipeline state
+  reviewProjectId: null,
+  setReviewProjectId: (id) => set({ reviewProjectId: id }),
   reviewPhase: "setup",
   reviewConfig: null,
+  reviewId: null,
   reviewFindings: [],
+  reviewStrengths: [],
   reviewDimensionScores: {},
   reviewMetaRecommendation: null,
   reviewBenchmarkPapers: [],
@@ -279,10 +290,18 @@ export const useEditorStore = create<EditorStore>((set) => ({
   reviewOutputTab: "meta",
 
   setReviewConfig: (config) => set({ reviewConfig: config }),
-  startReviewRun: (config) => set({ reviewConfig: config, reviewPhase: "running" }),
+  startReviewRun: async (projectId, config) => {
+    set({ reviewConfig: config, reviewProjectId: projectId });
+    try {
+      const { review_id } = await startReviewApi(projectId, config);
+      set({ reviewId: review_id, reviewPhase: "running" });
+    } catch (err) {
+      console.error("Failed to start review:", err);
+    }
+  },
   setReviewPhase: (phase) => set({ reviewPhase: phase }),
-  setReviewResults: (findings, scores, meta, benchmarks) =>
-    set({ reviewFindings: findings, reviewDimensionScores: scores, reviewMetaRecommendation: meta, reviewBenchmarkPapers: benchmarks, reviewPhase: "done" }),
+  setReviewResults: (findings, strengths, scores, meta, benchmarks) =>
+    set({ reviewFindings: findings, reviewStrengths: strengths, reviewDimensionScores: scores, reviewMetaRecommendation: meta, reviewBenchmarkPapers: benchmarks, reviewPhase: "done" }),
   setActiveReviewFinding: (id) => set({ activeReviewFinding: id }),
   setReviewOutputTab: (tab) => set({ reviewOutputTab: tab }),
 

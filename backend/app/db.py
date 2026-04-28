@@ -137,6 +137,7 @@ async def run_migrations():
                 progress_pct INTEGER NOT NULL DEFAULT 0,
                 error_message TEXT,
                 findings_json TEXT,
+                strengths_json TEXT,
                 scores_json TEXT,
                 meta_json TEXT,
                 benchmarks_json TEXT,

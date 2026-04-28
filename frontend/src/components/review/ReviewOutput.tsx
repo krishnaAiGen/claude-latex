@@ -14,8 +14,9 @@ type Severity = "all" | ReviewFinding["severity"];
 export default function ReviewOutput() {
   const {
     reviewFindings, reviewDimensionScores, reviewMetaRecommendation,
-    reviewBenchmarkPapers, activeReviewFinding, reviewOutputTab,
+    reviewBenchmarkPapers, reviewStrengths, activeReviewFinding, reviewOutputTab,
     setActiveReviewFinding, setReviewOutputTab, setReviewPhase, reviewConfig,
+    reviewId, reviewProjectId, currentProjectId,
   } = useEditorStore();
 
   const [sevFilter, setSevFilter] = useState<Severity>("all");
@@ -49,7 +50,20 @@ export default function ReviewOutput() {
           </div>
           <div style={{ display: "flex", gap: 6 }}>
             <button className="btn ghost sm" style={{ gap: 5 }}><History size={13} /> Compare runs</button>
-            <button className="btn ghost sm" style={{ gap: 5 }}><Download size={13} /> Export</button>
+            <button
+              className="btn ghost sm"
+              style={{ gap: 5 }}
+              onClick={() => {
+                const pid = reviewProjectId || currentProjectId;
+                if (pid && reviewId) {
+                  const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+                  const authToken = localStorage.getItem("claude_latex_token") || "";
+                  window.open(`${apiBase}/api/projects/${pid}/review/${reviewId}/pdf?token=${encodeURIComponent(authToken)}`, "_blank");
+                }
+              }}
+            >
+              <Download size={13} /> Export PDF
+            </button>
             <button
               className="btn sm"
               onClick={() => setReviewPhase("setup")}
@@ -92,6 +106,8 @@ export default function ReviewOutput() {
             scores={reviewDimensionScores}
             active={activeReviewFinding}
             setActive={setActiveReviewFinding}
+            benchmarks={reviewBenchmarkPapers}
+            strengths={reviewStrengths}
           />
         )}
         {reviewOutputTab === "sections" && (

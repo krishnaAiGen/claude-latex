@@ -11,21 +11,8 @@ export function useWebSocket() {
   const reconnectTimeout = useRef<NodeJS.Timeout>(undefined);
   const reconnectDelay = useRef(1000);
 
-  const {
-    setWsConnected,
-    addMessage,
-    setAgentProcessing,
-    appendStreamingContent,
-    clearStreamingContent,
-    startReview,
-    setCompilationStatus,
-    setMainAhead,
-    addPresenceUser,
-    removePresenceUser,
-    updatePresenceActivity,
-    addComment,
-    updateCommentResolved,
-  } = useEditorStore();
+  // Use getState() inside handlers to avoid stale closures and dependency churn.
+  // This keeps `connect` stable (no deps) so the useEffect doesn't re-run.
 
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
@@ -36,12 +23,19 @@ export function useWebSocket() {
     wsRef.current = ws;
 
     ws.onopen = () => {
-      setWsConnected(true);
+      useEditorStore.getState().setWsConnected(true);
       reconnectDelay.current = 1000;
     };
 
-    ws.onclose = () => {
-      setWsConnected(false);
+    ws.onclose = (event) => {
+      useEditorStore.getState().setWsConnected(false);
+      // Don't reconnect on auth failures — redirect to login
+      if (event.code === 4001 || event.code === 4002) {
+        console.warn("WebSocket auth failed (code %d) — redirecting to login", event.code);
+        useEditorStore.getState().logout();
+        window.location.href = "/login";
+        return;
+      }
       reconnectTimeout.current = setTimeout(() => {
         reconnectDelay.current = Math.min(reconnectDelay.current * 2, 30000);
         connect();
@@ -53,74 +47,70 @@ export function useWebSocket() {
     };
 
     ws.onmessage = (event) => {
+      const store = useEditorStore.getState();
       const data: WSMessage = JSON.parse(event.data);
 
       switch (data.type) {
         case "agent_thinking":
-          setAgentProcessing(true);
+          store.setAgentProcessing(true);
           break;
 
         case "agent_message_delta":
-          appendStreamingContent(data.content);
+          store.appendStreamingContent(data.content);
           break;
 
         case "agent_response": {
-          clearStreamingContent();
+          store.clearStreamingContent();
           const assistantMsg: ChatMessageData = {
             id: crypto.randomUUID(),
             role: "assistant",
             content: data.message,
             timestamp: new Date(),
           };
-          addMessage(assistantMsg);
+          store.addMessage(assistantMsg);
 
-          // Persist assistant message to DB
-          const pid = useEditorStore.getState().currentProjectId;
+          const pid = store.currentProjectId;
           if (pid) saveChatMessage(pid, "assistant", data.message).catch(console.error);
 
           if (data.latex_content) {
-            // Check if content actually changed — if not, skip review mode
-            const currentLatex = useEditorStore.getState().latexContent;
+            const currentLatex = store.latexContent;
             if (data.latex_content !== currentLatex) {
-              // Enter review mode instead of auto-applying
-              const pid2 = useEditorStore.getState().currentProjectId;
-              const fullPdfUrl = data.pdf_url && pid2 ? getPdfUrl(pid2) : null;
-              startReview(data.latex_content, fullPdfUrl);
+              const fullPdfUrl = data.pdf_url && pid ? getPdfUrl(pid) : null;
+              store.startReview(data.latex_content, fullPdfUrl);
             }
-            setAgentProcessing(false);
+            store.setAgentProcessing(false);
           } else {
-            setAgentProcessing(false);
-            setCompilationStatus("idle");
+            store.setAgentProcessing(false);
+            store.setCompilationStatus("idle");
           }
           break;
         }
 
         case "compile_status":
-          setCompilationStatus(
+          store.setCompilationStatus(
             data.status === "compile_pdf" ? "compiling" : "idle"
           );
           break;
 
         case "error": {
-          clearStreamingContent();
+          store.clearStreamingContent();
           const errorMsg: ChatMessageData = {
             id: crypto.randomUUID(),
             role: "assistant",
             content: `Error: ${data.message}`,
             timestamp: new Date(),
           };
-          addMessage(errorMsg);
-          setAgentProcessing(false);
+          store.addMessage(errorMsg);
+          store.setAgentProcessing(false);
           break;
         }
 
         case "main_updated":
-          // Main has been pushed — show PullBanner to editors with drafts
-          setMainAhead(true);
+          store.setMainAhead(true);
           break;
 
         case "presence_join":
-          addPresenceUser({
+          store.addPresenceUser({
             userId: data.user_id,
             name: data.name,
             role: data.role,
@@ -129,49 +119,36 @@ export function useWebSocket() {
           break;
 
         case "presence_leave":
-          removePresenceUser(data.user_id);
+          store.removePresenceUser(data.user_id);
           break;
 
         case "ai_thinking": {
-          const currentUserId = useEditorStore.getState().user?.id;
+          const currentUserId = store.user?.id;
           if (data.user_id !== currentUserId) {
-            updatePresenceActivity(data.user_id, "ai_thinking");
+            store.updatePresenceActivity(data.user_id, "ai_thinking");
           }
           break;
         }
 
         case "ai_done": {
-          const currentUserId2 = useEditorStore.getState().user?.id;
+          const currentUserId2 = store.user?.id;
           if (data.user_id !== currentUserId2) {
-            updatePresenceActivity(data.user_id, "idle");
+            store.updatePresenceActivity(data.user_id, "idle");
           }
           break;
         }
 
         case "comment_added":
-          addComment(data.comment);
+          store.addComment(data.comment);
           break;
 
         case "comment_resolved":
-          updateCommentResolved(data.comment_id, data.resolved);
+          store.updateCommentResolved(data.comment_id, data.resolved);
           break;
       }
     };
-  }, [
-    setWsConnected,
-    addMessage,
-    setAgentProcessing,
-    appendStreamingContent,
-    clearStreamingContent,
-    startReview,
-    setCompilationStatus,
-    setMainAhead,
-    addPresenceUser,
-    removePresenceUser,
-    updatePresenceActivity,
-    addComment,
-    updateCommentResolved,
-  ]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const sendMessage = useCallback(
     (
@@ -198,9 +175,6 @@ export function useWebSocket() {
     []
   );
 
-  // Stop the current stream by closing and reconnecting the WebSocket.
-  // Since we use streaming with no server-side cancellation handler, closing
-  // the connection is the simplest way to abort the in-flight agent run.
   const stopStream = useCallback(() => {
     if (wsRef.current) {
       wsRef.current.close();
@@ -208,7 +182,6 @@ export function useWebSocket() {
     }
     const store = useEditorStore.getState();
 
-    // Save partial streamed content as a message + persist to DB
     const partial = store.streamingContent;
     if (partial) {
       const msg = partial + "\n\n*(stopped by user)*";

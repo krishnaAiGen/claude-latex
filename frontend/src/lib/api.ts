@@ -2,7 +2,7 @@ import { getToken } from "@/lib/auth";
 import type {
   FileNode, Project, DocumentDraft, DocumentVersion,
   ProjectMember, Comment, MemberDraft,
-  ReviewConfig, ReviewFinding, DimensionScore, MetaRecommendation, BenchmarkPaper,
+  ReviewConfig, ReviewFinding, ReviewStrength, DimensionScore, MetaRecommendation, BenchmarkPaper,
   VenueSearchResult,
 } from "@/lib/types";
 
@@ -393,6 +393,7 @@ export async function clearChatMessages(projectId: string) {
 export interface ReviewResult {
   review_id: string;
   findings: ReviewFinding[];
+  strengths: ReviewStrength[];
   dimension_scores: Record<string, DimensionScore>;
   meta: MetaRecommendation;
   benchmarks: BenchmarkPaper[];
@@ -459,5 +460,22 @@ export async function searchVenues(area: string, type?: string, q?: string, limi
   params.set("limit", String(limit));
   const res = await fetch(`${API_BASE}/api/venues/search?${params}`, { headers: authHeaders() });
   if (!res.ok) throw new Error("Failed to search venues");
+  return res.json();
+}
+
+// ─── Review Upload API ───────────────────────────────────────────────────────
+
+export async function uploadForReview(file: File): Promise<{ project_id: string }> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${API_BASE}/api/reviews/upload`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: formData,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Upload failed" }));
+    throw new Error(err.detail || "Failed to upload file for review");
+  }
   return res.json();
 }

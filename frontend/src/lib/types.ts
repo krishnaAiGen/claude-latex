@@ -154,11 +154,20 @@ export interface ReviewFinding {
   fix: string;
   relatedBenchmarks: string[];
   confidence: number;
+  fixability?: "easy" | "moderate" | "hard";
+}
+
+export interface ReviewStrength {
+  agent: string;
+  significance: "groundbreaking" | "major" | "minor";
+  title: string;
+  body: string;
+  relatedBenchmarks: string[];
 }
 
 export interface DimensionScore {
   score: number;
-  of: number;
+  of: number;  // Now 5.0 instead of 10.0
   label: string;
 }
 
@@ -170,6 +179,7 @@ export interface MetaRecommendation {
   strengths: string[];
   weaknesses: string[];
   actionPlan: { label: string; items: string[] }[];
+  acceptance_criteria?: string[];
 }
 
 export interface BenchmarkPaper {
@@ -181,6 +191,9 @@ export interface BenchmarkPaper {
   citations: number;
   similarity: number;
   tags: string[];
+  abstract?: string;
+  link?: string;
+  context_type?: "paper_local" | "paper_global" | "paper_methodology" | "not_paper_local";
 }
 
 export interface ReviewVenue {

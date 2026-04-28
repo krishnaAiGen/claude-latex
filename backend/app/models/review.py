@@ -17,6 +17,7 @@ class Review(Base):
     progress_pct: Mapped[int] = mapped_column(default=0)
     error_message: Mapped[str | None] = mapped_column(default=None)
     findings_json: Mapped[str | None] = mapped_column(default=None)
+    strengths_json: Mapped[str | None] = mapped_column(default=None)
     scores_json: Mapped[str | None] = mapped_column(default=None)
     meta_json: Mapped[str | None] = mapped_column(default=None)
     benchmarks_json: Mapped[str | None] = mapped_column(default=None)

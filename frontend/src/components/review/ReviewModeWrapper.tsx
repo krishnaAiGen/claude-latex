@@ -10,12 +10,13 @@ interface Props {
 }
 
 export default function ReviewModeWrapper({ projectId }: Props) {
-  const { reviewPhase } = useEditorStore();
+  const { reviewPhase, reviewProjectId } = useEditorStore();
+  const effectiveProjectId = reviewProjectId || projectId;
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", background: "var(--bg)" }}>
       {reviewPhase === "setup"   && <ReviewSetup />}
-      {reviewPhase === "running" && <ReviewRunning projectId={projectId} />}
+      {reviewPhase === "running" && <ReviewRunning projectId={effectiveProjectId} />}
       {reviewPhase === "done"    && <ReviewOutput />}
     </div>
   );

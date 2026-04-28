@@ -16,6 +16,9 @@ backend/logs/reviews/
 
 #data
 backend/data/
+*.log
+*.csv
+*.json
 
 # Environment & Secrets
 .env
