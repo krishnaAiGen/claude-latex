@@ -3,8 +3,8 @@
 import { useEffect, useState, useRef } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { REVIEW_AGENTS } from "@/lib/reviewConstants";
-import { startReview, getReview } from "@/lib/api";
-import { getToken } from "@/lib/auth";
+import { getReview } from "@/lib/api";
+import ReasoningStream from "./ReasoningStream";
 
 const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
 
@@ -27,7 +27,9 @@ interface Props {
 }
 
 export default function ReviewRunning({ projectId }: Props) {
-  const { reviewConfig, setReviewResults } = useEditorStore();
+  const { reviewConfig, reviewId, reviewProjectId, setReviewResults } = useEditorStore();
+  // Use the project ID that was used to start the review (not the editor's URL project)
+  const effectiveProjectId = reviewProjectId || projectId;
   const venueName = reviewConfig?.venue || "Custom venue";
 
   const initState = () =>
@@ -38,14 +40,14 @@ export default function ReviewRunning({ projectId }: Props) {
 
   const [t, setT] = useState(0);
   const [agentState, setAgentState] = useState<Record<string, AgentState>>(initState);
+  const [reasoning, setReasoning] = useState<Record<string, string>>({});
   const [metaState, setMetaState] = useState({ progress: 0, sub: "waiting for agents…" });
   const [log, setLog] = useState<LogEntry[]>([]);
   const [pipelinePct, setPipelinePct] = useState(0);
   const [benchmarkCount, setBenchmarkCount] = useState(0);
   const completedRef = useRef(false);
-  const startedRef = useRef(false);
-  const reviewIdRef = useRef<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+
 
   // ── Tick: smooth animation for progress rings ───────────────────────────
   useEffect(() => {
@@ -71,157 +73,177 @@ export default function ReviewRunning({ projectId }: Props) {
     return () => clearInterval(iv);
   }, []);
 
-  // ── Start review + WebSocket on mount ───────────────────────────────────
+
+  // ── Open WebSocket on mount (review already started by store) ──────────
   useEffect(() => {
-    if (!reviewConfig) return;
-    if (startedRef.current) return;
-    startedRef.current = true;
-
-    let cancelled = false;
-
-    async function kickOff() {
-      try {
-        const { review_id } = await startReview(projectId, reviewConfig!);
-        if (cancelled) return;
-        reviewIdRef.current = review_id;
-
-        const token = getToken() || "";
-        const ws = new WebSocket(
-          `${WS_BASE}/api/reviews/${review_id}/stream?token=${encodeURIComponent(token)}`
-        );
-        wsRef.current = ws;
-
-        ws.onmessage = (evt) => {
-          try {
-            const data = JSON.parse(evt.data as string);
-
-            // Always update pipeline pct
-            if (typeof data.pct === "number") setPipelinePct(data.pct);
-
-            switch (data.type) {
-              case "pipeline":
-                setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
-                break;
-
-              case "benchmark_paper":
-                setBenchmarkCount(c => c + 1);
-                setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
-                break;
-
-              case "benchmark":
-                setBenchmarkCount(data.count || 0);
-                setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
-                break;
-
-              case "agent_start":
-                setAgentState(prev => ({
-                  ...prev,
-                  [data.agent]: {
-                    ...prev[data.agent],
-                    status: "running",
-                    sub: data.message,
-                  },
-                }));
-                setLog(L => [{ t: data.agent, m: data.message }, ...L]);
-                break;
-
-              case "agent_done": {
-                const findings = data.findings || [];
-                const firstBenchmark = findings.length > 0
-                  ? (findings[0].relatedBenchmarks?.[0] || null)
-                  : null;
-
-                setAgentState(prev => ({
-                  ...prev,
-                  [data.agent]: {
-                    ...prev[data.agent],
-                    status: "done",
-                    displayProgress: 100,
-                    findingsDone: data.finding_count || findings.length,
-                    durationMs: data.duration_ms || null,
-                    sub: data.message,
-                    paper: firstBenchmark,
-                  },
-                }));
-
-                // Add each finding as a real log entry
-                const findingLogs: LogEntry[] = findings.map((f: { severity: string; title: string }) => ({
-                  t: data.agent,
-                  m: `[${f.severity}] ${f.title}`,
-                }));
-                setLog(L => [...findingLogs, ...L]);
-                break;
-              }
-
-              case "agent_error":
-                setAgentState(prev => ({
-                  ...prev,
-                  [data.agent]: {
-                    ...prev[data.agent],
-                    status: "error",
-                    sub: data.message,
-                  },
-                }));
-                setLog(L => [{ t: data.agent, m: data.message }, ...L]);
-                break;
-
-              case "meta_start":
-                setMetaState({ progress: 20, sub: data.message });
-                setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
-                break;
-
-              case "meta_done":
-                setMetaState({ progress: 100, sub: data.message });
-                setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
-                break;
-
-              case "done":
-                if (!completedRef.current) {
-                  completedRef.current = true;
-                  setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
-                  getReview(projectId, review_id).then(result => {
-                    setReviewResults(
-                      result.findings,
-                      result.dimension_scores,
-                      result.meta,
-                      result.benchmarks,
-                    );
-                  }).catch(console.error);
-                }
-                break;
-
-              case "error":
-                setLog(L => [{ t: "pipeline", m: `ERROR: ${data.message}` }, ...L]);
-                break;
-
-              default:
-                // Backward compat: old format without type field
-                if (data.event) {
-                  setLog(L => [{ t: "pipeline", m: data.event }, ...L]);
-                }
-                break;
-            }
-          } catch {
-            // ignore parse errors
-          }
-        };
-
-        ws.onerror = () => {
-          console.warn("[ReviewRunning] WebSocket error");
-        };
-      } catch (err) {
-        console.error("[ReviewRunning] Failed to start review:", err);
-      }
+    if (!reviewId) {
+      console.warn("[ReviewRunning] No reviewId in store — cannot open WebSocket");
+      return;
     }
 
-    kickOff();
+    const wsUrl = `${WS_BASE}/api/reviews/${reviewId}/stream`;
+    console.log("[ReviewRunning] Opening WebSocket:", wsUrl);
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      console.log("[ReviewRunning] WebSocket CONNECTED for review", reviewId);
+    };
+
+    ws.onclose = (e) => {
+      console.log("[ReviewRunning] WebSocket CLOSED, code:", e.code, "reason:", e.reason);
+    };
+
+    ws.onerror = () => {
+      console.warn("[ReviewRunning] WebSocket error");
+    };
+
+    ws.onmessage = (evt) => {
+      try {
+        const data = JSON.parse(evt.data as string);
+
+        if (typeof data.pct === "number") setPipelinePct(data.pct);
+
+        switch (data.type) {
+          case "pipeline":
+            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            break;
+
+          case "benchmark_progress":
+            setLog(L => [{ t: "benchmark", m: data.message }, ...L]);
+            break;
+
+          case "benchmark_paper":
+            setBenchmarkCount(c => c + 1);
+            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            break;
+
+          case "benchmark":
+            setBenchmarkCount(data.count || 0);
+            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            break;
+
+          case "agent_start":
+            setAgentState(prev => ({
+              ...prev,
+              [data.agent]: {
+                ...prev[data.agent],
+                status: "running",
+                sub: data.message,
+              },
+            }));
+            setLog(L => [{ t: data.agent, m: data.message }, ...L]);
+            break;
+
+          case "agent_progress":
+            setAgentState(prev => ({
+              ...prev,
+              [data.agent]: {
+                ...prev[data.agent],
+                sub: data.message,
+              },
+            }));
+            setLog(L => [{ t: data.agent, m: `  ${data.message}` }, ...L]);
+            break;
+
+          case "agent_reasoning":
+            setReasoning(prev => ({
+              ...prev,
+              [data.agent]: (prev[data.agent] || "") + (data.chunk || ""),
+            }));
+            break;
+
+          case "agent_done": {
+            const findings = data.findings || [];
+            const firstBenchmark = findings.length > 0
+              ? (findings[0].relatedBenchmarks?.[0] || null)
+              : null;
+
+            setAgentState(prev => ({
+              ...prev,
+              [data.agent]: {
+                ...prev[data.agent],
+                status: "done",
+                displayProgress: 100,
+                findingsDone: data.finding_count || findings.length,
+                durationMs: data.duration_ms || null,
+                sub: data.message,
+                paper: firstBenchmark,
+              },
+            }));
+
+            const findingLogs: LogEntry[] = findings.map((f: { severity: string; title: string }) => ({
+              t: data.agent,
+              m: `  [${f.severity}] ${f.title}`,
+            }));
+            setLog(L => [...findingLogs, ...L]);
+            break;
+          }
+
+          case "agent_error":
+            setAgentState(prev => ({
+              ...prev,
+              [data.agent]: {
+                ...prev[data.agent],
+                status: "error",
+                sub: data.message,
+              },
+            }));
+            setLog(L => [{ t: data.agent, m: data.message }, ...L]);
+            break;
+
+          case "meta_start":
+            setMetaState({ progress: 20, sub: data.message });
+            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            break;
+
+          case "meta_done":
+            setMetaState({ progress: 100, sub: data.message });
+            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            break;
+
+          case "done":
+            if (!completedRef.current) {
+              completedRef.current = true;
+              setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+              // Read fresh from store to avoid stale closure
+              const storeState = useEditorStore.getState();
+              const fetchProjectId = storeState.reviewProjectId || projectId;
+              console.log("[ReviewRunning] Fetching review results:", {
+                fetchProjectId,
+                reviewId,
+                reviewProjectId: storeState.reviewProjectId,
+                propProjectId: projectId,
+                effectiveProjectId,
+              });
+              getReview(fetchProjectId, reviewId!).then(result => {
+                setReviewResults(
+                  result.findings,
+                  result.strengths || [],
+                  result.dimension_scores,
+                  result.meta,
+                  result.benchmarks,
+                );
+              }).catch(err => {
+                console.error("[ReviewRunning] Failed to fetch review:", err);
+              });
+            }
+            break;
+
+          case "error":
+            setLog(L => [{ t: "pipeline", m: `ERROR: ${data.message}` }, ...L]);
+            break;
+        }
+      } catch {
+        // ignore parse errors
+      }
+    };
 
     return () => {
-      cancelled = true;
-      wsRef.current?.close();
+      ws.close();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reviewId]);
 
   const totalFindings = Object.values(agentState).reduce((a, s) => a + s.findingsDone, 0);
   const displayBenchmarks = benchmarkCount > 0 ? benchmarkCount : 20;
@@ -310,6 +332,13 @@ export default function ReviewRunning({ projectId }: Props) {
                       : "—"}
                   </div>
                 </div>
+                {reasoning[a.id] && (
+                  <ReasoningStream
+                    text={reasoning[a.id]}
+                    isRunning={s.status === "running"}
+                    agentColor={a.color}
+                  />
+                )}
               </div>
             );
           })}
@@ -339,37 +368,89 @@ export default function ReviewRunning({ projectId }: Props) {
           </div>
         </div>
 
-        {/* Right: live event stream */}
+        {/* Right: live timeline stream */}
         <div style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
           <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 8 }}>
             live stream · {log.length} events
           </div>
-          <div style={{ flex: 1, overflow: "auto", padding: "2px 2px 20px", display: "flex", flexDirection: "column", gap: 6 }}>
-            {log.map((e, i) => {
-              const agent = REVIEW_AGENTS.find(x => x.id === e.t);
-              const color = agent?.color ?? "var(--ink-3)";
-              const label = agent?.label ?? "Pipeline";
-              return (
-                <div key={i} className="fadein" style={{
-                  display: "flex", alignItems: "flex-start", gap: 8, padding: "8px 10px",
-                  background: "var(--bg-2)", border: "1px solid var(--rule)",
-                  borderLeft: `3px solid ${color}`, borderRadius: 6,
-                }}>
-                  <span style={{
-                    fontSize: 10, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase",
-                    color: color, fontFamily: "var(--font-mono)",
-                    padding: "2px 6px", background: `color-mix(in oklab, ${color} 10%, transparent)`,
-                    borderRadius: 3, flexShrink: 0,
-                  }}>
-                    {label}
-                  </span>
-                  <span style={{ fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.4 }}>{e.m}</span>
-                </div>
-              );
-            })}
-            {log.length === 0 && (
-              <div style={{ color: "var(--ink-4)", fontSize: 12, padding: 20, textAlign: "center" }}>
-                connecting to pipeline…
+          <div style={{ flex: 1, overflow: "auto", paddingRight: 4, paddingBottom: 20 }}>
+            {log.length === 0 ? (
+              <div style={{ color: "var(--ink-3)", fontSize: 12, padding: 20, textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                <span style={{ display: "inline-flex", gap: 3 }}>
+                  {[0, 1, 2].map(i => (
+                    <span key={i} className="thinking-dot" style={{ background: "var(--accent-3)", width: 5, height: 5, borderRadius: "50%", animationDelay: `${i * 0.15}s` }} />
+                  ))}
+                </span>
+                <span>Connecting to review pipeline…</span>
+              </div>
+            ) : (
+              <div style={{ position: "relative", paddingLeft: 24 }}>
+                {/* Vertical timeline line */}
+                <div style={{
+                  position: "absolute", left: 7, top: 8, bottom: 8, width: 2,
+                  background: "var(--rule)", borderRadius: 1,
+                }} />
+
+                {log.map((e, i) => {
+                  const agent = REVIEW_AGENTS.find(x => x.id === e.t);
+                  const color = e.t === "benchmark" ? "var(--accent-2)" : agent?.color ?? "var(--ink-3)";
+                  const label = e.t === "benchmark" ? "Search" : agent?.label ?? "Pipeline";
+                  const isFirst = i === 0;
+                  // Indent sub-items (messages starting with spaces)
+                  const isSubItem = e.m.startsWith("  ");
+
+                  return (
+                    <div
+                      key={i}
+                      className="fadein"
+                      style={{
+                        position: "relative",
+                        paddingBottom: i < log.length - 1 ? 4 : 0,
+                        paddingTop: 4,
+                        marginLeft: isSubItem ? 16 : 0,
+                      }}
+                    >
+                      {/* Timeline dot */}
+                      <div style={{
+                        position: "absolute",
+                        left: isSubItem ? -40 : -24,
+                        top: 8,
+                        width: isSubItem ? 6 : 10,
+                        height: isSubItem ? 6 : 10,
+                        borderRadius: "50%",
+                        background: isFirst ? color : isSubItem ? "var(--bg-2)" : color,
+                        border: isSubItem ? `2px solid ${color}` : isFirst ? `2px solid ${color}` : "none",
+                        boxShadow: isFirst ? `0 0 0 3px color-mix(in oklab, ${color} 15%, transparent)` : "none",
+                        zIndex: 1,
+                      }} />
+
+                      {/* Content */}
+                      <div style={{
+                        display: "flex", alignItems: "flex-start", gap: 8,
+                        padding: isSubItem ? "2px 0" : "4px 0",
+                      }}>
+                        {!isSubItem && (
+                          <span style={{
+                            fontSize: 9, fontWeight: 700, letterSpacing: ".05em", textTransform: "uppercase",
+                            color: color, fontFamily: "var(--font-mono)",
+                            padding: "1px 5px", background: `color-mix(in oklab, ${color} 8%, transparent)`,
+                            borderRadius: 3, flexShrink: 0, marginTop: 1,
+                          }}>
+                            {label}
+                          </span>
+                        )}
+                        <span style={{
+                          fontSize: isSubItem ? 11.5 : 12.5,
+                          color: isSubItem ? "var(--ink-3)" : "var(--ink-2)",
+                          lineHeight: 1.4,
+                          fontFamily: isSubItem ? "var(--font-mono)" : "inherit",
+                        }}>
+                          {isSubItem ? e.m.trim() : e.m}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

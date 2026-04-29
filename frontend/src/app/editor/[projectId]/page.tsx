@@ -145,7 +145,7 @@ export default function EditorPage() {
           /* Review layout: ReviewModeWrapper + ReviewChat */
           <div style={{ flex: 1, display: "flex", overflow: "hidden" }}>
             <ReviewModeWrapper projectId={projectId} />
-            <div style={{ width: 340, borderLeft: "1px solid var(--rule)", flexShrink: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            <div style={{ borderLeft: "1px solid var(--rule)", flexShrink: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
               <ReviewChat />
             </div>
           </div>

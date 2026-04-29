@@ -3,11 +3,10 @@ from pathlib import Path
 
 
 class Settings(BaseSettings):
-    # LLM
+    # LLM — OpenRouter
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    heavy_model: str = "anthropic/claude-opus-4.6"
-    light_model: str = "google/gemini-3-flash-preview"
+    heavy_model: str = "anthropic/claude-opus-4.6"         # Chat agent (LaTeX editing, AI assistant)
 
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
@@ -42,10 +41,29 @@ class Settings(BaseSettings):
     # Redis / Celery
     redis_url: str = "redis://localhost:6379/0"
 
-    # Review pipeline
-    review_model: str = "anthropic/claude-sonnet-4-6"
+    # Review pipeline — model assignments per role
+    agent_model: str = "deepseek/deepseek-v3.2"          # 4 specialist agents (novelty, soundness, rigor, clarity)
+    dedup_model: str = "deepseek/deepseek-v3.2"           # Deduplication of findings across agents
+    meta_model: str = "anthropic/claude-sonnet-4-6"        # Meta-reviewer synthesis + score calibrator
+    light_model: str = "google/gemini-3-flash-preview"     # Benchmark filtering, keywords, digest (cheap calls)
+    fallback_model: str = "anthropic/claude-sonnet-4-6"    # Retry on any model failure
+
+    # Review chatbot — model assignments
+    chat_router_model: str = "google/gemini-3-flash-preview"   # Query classifier (general vs review) — cheap, fast
+    chat_answer_model: str = "deepseek/deepseek-v3.2"           # Chat response generation — cost efficient
     review_log: bool = False  # Set REVIEW_LOG=true in .env to enable per-review log files
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
+
+    # Benchmark retrieval
+    scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar
+    review_benchmark_speed: int = 5      # Target benchmark papers for speed review
+    review_benchmark_depth: int = 15     # Target benchmark papers for depth/novelty/rebuttal
+    review_paper_max_chars: int = 60000  # Max chars of paper content sent to agents
+    review_venue_benchmark_target: int = 5  # Target venue benchmark papers (global context)
+    review_venue_benchmark_min: int = 2     # Min venue papers before giving up
+
+    # Review caching
+    use_existing_cache: bool = True      # Reuse cached review results for same paper+venue
 
     # Email / invite
     resend_api_key: str = ""

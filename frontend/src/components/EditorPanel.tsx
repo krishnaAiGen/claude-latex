@@ -79,6 +79,30 @@ export default function EditorPanel() {
     return () => window.removeEventListener("reveal-comment-line", handler);
   }, []);
 
+  // Listen for "insert-latex-from-chat" events from review chatbot
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { code } = (e as CustomEvent).detail as { code: string };
+      const ed = editorRef.current;
+      if (!ed || !code) return;
+      const position = ed.getPosition();
+      if (position) {
+        ed.executeEdits("review-chat-insert", [{
+          range: {
+            startLineNumber: position.lineNumber,
+            startColumn: position.column,
+            endLineNumber: position.lineNumber,
+            endColumn: position.column,
+          },
+          text: "\n" + code + "\n",
+        }]);
+        ed.focus();
+      }
+    };
+    window.addEventListener("insert-latex-from-chat", handler);
+    return () => window.removeEventListener("insert-latex-from-chat", handler);
+  }, []);
+
   // Apply Monaco comment decorations whenever comments change
   useEffect(() => {
     const editorInstance = editorRef.current;

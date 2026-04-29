@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { Sparkles, Code, ChevronRight } from "lucide-react";
-import type { ReviewFinding } from "@/lib/types";
-import { REVIEW_AGENTS } from "@/lib/reviewConstants";
+import type { ReviewFinding, BenchmarkPaper } from "@/lib/types";
+import { REVIEW_AGENTS, FALLBACK_AGENT } from "@/lib/reviewConstants";
 
 const SEVERITY_META: Record<ReviewFinding["severity"], { label: string; color: string }> = {
   critical: { label: "Critical", color: "var(--err)" },
@@ -11,32 +12,70 @@ const SEVERITY_META: Record<ReviewFinding["severity"], { label: string; color: s
   nit:      { label: "Nit",      color: "var(--ink-4)" },
 };
 
+/** Parse text and make [PL1], [PG3], [PM2], [NL1], [B3] etc. clickable links */
+function CitedText({ text, benchmarks }: { text: string; benchmarks?: BenchmarkPaper[] }) {
+  if (!benchmarks || benchmarks.length === 0) return <>{text}</>;
+
+  const parts = text.split(/(\[(?:PL|PG|PM|NL|B|F|V)\d+\])/g);
+  return (
+    <>
+      {parts.map((part, i) => {
+        const match = part.match(/^\[((?:PL|PG|PM|NL|B|F|V)\d+)\]$/);
+        if (match) {
+          const id = match[1];
+          const paper = benchmarks.find(b => b.id === id);
+          if (paper?.link) {
+            return (
+              <a
+                key={i}
+                href={paper.link}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={e => e.stopPropagation()}
+                style={{
+                  color: "var(--accent-3)", fontWeight: 600, textDecoration: "underline",
+                  textDecorationColor: "color-mix(in oklab, var(--accent-3) 40%, transparent)",
+                  cursor: "pointer",
+                }}
+                title={paper.title}
+              >
+                [{id}]
+              </a>
+            );
+          }
+          return <span key={i} style={{ fontWeight: 600, color: "var(--accent-2)" }}>[{id}]</span>;
+        }
+        return <span key={i}>{part}</span>;
+      })}
+    </>
+  );
+}
+
 interface Props {
   finding: ReviewFinding;
   active: boolean;
   onClick: () => void;
   compact?: boolean;
+  benchmarks?: BenchmarkPaper[];
 }
 
-export default function FindingCard({ finding: f, active, onClick, compact }: Props) {
-  const agent = REVIEW_AGENTS.find(a => a.id === f.agent)!;
+export default function FindingCard({ finding: f, active, onClick, compact, benchmarks }: Props) {
+  const agent = REVIEW_AGENTS.find(a => a.id === f.agent) ?? FALLBACK_AGENT;
   const sev = SEVERITY_META[f.severity];
 
+  const [showComingSoon, setShowComingSoon] = useState(false);
   const handleAutoFix = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const lineInfo = f.line != null ? ` on line ${f.line}` : "";
-    window.dispatchEvent(new CustomEvent("comment-ai-action", {
-      detail: {
-        message: `Apply this review suggestion${lineInfo}: "${f.fix}"`,
-        commentLine: f.line ?? undefined,
-        commentText: f.title,
-      },
-    }));
+    setShowComingSoon(true);
+    setTimeout(() => setShowComingSoon(false), 3000);
   };
 
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onClick}
+      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
       className="fadein"
       style={{
         textAlign: "left", padding: "10px 12px", borderRadius: 7, cursor: "pointer", width: "100%",
@@ -84,7 +123,7 @@ export default function FindingCard({ finding: f, active, onClick, compact }: Pr
         <>
           {/* Body */}
           <div style={{ fontSize: 12, color: "var(--ink-3)", lineHeight: 1.45 }}>
-            {f.body}
+            <CitedText text={f.body} benchmarks={benchmarks} />
           </div>
 
           {/* Expanded: fix + actions */}
@@ -98,7 +137,7 @@ export default function FindingCard({ finding: f, active, onClick, compact }: Pr
                 suggested fix
               </div>
               <div style={{ fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5 }}>
-                {f.fix}
+                <CitedText text={f.fix} benchmarks={benchmarks} />
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                 <button
@@ -120,12 +159,26 @@ export default function FindingCard({ finding: f, active, onClick, compact }: Pr
                 {f.relatedBenchmarks.length > 0 && (
                   <div style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 11, color: "var(--ink-3)", marginLeft: "auto" }}>
                     <span style={{ fontFamily: "var(--font-mono)" }}>related:</span>
-                    {f.relatedBenchmarks.map(bid => (
-                      <span key={bid} className="chip" style={{ fontSize: 10, padding: "1px 6px" }}>{bid}</span>
-                    ))}
+                    {f.relatedBenchmarks.map(bid => {
+                      const paper = benchmarks?.find(b => b.id === bid);
+                      return paper?.link ? (
+                        <a key={bid} href={paper.link} target="_blank" rel="noopener noreferrer"
+                          onClick={e => e.stopPropagation()}
+                          className="chip" style={{ fontSize: 10, padding: "1px 6px", cursor: "pointer", textDecoration: "none", color: "var(--accent-3)", borderColor: "var(--accent-3)" }}
+                          title={paper.title}
+                        >{bid}</a>
+                      ) : (
+                        <span key={bid} className="chip" style={{ fontSize: 10, padding: "1px 6px" }}>{bid}</span>
+                      );
+                    })}
                   </div>
                 )}
               </div>
+              {showComingSoon && (
+                <div className="fadein" style={{ fontSize: 11, color: "var(--accent-2)", fontFamily: "var(--font-mono)", marginTop: 6 }}>
+                  Coming soon — auto-fix with diff view is under development.
+                </div>
+              )}
             </div>
           )}
         </>
@@ -137,6 +190,6 @@ export default function FindingCard({ finding: f, active, onClick, compact }: Pr
           <ChevronRight size={11} /> {f.section}
         </div>
       )}
-    </button>
+    </div>
   );
 }

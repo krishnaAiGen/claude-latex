@@ -14,11 +14,13 @@ export const REVIEW_AGENTS: ReviewAgent[] = [
   { id: "clarity",   label: "Clarity",   blurb: "writing, notation, figures",    color: "oklch(60% 0.14 150)" },
 ];
 
+export const FALLBACK_AGENT: ReviewAgent = { id: "merged" as any, label: "Merged", blurb: "deduplicated", color: "var(--ink-3)" };
+
 export const REVIEW_MODES = [
-  { id: "speed",    label: "Speed review",  time: "~3 min",  icon: "⚡", blurb: "Fast triage — surfaces the top 10 issues across all four dimensions. Ideal for a quick sanity check." },
-  { id: "depth",    label: "In-depth",      time: "~12 min", icon: "🔬", blurb: "Full benchmark fetch, deep proof checking, and meta-reviewer synthesis. Closest to a real referee report." },
-  { id: "novelty",  label: "Novelty-only",  time: "~5 min",  icon: "✦",  blurb: "Focused novelty audit — compares your contribution against the 20 benchmark papers only." },
-  { id: "rebuttal", label: "Rebuttal prep", time: "~8 min",  icon: "↩",  blurb: "Anticipates objections from all four angles and drafts a structured response outline." },
+  { id: "speed",    label: "Speed review",  time: "~4 min",  icon: "⚡", blurb: "Fast triage — surfaces the top 10 issues across all four dimensions. Ideal for a quick sanity check.", comingSoon: false },
+  { id: "depth",    label: "In-depth",      time: "~12 min", icon: "🔬", blurb: "Full benchmark fetch, deep proof checking, and meta-reviewer synthesis. Closest to a real referee report.", comingSoon: true },
+  { id: "novelty",  label: "Novelty-only",  time: "~5 min",  icon: "✦",  blurb: "Focused novelty audit — compares your contribution against the 20 benchmark papers only.", comingSoon: true },
+  { id: "rebuttal", label: "Rebuttal prep", time: "~8 min",  icon: "↩",  blurb: "Anticipates objections from all four angles and drafts a structured response outline.", comingSoon: true },
 ];
 
 export const PAPER_SECTIONS = [

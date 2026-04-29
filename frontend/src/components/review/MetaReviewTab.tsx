@@ -1,8 +1,9 @@
 "use client";
 
-import type { ReviewFinding, MetaRecommendation, DimensionScore } from "@/lib/types";
-import { REVIEW_AGENTS } from "@/lib/reviewConstants";
+import type { ReviewFinding, ReviewStrength, MetaRecommendation, DimensionScore, BenchmarkPaper } from "@/lib/types";
+import { REVIEW_AGENTS, FALLBACK_AGENT } from "@/lib/reviewConstants";
 import FindingCard from "./FindingCard";
+import StrengthCard from "./StrengthCard";
 
 interface Props {
   findings: ReviewFinding[];
@@ -11,14 +12,16 @@ interface Props {
   scores: Record<string, DimensionScore>;
   active: string | null;
   setActive: (id: string | null) => void;
+  benchmarks?: BenchmarkPaper[];
+  strengths?: ReviewStrength[];
 }
 
-export default function MetaReviewTab({ findings, all, meta, scores, active, setActive }: Props) {
+export default function MetaReviewTab({ findings, all, meta, scores, active, setActive, benchmarks, strengths }: Props) {
   return (
     <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 24, maxWidth: 1200, margin: "0 auto" }}>
       {/* Left: scores + strengths/weaknesses */}
       <div>
-        {/* Overall score */}
+        {/* Overall score + verdict */}
         <div className="card" style={{ padding: 18, marginBottom: 16, background: "var(--bg-2)" }}>
           <div style={{ display: "flex", alignItems: "flex-end", gap: 20 }}>
             <div>
@@ -27,7 +30,14 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
               </div>
               <div style={{ fontFamily: "var(--font-serif)", fontSize: 56, lineHeight: 1, letterSpacing: "-0.02em" }}>
                 {meta.overall.toFixed(1)}
-                <span style={{ color: "var(--ink-4)", fontSize: 24 }}> / 10</span>
+                <span style={{ color: "var(--ink-4)", fontSize: 24 }}> / 5</span>
+              </div>
+              <div style={{
+                marginTop: 6, fontSize: 13, fontWeight: 700, letterSpacing: ".04em", textTransform: "uppercase",
+                fontFamily: "var(--font-mono)",
+                color: meta.overall >= 3.8 ? "var(--ok)" : meta.overall >= 2.5 ? "var(--warn)" : "var(--err)",
+              }}>
+                {meta.verdict.replace(/_/g, " ")}
               </div>
             </div>
             <div style={{ flex: 1, paddingBottom: 8 }}>
@@ -37,6 +47,27 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
             </div>
           </div>
         </div>
+
+        {/* Acceptance Criteria */}
+        {meta.acceptance_criteria && meta.acceptance_criteria.length > 0 && (
+          <div className="card" style={{
+            padding: 16, marginBottom: 16,
+            background: "color-mix(in oklab, var(--accent-3) 4%, var(--bg-2))",
+            borderColor: "color-mix(in oklab, var(--accent-3) 25%, var(--rule))",
+          }}>
+            <div style={{ fontSize: 11, color: "var(--accent-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
+              <span>What&apos;s needed to get accepted</span>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {meta.acceptance_criteria.map((c, i) => (
+                <div key={i} style={{ display: "flex", gap: 8, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55 }}>
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--accent-3)", fontWeight: 700, flexShrink: 0, marginTop: 2 }}>{i + 1}.</span>
+                  <span>{c}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Dimension scores */}
         <h3 style={{ margin: "0 0 10px", fontSize: 13, fontWeight: 600, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>
@@ -68,25 +99,37 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
           })}
         </div>
 
-        {/* Strengths / Weaknesses */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          <div className="card" style={{ padding: 14, background: "color-mix(in oklab, var(--ok) 5%, var(--bg-2))", borderColor: "color-mix(in oklab, var(--ok) 20%, var(--rule))" }}>
-            <div style={{ fontSize: 11, color: "var(--ok)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 8 }}>
-              strengths
+        {/* Structured Strengths */}
+        {strengths && strengths.length > 0 && (
+          <div style={{ marginBottom: 16 }}>
+            <h3 style={{ margin: "0 0 10px", fontSize: 13, fontWeight: 600, color: "var(--ok)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>
+              Strengths ({strengths.length})
+            </h3>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {strengths.map((s, i) => (
+                <StrengthCard key={i} strength={s} benchmarks={benchmarks} />
+              ))}
             </div>
-            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 5 }}>
-              {meta.strengths.map((s, i) => <li key={i}>{s}</li>)}
-            </ul>
           </div>
-          <div className="card" style={{ padding: 14, background: "color-mix(in oklab, var(--warn) 6%, var(--bg-2))", borderColor: "color-mix(in oklab, var(--warn) 24%, var(--rule))" }}>
-            <div style={{ fontSize: 11, color: "var(--warn)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 8 }}>
-              weaknesses
+        )}
+
+        {/* Meta summary strengths/weaknesses (fallback if no structured strengths) */}
+        {(!strengths || strengths.length === 0) && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 }}>
+            <div className="card" style={{ padding: 14, background: "color-mix(in oklab, var(--ok) 5%, var(--bg-2))", borderColor: "color-mix(in oklab, var(--ok) 20%, var(--rule))" }}>
+              <div style={{ fontSize: 11, color: "var(--ok)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 8 }}>strengths</div>
+              <ul style={{ margin: 0, paddingLeft: 16, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 5 }}>
+                {meta.strengths.map((s, i) => <li key={i}>{s}</li>)}
+              </ul>
             </div>
-            <ul style={{ margin: 0, paddingLeft: 16, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 5 }}>
-              {meta.weaknesses.map((w, i) => <li key={i}>{w}</li>)}
-            </ul>
+            <div className="card" style={{ padding: 14, background: "color-mix(in oklab, var(--warn) 6%, var(--bg-2))", borderColor: "color-mix(in oklab, var(--warn) 24%, var(--rule))" }}>
+              <div style={{ fontSize: 11, color: "var(--warn)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 8 }}>weaknesses</div>
+              <ul style={{ margin: 0, paddingLeft: 16, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55, display: "flex", flexDirection: "column", gap: 5 }}>
+                {meta.weaknesses.map((w, i) => <li key={i}>{w}</li>)}
+              </ul>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Right: action plan + findings list */}
@@ -103,7 +146,7 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
                 {group.items.map(fid => {
                   const f = all.find(x => x.id === fid);
                   if (!f) return null;
-                  const agent = REVIEW_AGENTS.find(a => a.id === f.agent)!;
+                  const agent = REVIEW_AGENTS.find(a => a.id === f.agent) ?? FALLBACK_AGENT;
                   return (
                     <button
                       key={fid}
@@ -134,6 +177,7 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
               finding={f}
               active={active === f.id}
               onClick={() => setActive(active === f.id ? null : f.id)}
+              benchmarks={benchmarks}
             />
           ))}
         </div>

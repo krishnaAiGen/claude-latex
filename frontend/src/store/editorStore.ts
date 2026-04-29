@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { startReview as startReviewApi } from "@/lib/api";
 import type {
   ChatMessageData,
   Comment,
@@ -10,6 +11,7 @@ import type {
   AppMode,
   ReviewPhase,
   ReviewFinding,
+  ReviewStrength,
   DimensionScore,
   MetaRecommendation,
   BenchmarkPaper,
@@ -97,25 +99,41 @@ interface EditorStore {
   setAppMode: (mode: AppMode) => void;
 
   // AI Review pipeline state
+  reviewProjectId: string | null;
+  setReviewProjectId: (id: string) => void;
   reviewPhase: ReviewPhase;
   reviewConfig: ReviewConfig | null;
+  reviewId: string | null;
   reviewFindings: ReviewFinding[];
+  reviewStrengths: ReviewStrength[];
   reviewDimensionScores: Record<string, DimensionScore>;
   reviewMetaRecommendation: MetaRecommendation | null;
   reviewBenchmarkPapers: BenchmarkPaper[];
   activeReviewFinding: string | null;
   reviewOutputTab: "meta" | "sections" | "benchmark";
   setReviewConfig: (config: ReviewConfig) => void;
-  startReviewRun: (config: ReviewConfig) => void;
+  startReviewRun: (projectId: string, config: ReviewConfig) => Promise<void>;
   setReviewPhase: (phase: ReviewPhase) => void;
+  setReviewId: (id: string | null) => void;
   setReviewResults: (
     findings: ReviewFinding[],
+    strengths: ReviewStrength[],
     scores: Record<string, DimensionScore>,
     meta: MetaRecommendation,
     benchmarks: BenchmarkPaper[]
   ) => void;
   setActiveReviewFinding: (id: string | null) => void;
   setReviewOutputTab: (tab: "meta" | "sections" | "benchmark") => void;
+
+  // Review chat (separate from editor chat)
+  reviewChatMessages: ChatMessageData[];
+  reviewChatStreaming: string;
+  isReviewChatProcessing: boolean;
+  addReviewChatMessage: (msg: ChatMessageData) => void;
+  setReviewChatMessages: (msgs: ChatMessageData[]) => void;
+  setReviewChatProcessing: (processing: boolean) => void;
+  appendReviewChatStreaming: (content: string) => void;
+  clearReviewChatStreaming: () => void;
 
   // Left sidebar
   leftTab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks";
@@ -265,13 +283,17 @@ export const useEditorStore = create<EditorStore>((set) => ({
     appMode: mode,
     // Switch to appropriate sidebar tab when entering review mode
     leftTab: mode === "review" ? "review-agents" : state.leftTab === "review-agents" || state.leftTab === "review-findings" || state.leftTab === "review-benchmarks" ? "files" : state.leftTab,
-    reviewPhase: mode === "review" ? state.reviewPhase : "setup",
+    reviewPhase: mode === "review" ? state.reviewPhase : "history",
   })),
 
   // Review pipeline state
-  reviewPhase: "setup",
+  reviewProjectId: null,
+  setReviewProjectId: (id) => set({ reviewProjectId: id }),
+  reviewPhase: "history",
   reviewConfig: null,
+  reviewId: null,
   reviewFindings: [],
+  reviewStrengths: [],
   reviewDimensionScores: {},
   reviewMetaRecommendation: null,
   reviewBenchmarkPapers: [],
@@ -279,12 +301,31 @@ export const useEditorStore = create<EditorStore>((set) => ({
   reviewOutputTab: "meta",
 
   setReviewConfig: (config) => set({ reviewConfig: config }),
-  startReviewRun: (config) => set({ reviewConfig: config, reviewPhase: "running" }),
+  startReviewRun: async (projectId, config) => {
+    set({ reviewConfig: config, reviewProjectId: projectId });
+    try {
+      const { review_id } = await startReviewApi(projectId, config);
+      set({ reviewId: review_id, reviewPhase: "running" });
+    } catch (err) {
+      console.error("Failed to start review:", err);
+    }
+  },
   setReviewPhase: (phase) => set({ reviewPhase: phase }),
-  setReviewResults: (findings, scores, meta, benchmarks) =>
-    set({ reviewFindings: findings, reviewDimensionScores: scores, reviewMetaRecommendation: meta, reviewBenchmarkPapers: benchmarks, reviewPhase: "done" }),
+  setReviewId: (id) => set({ reviewId: id }),
+  setReviewResults: (findings, strengths, scores, meta, benchmarks) =>
+    set({ reviewFindings: findings, reviewStrengths: strengths, reviewDimensionScores: scores, reviewMetaRecommendation: meta, reviewBenchmarkPapers: benchmarks, reviewPhase: "done" }),
   setActiveReviewFinding: (id) => set({ activeReviewFinding: id }),
   setReviewOutputTab: (tab) => set({ reviewOutputTab: tab }),
+
+  // Review chat state (separate from editor chat)
+  reviewChatMessages: [],
+  reviewChatStreaming: "",
+  isReviewChatProcessing: false,
+  addReviewChatMessage: (msg) => set((s) => ({ reviewChatMessages: [...s.reviewChatMessages, msg] })),
+  setReviewChatMessages: (msgs) => set({ reviewChatMessages: msgs }),
+  setReviewChatProcessing: (processing) => set({ isReviewChatProcessing: processing }),
+  appendReviewChatStreaming: (content) => set((s) => ({ reviewChatStreaming: s.reviewChatStreaming + content })),
+  clearReviewChatStreaming: () => set({ reviewChatStreaming: "" }),
 
   // Collaboration
   myRole: null,

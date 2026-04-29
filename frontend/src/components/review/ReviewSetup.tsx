@@ -1,12 +1,13 @@
 "use client";
 
-import { Sparkles, ChevronLeft, Search, Globe } from "lucide-react";
+import { Sparkles, ChevronLeft, Search, Globe, FileText, Clock, Loader2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { REVIEW_MODES } from "@/lib/reviewConstants";
-import type { ReviewConfig, VenueSearchResult } from "@/lib/types";
-import { getVenueAreas, getVenueTypes, searchVenues, readFile } from "@/lib/api";
+import type { ReviewConfig, VenueSearchResult, Project } from "@/lib/types";
+import { getVenueAreas, getVenueTypes, searchVenues, readFile, listProjects } from "@/lib/api";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 
+type SetupPhase = "project" | "venue";
 type VenueStep = "area" | "type" | "search" | "done";
 
 const QUARTILE_COLORS: Record<string, string> = {
@@ -17,7 +18,29 @@ const QUARTILE_COLORS: Record<string, string> = {
 };
 
 export default function ReviewSetup() {
-  const { startReviewRun, setReviewConfig, reviewConfig, currentProjectName, latexContent, currentProjectId, activeFilePath } = useEditorStore();
+  const { startReviewRun, setReviewConfig, reviewConfig, currentProjectName, latexContent, currentProjectId, activeFilePath, reviewProjectId, setReviewProjectId, setReviewPhase } = useEditorStore();
+
+  // Project selection phase — skip if a project is already selected (returning from mode switch)
+  const [setupPhase, setSetupPhase] = useState<SetupPhase>(
+    reviewProjectId || reviewConfig?.venue ? "venue" : "project"
+  );
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(reviewProjectId || currentProjectId || "");
+
+  // Fetch projects for the project selection step
+  useEffect(() => {
+    listProjects()
+      .then(data => setProjects(data.projects))
+      .catch(() => {})
+      .finally(() => setProjectsLoading(false));
+  }, []);
+
+  const handleProjectSelect = (projectId: string) => {
+    setSelectedProjectId(projectId);
+    setReviewProjectId(projectId);
+    setSetupPhase("venue");
+  };
 
   // If latexContent isn't loaded yet (editor hasn't mounted), fetch it directly
   const [docContent, setDocContent] = useState(latexContent);
@@ -70,6 +93,7 @@ export default function ReviewSetup() {
   const [searchLoading, setSearchLoading] = useState(false);
   const [customVenue, setCustomVenue] = useState("");
   const [showCustom, setShowCustom] = useState(false);
+  const [startingReview, setStartingReview] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Bug 2: Persist config to store whenever it changes (without starting pipeline)
@@ -153,7 +177,8 @@ export default function ReviewSetup() {
       setShowCustom(false);
       return;
     }
-    if (venueStep === "type") { setVenueStep("area"); setSelectedArea(""); }
+    if (venueStep === "area") { setSetupPhase("project"); }
+    else if (venueStep === "type") { setVenueStep("area"); setSelectedArea(""); }
     else if (venueStep === "search") { setVenueStep("type"); setSelectedType(""); }
     else if (venueStep === "done") { setVenueStep("search"); setCfg({ ...cfg, venue: "" }); }
   };
@@ -172,24 +197,96 @@ export default function ReviewSetup() {
           <span style={{ flex: 1, height: 1, background: "var(--rule)" }} />
         </div>
 
+        <button
+          onClick={() => setReviewPhase("history")}
+          className="btn ghost sm"
+          style={{ gap: 5, marginBottom: 12, padding: "4px 10px" }}
+        >
+          <ChevronLeft size={13} /> Back to reviews
+        </button>
+
         <h2 style={{ fontFamily: "var(--font-serif)", fontSize: 40, letterSpacing: "-0.02em", lineHeight: 1.05, margin: "0 0 8px" }}>
-          What are we <em style={{ color: "var(--accent-3)" }}>reviewing</em>?
+          {setupPhase === "project"
+            ? <>Which <em style={{ color: "var(--accent-3)" }}>paper</em>?</>
+            : <>What are we <em style={{ color: "var(--accent-3)" }}>reviewing</em>?</>
+          }
         </h2>
         <p style={{ color: "var(--ink-3)", fontSize: 14, maxWidth: 560, marginBottom: 28 }}>
-          Pick a target venue. We'll fetch 20 recent papers from it, run four specialist agents — Novelty, Soundness, Rigor, Clarity — and a meta-reviewer in parallel against your draft.
+          {setupPhase === "project"
+            ? "Select a project to review. We'll run specialist agents against your draft."
+            : "Pick a target venue. We'll fetch 20 recent papers from it, run four specialist agents — Novelty, Soundness, Rigor, Clarity — and a meta-reviewer in parallel against your draft."
+          }
         </p>
+
+        {/* ── Project selection ────────────────────────────────────── */}
+        {setupPhase === "project" && (
+          <div style={{ marginBottom: 22 }}>
+            <label style={{ fontSize: 11, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginBottom: 8, display: "block" }}>
+              Select project
+            </label>
+            {projectsLoading ? (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 8 }}>
+                {[1, 2, 3].map(i => (
+                  <div key={i} style={{ padding: 16, borderRadius: 8, border: "1px solid var(--rule)", background: "var(--bg-2)" }}>
+                    <div className="skeleton" style={{ height: 14, width: "60%", marginBottom: 8 }} />
+                    <div className="skeleton" style={{ height: 10, width: "40%" }} />
+                  </div>
+                ))}
+              </div>
+            ) : projects.length === 0 ? (
+              <div style={{ padding: "40px 20px", textAlign: "center", border: "1px solid var(--rule)", borderRadius: 8 }}>
+                <p style={{ color: "var(--ink-3)", fontSize: 13 }}>No projects found. Create a project first.</p>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 8 }}>
+                {projects.map(p => {
+                  const isCurrent = p.id === currentProjectId;
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => handleProjectSelect(p.id)}
+                      style={{
+                        textAlign: "left", padding: "14px 16px", borderRadius: 8, cursor: "pointer",
+                        background: isCurrent ? "color-mix(in oklab, var(--accent-3) 6%, var(--bg-2))" : "transparent",
+                        border: `1px solid ${isCurrent ? "var(--accent-3)" : "var(--rule)"}`,
+                        transition: "all .14s",
+                      }}
+                      onMouseEnter={e => { e.currentTarget.style.borderColor = "var(--accent-3)"; e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 3%, transparent)"; }}
+                      onMouseLeave={e => { e.currentTarget.style.borderColor = isCurrent ? "var(--accent-3)" : "var(--rule)"; e.currentTarget.style.background = isCurrent ? "color-mix(in oklab, var(--accent-3) 6%, var(--bg-2))" : "transparent"; }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                        <FileText size={14} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
+                        <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>{p.name}</span>
+                        {isCurrent && (
+                          <span style={{ fontSize: 9, fontFamily: "var(--font-mono)", padding: "2px 6px", borderRadius: 4, background: "color-mix(in oklab, var(--accent-3) 14%, transparent)", color: "var(--accent-3)" }}>
+                            current
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--ink-4)", display: "flex", alignItems: "center", gap: 4 }}>
+                        <Clock size={10} />
+                        {new Date(p.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── Venue selection (only shown after project is selected) ── */}
+        {setupPhase === "venue" && (<>
 
         {/* ── Venue selection ─────────────────────────────────────── */}
         <div style={{ marginBottom: 22 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-            {venueStep !== "area" && (
-              <button
-                onClick={handleBack}
-                style={{ background: "none", border: "none", cursor: "pointer", color: "var(--ink-3)", display: "flex", alignItems: "center", padding: 0 }}
-              >
-                <ChevronLeft size={14} />
-              </button>
-            )}
+            <button
+              onClick={handleBack}
+              style={{ background: "none", border: "none", cursor: "pointer", color: "var(--ink-3)", display: "flex", alignItems: "center", padding: 0 }}
+            >
+              <ChevronLeft size={14} />
+            </button>
             <label style={{ fontSize: 11, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
               {venueStep === "area" && "Select subject area"}
               {venueStep === "type" && `${selectedArea} — select type`}
@@ -429,12 +526,16 @@ export default function ReviewSetup() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 8, marginTop: 8 }}>
             {REVIEW_MODES.map(m => {
               const active = cfg.mode === m.id;
+              const disabled = !!m.comingSoon;
               return (
                 <button
                   key={m.id}
-                  onClick={() => setCfg({ ...cfg, mode: m.id as "speed" | "depth" })}
+                  onClick={() => !disabled && setCfg({ ...cfg, mode: m.id as "speed" | "depth" })}
+                  disabled={disabled}
                   style={{
-                    textAlign: "left", padding: "12px 14px", borderRadius: 8, cursor: "pointer",
+                    textAlign: "left", padding: "12px 14px", borderRadius: 8,
+                    cursor: disabled ? "not-allowed" : "pointer",
+                    opacity: disabled ? 0.5 : 1,
                     background: active ? "color-mix(in oklab, var(--accent-3) 8%, var(--bg-2))" : "transparent",
                     border: `1px solid ${active ? "var(--accent-3)" : "var(--rule)"}`,
                     boxShadow: active ? "0 0 0 3px color-mix(in oklab, var(--accent-3) 10%, transparent)" : "none",
@@ -442,12 +543,16 @@ export default function ReviewSetup() {
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 3 }}>
-                    <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", display: "flex", alignItems: "center", gap: 7 }}>
+                    <span style={{ fontSize: 14, fontWeight: 600, color: disabled ? "var(--ink-4)" : "var(--ink)", display: "flex", alignItems: "center", gap: 7 }}>
                       <span>{m.icon}</span>{m.label}
                     </span>
-                    <span style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>{m.time}</span>
+                    {disabled ? (
+                      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--accent-2)", padding: "2px 6px", borderRadius: 4, background: "color-mix(in oklab, var(--accent-2) 12%, transparent)" }}>Coming soon</span>
+                    ) : (
+                      <span style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>{m.time}</span>
+                    )}
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--ink-3)", lineHeight: 1.4 }}>{m.blurb}</div>
+                  <div style={{ fontSize: 12, color: disabled ? "var(--ink-4)" : "var(--ink-3)", lineHeight: 1.4 }}>{m.blurb}</div>
                 </button>
               );
             })}
@@ -467,18 +572,34 @@ export default function ReviewSetup() {
 
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
           <button
+            className="btn ghost sm"
+            onClick={() => { setSetupPhase("project"); setReviewProjectId(""); }}
+            style={{ marginRight: "auto" }}
+          >
+            <ChevronLeft size={13} /> Change project
+          </button>
+          <button
             className="btn accent sm"
-            disabled={!cfg.venue || !cfg.topic.trim()}
-            onClick={() => startReviewRun(cfg)}
+            disabled={!cfg.venue || !cfg.topic.trim() || !selectedProjectId || startingReview}
+            onClick={async () => {
+              setStartingReview(true);
+              await startReviewRun(selectedProjectId || currentProjectId || "", cfg);
+            }}
             style={{
               background: "var(--accent-3)", borderColor: "var(--accent-3)", padding: "8px 18px", gap: 6,
-              opacity: (!cfg.venue || !cfg.topic.trim()) ? 0.4 : 1,
-              cursor: (!cfg.venue || !cfg.topic.trim()) ? "not-allowed" : "pointer",
+              opacity: (!cfg.venue || !cfg.topic.trim() || startingReview) ? 0.6 : 1,
+              cursor: (!cfg.venue || !cfg.topic.trim() || startingReview) ? "not-allowed" : "pointer",
             }}
           >
-            <Sparkles size={13} /> Start review
+            {startingReview ? (
+              <><Loader2 size={13} className="animate-spin" /> Starting review…</>
+            ) : (
+              <><Sparkles size={13} /> Start review</>
+            )}
           </button>
         </div>
+
+        </>)}
       </div>
     </div>
   );

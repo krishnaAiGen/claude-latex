@@ -157,8 +157,8 @@ export default function Toolbar() {
           <span>{wsConnected ? "Connected" : "Disconnected"}</span>
         </div>
 
-        {/* Model selector */}
-        <div className="relative" ref={dropdownRef}>
+        {/* Model selector (writing mode only) */}
+        {appMode !== "review" && <div className="relative" ref={dropdownRef}>
           <button
             onClick={() => setModelDropdownOpen(!modelDropdownOpen)}
             className="btn sm"
@@ -221,7 +221,7 @@ export default function Toolbar() {
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         {/* Presence avatars + Invite */}
         <PresenceStack onInvite={() => setShowShareModal(true)} />
