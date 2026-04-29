@@ -22,7 +22,7 @@ Output a single JSON object:
     {
       "significance": "groundbreaking|major|minor",
       "title": "one-line headline (max 80 chars)",
-      "body": "2-3 sentence explanation. Cite benchmarks inline as [PL1] 'Title' (Authors, Year).",
+      "body": "2-3 sentence explanation. MUST cite benchmarks inline as [PL1], [PG3], [NL1] etc.",
       "relatedBenchmarks": ["PG3", "PL1"]
     }
   ],
@@ -32,8 +32,8 @@ Output a single JSON object:
       "title": "one-line headline (max 80 chars)",
       "section": "section name",
       "line": null or integer,
-      "body": "2-3 sentence explanation. Cite benchmarks inline.",
-      "fix": "concrete suggested change",
+      "body": "2-3 sentence explanation. MUST cite benchmarks inline as [PL1], [PG3] etc. when referencing methods, results, or standards from benchmark papers.",
+      "fix": "concrete suggested change. Cite benchmark papers that demonstrate the fix (e.g., 'as done in [PL3]').",
       "fixability": "easy|moderate|hard",
       "relatedBenchmarks": ["PG3"],
       "confidence": 0.0-1.0
@@ -43,17 +43,17 @@ Output a single JSON object:
 
 Rules:
 - Output ONLY the JSON object, no prose, no markdown fences.
-- strengths: 2-7 findings (find as many genuine strengths as the paper deserves — do NOT pad with trivial observations).
-  - groundbreaking: truly novel contribution not seen in any benchmark (new formulation, first-of-kind approach)
-  - major: significant novelty that advances the field (novel combination, new perspective supported by results)
-  - minor: incremental novelty (small extension, known method applied to new domain)
-  - Cite benchmarks: "This approach goes beyond [PG3] 'Title' (Authors, Year) by introducing..."
-- weaknesses: 2-7 findings (find as many genuine weaknesses as exist — do NOT fabricate issues). Prioritize critical/major.
-  - Cite benchmarks: "This overlaps with [PL1] 'Title' (Authors, Year) which already..."
-- Use PAPER_LOCAL [PL#] for same-topic papers in same venue.
-- Use PAPER_GLOBAL [PG#] for field-wide novelty comparison.
-- Use PAPER_METHODOLOGY [PM#] for method-specific expectations.
-- Use NOT_PAPER_LOCAL [NL#] for venue general standards.
+- strengths: 2-7 findings. Do NOT pad with trivial observations.
+- weaknesses: 2-7 findings. Do NOT fabricate issues. Prioritize critical/major.
+
+CITATION RULES (MANDATORY):
+- ONLY cite benchmark papers that appear in the CONTEXT provided above. Do NOT invent or hallucinate citation IDs.
+- EVERY body field MUST cite at least one benchmark paper inline using the exact IDs from context (e.g., [PL1], [PG3], [NL1]).
+- EVERY fix field MUST reference a benchmark paper that demonstrates the suggested approach.
+- When mentioning methods/techniques, cite the benchmark paper from context that uses it.
+- Format: "This lacks the rigor shown in [NL2] (Miao et al., 2024) which uses..." or "As demonstrated by [PL3]..."
+- If no benchmark paper in context is relevant to a specific claim, do NOT fabricate a citation — just state the claim without a citation.
+- A finding WITHOUT inline citations is acceptable ONLY if no benchmark in the provided context is relevant.
 """
 
 

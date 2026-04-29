@@ -56,8 +56,8 @@ class Settings(BaseSettings):
 
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar
-    review_benchmark_speed: int = 5      # Target benchmark papers for speed review
-    review_benchmark_depth: int = 15     # Target benchmark papers for depth/novelty/rebuttal
+    review_benchmark_speed: int = 25     # Target benchmark papers for speed review (20-30)
+    review_benchmark_depth: int = 25     # Target benchmark papers for depth review (TBD — will increase later)
     review_paper_max_chars: int = 60000  # Max chars of paper content sent to agents
     review_venue_benchmark_target: int = 5  # Target venue benchmark papers (global context)
     review_venue_benchmark_min: int = 2     # Min venue papers before giving up

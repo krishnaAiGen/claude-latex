@@ -22,7 +22,7 @@ Output a single JSON object:
     {
       "significance": "groundbreaking|major|minor",
       "title": "one-line headline (max 80 chars)",
-      "body": "2-3 sentence explanation.",
+      "body": "2-3 sentence explanation. Cite benchmarks inline as [PL1], [NL1] when comparing writing standards.",
       "relatedBenchmarks": []
     }
   ],
@@ -32,8 +32,8 @@ Output a single JSON object:
       "title": "one-line headline (max 80 chars)",
       "section": "section name",
       "line": null or integer,
-      "body": "2-3 sentence explanation",
-      "fix": "concrete rewrite or structural suggestion",
+      "body": "2-3 sentence explanation. Cite benchmarks inline when referencing venue writing standards or examples from benchmark papers.",
+      "fix": "concrete rewrite or structural suggestion. Reference benchmark papers that demonstrate good practice where applicable.",
       "fixability": "easy|moderate|hard",
       "relatedBenchmarks": [],
       "confidence": 0.0-1.0,
@@ -45,13 +45,17 @@ Output a single JSON object:
 
 Rules:
 - Output ONLY the JSON object, no prose, no markdown fences.
-- strengths: 2-7 findings (find as many genuine strengths as the paper deserves — do NOT pad with trivial observations).
-  - groundbreaking: exceptionally clear writing (textbook-quality exposition, outstanding figures that advance understanding)
-  - major: well-written paper meeting venue expectations (clear abstract, logical flow, consistent notation, well-labeled figures)
-  - minor: acceptable clarity (readable but could be improved, adequate structure)
-  - Be specific: "The mathematical notation is consistent throughout, using standard conventions"
-- weaknesses: 2-7 findings (find as many genuine weaknesses as exist — do NOT fabricate issues). Flag undefined acronyms, ambiguous notation, poor structure.
+- strengths: 2-7 findings. Do NOT pad with trivial observations.
+- weaknesses: 2-7 findings. Do NOT fabricate issues. Flag undefined acronyms, ambiguous notation, poor structure.
 - Set auto_fix_possible=true for paraphrases, formatting fixes, and citation additions.
+
+CITATION RULES:
+- ONLY cite benchmark papers that appear in the CONTEXT provided above. Do NOT invent or hallucinate citation IDs.
+- When comparing writing quality or structure to venue standards, cite benchmark papers inline: [NL1], [PL1] etc.
+- Format: "The notation conventions follow [NL3] which uses..." or "Unlike [PL2], the abstract lacks..."
+- If no benchmark paper in context is relevant, do NOT fabricate a citation.
+- Clarity findings may have fewer citations than other agents — this is acceptable for pure formatting/grammar issues.
+- Use PAPER_LOCAL [PL#], PAPER_GLOBAL [PG#], NOT_PAPER_LOCAL [NL#].
 """
 
 
