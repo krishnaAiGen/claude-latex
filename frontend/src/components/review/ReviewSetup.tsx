@@ -526,12 +526,16 @@ export default function ReviewSetup() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 8, marginTop: 8 }}>
             {REVIEW_MODES.map(m => {
               const active = cfg.mode === m.id;
+              const disabled = !!m.comingSoon;
               return (
                 <button
                   key={m.id}
-                  onClick={() => setCfg({ ...cfg, mode: m.id as "speed" | "depth" })}
+                  onClick={() => !disabled && setCfg({ ...cfg, mode: m.id as "speed" | "depth" })}
+                  disabled={disabled}
                   style={{
-                    textAlign: "left", padding: "12px 14px", borderRadius: 8, cursor: "pointer",
+                    textAlign: "left", padding: "12px 14px", borderRadius: 8,
+                    cursor: disabled ? "not-allowed" : "pointer",
+                    opacity: disabled ? 0.5 : 1,
                     background: active ? "color-mix(in oklab, var(--accent-3) 8%, var(--bg-2))" : "transparent",
                     border: `1px solid ${active ? "var(--accent-3)" : "var(--rule)"}`,
                     boxShadow: active ? "0 0 0 3px color-mix(in oklab, var(--accent-3) 10%, transparent)" : "none",
@@ -539,12 +543,16 @@ export default function ReviewSetup() {
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 3 }}>
-                    <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", display: "flex", alignItems: "center", gap: 7 }}>
+                    <span style={{ fontSize: 14, fontWeight: 600, color: disabled ? "var(--ink-4)" : "var(--ink)", display: "flex", alignItems: "center", gap: 7 }}>
                       <span>{m.icon}</span>{m.label}
                     </span>
-                    <span style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>{m.time}</span>
+                    {disabled ? (
+                      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--accent-2)", padding: "2px 6px", borderRadius: 4, background: "color-mix(in oklab, var(--accent-2) 12%, transparent)" }}>Coming soon</span>
+                    ) : (
+                      <span style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>{m.time}</span>
+                    )}
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--ink-3)", lineHeight: 1.4 }}>{m.blurb}</div>
+                  <div style={{ fontSize: 12, color: disabled ? "var(--ink-4)" : "var(--ink-3)", lineHeight: 1.4 }}>{m.blurb}</div>
                 </button>
               );
             })}

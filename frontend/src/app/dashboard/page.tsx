@@ -16,31 +16,31 @@ import type { Project, ReviewSummary } from "@/lib/types";
 type DashMode = "writing" | "research" | "review";
 
 const MODE_META = {
-  writing:  { label: "Writing",  noun: "paper",      accent: "var(--accent)",   blurb: "LaTeX drafts, preprints, and working manuscripts." },
+  writing: { label: "Writing", noun: "paper", accent: "var(--accent)", blurb: "LaTeX drafts, preprints, and working manuscripts." },
   research: { label: "Research", noun: "collection", accent: "var(--accent-2)", blurb: "Reading lists, literature reviews, and annotated libraries." },
-  review:   { label: "Review",   noun: "venue",      accent: "var(--accent-3)", blurb: "Assigned conferences, journals, and rebuttal rounds." },
+  review: { label: "Review", noun: "venue", accent: "var(--accent-3)", blurb: "Assigned conferences, journals, and rebuttal rounds." },
 } as const;
 
 const STATS: Record<DashMode, [string, string, string][]> = {
-  writing:  [["Words", "16,080", "this month"],  ["Equations", "94", "rendered"],  ["Compiles", "312", "99.1% ok"]],
-  research: [["Papers", "214", "in library"],    ["Highlights", "733", "captured"], ["Notes", "130", "written"]],
-  review:   [["Assigned", "13", "this cycle"],   ["Submitted", "8", "on time"],    ["Rebuttals", "4", "to read"]],
+  writing: [["Words", "16,080", "this month"], ["Equations", "94", "rendered"], ["Compiles", "312", "99.1% ok"]],
+  research: [["Papers", "214", "in library"], ["Highlights", "733", "captured"], ["Notes", "130", "written"]],
+  review: [["Assigned", "13", "this cycle"], ["Submitted", "8", "on time"], ["Rebuttals", "4", "to read"]],
 };
 
 const BAR_COLORS = ["var(--accent)", "var(--accent-2)", "var(--accent-3)"];
 const GLYPHS = ["∫", "Σ", "∇"];
 
 const HERO_TEXT: Record<DashMode, { pre: string; em: string; post: string }> = {
-  writing:  { pre: "Back to the ",       em: "manuscript",   post: ", " },
-  research: { pre: "What are you ",      em: "reading",      post: " today?" },
-  review:   { pre: "Your ",              em: "review queue", post: " awaits." },
+  writing: { pre: "Back to the ", em: "manuscript", post: ", " },
+  research: { pre: "What are you ", em: "reading", post: " today?" },
+  review: { pre: "Your ", em: "review queue", post: " awaits." },
 };
 
 
 const CREATE_PLACEHOLDER: Record<DashMode, string> = {
-  writing:  "Title of your paper\u2026",
+  writing: "Title of your paper\u2026",
   research: "Name your collection\u2026",
-  review:   "Venue or assignment\u2026",
+  review: "Venue or assignment\u2026",
 };
 
 // ─── Writing Project Card ──────────────────────────────────────────────────────
@@ -56,8 +56,8 @@ function WritingCard({
   // Fake writing stats derived from project (real stats need backend support)
   const pages = 10 + (index * 4 % 20);
   const words = 1000 + (index * 1230 % 7000);
-  const eqns  = 5 + (index * 7 % 40);
-  const pct   = 22 + (index * 17 % 79);
+  const eqns = 5 + (index * 7 % 40);
+  const pct = 22 + (index * 17 % 79);
 
   return (
     <div
@@ -150,7 +150,7 @@ function WritingRow({
   const color = BAR_COLORS[index % 3];
   const pages = 10 + (index * 4 % 20);
   const words = 1000 + (index * 1230 % 7000);
-  const pct   = 22 + (index * 17 % 79);
+  const pct = 22 + (index * 17 % 79);
 
   return (
     <div
@@ -197,20 +197,20 @@ function WritingRow({
 // ─── Dashboard Page ────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
-  const router  = useRouter();
+  const router = useRouter();
   const { user, logout, theme, toggleTheme } = useEditorStore();
 
-  const [activeMode, setActiveMode]         = useState<DashMode>(() => {
+  const [activeMode, setActiveMode] = useState<DashMode>(() => {
     if (typeof window !== "undefined") {
       const saved = sessionStorage.getItem("dash_tab");
       if (saved === "research" || saved === "writing" || saved === "review") return saved;
     }
     return "writing";
   });
-  const [view, setView]                     = useState<"grid" | "list">("grid");
-  const [filter, setFilter]                 = useState("");
-  const [creating, setCreating]             = useState(false);
-  const [newName, setNewName]               = useState("");
+  const [view, setView] = useState<"grid" | "list">("grid");
+  const [filter, setFilter] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
   const { data: projData, isLoading: projLoading } = useProjects();
   const { data: reviewData, isLoading: revLoading } = useReviews();
   const projects: Project[] = projData?.projects ?? [];
@@ -219,10 +219,10 @@ export default function DashboardPage() {
   const loading = projLoading || revLoading;
 
   const [creatingLoading, setCreatingLoading] = useState(false);
-  const [deletingId, setDeletingId]         = useState<string | null>(null);
-  const [toast, setToast]                   = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const [pickerProjectId, setPickerProjectId] = useState<string>("");
-  const [uploading, setUploading]           = useState(false);
+  const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = (msg: string) => {
@@ -281,9 +281,9 @@ export default function DashboardPage() {
   );
 
   const tabCounts: Record<DashMode, number> = {
-    writing:  projects.length,
+    writing: projects.length,
     research: projects.length,
-    review:   reviews.length,
+    review: reviews.length,
   };
 
   const userName = user?.name || user?.email?.split("@")[0] || "you";
@@ -291,8 +291,8 @@ export default function DashboardPage() {
 
   const tabConfig: { id: DashMode; Icon: React.ElementType }[] = [
     { id: "research", Icon: BookOpen },
-    { id: "writing",  Icon: PenLine },
-    { id: "review",   Icon: MessageSquare },
+    { id: "writing", Icon: PenLine },
+    { id: "review", Icon: MessageSquare },
   ];
 
   return (
@@ -375,7 +375,7 @@ export default function DashboardPage() {
             return (
               <button
                 key={id}
-                onClick={() => { setActiveMode(id); sessionStorage.setItem("dash_tab", id); setFilter(""); setCreating(false); setNewName(""); }}
+                onClick={() => { setActiveMode(id); sessionStorage.setItem("dash_tab", id); setCreating(false); setNewName(""); }}
                 style={{
                   border: "none", background: "transparent", cursor: "pointer",
                   display: "flex", alignItems: "center", gap: 10,
@@ -414,396 +414,360 @@ export default function DashboardPage() {
       {/* Scrollable content area */}
       <div style={{ flex: 1, overflowY: "auto" }}>
 
-      {/* ── Hero ── */}
-      <section style={{ padding: "36px 28px 14px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 32, alignItems: "end" }}>
-          {/* Left: heading */}
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
-              <span style={{ width: 6, height: 6, borderRadius: 2, background: meta.accent, flexShrink: 0 }} />
-              <span style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
-                {meta.label.toLowerCase()} · {new Date().toLocaleString("en-US", { month: "short", year: "numeric" })}
-              </span>
-            </div>
-            <h1 style={{ fontFamily: "var(--font-serif)", fontSize: 52, lineHeight: 1.0, margin: 0, letterSpacing: "-0.02em", color: "var(--ink)" }}>
-              {hero.pre}
-              <em style={{ fontStyle: "italic", color: meta.accent }}>{hero.em}</em>
-              {hero.post}
-              {activeMode === "writing" && <span>{userName}.</span>}
-            </h1>
-            <p style={{ color: "var(--ink-3)", fontSize: 15, maxWidth: 580, marginTop: 10 }}>
-              {meta.blurb}{" "}
-              {activeMode === "writing" && (
-                <>You have <strong style={{ color: "var(--ink)" }}>{projects.length} active {projects.length === 1 ? meta.noun : meta.noun + "s"}</strong>.</>
-              )}
-            </p>
-          </div>
-
-          {/* Right: stats */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
-            {STATS[activeMode].map(([k, v, s]) => (
-              <div key={k} className="card" style={{ padding: 14 }}>
-                <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>{k}</div>
-                <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, letterSpacing: "-0.01em", marginTop: 2, color: "var(--ink)" }}>{v}</div>
-                <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 1 }}>{s}</div>
+        {/* ── Hero ── */}
+        <section style={{ padding: "36px 28px 14px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 32, alignItems: "end" }}>
+            {/* Left: heading */}
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+                <span style={{ width: 6, height: 6, borderRadius: 2, background: meta.accent, flexShrink: 0 }} />
+                <span style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
+                  {meta.label.toLowerCase()} · {new Date().toLocaleString("en-US", { month: "short", year: "numeric" })}
+                </span>
               </div>
-            ))}
-          </div>
-        </div>
-      </section>
+              <h1 style={{ fontFamily: "var(--font-serif)", fontSize: 52, lineHeight: 1.0, margin: 0, letterSpacing: "-0.02em", color: "var(--ink)" }}>
+                {hero.pre}
+                <em style={{ fontStyle: "italic", color: meta.accent }}>{hero.em}</em>
+                {hero.post}
+                {activeMode === "writing" && <span>{userName}.</span>}
+              </h1>
+              <p style={{ color: "var(--ink-3)", fontSize: 15, maxWidth: 580, marginTop: 10 }}>
+                {meta.blurb}{" "}
+                {activeMode === "writing" && (
+                  <>You have <strong style={{ color: "var(--ink)" }}>{projects.length} active {projects.length === 1 ? meta.noun : meta.noun + "s"}</strong>.</>
+                )}
+              </p>
+            </div>
 
-      {/* ── Toolbar row ── */}
-      <section style={{ padding: "10px 28px 6px", maxWidth: 1240, margin: "0 auto", width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <h2 style={{ margin: 0, fontSize: 13, color: "var(--ink-2)", fontWeight: 600, letterSpacing: ".04em", textTransform: "uppercase", fontFamily: "var(--font-mono)" }}>
-            Your {meta.label.toLowerCase()} {meta.noun}s
-          </h2>
-          <span className="chip">{activeMode === "review" ? visibleReviews.length : visible.length}</span>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          {/* Grid/List toggle */}
-          <div style={{ display: "flex", background: "var(--bg-2)", borderRadius: 8, padding: 3, gap: 2 }}>
-            {(["grid", "list"] as const).map(v => (
-              <button
-                key={v}
-                onClick={() => setView(v)}
-                className="btn ghost sm"
-                style={{
-                  background: view === v ? "var(--bg)" : "transparent",
-                  boxShadow: view === v ? "0 1px 2px rgba(0,0,0,.08)" : "none",
-                  textTransform: "capitalize", fontSize: 12,
-                }}
-              >
-                {v}
-              </button>
-            ))}
+            {/* Right: stats */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+              {STATS[activeMode].map(([k, v, s]) => (
+                <div key={k} className="card" style={{ padding: 14 }}>
+                  <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>{k}</div>
+                  <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, letterSpacing: "-0.01em", marginTop: 2, color: "var(--ink)" }}>{v}</div>
+                  <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 1 }}>{s}</div>
+                </div>
+              ))}
+            </div>
           </div>
-          <button
-            className="btn sm"
-            onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
-            style={{ background: meta.accent, borderColor: meta.accent, color: "white", gap: 5 }}
-          >
-            <Plus size={13} /> New {meta.noun}
-          </button>
-        </div>
-      </section>
+        </section>
 
-      {/* ── Create row ── */}
-      {creating && activeMode !== "review" && (
-        <section style={{ padding: "8px 28px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
-          <div className="card rise" style={{ display: "flex", alignItems: "center", gap: 10, padding: 14, borderColor: meta.accent }}>
-            {activeMode === "research" ? <BookOpen size={16} style={{ color: meta.accent, flexShrink: 0 }} />
-              : <PenLine size={16} style={{ color: meta.accent, flexShrink: 0 }} />}
-            <input
-              autoFocus
-              className="input"
-              value={newName}
-              onChange={e => setNewName(e.target.value)}
-              placeholder={CREATE_PLACEHOLDER[activeMode]}
-              style={{ flex: 1, height: 36, fontSize: 13 }}
-              onKeyDown={e => {
-                if (e.key === "Enter") handleCreate();
-                if (e.key === "Escape") { setCreating(false); setNewName(""); }
-              }}
-            />
+        {/* ── Toolbar row ── */}
+        <section style={{ padding: "10px 28px 6px", maxWidth: 1240, margin: "0 auto", width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 13, color: "var(--ink-2)", fontWeight: 600, letterSpacing: ".04em", textTransform: "uppercase", fontFamily: "var(--font-mono)" }}>
+              Your {meta.label.toLowerCase()} {meta.noun}s
+            </h2>
+            <span className="chip">{activeMode === "review" ? visibleReviews.length : visible.length}</span>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            {/* Grid/List toggle */}
+            <div style={{ display: "flex", background: "var(--bg-2)", borderRadius: 8, padding: 3, gap: 2 }}>
+              {(["grid", "list"] as const).map(v => (
+                <button
+                  key={v}
+                  onClick={() => setView(v)}
+                  className="btn ghost sm"
+                  style={{
+                    background: view === v ? "var(--bg)" : "transparent",
+                    boxShadow: view === v ? "0 1px 2px rgba(0,0,0,.08)" : "none",
+                    textTransform: "capitalize", fontSize: 12,
+                  }}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
             <button
               className="btn sm"
-              onClick={handleCreate}
-              disabled={creatingLoading || !newName.trim()}
+              onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
               style={{ background: meta.accent, borderColor: meta.accent, color: "white", gap: 5 }}
             >
-              {creatingLoading ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-              {creatingLoading ? "Creating\u2026" : "Create"}
-            </button>
-            <button className="btn ghost sm" onClick={() => { setCreating(false); setNewName(""); }}>
-              <X size={13} /> Cancel
+              <Plus size={13} /> New {meta.noun}
             </button>
           </div>
         </section>
-      )}
 
-      {/* Review mode: project picker + file upload */}
-      {creating && activeMode === "review" && (
-        <section style={{ padding: "8px 28px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
-          <div className="card rise" style={{ padding: 16, borderColor: "var(--accent-3)" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-              <MessageSquare size={16} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
-              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)" }}>Review paper</span>
-              <div style={{ flex: 1 }} />
-              <button className="btn ghost sm" onClick={() => { setCreating(false); setPickerProjectId(""); }} style={{ gap: 4 }}>
+        {/* ── Create row ── */}
+        {creating && activeMode !== "review" && (
+          <section style={{ padding: "8px 28px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
+            <div className="card rise" style={{ display: "flex", alignItems: "center", gap: 10, padding: 14, borderColor: meta.accent }}>
+              {activeMode === "research" ? <BookOpen size={16} style={{ color: meta.accent, flexShrink: 0 }} />
+                : <PenLine size={16} style={{ color: meta.accent, flexShrink: 0 }} />}
+              <input
+                autoFocus
+                className="input"
+                value={newName}
+                onChange={e => setNewName(e.target.value)}
+                placeholder={CREATE_PLACEHOLDER[activeMode]}
+                style={{ flex: 1, height: 36, fontSize: 13 }}
+                onKeyDown={e => {
+                  if (e.key === "Enter") handleCreate();
+                  if (e.key === "Escape") { setCreating(false); setNewName(""); }
+                }}
+              />
+              <button
+                className="btn sm"
+                onClick={handleCreate}
+                disabled={creatingLoading || !newName.trim()}
+                style={{ background: meta.accent, borderColor: meta.accent, color: "white", gap: 5 }}
+              >
+                {creatingLoading ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                {creatingLoading ? "Creating\u2026" : "Create"}
+              </button>
+              <button className="btn ghost sm" onClick={() => { setCreating(false); setNewName(""); }}>
                 <X size={13} /> Cancel
               </button>
             </div>
-            {projects.length === 0 ? (
-              <p style={{ fontSize: 13, color: "var(--ink-3)", margin: 0 }}>No papers yet — upload a file or create one in the Writing tab.</p>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <select
-                  className="input"
-                  value={pickerProjectId}
-                  onChange={e => setPickerProjectId(e.target.value)}
-                  title={projects.find(p => p.id === pickerProjectId)?.name || ""}
-                  style={{ width: "100%", height: 38, fontSize: 13 }}
-                >
-                  {projects.map(p => <option key={p.id} value={p.id} title={p.name}>{p.name}</option>)}
-                </select>
-                <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginTop: 2, wordBreak: "break-all", lineHeight: 1.4 }}>
-                  {projects.find(p => p.id === pickerProjectId)?.name || ""}
-                </div>
-                <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                  <button
-                    className="btn sm"
-                    disabled={!pickerProjectId}
-                    onClick={() => { setCreating(false); router.push(`/editor/${pickerProjectId}?mode=review`); }}
-                    style={{ background: "var(--accent-3)", borderColor: "var(--accent-3)", color: "white", gap: 5 }}
-                  >
-                    <Check size={13} /> Start Review
-                  </button>
-                </div>
+          </section>
+        )}
+
+        {/* Review mode: project picker + file upload */}
+        {creating && activeMode === "review" && (
+          <section style={{ padding: "8px 28px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
+            <div className="card rise" style={{ padding: 16, borderColor: "var(--accent-3)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+                <MessageSquare size={16} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
+                <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)" }}>Upload a paper for review</span>
+                <div style={{ flex: 1 }} />
+                <button className="btn ghost sm" onClick={() => setCreating(false)} style={{ gap: 4 }}>
+                  <X size={13} /> Cancel
+                </button>
               </div>
-            )}
 
-            {/* Divider */}
-            <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "12px 0" }}>
-              <div style={{ flex: 1, height: 1, background: "var(--rule)" }} />
-              <span style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>or upload a file</span>
-              <div style={{ flex: 1, height: 1, background: "var(--rule)" }} />
-            </div>
-
-            {/* File upload */}
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".tex,.pdf"
-                onChange={handleFileUpload}
-                disabled={uploading}
-                style={{ display: "none" }}
-              />
-              <button
-                className="btn ghost sm"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploading}
-                style={{ gap: 6, flex: 1, justifyContent: "center", padding: "10px 16px", border: "1px dashed var(--rule)", borderRadius: 8 }}
-              >
-                <Upload size={14} />
-                <span style={{ fontSize: 13 }}>Choose file</span>
-                <span style={{ fontSize: 11, color: "var(--ink-4)" }}>No file chosen</span>
-              </button>
-              {uploading && (
-                <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink-3)", fontSize: 12 }}>
-                  <Loader2 size={13} className="animate-spin" /> Uploading…
-                </div>
-              )}
-            </div>
-            <p style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 6, marginLeft: 26 }}>
-              Upload a .tex or .pdf file to create a project and start a review.
-            </p>
-          </div>
-        </section>
-      )}
-
-      {/* ── Main content ── */}
-      <section style={{ padding: "12px 28px 60px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
-
-        {/* Loading skeletons */}
-        {loading && activeMode !== "review" && (
-          <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : "1fr", gap: 16 }}>
-            {[1, 2, 3].map(i => (
-              <div key={i} className="card" style={{ padding: 20 }}>
-                <div className="skeleton" style={{ height: 12, width: "40%", marginBottom: 10 }} />
-                <div className="skeleton" style={{ height: 20, width: "80%", marginBottom: 14 }} />
-                <div className="skeleton" style={{ height: 10, width: "55%" }} />
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Writing/Research: empty state */}
-        {!loading && activeMode !== "review" && projects.length === 0 && (
-          <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
-            <div style={{
-              width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
-              background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))",
-              display: "grid", placeItems: "center", fontSize: 28, fontFamily: "var(--font-serif)", color: "white",
-            }}>∫</div>
-            <p style={{ fontSize: 16, fontWeight: 600, color: "var(--ink)", marginBottom: 6 }}>No drafts yet</p>
-            <p style={{ fontSize: 13, color: "var(--ink-3)", marginBottom: 20 }}>
-              Start your first LaTeX document with AI assistance.
-            </p>
-            <button onClick={() => setCreating(true)} className="btn sm" style={{ background: "var(--accent)", borderColor: "var(--accent)", color: "white", gap: 5 }}>
-              <Plus size={13} /> New paper
-            </button>
-          </div>
-        )}
-
-        {/* Writing/Research: no filter results */}
-        {!loading && activeMode !== "review" && projects.length > 0 && visible.length === 0 && filter && (
-          <div className="card" style={{ padding: "60px 20px", textAlign: "center" }}>
-            <div style={{ fontFamily: "var(--font-serif)", fontSize: 28 }}>No papers match &ldquo;{filter}&rdquo;.</div>
-            <div style={{ color: "var(--ink-3)", marginTop: 6 }}>Try another name, or start a new one.</div>
-          </div>
-        )}
-
-        {/* Writing/Research: cards */}
-        {!loading && activeMode !== "review" && visible.length > 0 && (
-          view === "grid" ? (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
-              {visible.map((p, i) => (
-                <WritingCard
-                  key={p.id} project={p} index={i}
-                  onOpen={() => router.push(`/editor/${p.id}`)}
-                  onDelete={() => handleDelete(p.id, p.name)}
-                  deleting={deletingId === p.id}
+              {/* File upload */}
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".tex,.pdf"
+                  onChange={handleFileUpload}
+                  disabled={uploading}
+                  style={{ display: "none" }}
                 />
-              ))}
-            </div>
-          ) : (
-            <div className="card" style={{ overflow: "hidden", padding: 0 }}>
-              {visible.map((p, i) => (
-                <WritingRow
-                  key={p.id} project={p} index={i}
-                  onOpen={() => router.push(`/editor/${p.id}`)}
-                  onDelete={() => handleDelete(p.id, p.name)}
-                  deleting={deletingId === p.id}
-                />
-              ))}
-            </div>
-          )
-        )}
-
-        {/* Review tab: loading skeletons */}
-        {loading && activeMode === "review" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {[1, 2, 3].map(i => (
-              <div key={i} className="card" style={{ padding: 20 }}>
-                <div className="skeleton" style={{ height: 12, width: "30%", marginBottom: 10 }} />
-                <div className="skeleton" style={{ height: 20, width: "65%", marginBottom: 10 }} />
-                <div className="skeleton" style={{ height: 10, width: "45%" }} />
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Review tab: empty state */}
-        {!loading && activeMode === "review" && reviews.length === 0 && (
-          <div className="card fadein" style={{ padding: "60px 20px", textAlign: "center" }}>
-            <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: "var(--ink)" }}>No reviews yet.</div>
-            <div style={{ color: "var(--ink-3)", marginTop: 6, fontSize: 14 }}>
-              {projects.length === 0
-                ? "Create a paper in the Writing tab, then start a review from the editor."
-                : "Start your first review by clicking \u201cNew venue\u201d above."}
-            </div>
-            {projects.length > 0 && (
-              <button
-                className="btn sm"
-                style={{ marginTop: 20, background: "var(--accent-3)", borderColor: "var(--accent-3)", color: "white", gap: 5 }}
-                onClick={() => { setCreating(true); setPickerProjectId(projects[0].id); }}
-              >
-                <Plus size={13} /> New venue
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Review tab: review cards */}
-        {!loading && activeMode === "review" && visibleReviews.length > 0 && (
-          <div style={{ display: view === "grid" ? "grid" : "flex", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : undefined, flexDirection: view === "grid" ? undefined : "column", gap: view === "grid" ? 16 : 12 }}>
-            {visibleReviews.map((r, i) => {
-              const statusColor = r.status === "done" ? "var(--ok)" : r.status === "error" ? "var(--err)" : "var(--warn)";
-              const verdictColors: Record<string, string> = {
-                strong_accept: "var(--ok)", accept: "var(--ok)", weak_accept: "var(--ok)",
-                borderline: "var(--warn)",
-                weak_reject: "var(--err)", reject: "var(--err)", strong_reject: "var(--err)",
-              };
-              const verdictColor = r.meta_verdict ? (verdictColors[r.meta_verdict] ?? "var(--ink-3)") : "var(--ink-3)";
-              return (
-                <div
-                  key={r.id}
-                  className="card rise"
-                  style={{ padding: 18, cursor: "pointer", animationDelay: `${i * 40}ms` }}
-                  onClick={() => router.push(`/editor/${r.project_id}?mode=review`)}
-                  onMouseEnter={e => { e.currentTarget.style.borderColor = "color-mix(in oklab, var(--accent-3) 40%, var(--rule))"; }}
-                  onMouseLeave={e => { e.currentTarget.style.borderColor = "var(--rule)"; }}
+                <button
+                  className="btn ghost sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading}
+                  style={{ gap: 6, flex: 1, justifyContent: "center", padding: "12px 16px", border: "1px dashed var(--rule)", borderRadius: 8 }}
                 >
-                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                        <span className="chip" style={{ fontSize: 10, background: "color-mix(in oklab, var(--accent-3) 12%, transparent)", color: "var(--accent-3)", borderColor: "transparent", fontFamily: "var(--font-mono)" }}>
-                          {r.venue}
-                        </span>
-                        <span className="chip" style={{ fontSize: 10, fontFamily: "var(--font-mono)" }}>{r.mode}</span>
-                      </div>
-                      <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 20, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em" }}>
-                        {r.project_name}
-                      </h3>
-                      <div style={{ fontSize: 12, color: "var(--ink-4)", fontFamily: "var(--font-mono)", display: "flex", gap: 10 }}>
-                        <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                          <span style={{ width: 6, height: 6, borderRadius: "50%", background: statusColor, flexShrink: 0 }} />
-                          {r.status}
-                          {r.status === "running" && ` · ${r.progress_pct}%`}
-                        </span>
-                        <span>·</span>
-                        <span><Clock size={10} style={{ display: "inline", verticalAlign: "middle" }} /> {new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
-                      </div>
-                    </div>
-                    {r.meta_verdict && r.meta_overall !== null && (
-                      <div style={{ textAlign: "right", flexShrink: 0 }}>
-                        <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: verdictColor, lineHeight: 1 }}>
-                          {r.meta_overall.toFixed(1)}
-                        </div>
-                        <div style={{ fontSize: 10, color: verdictColor, fontFamily: "var(--font-mono)", letterSpacing: ".04em", marginTop: 2 }}>
-                          {r.meta_verdict.replace("_", " ")}
-                        </div>
-                      </div>
-                    )}
+                  <Upload size={14} />
+                  <span style={{ fontSize: 13 }}>Choose .tex or .pdf file</span>
+                </button>
+                {uploading && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink-3)", fontSize: 12 }}>
+                    <Loader2 size={13} className="animate-spin" /> Uploading…
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                )}
+              </div>
+              <p style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 8 }}>
+                Upload a file to create a project and start a review. To review an existing project, open it from the Review/Writing tab and switch to review mode.
+              </p>
+            </div>
+          </section>
         )}
 
-        {/* Shared with me (writing mode only) */}
-        {!loading && activeMode === "writing" && sharedProjects.length > 0 && (
-          <div style={{ marginTop: 40 }}>
-            <h2 style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 16, fontFamily: "var(--font-mono)", letterSpacing: ".04em", textTransform: "uppercase" }}>
-              Shared with me
-              <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>{sharedProjects.length}</span>
-            </h2>
+        {/* ── Main content ── */}
+        <section style={{ padding: "12px 28px 60px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
+
+          {/* Loading skeletons */}
+          {loading && activeMode !== "review" && (
             <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : "1fr", gap: 16 }}>
-              {sharedProjects.map((p, i) => (
-                view === "grid" ? (
-                  <div key={p.id} style={{ position: "relative" }}>
-                    <WritingCard
-                      project={p} index={i}
-                      onOpen={() => router.push(`/editor/${p.id}`)}
-                      onDelete={() => {}}
-                      deleting={false}
-                    />
-                    <span className="chip" style={{
-                      position: "absolute", top: 10, left: 10,
-                      fontSize: 9, fontFamily: "var(--font-mono)",
-                      background: "color-mix(in oklab, var(--accent) 12%, transparent)",
-                      borderColor: "transparent", color: "var(--accent)",
-                      textTransform: "uppercase", letterSpacing: ".05em",
-                    }}>
-                      {(p as Project & { role?: string }).role || "editor"}
-                    </span>
-                  </div>
-                ) : (
+              {[1, 2, 3].map(i => (
+                <div key={i} className="card" style={{ padding: 20 }}>
+                  <div className="skeleton" style={{ height: 12, width: "40%", marginBottom: 10 }} />
+                  <div className="skeleton" style={{ height: 20, width: "80%", marginBottom: 14 }} />
+                  <div className="skeleton" style={{ height: 10, width: "55%" }} />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Writing/Research: empty state */}
+          {!loading && activeMode !== "review" && projects.length === 0 && (
+            <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
+              <div style={{
+                width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
+                background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))",
+                display: "grid", placeItems: "center", fontSize: 28, fontFamily: "var(--font-serif)", color: "white",
+              }}>∫</div>
+              <p style={{ fontSize: 16, fontWeight: 600, color: "var(--ink)", marginBottom: 6 }}>No drafts yet</p>
+              <p style={{ fontSize: 13, color: "var(--ink-3)", marginBottom: 20 }}>
+                Start your first LaTeX document with AI assistance.
+              </p>
+              <button onClick={() => setCreating(true)} className="btn sm" style={{ background: "var(--accent)", borderColor: "var(--accent)", color: "white", gap: 5 }}>
+                <Plus size={13} /> New paper
+              </button>
+            </div>
+          )}
+
+          {/* Writing/Research: no filter results */}
+          {!loading && activeMode !== "review" && projects.length > 0 && visible.length === 0 && filter && (
+            <div className="card" style={{ padding: "60px 20px", textAlign: "center" }}>
+              <div style={{ fontFamily: "var(--font-serif)", fontSize: 28 }}>No papers match &ldquo;{filter}&rdquo;.</div>
+              <div style={{ color: "var(--ink-3)", marginTop: 6 }}>Try another name, or start a new one.</div>
+            </div>
+          )}
+
+          {/* Writing/Research: cards */}
+          {!loading && activeMode !== "review" && visible.length > 0 && (
+            view === "grid" ? (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
+                {visible.map((p, i) => (
+                  <WritingCard
+                    key={p.id} project={p} index={i}
+                    onOpen={() => router.push(`/editor/${p.id}`)}
+                    onDelete={() => handleDelete(p.id, p.name)}
+                    deleting={deletingId === p.id}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="card" style={{ overflow: "hidden", padding: 0 }}>
+                {visible.map((p, i) => (
                   <WritingRow
                     key={p.id} project={p} index={i}
                     onOpen={() => router.push(`/editor/${p.id}`)}
-                    onDelete={() => {}}
-                    deleting={false}
+                    onDelete={() => handleDelete(p.id, p.name)}
+                    deleting={deletingId === p.id}
                   />
-                )
+                ))}
+              </div>
+            )
+          )}
+
+          {/* Review tab: loading skeletons */}
+          {loading && activeMode === "review" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {[1, 2, 3].map(i => (
+                <div key={i} className="card" style={{ padding: 20 }}>
+                  <div className="skeleton" style={{ height: 12, width: "30%", marginBottom: 10 }} />
+                  <div className="skeleton" style={{ height: 20, width: "65%", marginBottom: 10 }} />
+                  <div className="skeleton" style={{ height: 10, width: "45%" }} />
+                </div>
               ))}
             </div>
-          </div>
-        )}
-      </section>
+          )}
+
+          {/* Review tab: empty state */}
+          {!loading && activeMode === "review" && reviews.length === 0 && (
+            <div className="card fadein" style={{ padding: "60px 20px", textAlign: "center" }}>
+              <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: "var(--ink)" }}>No reviews yet.</div>
+              <div style={{ color: "var(--ink-3)", marginTop: 6, fontSize: 14 }}>
+                {projects.length === 0
+                  ? "Create a paper in the Writing tab, then start a review from the editor."
+                  : "Start your first review by clicking \u201cNew venue\u201d above."}
+              </div>
+              {projects.length > 0 && (
+                <button
+                  className="btn sm"
+                  style={{ marginTop: 20, background: "var(--accent-3)", borderColor: "var(--accent-3)", color: "white", gap: 5 }}
+                  onClick={() => { setCreating(true); setPickerProjectId(projects[0].id); }}
+                >
+                  <Plus size={13} /> New venue
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Review tab: review cards */}
+          {!loading && activeMode === "review" && visibleReviews.length > 0 && (
+            <div style={{ display: view === "grid" ? "grid" : "flex", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : undefined, flexDirection: view === "grid" ? undefined : "column", gap: view === "grid" ? 16 : 12 }}>
+              {visibleReviews.map((r, i) => {
+                const statusColor = r.status === "done" ? "var(--ok)" : r.status === "error" ? "var(--err)" : "var(--warn)";
+                const verdictColors: Record<string, string> = {
+                  strong_accept: "var(--ok)", accept: "var(--ok)", weak_accept: "var(--ok)",
+                  borderline: "var(--warn)",
+                  weak_reject: "var(--err)", reject: "var(--err)", strong_reject: "var(--err)",
+                };
+                const verdictColor = r.meta_verdict ? (verdictColors[r.meta_verdict] ?? "var(--ink-3)") : "var(--ink-3)";
+                return (
+                  <div
+                    key={r.id}
+                    className="card rise"
+                    style={{ padding: 18, cursor: "pointer", animationDelay: `${i * 40}ms` }}
+                    onClick={() => router.push(`/editor/${r.project_id}?mode=review`)}
+                    onMouseEnter={e => { e.currentTarget.style.borderColor = "color-mix(in oklab, var(--accent-3) 40%, var(--rule))"; }}
+                    onMouseLeave={e => { e.currentTarget.style.borderColor = "var(--rule)"; }}
+                  >
+                    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                          <span className="chip" style={{ fontSize: 10, background: "color-mix(in oklab, var(--accent-3) 12%, transparent)", color: "var(--accent-3)", borderColor: "transparent", fontFamily: "var(--font-mono)" }}>
+                            {r.venue}
+                          </span>
+                          <span className="chip" style={{ fontSize: 10, fontFamily: "var(--font-mono)" }}>{r.mode}</span>
+                        </div>
+                        <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 20, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em" }}>
+                          {r.project_name}
+                        </h3>
+                        <div style={{ fontSize: 12, color: "var(--ink-4)", fontFamily: "var(--font-mono)", display: "flex", gap: 10 }}>
+                          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                            <span style={{ width: 6, height: 6, borderRadius: "50%", background: statusColor, flexShrink: 0 }} />
+                            {r.status}
+                            {r.status === "running" && ` · ${r.progress_pct}%`}
+                          </span>
+                          <span>·</span>
+                          <span><Clock size={10} style={{ display: "inline", verticalAlign: "middle" }} /> {new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
+                        </div>
+                      </div>
+                      {r.meta_verdict && r.meta_overall !== null && (
+                        <div style={{ textAlign: "right", flexShrink: 0 }}>
+                          <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: verdictColor, lineHeight: 1 }}>
+                            {r.meta_overall.toFixed(1)}
+                          </div>
+                          <div style={{ fontSize: 10, color: verdictColor, fontFamily: "var(--font-mono)", letterSpacing: ".04em", marginTop: 2 }}>
+                            {r.meta_verdict.replace("_", " ")}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Shared with me (writing mode only) */}
+          {!loading && activeMode === "writing" && sharedProjects.length > 0 && (
+            <div style={{ marginTop: 40 }}>
+              <h2 style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 16, fontFamily: "var(--font-mono)", letterSpacing: ".04em", textTransform: "uppercase" }}>
+                Shared with me
+                <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>{sharedProjects.length}</span>
+              </h2>
+              <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : "1fr", gap: 16 }}>
+                {sharedProjects.map((p, i) => (
+                  view === "grid" ? (
+                    <div key={p.id} style={{ position: "relative" }}>
+                      <WritingCard
+                        project={p} index={i}
+                        onOpen={() => router.push(`/editor/${p.id}`)}
+                        onDelete={() => { }}
+                        deleting={false}
+                      />
+                      <span className="chip" style={{
+                        position: "absolute", top: 10, left: 10,
+                        fontSize: 9, fontFamily: "var(--font-mono)",
+                        background: "color-mix(in oklab, var(--accent) 12%, transparent)",
+                        borderColor: "transparent", color: "var(--accent)",
+                        textTransform: "uppercase", letterSpacing: ".05em",
+                      }}>
+                        {(p as Project & { role?: string }).role || "editor"}
+                      </span>
+                    </div>
+                  ) : (
+                    <WritingRow
+                      key={p.id} project={p} index={i}
+                      onOpen={() => router.push(`/editor/${p.id}`)}
+                      onDelete={() => { }}
+                      deleting={false}
+                    />
+                  )
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
 
       </div>{/* end scrollable content */}
 

@@ -15,7 +15,7 @@ export function ReviewAgentsPanel() {
     <>
       <div style={{ padding: "12px 12px 6px" }}>
         <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
-          Agents · NeurIPS 2026
+          Agents
         </div>
         <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginTop: 2 }}>
           last run · 4m ago · in-depth
