@@ -79,7 +79,14 @@ async def websocket_endpoint(
                 break
             data = json.loads(raw)
 
-            if data.get("type") != "chat_message":
+            msg_type = data.get("type", "")
+
+            # ── Review chat message ──────────────────────────────────────
+            if msg_type == "review_chat_message":
+                await _handle_review_chat(ws, data, user_id)
+                continue
+
+            if msg_type != "chat_message":
                 continue
 
             content = data.get("content", "")
@@ -227,3 +234,130 @@ async def websocket_endpoint(
             "type": "presence_leave",
             "user_id": user_id,
         })
+
+
+# ── Review Chat Handler ──────────────────────────────────────────────────────
+
+async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
+    """Handle a review_chat_message WebSocket event."""
+    from app.models.review import Review, ReviewChatMessage
+    from app.review.chat_agent import run_review_chat_stream
+    from uuid import uuid4
+
+    review_id = data.get("review_id", "")
+    content = data.get("content", "")
+
+    if not review_id or not content:
+        await ws.send_text(json.dumps({"type": "error", "message": "Missing review_id or content"}))
+        return
+
+    print(f"\n[review-chat] User: {user_id[:8]}... | Review: {review_id[:8]}...")
+    print(f"[review-chat] Query: {content[:100]}")
+
+    try:
+        # Notify client that we're processing
+        await ws.send_text(json.dumps({"type": "review_chat_thinking"}))
+
+        # Load review from DB
+        async with AsyncSessionLocal() as db:
+            review = await db.get(Review, review_id)
+            if not review:
+                await ws.send_text(json.dumps({"type": "error", "message": "Review not found"}))
+                return
+
+            # Load knowledge base
+            kb = json.loads(review.knowledge_base_json) if review.knowledge_base_json else {}
+            if not kb:
+                await ws.send_text(json.dumps({
+                    "type": "error",
+                    "message": "Knowledge base not built yet. Please wait for the review to complete.",
+                }))
+                return
+
+            # Build review_data for @mention resolution
+            review_data = {
+                "findings": json.loads(review.findings_json or "[]"),
+                "strengths": json.loads(review.strengths_json or "[]"),
+                "benchmarks": json.loads(review.benchmarks_json or "[]"),
+            }
+
+            review_summary = kb.get("review_summary", "")
+
+            # Load conversation history
+            history_result = await db.execute(
+                select(ReviewChatMessage)
+                .where(ReviewChatMessage.review_id == review_id)
+                .order_by(ReviewChatMessage.created_at.asc())
+            )
+            history_msgs = history_result.scalars().all()
+
+            from langchain_core.messages import HumanMessage as HM, AIMessage as AM
+            history = []
+            for m in history_msgs[-16:]:  # last 16 messages = 8 turns
+                if m.role == "user":
+                    history.append(HM(content=m.content))
+                else:
+                    history.append(AM(content=m.content))
+
+            # Save user message
+            user_msg = ReviewChatMessage(
+                id=str(uuid4()),
+                review_id=review_id,
+                user_id=user_id,
+                role="user",
+                content=content,
+            )
+            db.add(user_msg)
+            await db.commit()
+
+        # Stream response
+        async def on_token(token: str):
+            try:
+                await ws.send_text(json.dumps({
+                    "type": "review_chat_delta",
+                    "content": token,
+                }))
+            except Exception:
+                pass
+
+        full_response = await run_review_chat_stream(
+            review_id=review_id,
+            user_id=user_id,
+            user_message=content,
+            knowledge_base=kb,
+            review_data=review_data,
+            review_summary=review_summary,
+            history=history,
+            on_token=on_token,
+        )
+
+        # Save assistant response
+        async with AsyncSessionLocal() as db:
+            assistant_msg = ReviewChatMessage(
+                id=str(uuid4()),
+                review_id=review_id,
+                user_id=user_id,
+                role="assistant",
+                content=full_response,
+            )
+            db.add(assistant_msg)
+            await db.commit()
+
+        # Send completion event
+        await ws.send_text(json.dumps({
+            "type": "review_chat_response",
+            "content": full_response,
+        }))
+
+        print(f"[review-chat] Response: {len(full_response)} chars")
+
+    except Exception as e:
+        print(f"[review-chat] Error: {e}")
+        traceback.print_exc()
+        try:
+            await ws.send_text(json.dumps({
+                "type": "error",
+                "message": f"Review chat error: {str(e)}",
+            }))
+        except Exception:
+            pass

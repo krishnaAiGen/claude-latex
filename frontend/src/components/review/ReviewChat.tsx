@@ -1,10 +1,15 @@
 "use client";
 
 import { useState, useRef, useMemo, useCallback, useEffect } from "react";
-import { Send, Plus, Clock } from "lucide-react";
+import { Send, Plus, Clock, Square, Copy, FileCode } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
 import { useEditorStore } from "@/store/editorStore";
-import { useChat } from "@/hooks/useChat";
+import { useReviewChat } from "@/hooks/useReviewChat";
 import { REVIEW_AGENTS, PAPER_SECTIONS } from "@/lib/reviewConstants";
+import { preprocessLatex } from "@/lib/preprocessLatex";
 
 interface ChatMsg {
   id: number;
@@ -38,6 +43,77 @@ function MentionChip({ id, label, color }: { id: string; label: string; color: s
     </span>
   );
 }
+
+/** Custom code block renderer with Copy + Insert buttons for LaTeX */
+function CodeBlock({ className, children }: { className?: string; children?: React.ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const code = String(children).replace(/\n$/, "");
+  const lang = className?.replace("language-", "") || "";
+  const isLatex = lang === "latex" || lang === "tex";
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const [showInsertMsg, setShowInsertMsg] = useState(false);
+  const handleInsert = () => {
+    setShowInsertMsg(true);
+    setTimeout(() => setShowInsertMsg(false), 3000);
+  };
+
+  return (
+    <div style={{ position: "relative", margin: "0.6em 0" }}>
+      <div style={{
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        padding: "4px 10px", fontSize: 10, fontFamily: "var(--font-mono)",
+        color: "var(--ink-4)", background: "color-mix(in oklab, var(--ink) 8%, var(--bg-2))",
+        borderRadius: "8px 8px 0 0", border: "1px solid var(--rule)", borderBottom: "none",
+        letterSpacing: ".04em", textTransform: "uppercase",
+      }}>
+        <span>{lang || "code"}</span>
+        <div style={{ display: "flex", gap: 4 }}>
+          <button onClick={handleCopy} className="btn ghost sm" style={{ padding: "2px 6px", fontSize: 10, gap: 3 }}>
+            <Copy size={10} /> {copied ? "Copied!" : "Copy"}
+          </button>
+          {isLatex && (
+            <button onClick={handleInsert} className="btn ghost sm" style={{ padding: "2px 6px", fontSize: 10, gap: 3, color: "var(--accent-3)" }}>
+              <FileCode size={10} /> Insert into editor
+            </button>
+          )}
+        </div>
+      </div>
+      <pre style={{
+        margin: 0, padding: "10px 12px",
+        borderRadius: "0 0 8px 8px",
+        background: "color-mix(in oklab, var(--ink) 5%, var(--bg-2))",
+        border: "1px solid var(--rule)", borderTop: "none",
+        overflowX: "auto",
+      }}>
+        <code style={{ fontSize: 12, lineHeight: 1.5, fontFamily: "var(--font-mono)", color: "var(--ink-2)" }}>
+          {code}
+        </code>
+      </pre>
+      {showInsertMsg && (
+        <div className="fadein" style={{ padding: "4px 10px", fontSize: 11, color: "var(--accent-2)", fontFamily: "var(--font-mono)", background: "color-mix(in oklab, var(--accent-2) 6%, transparent)", borderRadius: "0 0 8px 8px" }}>
+          Coming soon — for now, use the Copy button and paste into your editor.
+        </div>
+      )}
+    </div>
+  );
+}
+
+const mdComponents = {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  code({ className, children, ...props }: any) {
+    const isBlock = className || (typeof children === "string" && children.includes("\n"));
+    if (isBlock) {
+      return <CodeBlock className={className}>{children}</CodeBlock>;
+    }
+    return <code {...props}>{children}</code>;
+  },
+};
 
 function ReviewChatMessage({ m, findings, benchmarks }: {
   m: ChatMsg;
@@ -81,25 +157,31 @@ function ReviewChatMessage({ m, findings, benchmarks }: {
               ))}
             </div>
           )}
-          <div style={{ fontSize: 13.5, color: "var(--ink-2)", lineHeight: 1.6 }}>
-            {parts.map((p, i) => {
-              if (/^@F\d+$/i.test(p)) {
-                const f = findings.find(x => x.id.toLowerCase() === p.slice(1).toLowerCase());
-                if (f) {
-                  const agent = REVIEW_AGENTS.find(a => a.id === f.agent);
-                  return <MentionChip key={i} id={f.id} label={f.title} color={agent?.color ?? "var(--ink-3)"} />;
+          <div className="chat-markdown" style={{ fontSize: 13.5, color: "var(--ink-2)", lineHeight: 1.6 }}>
+            {m.who === "ai" ? (
+              <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={mdComponents}>
+                {preprocessLatex(m.body)}
+              </ReactMarkdown>
+            ) : (
+              parts.map((p, i) => {
+                if (/^@F\d+$/i.test(p)) {
+                  const f = findings.find(x => x.id.toLowerCase() === p.slice(1).toLowerCase());
+                  if (f) {
+                    const agent = REVIEW_AGENTS.find(a => a.id === f.agent);
+                    return <MentionChip key={i} id={f.id} label={f.title} color={agent?.color ?? "var(--ink-3)"} />;
+                  }
                 }
-              }
-              if (/^@B\d+$/i.test(p)) {
-                const b = benchmarks.find(x => x.id.toLowerCase() === p.slice(1).toLowerCase());
-                if (b) return <MentionChip key={i} id={b.id} label={b.title} color="var(--accent-3)" />;
-              }
-              if (/^@(abstract|introduction|related|method|experiments|ablations|conclusion)$/i.test(p)) {
-                const s = PAPER_SECTIONS.find(x => x.id === p.slice(1).toLowerCase());
-                if (s) return <MentionChip key={i} id={p.slice(1)} label={s.label} color="var(--ink-3)" />;
-              }
-              return <span key={i}>{p}</span>;
-            })}
+                if (/^@B\d+$/i.test(p)) {
+                  const b = benchmarks.find(x => x.id.toLowerCase() === p.slice(1).toLowerCase());
+                  if (b) return <MentionChip key={i} id={b.id} label={b.title} color="var(--accent-3)" />;
+                }
+                if (/^@(abstract|introduction|related|method|experiments|ablations|conclusion)$/i.test(p)) {
+                  const s = PAPER_SECTIONS.find(x => x.id === p.slice(1).toLowerCase());
+                  if (s) return <MentionChip key={i} id={p.slice(1)} label={s.label} color="var(--ink-3)" />;
+                }
+                return <span key={i}>{p}</span>;
+              })
+            )}
           </div>
           {m.actions && (
             <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
@@ -136,35 +218,37 @@ export default function ReviewChat() {
   const {
     reviewFindings,
     reviewBenchmarkPapers,
-    messages: storeMessages,
-    isAgentProcessing,
   } = useEditorStore();
-  const { sendMessage } = useChat();
+  const { messages: chatMessages, streamingContent, isProcessing, sendMessage: sendReviewMessage, stopStreaming } = useReviewChat();
+  const [panelWidth, setPanelWidth] = useState(380);
+  const resizingRef = useRef(false);
 
   const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<ChatMsg[]>([{
-    id: 1, who: "ai",
-    body: "I have full context on your review — findings, benchmark papers, and your draft. Ask about a finding, a benchmark paper, or a paper section.",
-    contextChips: [{ label: "Review assistant", sub: `${reviewFindings.length || 0} findings · ${reviewBenchmarkPapers.length || 0} benchmarks` }],
-  }]);
   const [mention, setMention] = useState<MentionState | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
-  const baselineLengthRef = useRef(storeMessages.length);
 
-  // Watch for new AI responses from the real backend
+  // Build display messages from review chat state
+  const messages: ChatMsg[] = useMemo(() => {
+    const welcome: ChatMsg = {
+      id: 0, who: "ai",
+      body: "I have full context on your review — findings, benchmark papers, and your draft. Ask about a finding, a benchmark paper, or a paper section.",
+      contextChips: [{ label: "Review assistant", sub: `${reviewFindings.length || 0} findings · ${reviewBenchmarkPapers.length || 0} benchmarks` }],
+    };
+    const mapped = chatMessages.map((m, i) => ({
+      id: i + 1,
+      who: (m.role === "user" ? "me" : "ai") as "me" | "ai",
+      body: m.content,
+    }));
+    return [welcome, ...mapped];
+  }, [chatMessages, reviewFindings.length, reviewBenchmarkPapers.length]);
+
+  const isAgentProcessing = isProcessing;
+
+  // Auto-scroll on new messages or streaming
   useEffect(() => {
-    const newMsgs = storeMessages.slice(baselineLengthRef.current);
-    const lastNew = newMsgs.filter(m => m.role === "assistant").at(-1);
-    if (lastNew) {
-      setMessages(prev => {
-        if (prev.some(m => String(m.id) === lastNew.id)) return prev;
-        return [...prev, { id: lastNew.id as unknown as number, who: "ai" as const, body: lastNew.content }];
-      });
-      baselineLengthRef.current = storeMessages.length;
-      setTimeout(() => endRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
-    }
-  }, [storeMessages]);
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, streamingContent]);
 
   const mentionOptions = useMemo(() => {
     if (!mention) return [];
@@ -202,20 +286,37 @@ export default function ReviewChat() {
 
   const send = useCallback(() => {
     if (!input.trim() || isAgentProcessing) return;
-    const userMsg: ChatMsg = { id: Date.now(), who: "me", body: input };
-    setMessages(m => [...m, userMsg]);
+    sendReviewMessage(input);
     setInput("");
     setMention(null);
-    // Inject review context so the AI knows about findings and benchmarks
-    const ctx = reviewFindings.length > 0
-      ? { selected_text: `[Review context: ${reviewFindings.length} findings, ${reviewBenchmarkPapers.length} benchmark papers]` }
-      : undefined;
-    sendMessage(input, ctx);
-    setTimeout(() => endRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
-  }, [input, isAgentProcessing, sendMessage, reviewFindings, reviewBenchmarkPapers]);
+  }, [input, isAgentProcessing, sendReviewMessage]);
 
   return (
-    <aside style={{ display: "flex", flexDirection: "column", minWidth: 0, background: "var(--bg)", height: "100%" }}>
+    <aside style={{ display: "flex", flexDirection: "row", minWidth: 0, background: "var(--bg)", height: "100%", width: panelWidth }}>
+      {/* Resize handle (left edge) */}
+      <div
+        style={{ width: 4, cursor: "col-resize", background: "transparent", flexShrink: 0, zIndex: 10 }}
+        onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--accent-3) 30%, transparent)"; }}
+        onMouseLeave={e => { if (!resizingRef.current) e.currentTarget.style.background = "transparent"; }}
+        onMouseDown={e => {
+          e.preventDefault();
+          resizingRef.current = true;
+          const startX = e.clientX;
+          const startW = panelWidth;
+          const onMove = (ev: MouseEvent) => {
+            const diff = startX - ev.clientX;
+            setPanelWidth(Math.max(280, Math.min(700, startW + diff)));
+          };
+          const onUp = () => {
+            resizingRef.current = false;
+            document.removeEventListener("mousemove", onMove);
+            document.removeEventListener("mouseup", onUp);
+          };
+          document.addEventListener("mousemove", onMove);
+          document.addEventListener("mouseup", onUp);
+        }}
+      />
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0 }}>
       {/* Header */}
       <div style={{ padding: "10px 12px 8px", borderBottom: "1px solid var(--rule)", background: "var(--bg-2)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div>
@@ -248,13 +349,24 @@ export default function ReviewChat() {
         {messages.map(m => <ReviewChatMessage key={m.id} m={m} findings={reviewFindings} benchmarks={reviewBenchmarkPapers} />)}
         {isAgentProcessing && (
           <div className="fadein" style={{ padding: "12px 14px", borderBottom: "1px solid var(--rule)" }}>
-            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
               <div style={{ width: 22, height: 22, borderRadius: 6, background: "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))", flexShrink: 0 }} />
-              <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink-3)", fontSize: 13 }}>
-                {[0, 1, 2].map(i => (
-                  <span key={i} className="thinking-dot" style={{ animationDelay: `${i * 0.15}s` }} />
-                ))}
-                <span style={{ marginLeft: 6 }}>checking findings &amp; benchmarks…</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                {streamingContent ? (
+                  <div className="chat-markdown" style={{ fontSize: 13.5, color: "var(--ink-2)", lineHeight: 1.6 }}>
+                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
+                      {preprocessLatex(streamingContent)}
+                    </ReactMarkdown>
+                    <span style={{ display: "inline-block", width: 6, height: 14, background: "var(--accent-3)", marginLeft: 1, animation: "blink 0.8s step-end infinite", verticalAlign: "text-bottom" }} />
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink-3)", fontSize: 13 }}>
+                    {[0, 1, 2].map(i => (
+                      <span key={i} className="thinking-dot" style={{ animationDelay: `${i * 0.15}s` }} />
+                    ))}
+                    <span style={{ marginLeft: 6 }}>searching review context…</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -355,6 +467,19 @@ export default function ReviewChat() {
           >
             <Send size={13} />
           </button>
+          {isAgentProcessing && (
+            <button
+              onClick={stopStreaming}
+              className="btn ghost icon"
+              title="Stop generating"
+              style={{
+                position: "absolute", right: 40, bottom: 8,
+                color: "var(--err)",
+              }}
+            >
+              <Square size={13} />
+            </button>
+          )}
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, fontSize: 11, color: "var(--ink-4)" }}>
           <span>
@@ -363,9 +488,15 @@ export default function ReviewChat() {
             <span className="kbd">@B</span>{" "}
             <span className="kbd">@section</span>
           </span>
-          <span style={{ fontFamily: "var(--font-mono)" }}>{input.length}/4000</span>
+          <span style={{ fontFamily: "var(--font-mono)" }}>
+            {isAgentProcessing
+              ? <button onClick={stopStreaming} style={{ color: "var(--err)", background: "none", border: "none", cursor: "pointer", fontSize: 11, fontFamily: "var(--font-mono)" }}>■ Stop</button>
+              : `${input.length}/4000`
+            }
+          </span>
         </div>
       </div>
+      </div>{/* end inner column */}
     </aside>
   );
 }

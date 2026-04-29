@@ -393,6 +393,80 @@ async def export_review_pdf(
     )
 
 
+# ── Review Chat Messages ──────────────────────────────────────────────────────
+
+@router.get("/projects/{project_id}/review/{review_id}/chat")
+async def list_review_chat(
+    project_id: str,
+    review_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all chat messages for a review."""
+    from app.models.review import ReviewChatMessage
+    result = await db.execute(
+        select(ReviewChatMessage)
+        .where(ReviewChatMessage.review_id == review_id)
+        .order_by(ReviewChatMessage.created_at.asc())
+    )
+    messages = result.scalars().all()
+    return [
+        {
+            "id": m.id,
+            "role": m.role,
+            "content": m.content,
+            "context": json.loads(m.context) if m.context else None,
+            "created_at": m.created_at.isoformat(),
+        }
+        for m in messages
+    ]
+
+
+@router.post("/projects/{project_id}/review/{review_id}/chat")
+async def save_review_chat_message(
+    project_id: str,
+    review_id: str,
+    body: dict,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save a chat message for a review."""
+    from app.models.review import ReviewChatMessage
+    from uuid import uuid4
+    msg = ReviewChatMessage(
+        id=str(uuid4()),
+        review_id=review_id,
+        user_id=user["id"],
+        role=body.get("role", "user"),
+        content=body.get("content", ""),
+        context=json.dumps(body.get("context")) if body.get("context") else None,
+    )
+    db.add(msg)
+    await db.commit()
+    return {"id": msg.id}
+
+
+@router.delete("/projects/{project_id}/review/{review_id}/chat")
+async def clear_review_chat(
+    project_id: str,
+    review_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Clear all chat messages for a review."""
+    from app.models.review import ReviewChatMessage
+    await db.execute(
+        select(ReviewChatMessage)
+        .where(ReviewChatMessage.review_id == review_id)
+    )
+    from sqlalchemy import delete
+    await db.execute(
+        delete(ReviewChatMessage).where(ReviewChatMessage.review_id == review_id)
+    )
+    await db.commit()
+    return {"cleared": True}
+
+
 # ── WS /api/reviews/{review_id}/stream ──────────────────────────────────────
 
 @router.websocket("/reviews/{review_id}/stream")

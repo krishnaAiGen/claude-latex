@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     meta_model: str = "anthropic/claude-sonnet-4-6"        # Meta-reviewer synthesis + score calibrator
     light_model: str = "google/gemini-3-flash-preview"     # Benchmark filtering, keywords, digest (cheap calls)
     fallback_model: str = "anthropic/claude-sonnet-4-6"    # Retry on any model failure
+
+    # Review chatbot — model assignments
+    chat_router_model: str = "google/gemini-3-flash-preview"   # Query classifier (general vs review) — cheap, fast
+    chat_answer_model: str = "deepseek/deepseek-v3.2"           # Chat response generation — cost efficient
     review_log: bool = False  # Set REVIEW_LOG=true in .env to enable per-review log files
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
 

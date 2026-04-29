@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { Sparkles, Code, ChevronRight } from "lucide-react";
 import type { ReviewFinding, BenchmarkPaper } from "@/lib/types";
 import { REVIEW_AGENTS, FALLBACK_AGENT } from "@/lib/reviewConstants";
@@ -62,16 +63,11 @@ export default function FindingCard({ finding: f, active, onClick, compact, benc
   const agent = REVIEW_AGENTS.find(a => a.id === f.agent) ?? FALLBACK_AGENT;
   const sev = SEVERITY_META[f.severity];
 
+  const [showComingSoon, setShowComingSoon] = useState(false);
   const handleAutoFix = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const lineInfo = f.line != null ? ` on line ${f.line}` : "";
-    window.dispatchEvent(new CustomEvent("comment-ai-action", {
-      detail: {
-        message: `Apply this review suggestion${lineInfo}: "${f.fix}"`,
-        commentLine: f.line ?? undefined,
-        commentText: f.title,
-      },
-    }));
+    setShowComingSoon(true);
+    setTimeout(() => setShowComingSoon(false), 3000);
   };
 
   return (
@@ -178,6 +174,11 @@ export default function FindingCard({ finding: f, active, onClick, compact, benc
                   </div>
                 )}
               </div>
+              {showComingSoon && (
+                <div className="fadein" style={{ fontSize: 11, color: "var(--accent-2)", fontFamily: "var(--font-mono)", marginTop: 6 }}>
+                  Coming soon — auto-fix with diff view is under development.
+                </div>
+              )}
             </div>
           )}
         </>

@@ -469,6 +469,28 @@ async def run_review_pipeline(
         rlog.log_pipeline_complete(len(final_findings), meta.verdict, meta.overall, pipeline_elapsed / 1000)
         rlog.log_token_summary(tracker)
 
+        # ── Build knowledge base for review chatbot ──────────────────────
+        try:
+            from app.review.knowledge_base import build_knowledge_base
+            kb = await build_knowledge_base(
+                latex=latex,
+                findings_json=json.dumps([f.model_dump() for f in final_findings]),
+                strengths_json=json.dumps([s.model_dump() for s in all_strengths]),
+                benchmarks_json=json.dumps([b.model_dump() for b in benchmarks]),
+                meta_json=json.dumps(meta.model_dump()),
+                venue=venue,
+                topic=topic,
+            )
+            async with AsyncSessionLocal() as db:
+                review = await db.get(Review, review_id)
+                if review:
+                    review.knowledge_base_json = json.dumps(kb)
+                    await db.commit()
+            print(f"[pipeline] Knowledge base built: {kb.get('chunk_count', 0)} chunks")
+        except Exception as kb_err:
+            logger.warning("[review:%s] Knowledge base build failed: %s", review_id, kb_err)
+            print(f"[pipeline] Knowledge base build failed: {kb_err}")
+
         # ── Save to cache ────────────────────────────────────────────────
         try:
             CACHE_DIR.mkdir(parents=True, exist_ok=True)

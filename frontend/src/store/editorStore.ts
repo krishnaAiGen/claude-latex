@@ -125,6 +125,16 @@ interface EditorStore {
   setActiveReviewFinding: (id: string | null) => void;
   setReviewOutputTab: (tab: "meta" | "sections" | "benchmark") => void;
 
+  // Review chat (separate from editor chat)
+  reviewChatMessages: ChatMessageData[];
+  reviewChatStreaming: string;
+  isReviewChatProcessing: boolean;
+  addReviewChatMessage: (msg: ChatMessageData) => void;
+  setReviewChatMessages: (msgs: ChatMessageData[]) => void;
+  setReviewChatProcessing: (processing: boolean) => void;
+  appendReviewChatStreaming: (content: string) => void;
+  clearReviewChatStreaming: () => void;
+
   // Left sidebar
   leftTab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks";
   setLeftTab: (tab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks") => void;
@@ -306,6 +316,16 @@ export const useEditorStore = create<EditorStore>((set) => ({
     set({ reviewFindings: findings, reviewStrengths: strengths, reviewDimensionScores: scores, reviewMetaRecommendation: meta, reviewBenchmarkPapers: benchmarks, reviewPhase: "done" }),
   setActiveReviewFinding: (id) => set({ activeReviewFinding: id }),
   setReviewOutputTab: (tab) => set({ reviewOutputTab: tab }),
+
+  // Review chat state (separate from editor chat)
+  reviewChatMessages: [],
+  reviewChatStreaming: "",
+  isReviewChatProcessing: false,
+  addReviewChatMessage: (msg) => set((s) => ({ reviewChatMessages: [...s.reviewChatMessages, msg] })),
+  setReviewChatMessages: (msgs) => set({ reviewChatMessages: msgs }),
+  setReviewChatProcessing: (processing) => set({ isReviewChatProcessing: processing }),
+  appendReviewChatStreaming: (content) => set((s) => ({ reviewChatStreaming: s.reviewChatStreaming + content })),
+  clearReviewChatStreaming: () => set({ reviewChatStreaming: "" }),
 
   // Collaboration
   myRole: null,

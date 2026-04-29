@@ -148,3 +148,24 @@ async def run_migrations():
         await conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_reviews_project_id ON reviews(project_id)"
         ))
+
+        # Knowledge base column for review chatbot
+        await conn.execute(text(
+            "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS knowledge_base_json TEXT"
+        ))
+
+        # Review chat messages (separate from editor chat)
+        await conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS review_chat_messages (
+                id VARCHAR(36) PRIMARY KEY,
+                review_id VARCHAR(36) NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+                user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                role VARCHAR(20) NOT NULL,
+                content TEXT NOT NULL,
+                context JSONB,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """))
+        await conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_review_chat_messages_review_id ON review_chat_messages(review_id)"
+        ))
