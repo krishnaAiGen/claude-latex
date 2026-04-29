@@ -22,7 +22,7 @@ Output a single JSON object:
     {
       "significance": "groundbreaking|major|minor",
       "title": "one-line headline (max 80 chars)",
-      "body": "2-3 sentence explanation. Cite benchmarks inline.",
+      "body": "2-3 sentence explanation. MUST cite benchmarks inline as [PL1], [PG3], [NL1] etc.",
       "relatedBenchmarks": ["PL1"]
     }
   ],
@@ -32,8 +32,8 @@ Output a single JSON object:
       "title": "one-line headline (max 80 chars)",
       "section": "section name",
       "line": null or integer,
-      "body": "2-3 sentence explanation. Cite benchmarks inline.",
-      "fix": "concrete suggested change",
+      "body": "2-3 sentence explanation. MUST cite benchmarks inline when referencing methods, results, or standards.",
+      "fix": "concrete suggested change. Cite benchmark papers that demonstrate the fix.",
       "fixability": "easy|moderate|hard",
       "relatedBenchmarks": ["PG1"],
       "confidence": 0.0-1.0
@@ -43,13 +43,16 @@ Output a single JSON object:
 
 Rules:
 - Output ONLY the JSON object, no prose, no markdown fences.
-- strengths: 2-7 findings (find as many genuine strengths as the paper deserves — do NOT pad with trivial observations).
-  - groundbreaking: exceptional soundness (formal proofs verified, comprehensive validation on independent cohorts)
-  - major: solid claims well-supported by evidence (proper statistical tests, adequate baselines, valid experimental design matching [PL#] standards)
-  - minor: acceptable soundness (reasonable assumptions, basic validation present)
-  - Cite benchmarks: "The experimental design matches the rigor in [PL1] 'Title' (Authors, Year)"
-- weaknesses: 2-7 findings (find as many genuine weaknesses as exist — do NOT fabricate issues). Focus on unsupported claims, flawed proofs, missing baselines.
-  - Cite benchmarks: "Unlike [PG2] 'Title' which validates on 3 independent datasets, this paper..."
+- strengths: 2-7 findings. Do NOT pad with trivial observations.
+- weaknesses: 2-7 findings. Do NOT fabricate issues. Focus on unsupported claims, flawed proofs, missing baselines.
+
+CITATION RULES (MANDATORY):
+- ONLY cite benchmark papers that appear in the CONTEXT provided above. Do NOT invent or hallucinate citation IDs.
+- EVERY body field MUST cite at least one benchmark paper inline using the exact IDs from context.
+- EVERY fix field MUST reference a benchmark paper that demonstrates the suggested approach.
+- When mentioning methods/techniques, cite the benchmark paper from context that uses it.
+- Format: "Unlike [PG2] which validates on 3 datasets, this paper..." or "The design matches [PL1]..."
+- If no benchmark paper in context is relevant, do NOT fabricate a citation.
 - Use PAPER_LOCAL [PL#], PAPER_GLOBAL [PG#], PAPER_METHODOLOGY [PM#], NOT_PAPER_LOCAL [NL#].
 """
 

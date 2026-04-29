@@ -22,7 +22,7 @@ Output a single JSON object:
     {
       "significance": "groundbreaking|major|minor",
       "title": "one-line headline (max 80 chars)",
-      "body": "2-3 sentence explanation. Cite benchmarks inline.",
+      "body": "2-3 sentence explanation. MUST cite benchmarks inline as [PL1], [PG3], [NL1] etc.",
       "relatedBenchmarks": ["PL1"]
     }
   ],
@@ -32,8 +32,8 @@ Output a single JSON object:
       "title": "one-line headline (max 80 chars)",
       "section": "section name",
       "line": null or integer,
-      "body": "2-3 sentence explanation. Cite benchmarks inline.",
-      "fix": "concrete suggested change",
+      "body": "2-3 sentence explanation. MUST cite benchmarks inline when referencing methods, results, or standards.",
+      "fix": "concrete suggested change. Cite benchmark papers that demonstrate the fix.",
       "fixability": "easy|moderate|hard",
       "relatedBenchmarks": [],
       "confidence": 0.0-1.0
@@ -43,16 +43,17 @@ Output a single JSON object:
 
 Rules:
 - Output ONLY the JSON object, no prose, no markdown fences.
-- strengths: 2-7 findings (find as many genuine strengths as the paper deserves — do NOT pad with trivial observations).
-  - groundbreaking: exceptional rigor (reproducibility package with code+data, formal convergence guarantees, comprehensive ablation study covering all components)
-  - major: solid rigor meeting venue standards (proper k-fold cross-validation, multiple datasets, statistical significance tests, as seen in [PL#] papers)
-  - minor: adequate rigor (basic hyperparameter search, single dataset but well-justified, reasonable ablation)
-  - Cite benchmarks: "Cross-validation protocol matches [PL1] 'Title' (Authors, Year) which is the venue standard"
-- weaknesses: 2-7 findings (find as many genuine weaknesses as exist — do NOT fabricate issues). Flag missing confidence intervals, insufficient seeds, unreported hyperparameters.
-  - Cite benchmarks: "Per venue standards (see [NL1] 'Title'), this journal expects significance testing..."
-- Use PAPER_LOCAL [PL#] for same-topic same-venue experimental standards.
-- Use PAPER_METHODOLOGY [PM#] for method-specific rigor (e.g., "ensemble papers typically ablate components").
-- Use NOT_PAPER_LOCAL [NL#] for venue general rigor standards.
+- strengths: 2-7 findings. Do NOT pad with trivial observations.
+- weaknesses: 2-7 findings. Do NOT fabricate issues. Flag missing confidence intervals, insufficient seeds, unreported hyperparameters.
+
+CITATION RULES (MANDATORY):
+- ONLY cite benchmark papers that appear in the CONTEXT provided above. Do NOT invent or hallucinate citation IDs.
+- EVERY body field MUST cite at least one benchmark paper inline using the exact IDs from context.
+- EVERY fix field MUST reference a benchmark paper that demonstrates the suggested approach.
+- When mentioning methods/techniques, cite the benchmark paper from context that uses it.
+- Format: "Per venue standards [NL1], this journal expects significance testing..." or "As in [PL3]..."
+- If no benchmark paper in context is relevant, do NOT fabricate a citation.
+- Use PAPER_LOCAL [PL#], PAPER_GLOBAL [PG#], PAPER_METHODOLOGY [PM#], NOT_PAPER_LOCAL [NL#].
 """
 
 

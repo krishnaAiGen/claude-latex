@@ -861,25 +861,28 @@ async def fetch_benchmarks(
             print(f"[benchmark] ✗ {pass_label} failed: {e}")
             await emit(f"{pass_label} encountered an issue: {e}", pct=pct_end)
 
-    # ── Pass 1: title + source:"venue" ───────────────────────────────────
+    # Helper: check if we have category diversity
+    def _has_diversity() -> bool:
+        has_pl = any(p.context_type == "paper_local" for p in all_papers)
+        has_pg = any(p.context_type == "paper_global" for p in all_papers)
+        return has_pl and has_pg
+
+    # ── Pass 1: title + source:"venue" (paper_local) ──────────────────────
     print(f"\n[benchmark] ── PASS 1: title + source:venue ──")
     query1 = _build_venue_query(topic, venue)
     await emit(f"Pass 1: searching in {venue}…", pct=4)
     await _run_pass("Pass 1", query1, 4, 7, ctx_type="paper_local", prefix="PL")
+    # Do NOT early-return here — always run Pass 2 for cross-venue papers
 
-    if len(all_papers) >= target:
-        await emit(f"Target reached! {len(all_papers)} papers", pct=14)
-        all_papers = await _enrich_with_abstracts(all_papers[:target], rlog, on_event)
-        return _finalize(all_papers, target, t0, rlog)
-
-    # ── Pass 2: title only (no venue) ────────────────────────────────────
+    # ── Pass 2: title only (no venue, paper_global) ───────────────────────
     print(f"\n[benchmark] ── PASS 2: title only ──")
-    await emit(f"Need more ({len(all_papers)}/{target}) — Pass 2: broadening search…", pct=7)
+    await emit(f"Pass 2: broadening search across all venues…", pct=7)
     await _run_pass("Pass 2", topic, 7, 9, ctx_type="paper_global", prefix="PG")
 
-    if len(all_papers) >= target:
-        await emit(f"Target reached! {len(all_papers)} papers", pct=14)
-        all_papers = await _enrich_with_abstracts(all_papers[:target], rlog, on_event)
+    # Only early-return after Pass 2 if we have BOTH categories and enough total
+    if len(all_papers) >= target and _has_diversity():
+        await emit(f"Target reached with diversity! {len(all_papers)} papers", pct=14)
+        all_papers = await _enrich_with_abstracts(all_papers, rlog, on_event)
         return _finalize(all_papers, target, t0, rlog)
 
     # ── Pass 3: keyword extraction + search ──────────────────────────────
@@ -922,9 +925,9 @@ async def fetch_benchmarks(
                 if total_new:
                     await emit(f"  Keyword {i+1}: +{total_new} papers ({len(all_papers)}/{target})", pct=11)
 
-    if len(all_papers) >= target:
-        await emit(f"Target reached! {len(all_papers)} papers", pct=14)
-        all_papers = await _enrich_with_abstracts(all_papers[:target], rlog, on_event)
+    if len(all_papers) >= target and _has_diversity():
+        await emit(f"Target reached with diversity! {len(all_papers)} papers", pct=14)
+        all_papers = await _enrich_with_abstracts(all_papers, rlog, on_event)
         return _finalize(all_papers, target, t0, rlog)
 
     # ── Pass 4: LLM reformulated queries (5 queries, centered on topic) ──
@@ -989,7 +992,8 @@ async def fetch_benchmarks(
 
     total_elapsed = time.monotonic() - t0
     if all_papers:
-        all_papers = await _enrich_with_abstracts(all_papers[:target], rlog, on_event)
+        # Enrich ALL papers first, then _finalize will select the best diverse set
+        all_papers = await _enrich_with_abstracts(all_papers, rlog, on_event)
         print(f"\n[benchmark] ✓ DONE: {len(all_papers)} papers in {total_elapsed:.1f}s")
         await emit(f"Benchmark search complete — {len(all_papers)} papers in {total_elapsed:.1f}s", pct=15)
         return _finalize(all_papers, target, t0, rlog)
@@ -1016,8 +1020,8 @@ def _finalize(
     rlog: ReviewLogger | None,
 ) -> list[BenchmarkPaper]:
     result = papers[:target]
-    for i, p in enumerate(result, 1):
-        p.id = f"B{i}"
+    # Keep original IDs (PL1, PG3, PM2, etc.) — agents reference them in findings.
+    # Do NOT reassign to B1, B2, B3 as that breaks the link between findings and benchmarks.
     elapsed = int((time.monotonic() - t0) * 1000)
     if rlog:
         rlog.log_benchmark_response(result, "google_scholar+semantic_scholar", elapsed)
