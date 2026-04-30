@@ -232,7 +232,7 @@ export default function ReviewChat() {
   const messages: ChatMsg[] = useMemo(() => {
     const welcome: ChatMsg = {
       id: 0, who: "ai",
-      body: "I have full context on your review — findings, benchmark papers, and your draft. Ask about a finding, a benchmark paper, or a paper section.",
+      body: "I have full context on your review — findings, benchmark papers, and your draft. Ask about a finding, a benchmark paper, or a paper section.\n\nTip: Use **@F1** to reference a finding, **@B3** to reference a benchmark paper, or **@section** to reference a paper section.",
       contextChips: [{ label: "Review assistant", sub: `${reviewFindings.length || 0} findings · ${reviewBenchmarkPapers.length || 0} benchmarks` }],
     };
     const mapped = chatMessages.map((m, i) => ({
