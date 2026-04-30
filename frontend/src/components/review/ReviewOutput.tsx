@@ -41,7 +41,7 @@ export default function ReviewOutput() {
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
           <div>
             <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
-              review · {reviewConfig?.venue ?? "neurips26"} · {reviewConfig?.mode === "speed" ? "speed" : "in-depth"} · finished 4m ago
+              review · {reviewConfig?.venue ?? "unknown venue"} · {reviewConfig?.mode ?? "speed"} · finished
             </div>
             <div style={{ fontSize: 18, fontFamily: "var(--font-serif)", letterSpacing: "-0.01em", marginTop: 2, color: "var(--ink)" }}>
               {meta.verdict}{" "}
