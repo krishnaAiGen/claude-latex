@@ -7,12 +7,8 @@ export interface ModelOption {
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
-  { id: "anthropic/claude-opus-4.6", name: "Claude Opus 4.6", tier: "Best", inputPrice: "$5", outputPrice: "$25" },
-  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro", tier: "Best", inputPrice: "$2", outputPrice: "$12" },
-  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Medium", inputPrice: "$3", outputPrice: "$15" },
-  { id: "minimax/minimax-m2.5", name: "Minimax M2.5", tier: "Medium", inputPrice: "$0.25", outputPrice: "$1.20" },
-  { id: "anthropic/claude-haiku-4.5", name: "Claude Haiku 4.5", tier: "Lowest", inputPrice: "$1", outputPrice: "$5" },
-  { id: "openai/gpt-oss-20b:free", name: "GPT OSS 20B", tier: "Lowest", inputPrice: "$0", outputPrice: "$0" },
+  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15" },
+  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38" },
 ];
 
 export interface Project {

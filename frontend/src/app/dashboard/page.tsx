@@ -89,7 +89,7 @@ function WritingCard({
       <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>
         Writing
       </div>
-      <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "6px 0 4px", letterSpacing: "-0.01em", color: "var(--ink)" }}>
+      <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "6px 0 4px", letterSpacing: "-0.01em", color: "var(--ink)", WebkitTextStroke: "0.3px" }}>
         {project.name}
       </h3>
 
@@ -168,7 +168,7 @@ function WritingRow({
     >
       <div>
         <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>Writing</div>
-        <div style={{ fontFamily: "var(--font-serif)", fontSize: 20, color: "var(--ink)" }}>{project.name}</div>
+        <div style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, letterSpacing: "-0.01em", color: "var(--ink)", WebkitTextStroke: "0.3px" }}>{project.name}</div>
       </div>
       <div style={{ fontSize: 13, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>{pages}p · {words.toLocaleString()} w</div>
       <div>
@@ -272,8 +272,8 @@ export default function DashboardPage() {
   const meta = MODE_META[activeMode];
   const hero = HERO_TEXT[activeMode];
 
-  // Writing + Research both show the projects list; Review shows its own data
-  const rawList = activeMode !== "review" ? projects : [];
+  // Writing shows projects, Research is separate (coming soon), Review shows reviews
+  const rawList = activeMode === "writing" ? projects : [];
   const visible = rawList.filter(p => p.name.toLowerCase().includes(filter.toLowerCase()));
   const visibleReviews = reviews.filter(r =>
     (r.project_name || "").toLowerCase().includes(filter.toLowerCase()) ||
@@ -282,7 +282,7 @@ export default function DashboardPage() {
 
   const tabCounts: Record<DashMode, number> = {
     writing: projects.length,
-    research: projects.length,
+    research: 0,
     review: reviews.length,
   };
 
@@ -583,8 +583,23 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* Writing/Research: empty state */}
-          {!loading && activeMode !== "review" && projects.length === 0 && (
+          {/* Research: coming soon */}
+          {!loading && activeMode === "research" && (
+            <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
+              <div style={{
+                width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
+                background: "conic-gradient(from 210deg, var(--accent-2), var(--accent-3), var(--accent), var(--accent-2))",
+                display: "grid", placeItems: "center", fontSize: 28, fontFamily: "var(--font-serif)", color: "white",
+              }}>Σ</div>
+              <p style={{ fontSize: 16, fontWeight: 600, color: "var(--ink)", marginBottom: 6 }}>Research collections — coming soon</p>
+              <p style={{ fontSize: 13, color: "var(--ink-3)", marginBottom: 6 }}>
+                Reading lists, literature reviews, and annotated paper libraries will be available here.
+              </p>
+            </div>
+          )}
+
+          {/* Writing: empty state */}
+          {!loading && activeMode === "writing" && projects.length === 0 && (
             <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
               <div style={{
                 width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
@@ -601,16 +616,16 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* Writing/Research: no filter results */}
-          {!loading && activeMode !== "review" && projects.length > 0 && visible.length === 0 && filter && (
+          {/* Writing: no filter results */}
+          {!loading && activeMode === "writing" && projects.length > 0 && visible.length === 0 && filter && (
             <div className="card" style={{ padding: "60px 20px", textAlign: "center" }}>
               <div style={{ fontFamily: "var(--font-serif)", fontSize: 28 }}>No papers match &ldquo;{filter}&rdquo;.</div>
               <div style={{ color: "var(--ink-3)", marginTop: 6 }}>Try another name, or start a new one.</div>
             </div>
           )}
 
-          {/* Writing/Research: cards */}
-          {!loading && activeMode !== "review" && visible.length > 0 && (
+          {/* Writing: cards */}
+          {!loading && activeMode === "writing" && visible.length > 0 && (
             view === "grid" ? (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
                 {visible.map((p, i) => (
@@ -698,7 +713,7 @@ export default function DashboardPage() {
                           </span>
                           <span className="chip" style={{ fontSize: 10, fontFamily: "var(--font-mono)" }}>{r.mode}</span>
                         </div>
-                        <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 20, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em" }}>
+                        <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em", WebkitTextStroke: "0.3px" }}>
                           {r.project_name}
                         </h3>
                         <div style={{ fontSize: 12, color: "var(--ink-4)", fontFamily: "var(--font-mono)", display: "flex", gap: 10 }}>
