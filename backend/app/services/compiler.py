@@ -50,27 +50,97 @@ def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
     return errors, warnings
 
 
+def _extract_error_summary(log: str) -> str:
+    """Extract meaningful error lines from a log when structured parsing finds nothing."""
+    error_keywords = re.compile(r"error|fatal|not found|undefined|missing|emergency stop", re.IGNORECASE)
+    relevant = [ln.strip() for ln in log.splitlines() if ln.strip() and error_keywords.search(ln)]
+    if relevant:
+        return "\n".join(relevant[:8])
+    # Fallback: last non-empty lines
+    tail = [ln.strip() for ln in log.splitlines() if ln.strip()][-8:]
+    return "\n".join(tail) if tail else "Compilation failed (no log output)"
+
+
 def get_cache_dir(user_id: str, project_id: str) -> str:
     cache = os.path.join(str(settings.storage_dir), "cache", user_id, project_id)
     os.makedirs(cache, exist_ok=True)
     return cache
 
 
-async def _run_pdflatex(work_dir: str) -> tuple[int, str]:
-    """Run pdflatex directly as local subprocess."""
+def _find_main_tex(work_dir: str) -> str:
+    """Auto-detect the main .tex file — the one containing \\begin{document}.
+
+    Priority: main.tex > largest file with \\begin{document} > first .tex file.
+    """
     abs_dir = os.path.abspath(work_dir)
-    pdflatex_bin = shutil.which("pdflatex") or "/usr/bin/pdflatex"
-    proc = await asyncio.create_subprocess_exec(
-        pdflatex_bin,
-        "-interaction=nonstopmode",
-        "-halt-on-error",
-        "-synctex=1",
-        "-output-directory", abs_dir,
-        os.path.join(abs_dir, "main.tex"),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=abs_dir,
-    )
+    main_path = os.path.join(abs_dir, "main.tex")
+
+    # If main.tex exists, always use it
+    if os.path.exists(main_path):
+        return main_path
+
+    # Scan all .tex files for \begin{document}
+    candidates = []
+    for root, _, files in os.walk(abs_dir):
+        for f in files:
+            if f.endswith(".tex"):
+                full = os.path.join(root, f)
+                try:
+                    content = open(full, "r", encoding="utf-8", errors="replace").read()
+                    if r"\begin{document}" in content:
+                        candidates.append((full, len(content)))
+                except Exception:
+                    pass
+
+    if candidates:
+        # Pick the largest one (most likely the main document, not a sub-file)
+        candidates.sort(key=lambda x: x[1], reverse=True)
+        print(f"[compiler] Auto-detected main tex: {candidates[0][0]} ({candidates[0][1]} chars)")
+        return candidates[0][0]
+
+    # Fallback: any .tex file
+    for root, _, files in os.walk(abs_dir):
+        for f in files:
+            if f.endswith(".tex"):
+                return os.path.join(root, f)
+
+    return main_path  # will fail with "not found" — expected
+
+
+async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int, str]:
+    """Run latexmk (like Overleaf) to compile LaTeX with automatic multi-pass."""
+    abs_dir = os.path.abspath(work_dir)
+    target = tex_file or _find_main_tex(abs_dir)
+    latexmk_bin = shutil.which("latexmk")
+
+    if latexmk_bin:
+        proc = await asyncio.create_subprocess_exec(
+            latexmk_bin,
+            "-pdf",
+            "-f",
+            "-g",
+            "-interaction=nonstopmode",
+            "-shell-escape",
+            "-synctex=1",
+            "-outdir=" + abs_dir,
+            target,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=abs_dir,
+        )
+    else:
+        pdflatex_bin = shutil.which("pdflatex") or "/usr/bin/pdflatex"
+        proc = await asyncio.create_subprocess_exec(
+            pdflatex_bin,
+            "-interaction=nonstopmode",
+            "-shell-escape",
+            "-synctex=1",
+            "-output-directory", abs_dir,
+            target,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=abs_dir,
+        )
 
     try:
         stdout, stderr = await asyncio.wait_for(
@@ -90,22 +160,25 @@ async def compile_latex(user_id: str, project_id: str, latex_content: str | None
     cache_dir = get_cache_dir(user_id, project_id)
 
     try:
-        # Write content to local cache only (S3 sync happens elsewhere)
-        if latex_content is not None:
-            with open(os.path.join(cache_dir, "main.tex"), "w", encoding="utf-8") as f:
-                f.write(latex_content)
+        # Auto-detect the main .tex file
+        tex_path = _find_main_tex(cache_dir)
+        tex_name = os.path.basename(tex_path)
+        pdf_name = tex_name.rsplit(".", 1)[0] + ".pdf"
+        pdf_path = os.path.join(cache_dir, pdf_name)
 
-        tex_path = os.path.join(cache_dir, "main.tex")
-        pdf_path = os.path.join(cache_dir, "main.pdf")
+        # Write content to the detected main file
+        if latex_content is not None:
+            with open(tex_path, "w", encoding="utf-8") as f:
+                f.write(latex_content)
 
         if not os.path.exists(tex_path):
             return CompilationResult(
                 success=False,
-                errors=[CompilationError(line=None, message="main.tex not found in project")],
+                errors=[CompilationError(line=None, message="No .tex file found in project")],
             )
 
         # First pass
-        returncode, log_text = await _run_pdflatex(cache_dir)
+        returncode, log_text = await _run_pdflatex(cache_dir, tex_path)
 
         if returncode == -1:
             return CompilationResult(
@@ -123,7 +196,7 @@ async def compile_latex(user_id: str, project_id: str, latex_content: str | None
 
         errors, warnings = parse_latex_log(log_text)
 
-        if os.path.exists(pdf_path) and returncode == 0:
+        if os.path.exists(pdf_path):
             return CompilationResult(
                 success=True,
                 pdf_path=pdf_path,
@@ -135,7 +208,7 @@ async def compile_latex(user_id: str, project_id: str, latex_content: str | None
             return CompilationResult(
                 success=False,
                 log=log_text,
-                errors=errors or [CompilationError(line=None, message="Compilation failed")],
+                errors=errors or [CompilationError(line=None, message=_extract_error_summary(log_text))],
                 warnings=warnings,
             )
 

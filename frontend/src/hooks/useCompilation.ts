@@ -17,7 +17,9 @@ export function useCompilation() {
   const abortRef = useRef<AbortController | null>(null);
 
   const compile = useCallback(async () => {
-    if (!currentProjectId) return;
+    // Read fresh from store to avoid stale closure content
+    const { currentProjectId: pid, latexContent: content } = useEditorStore.getState();
+    if (!pid) return;
 
     abortRef.current?.abort();
     abortRef.current = new AbortController();
@@ -26,13 +28,13 @@ export function useCompilation() {
     setCompilationErrors([]);
 
     try {
-      const result = await compileDocument(currentProjectId, latexContent);
+      const result = await compileDocument(pid, content);
 
       if (abortRef.current?.signal.aborted) return;
 
       if (result.success) {
         setCompilationStatus("success");
-        setPdfUrl(getPdfUrl(currentProjectId));
+        setPdfUrl(getPdfUrl(pid));
         refreshPdf();
       } else {
         setCompilationStatus("error");
@@ -45,14 +47,7 @@ export function useCompilation() {
         { line: null, message: "Failed to connect to server", file: null },
       ]);
     }
-  }, [
-    latexContent,
-    currentProjectId,
-    setCompilationStatus,
-    setCompilationErrors,
-    setPdfUrl,
-    refreshPdf,
-  ]);
+  }, [setCompilationStatus, setCompilationErrors, setPdfUrl, refreshPdf]);
 
   const stopCompile = useCallback(() => {
     abortRef.current?.abort();

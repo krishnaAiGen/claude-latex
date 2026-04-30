@@ -22,7 +22,7 @@ import app.models.review  # noqa: F401
 config = context.config
 
 # Set the database URL from our app config (sync driver for Alembic)
-sync_url = settings.database_url.replace("postgresql+psycopg", "postgresql+psycopg")
+sync_url = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
 config.set_main_option("sqlalchemy.url", sync_url)
 
 target_metadata = Base.metadata

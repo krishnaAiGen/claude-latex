@@ -8,8 +8,8 @@ import {
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { createProject, deleteProject, uploadForReview } from "@/lib/api";
-import { useProjects, useReviews } from "@/lib/hooks/useApi";
-import type { Project, ReviewSummary } from "@/lib/types";
+import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
+import type { Project, ReviewProject } from "@/lib/types";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -51,6 +51,7 @@ function WritingCard({
   project: Project; index: number;
   onOpen: () => void; onDelete: () => void; deleting: boolean;
 }) {
+  const [confirming, setConfirming] = useState(false);
   const glyph = GLYPHS[index % 3];
   const color = BAR_COLORS[index % 3];
   // Fake writing stats derived from project (real stats need backend support)
@@ -117,15 +118,35 @@ function WritingCard({
           {new Date(project.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
         </div>
         <div style={{ display: "flex", gap: 4 }}>
-          <button
-            className="btn ghost icon sm"
-            style={{ color: "var(--err)" }}
-            title="Delete"
-            onClick={e => { e.stopPropagation(); onDelete(); }}
-            disabled={deleting}
-          >
-            {deleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
-          </button>
+          {confirming ? (
+            <>
+              <button
+                className="btn sm"
+                style={{ background: "var(--err)", borderColor: "var(--err)", color: "white", gap: 4, fontSize: 11 }}
+                onClick={e => { e.stopPropagation(); setConfirming(false); onDelete(); }}
+                disabled={deleting}
+              >
+                {deleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                {deleting ? "Deleting…" : "Confirm"}
+              </button>
+              <button
+                className="btn ghost sm"
+                style={{ fontSize: 11 }}
+                onClick={e => { e.stopPropagation(); setConfirming(false); }}
+              >
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button
+              className="btn ghost icon sm"
+              style={{ color: "var(--err)" }}
+              title="Delete"
+              onClick={e => { e.stopPropagation(); setConfirming(true); }}
+            >
+              <Trash2 size={12} />
+            </button>
+          )}
           <button
             className="btn sm"
             onClick={e => { e.stopPropagation(); onOpen(); }}
@@ -147,6 +168,7 @@ function WritingRow({
   project: Project; index: number;
   onOpen: () => void; onDelete: () => void; deleting: boolean;
 }) {
+  const [confirming, setConfirming] = useState(false);
   const color = BAR_COLORS[index % 3];
   const pages = 10 + (index * 4 % 20);
   const words = 1000 + (index * 1230 % 7000);
@@ -178,14 +200,30 @@ function WritingRow({
         </div>
       </div>
       <div style={{ display: "flex", gap: 4 }}>
-        <button
-          className="btn ghost icon sm"
-          style={{ color: "var(--err)" }}
-          onClick={e => { e.stopPropagation(); onDelete(); }}
-          disabled={deleting}
-        >
-          {deleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
-        </button>
+        {confirming ? (
+          <>
+            <button
+              className="btn sm"
+              style={{ background: "var(--err)", borderColor: "var(--err)", color: "white", gap: 4, fontSize: 11 }}
+              onClick={e => { e.stopPropagation(); setConfirming(false); onDelete(); }}
+              disabled={deleting}
+            >
+              {deleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+              {deleting ? "Deleting…" : "Confirm"}
+            </button>
+            <button className="btn ghost sm" style={{ fontSize: 11 }} onClick={e => { e.stopPropagation(); setConfirming(false); }}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <button
+            className="btn ghost icon sm"
+            style={{ color: "var(--err)" }}
+            onClick={e => { e.stopPropagation(); setConfirming(true); }}
+          >
+            <Trash2 size={12} />
+          </button>
+        )}
         <button className="btn sm" onClick={e => { e.stopPropagation(); onOpen(); }}>
           Open <span style={{ fontSize: 13 }}>→</span>
         </button>
@@ -212,14 +250,15 @@ export default function DashboardPage() {
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const { data: projData, isLoading: projLoading } = useProjects();
-  const { data: reviewData, isLoading: revLoading } = useReviews();
+  const { data: revProjData, isLoading: revProjLoading } = useReviewProjects();
   const projects: Project[] = projData?.projects ?? [];
   const sharedProjects: Project[] = projData?.shared_projects ?? [];
-  const reviews: ReviewSummary[] = reviewData ?? [];
-  const loading = projLoading || revLoading;
+  const reviewProjects: ReviewProject[] = revProjData ?? [];
+  const loading = projLoading || revProjLoading;
 
   const [creatingLoading, setCreatingLoading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmingReviewDeleteId, setConfirmingReviewDeleteId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pickerProjectId, setPickerProjectId] = useState<string>("");
   const [uploading, setUploading] = useState(false);
@@ -243,7 +282,6 @@ export default function DashboardPage() {
   }, [newName]);
 
   const handleDelete = useCallback(async (id: string, name: string) => {
-    if (!confirm(`Delete "${name}"? This cannot be undone.`)) return;
     setDeletingId(id);
     try {
       await deleteProject(id);
@@ -272,18 +310,21 @@ export default function DashboardPage() {
   const meta = MODE_META[activeMode];
   const hero = HERO_TEXT[activeMode];
 
-  // Writing shows projects, Research is separate (coming soon), Review shows reviews
+  // Writing shows projects, Research is separate (coming soon), Review shows review projects + writing projects
   const rawList = activeMode === "writing" ? projects : [];
   const visible = rawList.filter(p => p.name.toLowerCase().includes(filter.toLowerCase()));
-  const visibleReviews = reviews.filter(r =>
-    (r.project_name || "").toLowerCase().includes(filter.toLowerCase()) ||
-    r.venue.toLowerCase().includes(filter.toLowerCase())
+  const visibleReviewProjects = reviewProjects.filter((rp: ReviewProject) =>
+    rp.name.toLowerCase().includes(filter.toLowerCase()) ||
+    (rp.latest_venue || "").toLowerCase().includes(filter.toLowerCase())
+  );
+  const visibleWritingForReview = projects.filter(p =>
+    p.name.toLowerCase().includes(filter.toLowerCase())
   );
 
   const tabCounts: Record<DashMode, number> = {
     writing: projects.length,
     research: 0,
-    review: reviews.length,
+    review: reviewProjects.length + projects.length,
   };
 
   const userName = user?.name || user?.email?.split("@")[0] || "you";
@@ -458,7 +499,7 @@ export default function DashboardPage() {
             <h2 style={{ margin: 0, fontSize: 13, color: "var(--ink-2)", fontWeight: 600, letterSpacing: ".04em", textTransform: "uppercase", fontFamily: "var(--font-mono)" }}>
               Your {meta.label.toLowerCase()} {meta.noun}s
             </h2>
-            <span className="chip">{activeMode === "review" ? visibleReviews.length : visible.length}</span>
+            <span className="chip">{activeMode === "review" ? visibleReviewProjects.length : visible.length}</span>
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             {/* Grid/List toggle */}
@@ -664,82 +705,144 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* Review tab: empty state */}
-          {!loading && activeMode === "review" && reviews.length === 0 && (
+          {/* Review tab: empty state (both sections empty) */}
+          {!loading && activeMode === "review" && reviewProjects.length === 0 && projects.length === 0 && (
             <div className="card fadein" style={{ padding: "60px 20px", textAlign: "center" }}>
-              <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: "var(--ink)" }}>No reviews yet.</div>
+              <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: "var(--ink)" }}>No projects yet.</div>
               <div style={{ color: "var(--ink-3)", marginTop: 6, fontSize: 14 }}>
-                {projects.length === 0
-                  ? "Create a paper in the Writing tab, then start a review from the editor."
-                  : "Start your first review by clicking \u201cNew venue\u201d above."}
+                Upload a paper or create one in Writing to get started with AI-powered reviews.
               </div>
-              {projects.length > 0 && (
-                <button
-                  className="btn sm"
-                  style={{ marginTop: 20, background: "var(--accent-3)", borderColor: "var(--accent-3)", color: "white", gap: 5 }}
-                  onClick={() => { setCreating(true); setPickerProjectId(projects[0].id); }}
-                >
-                  <Plus size={13} /> New venue
-                </button>
-              )}
             </div>
           )}
 
-          {/* Review tab: review cards */}
-          {!loading && activeMode === "review" && visibleReviews.length > 0 && (
+          {/* Review tab: uploaded for review section */}
+          {!loading && activeMode === "review" && visibleReviewProjects.length > 0 && (
+            <div>
+              <h2 style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 16, fontFamily: "var(--font-mono)", letterSpacing: ".04em", textTransform: "uppercase" }}>
+                Uploaded for review
+                <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>{visibleReviewProjects.length}</span>
+              </h2>
+            </div>
+          )}
+          {!loading && activeMode === "review" && visibleReviewProjects.length > 0 && (
             <div style={{ display: view === "grid" ? "grid" : "flex", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : undefined, flexDirection: view === "grid" ? undefined : "column", gap: view === "grid" ? 16 : 12 }}>
-              {visibleReviews.map((r, i) => {
-                const statusColor = r.status === "done" ? "var(--ok)" : r.status === "error" ? "var(--err)" : "var(--warn)";
+              {visibleReviewProjects.map((rp: ReviewProject, i: number) => {
+                const statusColor = rp.latest_status === "done" ? "var(--ok)" : rp.latest_status === "error" ? "var(--err)" : rp.latest_status ? "var(--warn)" : "var(--ink-4)";
                 const verdictColors: Record<string, string> = {
                   strong_accept: "var(--ok)", accept: "var(--ok)", weak_accept: "var(--ok)",
                   borderline: "var(--warn)",
                   weak_reject: "var(--err)", reject: "var(--err)", strong_reject: "var(--err)",
                 };
-                const verdictColor = r.meta_verdict ? (verdictColors[r.meta_verdict] ?? "var(--ink-3)") : "var(--ink-3)";
+                const verdictColor = rp.latest_verdict ? (verdictColors[rp.latest_verdict] ?? "var(--ink-3)") : "var(--ink-3)";
                 return (
                   <div
-                    key={r.id}
+                    key={rp.id}
                     className="card rise"
                     style={{ padding: 18, cursor: "pointer", animationDelay: `${i * 40}ms` }}
-                    onClick={() => router.push(`/editor/${r.project_id}?mode=review`)}
+                    onClick={() => router.push(`/editor/${rp.id}?mode=review`)}
                     onMouseEnter={e => { e.currentTarget.style.borderColor = "color-mix(in oklab, var(--accent-3) 40%, var(--rule))"; }}
                     onMouseLeave={e => { e.currentTarget.style.borderColor = "var(--rule)"; }}
                   >
                     <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                          <span className="chip" style={{ fontSize: 10, background: "color-mix(in oklab, var(--accent-3) 12%, transparent)", color: "var(--accent-3)", borderColor: "transparent", fontFamily: "var(--font-mono)" }}>
-                            {r.venue}
+                          {rp.latest_venue && (
+                            <span className="chip" style={{ fontSize: 10, background: "color-mix(in oklab, var(--accent-3) 12%, transparent)", color: "var(--accent-3)", borderColor: "transparent", fontFamily: "var(--font-mono)" }}>
+                              {rp.latest_venue}
+                            </span>
+                          )}
+                          <span className="chip" style={{ fontSize: 10, fontFamily: "var(--font-mono)" }}>
+                            {rp.review_count === 0 ? "no reviews" : `${rp.review_count} review${rp.review_count > 1 ? "s" : ""}`}
                           </span>
-                          <span className="chip" style={{ fontSize: 10, fontFamily: "var(--font-mono)" }}>{r.mode}</span>
                         </div>
                         <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em", WebkitTextStroke: "0.3px" }}>
-                          {r.project_name}
+                          {rp.name}
                         </h3>
                         <div style={{ fontSize: 12, color: "var(--ink-4)", fontFamily: "var(--font-mono)", display: "flex", gap: 10 }}>
                           <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
                             <span style={{ width: 6, height: 6, borderRadius: "50%", background: statusColor, flexShrink: 0 }} />
-                            {r.status}
-                            {r.status === "running" && ` · ${r.progress_pct}%`}
+                            {rp.latest_status || "uploaded"}
                           </span>
                           <span>·</span>
-                          <span><Clock size={10} style={{ display: "inline", verticalAlign: "middle" }} /> {new Date(r.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
+                          <span><Clock size={10} style={{ display: "inline", verticalAlign: "middle" }} /> {new Date(rp.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
                         </div>
                       </div>
-                      {r.meta_verdict && r.meta_overall !== null && (
-                        <div style={{ textAlign: "right", flexShrink: 0 }}>
-                          <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: verdictColor, lineHeight: 1 }}>
-                            {r.meta_overall.toFixed(1)}
+                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8, flexShrink: 0 }}>
+                        {rp.latest_verdict && rp.latest_overall !== null && (
+                          <div style={{ textAlign: "right" }}>
+                            <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: verdictColor, lineHeight: 1 }}>
+                              {rp.latest_overall.toFixed(1)}
+                            </div>
+                            <div style={{ fontSize: 10, color: verdictColor, fontFamily: "var(--font-mono)", letterSpacing: ".04em", marginTop: 2 }}>
+                              {rp.latest_verdict.replace("_", " ")}
+                            </div>
                           </div>
-                          <div style={{ fontSize: 10, color: verdictColor, fontFamily: "var(--font-mono)", letterSpacing: ".04em", marginTop: 2 }}>
-                            {r.meta_verdict.replace("_", " ")}
+                        )}
+                        {confirmingReviewDeleteId === rp.id ? (
+                          <div style={{ display: "flex", gap: 4 }}>
+                            <button
+                              className="btn sm"
+                              style={{ background: "var(--err)", borderColor: "var(--err)", color: "white", gap: 4, fontSize: 11 }}
+                              onClick={e => { e.stopPropagation(); setConfirmingReviewDeleteId(null); handleDelete(rp.id, rp.name); }}
+                              disabled={deletingId === rp.id}
+                            >
+                              {deletingId === rp.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                              {deletingId === rp.id ? "Deleting…" : "Confirm"}
+                            </button>
+                            <button
+                              className="btn ghost sm"
+                              style={{ fontSize: 11 }}
+                              onClick={e => { e.stopPropagation(); setConfirmingReviewDeleteId(null); }}
+                            >
+                              Cancel
+                            </button>
                           </div>
-                        </div>
-                      )}
+                        ) : (
+                          <div style={{ display: "flex", gap: 4 }}>
+                            <button
+                              className="btn ghost icon sm"
+                              style={{ color: "var(--err)" }}
+                              title="Delete"
+                              onClick={e => { e.stopPropagation(); setConfirmingReviewDeleteId(rp.id); }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                            <button
+                              className="btn sm"
+                              onClick={e => { e.stopPropagation(); router.push(`/editor/${rp.id}?mode=review`); }}
+                              style={{ gap: 4 }}
+                            >
+                              Open <span style={{ fontSize: 13 }}>→</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Review tab: from writing section */}
+          {!loading && activeMode === "review" && visibleWritingForReview.length > 0 && (
+            <div style={{ marginTop: visibleReviewProjects.length > 0 ? 40 : 0 }}>
+              <h2 style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 16, fontFamily: "var(--font-mono)", letterSpacing: ".04em", textTransform: "uppercase" }}>
+                From writing
+                <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>{visibleWritingForReview.length}</span>
+              </h2>
+              <div style={{ display: view === "grid" ? "grid" : "flex", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : undefined, flexDirection: view === "grid" ? undefined : "column", gap: view === "grid" ? 16 : 12 }}>
+                {visibleWritingForReview.map((p, i) => (
+                  <WritingCard
+                    key={p.id}
+                    project={p}
+                    index={i}
+                    onOpen={() => router.push(`/editor/${p.id}?mode=review`)}
+                    onDelete={() => {}}
+                    deleting={false}
+                  />
+                ))}
+              </div>
             </div>
           )}
 

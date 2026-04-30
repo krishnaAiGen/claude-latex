@@ -15,7 +15,7 @@ from app.db import get_db
 from app.models.document import DocumentContent
 from app.models.user import Project
 from app.models.collaboration import ProjectMember
-from app.services.compiler import compile_latex, get_cache_dir
+from app.services.compiler import compile_latex, get_cache_dir, _find_main_tex
 from app.services.s3_store import write_file_text as s3_write, upload_from_dir as s3_upload
 from app.services.auth import decode_token
 from app.middleware.auth import get_current_user
@@ -42,11 +42,14 @@ async def _get_owner_id(db: AsyncSession, project_id: str, user_id: str) -> str:
 
 
 def _bg_sync_to_s3(owner_id: str, project_id: str, cache_dir: str, latex_content: str | None):
-    """Background task: sync main.tex and main.pdf to S3."""
+    """Background task: sync tex and pdf to S3."""
     try:
+        tex_path = _find_main_tex(cache_dir)
+        tex_name = os.path.basename(tex_path)
+        pdf_name = os.path.splitext(tex_name)[0] + ".pdf"
         if latex_content:
-            s3_write(owner_id, project_id, "main.tex", latex_content)
-        s3_upload(owner_id, project_id, cache_dir, "main.pdf")
+            s3_write(owner_id, project_id, tex_name, latex_content)
+        s3_upload(owner_id, project_id, cache_dir, pdf_name)
     except Exception:
         pass  # S3 sync failure shouldn't break anything
 
@@ -89,8 +92,10 @@ async def synctex_lookup(
     """Inverse SyncTeX: map a PDF coordinate (page, x, y in PDF points) to a source line."""
     owner_id = await _get_owner_id(db, project_id, user["id"])
     cache_dir = get_cache_dir(owner_id, project_id)
-    pdf_path = os.path.join(cache_dir, "main.pdf")
-    synctex_path = os.path.join(cache_dir, "main.synctex.gz")
+    tex_path = _find_main_tex(cache_dir)
+    stem = os.path.splitext(os.path.basename(tex_path))[0]
+    pdf_path = os.path.join(cache_dir, f"{stem}.pdf")
+    synctex_path = os.path.join(cache_dir, f"{stem}.synctex.gz")
 
     if not os.path.exists(pdf_path):
         raise HTTPException(status_code=404, detail="PDF not found. Compile first.")
@@ -139,7 +144,9 @@ async def get_pdf(project_id: str, token: str = Query(default=""), db: AsyncSess
     user_id = payload["sub"]
     owner_id = await _get_owner_id(db, project_id, user_id)
     cache_dir = get_cache_dir(owner_id, project_id)
-    pdf_path = os.path.join(cache_dir, "main.pdf")
+    tex_path = _find_main_tex(cache_dir)
+    stem = os.path.splitext(os.path.basename(tex_path))[0]
+    pdf_path = os.path.join(cache_dir, f"{stem}.pdf")
 
     if not os.path.exists(pdf_path):
         raise HTTPException(status_code=404, detail="PDF not found. Compile first.")

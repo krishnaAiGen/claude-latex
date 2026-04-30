@@ -5,7 +5,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues
-from app.db import init_db, AsyncSessionLocal, run_migrations
+from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
 from app.services.auth import ensure_admin_exists
@@ -35,9 +35,8 @@ app.include_router(ws.router)
 
 @app.on_event("startup")
 async def startup():
-    # Create database tables
+    # Create database tables (schema managed by Alembic)
     await init_db()
-    await run_migrations()
 
     # Ensure admin user exists
     async with AsyncSessionLocal() as db:

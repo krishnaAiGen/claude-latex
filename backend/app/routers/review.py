@@ -72,6 +72,7 @@ async def upload_for_review(
         user_id=user["id"],
         name=project_name,
         description=f"Uploaded {ext} file for review",
+        source="review",
     )
     db.add(project)
     await db.commit()
@@ -82,6 +83,50 @@ async def upload_for_review(
 
     logger.info("Created project %s from uploaded %s (%d bytes)", project.id, filename, len(raw_bytes))
     return {"project_id": str(project.id)}
+
+
+# ── GET /api/review-projects — list review projects with aggregated info ──────
+
+@router.get("/review-projects")
+async def list_review_projects(
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all projects with source='review', with review count and latest review info."""
+    proj_result = await db.execute(
+        select(Project)
+        .where(Project.user_id == user["id"], Project.source == "review")
+        .order_by(Project.updated_at.desc())
+    )
+    projects = proj_result.scalars().all()
+
+    items = []
+    for p in projects:
+        rev_result = await db.execute(
+            select(Review)
+            .where(Review.project_id == str(p.id))
+            .order_by(Review.created_at.desc())
+        )
+        revs = rev_result.scalars().all()
+        latest = revs[0] if revs else None
+        items.append({
+            "id": str(p.id),
+            "name": p.name,
+            "description": p.description,
+            "created_at": p.created_at.isoformat(),
+            "review_count": len(revs),
+            "latest_status": latest.status if latest else None,
+            "latest_venue": latest.venue if latest else None,
+            "latest_verdict": (
+                json.loads(latest.meta_json).get("verdict")
+                if latest and latest.meta_json else None
+            ),
+            "latest_overall": (
+                json.loads(latest.meta_json).get("overall")
+                if latest and latest.meta_json else None
+            ),
+        })
+    return items
 
 
 # ── GET /api/reviews — list all reviews for current user ────────────────────

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertCircle, CheckCircle, Loader2, ChevronUp, ChevronDown, Copy, Check } from "lucide-react";
+import { AlertCircle, CheckCircle, Loader2, ChevronUp, ChevronDown, Copy, Check, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 
 export default function StatusBar() {
@@ -36,17 +36,37 @@ export default function StatusBar() {
             <span className="text-xs font-semibold" style={{ color: "var(--err)" }}>
               Compilation Errors
             </span>
-            <button
-              onClick={copyErrors}
-              className="flex items-center gap-1 text-xs px-2 py-0.5 rounded"
-              style={{
-                backgroundColor: "var(--bg-3)",
-                color: "var(--ink-3)",
-              }}
-            >
-              {copied ? <Check size={10} style={{ color: "var(--ok)" }} /> : <Copy size={10} />}
-              {copied ? "Copied" : "Copy All"}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  const errorText = compilationErrors
+                    .map((e) => `${e.line ? `Line ${e.line}: ` : ""}${e.message}`)
+                    .join("\n");
+                  window.dispatchEvent(new CustomEvent("fix-compilation-errors", {
+                    detail: { message: `Fix these LaTeX compilation errors in my document:\n\n${errorText}\n\nPlease identify the issues and provide the corrected LaTeX code.` },
+                  }));
+                }}
+                className="flex items-center gap-1 text-xs px-2 py-0.5 rounded"
+                style={{
+                  backgroundColor: "color-mix(in oklab, var(--accent) 15%, var(--bg-3))",
+                  color: "var(--accent)",
+                }}
+              >
+                <Sparkles size={10} />
+                Fix with AI
+              </button>
+              <button
+                onClick={copyErrors}
+                className="flex items-center gap-1 text-xs px-2 py-0.5 rounded"
+                style={{
+                  backgroundColor: "var(--bg-3)",
+                  color: "var(--ink-3)",
+                }}
+              >
+                {copied ? <Check size={10} style={{ color: "var(--ok)" }} /> : <Copy size={10} />}
+                {copied ? "Copied" : "Copy All"}
+              </button>
+            </div>
           </div>
           {compilationErrors.map((err, i) => (
             <div

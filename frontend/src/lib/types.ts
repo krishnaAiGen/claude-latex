@@ -15,6 +15,7 @@ export interface Project {
   id: string;
   name: string;
   description: string | null;
+  source?: "writing" | "review";
   created_at: string;
   updated_at: string;
   role?: "owner" | "editor" | "commenter" | "viewer";
@@ -190,6 +191,18 @@ export interface BenchmarkPaper {
   abstract?: string;
   link?: string;
   context_type?: "paper_local" | "paper_global" | "paper_methodology" | "not_paper_local";
+}
+
+export interface ReviewProject {
+  id: string;
+  name: string;
+  description: string | null;
+  created_at: string;
+  review_count: number;
+  latest_status: "pending" | "running" | "done" | "error" | null;
+  latest_venue: string | null;
+  latest_verdict: string | null;
+  latest_overall: number | null;
 }
 
 export interface ReviewSummary {

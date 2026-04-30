@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
     docker_latex_image: str = "texlive/texlive:latest"
-    compile_timeout_seconds: int = 30
+    compile_timeout_seconds: int = 90  # latexmk runs multiple passes, needs more time
 
     # Database
     postgres_host: str = "localhost"

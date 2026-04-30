@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import {
@@ -57,6 +57,9 @@ export default function EditorPage() {
     appMode,
     setAppMode,
   } = useEditorStore();
+
+  const [sidebarWidth, setSidebarWidth] = useState(248);
+  const sidebarResizing = useRef(false);
 
   // Set the current project when page loads
   useEffect(() => {
@@ -118,25 +121,44 @@ export default function EditorPage() {
             appMode={appMode}
           />
           {sidebarOpen && (
-            <div
-              style={{
-                width: 248,
-                borderLeft: "1px solid var(--rule)",
-                display: "flex",
-                flexDirection: "column",
-                overflow: "hidden",
-              }}
-            >
-              {/* Writing mode panels */}
-              {appMode !== "review" && leftTab === "files"    && <FileSidebar />}
-              {appMode !== "review" && leftTab === "comments" && <CommentsPanel projectId={projectId} />}
-              {appMode !== "review" && leftTab === "outline"  && <OutlinePanel />}
-              {appMode !== "review" && leftTab === "source"   && <SourceControlPanel projectId={projectId} />}
-              {appMode !== "review" && leftTab === "history"  && <HistoryPanel projectId={projectId} />}
-              {/* Review mode panels */}
-              {appMode === "review" && leftTab === "review-agents"     && <ReviewAgentsPanel />}
-              {appMode === "review" && leftTab === "review-findings"   && <ReviewFindingsPanel />}
-              {appMode === "review" && leftTab === "review-benchmarks" && <ReviewBenchmarksPanel />}
+            <div style={{ display: "flex", width: sidebarWidth }}>
+              <div
+                style={{
+                  flex: 1,
+                  borderLeft: "1px solid var(--rule)",
+                  display: "flex",
+                  flexDirection: "column",
+                  overflow: "hidden",
+                  minWidth: 0,
+                }}
+              >
+                {/* Writing mode panels */}
+                {appMode !== "review" && leftTab === "files"    && <FileSidebar />}
+                {appMode !== "review" && leftTab === "comments" && <CommentsPanel projectId={projectId} />}
+                {appMode !== "review" && leftTab === "outline"  && <OutlinePanel />}
+                {appMode !== "review" && leftTab === "source"   && <SourceControlPanel projectId={projectId} />}
+                {appMode !== "review" && leftTab === "history"  && <HistoryPanel projectId={projectId} />}
+                {/* Review mode panels */}
+                {appMode === "review" && leftTab === "review-agents"     && <ReviewAgentsPanel />}
+                {appMode === "review" && leftTab === "review-findings"   && <ReviewFindingsPanel />}
+                {appMode === "review" && leftTab === "review-benchmarks" && <ReviewBenchmarksPanel />}
+              </div>
+              {/* Resize handle */}
+              <div
+                style={{ width: 4, cursor: "col-resize", flexShrink: 0, background: "transparent" }}
+                onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--accent) 30%, transparent)"; }}
+                onMouseLeave={e => { if (!sidebarResizing.current) e.currentTarget.style.background = "transparent"; }}
+                onMouseDown={e => {
+                  e.preventDefault();
+                  sidebarResizing.current = true;
+                  const startX = e.clientX;
+                  const startW = sidebarWidth;
+                  const onMove = (ev: MouseEvent) => setSidebarWidth(Math.max(180, Math.min(500, startW + (ev.clientX - startX))));
+                  const onUp = () => { sidebarResizing.current = false; document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
+                  document.addEventListener("mousemove", onMove);
+                  document.addEventListener("mouseup", onUp);
+                }}
+              />
             </div>
           )}
         </aside>
