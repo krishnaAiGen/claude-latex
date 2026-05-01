@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { GitBranch, GitPullRequest, Upload, Sparkles, Loader2 } from "lucide-react";
+import { GitBranch, Upload, Loader2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { saveDraft, getDraft, generateDiffSummary, getVersionHistory, readFile } from "@/lib/api";
+import { getVersionHistory, readFile } from "@/lib/api";
 import type { DocumentVersion } from "@/lib/types";
 import VersionDetailModal from "./VersionDetailModal";
 
@@ -21,8 +21,6 @@ export default function SourceControlPanel({ projectId }: Props) {
 
   const needsPush = mainContentLoaded && latexContent !== mainContent;
 
-  const [commitMsg, setCommitMsg] = useState("");
-  const [genLoading, setGenLoading] = useState(false);
   const [versions, setVersions] = useState<DocumentVersion[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [selectedVersion, setSelectedVersion] = useState<DocumentVersion | null>(null);
@@ -41,18 +39,6 @@ export default function SourceControlPanel({ projectId }: Props) {
     ? [{ file: "main.tex", status: "M" as const }]
     : [];
 
-  const handleGenerate = async () => {
-    if (genLoading || !needsPush) return;
-    setGenLoading(true);
-    try {
-      const result = await generateDiffSummary(projectId, mainContent, latexContent);
-      setCommitMsg(result.summary);
-    } catch {
-      // silently fail — user can type manually
-    } finally {
-      setGenLoading(false);
-    }
-  };
 
 
   return (
@@ -127,49 +113,6 @@ export default function SourceControlPanel({ projectId }: Props) {
           </button>
         </div>
 
-        {/* Commit message */}
-        {canPush && (
-          <div>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                marginBottom: 5,
-              }}
-            >
-              <span
-                style={{
-                  fontSize: 10.5,
-                  color: "var(--ink-3)",
-                  fontFamily: "var(--font-mono)",
-                  textTransform: "uppercase",
-                  letterSpacing: ".06em",
-                }}
-              >
-                Message
-              </span>
-              <button
-                className="btn ghost sm"
-                style={{ padding: "2px 7px", fontSize: 10.5, gap: 4 }}
-                onClick={handleGenerate}
-                disabled={genLoading || !needsPush}
-                title="Generate AI summary"
-              >
-                {genLoading ? <Loader2 size={10} className="animate-spin" /> : <Sparkles size={10} />}
-                AI
-              </button>
-            </div>
-            <textarea
-              className="textarea"
-              rows={3}
-              placeholder="Describe your changes…"
-              value={commitMsg}
-              onChange={(e) => setCommitMsg(e.target.value)}
-              style={{ fontSize: 12, padding: "7px 9px", resize: "none" }}
-            />
-          </div>
-        )}
 
         {/* Changed files */}
         {changes.length > 0 && (
