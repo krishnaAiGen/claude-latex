@@ -9,6 +9,11 @@ export function useDocument() {
   const saveTimeout = useRef<NodeJS.Timeout>(undefined);
   const { setLatexContent, setSavedContent, activeFilePath, currentProjectId } = useEditorStore();
 
+  // Cancel any pending auto-save (call before loading new content externally)
+  const cancelPendingSave = useCallback(() => {
+    clearTimeout(saveTimeout.current);
+  }, []);
+
   // Load active file on mount — only when authenticated and project selected
   useEffect(() => {
     const token = getToken();
@@ -26,27 +31,31 @@ export function useDocument() {
   }, [setLatexContent, setSavedContent, activeFilePath, currentProjectId]);
 
   // Debounced auto-save to the active file
+  // Reads CURRENT content from store at save time (not stale closure) to prevent
+  // overwriting newly uploaded files with old editor content.
   const debouncedSave = useCallback(
-    (content: string) => {
+    () => {
       clearTimeout(saveTimeout.current);
       saveTimeout.current = setTimeout(() => {
-        const { activeFilePath, currentProjectId } = useEditorStore.getState();
+        const { activeFilePath, currentProjectId, latexContent, savedContent } = useEditorStore.getState();
         if (!currentProjectId) return;
-        writeFile(currentProjectId, activeFilePath, content)
-          .then(() => setSavedContent(content))
+        // Only save if content actually changed (prevents overwriting uploads)
+        if (latexContent === savedContent) return;
+        writeFile(currentProjectId, activeFilePath, latexContent)
+          .then(() => useEditorStore.getState().setSavedContent(latexContent))
           .catch(console.error);
       }, 1000);
     },
-    [setSavedContent]
+    []
   );
 
   const handleContentChange = useCallback(
     (content: string) => {
       setLatexContent(content);
-      debouncedSave(content);
+      debouncedSave();
     },
     [setLatexContent, debouncedSave]
   );
 
-  return { handleContentChange };
+  return { handleContentChange, cancelPendingSave };
 }

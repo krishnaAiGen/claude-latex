@@ -25,24 +25,28 @@ class UpdateProjectRequest(BaseModel):
 
 @router.get("/projects")
 async def list_projects(
+    source: str | None = None,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     # Owned projects
-    owned_result = await db.execute(
-        select(Project)
-        .where(Project.user_id == user["id"])
-        .order_by(Project.updated_at.desc())
-    )
+    query = select(Project).where(Project.user_id == user["id"])
+    if source:
+        query = query.where(Project.source == source)
+    query = query.order_by(Project.updated_at.desc())
+    owned_result = await db.execute(query)
     owned = owned_result.scalars().all()
 
     # Shared projects (user is a member but not owner)
-    shared_result = await db.execute(
+    shared_query = (
         select(Project, ProjectMember)
         .join(ProjectMember, ProjectMember.project_id == Project.id)
         .where(ProjectMember.user_id == user["id"])
-        .order_by(Project.updated_at.desc())
     )
+    if source:
+        shared_query = shared_query.where(Project.source == source)
+    shared_query = shared_query.order_by(Project.updated_at.desc())
+    shared_result = await db.execute(shared_query)
     shared_rows = shared_result.all()
 
     def fmt(p: Project, role: str = "owner") -> dict:
@@ -50,6 +54,7 @@ async def list_projects(
             "id": str(p.id),
             "name": p.name,
             "description": p.description,
+            "source": p.source,
             "created_at": p.created_at.isoformat(),
             "updated_at": p.updated_at.isoformat(),
             "role": role,

@@ -85,6 +85,7 @@ async def read_file(project_id: str, file_path: str, user: dict = Depends(get_cu
 
         if ext.lower() in text_extensions:
             content = file_store.read_file(owner_id, project_id, file_path)
+            print(f"[READ FILE] {file_path} for project {project_id}: {len(content)} chars, first 80: {content[:80]}")
             return {"content": content, "path": file_path}
         else:
             data = file_store.read_file_bytes(owner_id, project_id, file_path)
@@ -134,6 +135,16 @@ async def upload_files(
 
         if filename.lower().endswith(".zip"):
             paths = []
+            print(f"[ZIP UPLOAD] Extracting {filename} for project {project_id}, owner {owner_id}")
+
+            # Delete existing main.tex before extracting ZIP to prevent old content persisting
+            try:
+                file_store.delete_file(owner_id, project_id, "main.tex")
+                _delete_from_cache(owner_id, project_id, "main.tex")
+                print("[ZIP UPLOAD] Deleted existing main.tex")
+            except (FileNotFoundError, Exception):
+                pass  # No existing main.tex — fine
+
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 for entry in zf.infolist():
                     # Skip directory entries and macOS metadata
@@ -154,6 +165,9 @@ async def upload_files(
                     path = file_store.save_upload(owner_id, project_id, zip_base, entry_parent, entry_data)
                     _sync_to_cache(owner_id, project_id, path, entry_data)
                     paths.append(path)
+                    if zip_base == "main.tex":
+                        print(f"[ZIP UPLOAD] main.tex extracted: {len(entry_data)} bytes, first 100 chars: {entry_data[:100]}")
+            print(f"[ZIP UPLOAD] Extracted {len(paths)} files: {paths}")
             return {"path": parent_path or "", "extracted": len(paths)}
 
         path = file_store.save_upload(owner_id, project_id, filename, parent_path, data)

@@ -34,6 +34,16 @@ export default function ChatPanel() {
     return () => window.removeEventListener("comment-ai-action", handler);
   }, [sendMessage]);
 
+  // Handle "Fix with AI" from compilation error panel
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { message } = (e as CustomEvent).detail as { message: string };
+      sendMessage(message);
+    };
+    window.addEventListener("fix-compilation-errors", handler);
+    return () => window.removeEventListener("fix-compilation-errors", handler);
+  }, [sendMessage]);
+
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
@@ -46,7 +56,7 @@ export default function ChatPanel() {
         }}
       >
         <Bot size={14} style={{ color: "var(--ok)" }} />
-        <span>Claude AI Assistant</span>
+        <span>Latex AI Assistant</span>
       </div>
 
       {/* Messages */}

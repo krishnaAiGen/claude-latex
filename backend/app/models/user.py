@@ -36,6 +36,7 @@ class Project(Base):
     doc_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Link-based access control: "none" | "viewer" | "commenter" | "editor"
     link_access: Mapped[str] = mapped_column(String(20), nullable=False, default="none")
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="writing")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

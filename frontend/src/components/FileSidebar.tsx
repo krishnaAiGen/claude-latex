@@ -9,6 +9,7 @@ import {
   createFolder,
   deleteFile,
   uploadFile,
+  readFile,
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
 import FileTreeItem from "./FileTreeItem";
@@ -50,7 +51,7 @@ interface UploadProgress {
 }
 
 export default function FileSidebar() {
-  const { fileTree, setFileTree, toggleSidebar, currentProjectId } = useEditorStore();
+  const { fileTree, setFileTree, toggleSidebar, currentProjectId, activeFilePath, setLatexContent, setSavedContent } = useEditorStore();
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
   const [newName, setNewName] = useState("");
   const [upload, setUpload] = useState<UploadProgress | null>(null);
@@ -109,11 +110,16 @@ export default function FileSidebar() {
       try {
         await deleteFile(currentProjectId, path);
         loadTree();
+        // If the deleted file was the active file, clear editor content
+        if (path === activeFilePath) {
+          setLatexContent("");
+          setSavedContent("");
+        }
       } catch (e) {
         console.error(e);
       }
     },
-    [loadTree, currentProjectId]
+    [loadTree, currentProjectId, activeFilePath, setLatexContent, setSavedContent]
   );
 
   // Shared upload helper with progress tracking
@@ -135,8 +141,19 @@ export default function FileSidebar() {
 
       setUpload({ total: fileList.length, completed: fileList.length, currentFile: "", done: true });
       loadTree();
+      // Force reload active file content in editor (fixes stale content after ZIP upload)
+      console.log("[FileSidebar] Upload done. Reloading active file:", activeFilePath);
+      if (currentProjectId && activeFilePath) {
+        readFile(currentProjectId, activeFilePath)
+          .then((content) => {
+            console.log("[FileSidebar] Reloaded content:", content.length, "chars, first 80:", content.substring(0, 80));
+            setLatexContent(content);
+            setSavedContent(content);
+          })
+          .catch((err) => { console.error("[FileSidebar] Failed to reload:", err); });
+      }
     },
-    [currentProjectId, loadTree]
+    [currentProjectId, loadTree, activeFilePath, setLatexContent, setSavedContent]
   );
 
   // Upload individual files

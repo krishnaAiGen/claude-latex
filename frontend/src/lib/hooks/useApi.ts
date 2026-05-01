@@ -45,7 +45,7 @@ export function useVenueTypes(area: string | null) {
 
 /** List all projects for current user. */
 export function useProjects() {
-  return useSWR("/api/projects", fetcher, {
+  return useSWR("/api/projects?source=writing", fetcher, {
     revalidateOnFocus: true, dedupingInterval: 600000,
   });
 }
@@ -53,6 +53,13 @@ export function useProjects() {
 /** List all reviews for current user (dashboard). */
 export function useReviews() {
   return useSWR("/api/reviews", fetcher, {
+    revalidateOnFocus: true, dedupingInterval: 120000,
+  });
+}
+
+/** List review projects (source="review") with aggregated review info. */
+export function useReviewProjects() {
+  return useSWR("/api/review-projects", fetcher, {
     revalidateOnFocus: true, dedupingInterval: 120000,
   });
 }
@@ -129,8 +136,9 @@ export function useSharedProjects() {
 
 // ── Cache invalidation helpers ────────────────────────────────────────────
 
-export function invalidateProjects() { mutate("/api/projects"); }
+export function invalidateProjects() { mutate("/api/projects?source=writing"); }
 export function invalidateReviews() { mutate("/api/reviews"); }
+export function invalidateReviewProjects() { mutate("/api/review-projects"); }
 export function invalidateProjectReviews(pid: string) { mutate(`/api/projects/${pid}/reviews`); }
 export function invalidateFileTree(pid: string) { mutate(`/api/projects/${pid}/files`); }
 export function invalidateVersionHistory(pid: string) { mutate(`/api/projects/${pid}/history`); }

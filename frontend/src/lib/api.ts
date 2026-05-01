@@ -1,6 +1,6 @@
 import { getToken } from "@/lib/auth";
 import {
-  invalidateProjects, invalidateFileTree, invalidateVersionHistory,
+  invalidateProjects, invalidateReviewProjects, invalidateFileTree, invalidateVersionHistory,
   invalidateComments, invalidateProjectMembers, invalidateProjectInvitations,
   invalidateProjectReviews, invalidateChatMessages,
 } from "@/lib/hooks/useApi";
@@ -84,6 +84,7 @@ export async function deleteProject(projectId: string): Promise<void> {
     headers: authHeaders(),
   });
   invalidateProjects();
+  invalidateReviewProjects();
 }
 
 // Document APIs (project-scoped)
@@ -499,5 +500,7 @@ export async function uploadForReview(file: File): Promise<{ project_id: string 
     const err = await res.json().catch(() => ({ detail: "Upload failed" }));
     throw new Error(err.detail || "Failed to upload file for review");
   }
-  return res.json();
+  const data = await res.json();
+  invalidateReviewProjects();
+  return data;
 }
