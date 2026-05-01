@@ -652,7 +652,7 @@ export default function DashboardPage() {
                 Start your first LaTeX document with AI assistance.
               </p>
               <button onClick={() => setCreating(true)} className="btn sm" style={{ background: "var(--accent)", borderColor: "var(--accent)", color: "white", gap: 5 }}>
-                <Plus size={13} /> New paper
+                <Plus size={13} /> New project
               </button>
             </div>
           )}
@@ -838,7 +838,7 @@ export default function DashboardPage() {
                     project={p}
                     index={i}
                     onOpen={() => router.push(`/editor/${p.id}?mode=review`)}
-                    onDelete={() => {}}
+                    onDelete={() => { }}
                     deleting={false}
                   />
                 ))}

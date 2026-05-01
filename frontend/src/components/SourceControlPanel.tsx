@@ -261,49 +261,76 @@ export default function SourceControlPanel({ projectId }: Props) {
               No versions pushed yet.
             </div>
           )}
-          {!historyLoading && versions.map((v) => {
-            const name = v.pushed_by?.name || "Unknown";
-            const ago = timeAgo(v.created_at);
-            return (
-              <div
-                key={v.id}
-                onClick={() => setSelectedVersion(v)}
-                className="tree-row"
-                style={{ cursor: "pointer", padding: "6px 4px", borderRadius: 6 }}
-              >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 11.5, color: "var(--ink-2)", lineHeight: 1.35 }}>
-                    <span style={{ fontWeight: 600, fontFamily: "var(--font-mono)", color: "var(--accent)" }}>v{v.version_number}</span>
-                    {" · "}
-                    <span>{name}</span>
-                  </div>
-                  {v.ai_summary && (
-                    <div
-                      style={{
-                        fontSize: 10.5,
-                        color: "var(--ink-4)",
-                        marginTop: 1,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {v.ai_summary}
+          {!historyLoading && versions.length > 0 && (
+            <div style={{ position: "relative", marginLeft: 7 }}>
+              {/* Continuous green line behind all dots */}
+              {versions.length > 1 && (
+                <div style={{
+                  position: "absolute",
+                  left: 4,
+                  top: 9,
+                  bottom: 17,
+                  width: 2,
+                  background: "var(--ok)",
+                  borderRadius: 1,
+                }} />
+              )}
+              {versions.map((v, idx) => {
+                const name = v.pushed_by?.name || "Unknown";
+                const ago = timeAgo(v.created_at);
+                const isRestore = v.ai_summary?.toLowerCase().startsWith("restored");
+                const dotColor = isRestore ? "var(--err)" : "var(--accent)";
+                return (
+                  <div
+                    key={v.id}
+                    onClick={() => setSelectedVersion(v)}
+                    className="tree-row"
+                    style={{ cursor: "pointer", padding: "4px 0", borderRadius: 6, display: "flex", gap: 10, position: "relative" }}
+                  >
+                    {/* Dot on the line */}
+                    <div style={{
+                      width: 10, height: 10, borderRadius: "50%",
+                      background: dotColor,
+                      boxShadow: `0 0 0 3px color-mix(in oklab, ${dotColor} 20%, transparent)`,
+                      flexShrink: 0, zIndex: 1,
+                      marginTop: 4,
+                    }} />
+                    {/* Content */}
+                    <div style={{ flex: 1, minWidth: 0, paddingBottom: 8 }}>
+                      <div style={{ fontSize: 11.5, color: "var(--ink-2)", lineHeight: 1.35 }}>
+                        <span style={{ fontWeight: 600, fontFamily: "var(--font-mono)", color: dotColor }}>v{v.version_number}</span>
+                        {" · "}
+                        <span>{name}</span>
+                      </div>
+                      {v.ai_summary && (
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            color: "var(--ink-4)",
+                            marginTop: 1,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {v.ai_summary}
+                        </div>
+                      )}
+                      <div style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginTop: 2, display: "flex", gap: 6 }}>
+                        <span>{ago} ago</span>
+                        {v.diff_stats && (
+                          <>
+                            <span style={{ color: "var(--ok)" }}>+{v.diff_stats.lines_added}</span>
+                            <span style={{ color: "var(--err)" }}>−{v.diff_stats.lines_removed}</span>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  )}
-                  <div style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginTop: 2, display: "flex", gap: 6 }}>
-                    <span>{ago} ago</span>
-                    {v.diff_stats && (
-                      <>
-                        <span style={{ color: "var(--ok)" }}>+{v.diff_stats.lines_added}</span>
-                        <span style={{ color: "var(--err)" }}>−{v.diff_stats.lines_removed}</span>
-                      </>
-                    )}
                   </div>
-                </div>
-              </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
