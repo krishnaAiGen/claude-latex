@@ -70,6 +70,7 @@ async def get_draft(
         "updated_at": draft.updated_at.isoformat(),
         "main_version": project.doc_version,
         "main_ahead": draft.forked_from_version < project.doc_version,
+        "main_content": main_content or "",
     }
 
 
@@ -158,12 +159,12 @@ async def push_to_main(
     if not draft:
         raise HTTPException(status_code=400, detail="No draft found — nothing to push")
 
+    # Read old main content BEFORE overwriting (for diff stats)
+    main_content, _ = read_document(str(project.user_id), project_id)
+    diff_stats = compute_diff_stats(main_content or "", draft.content)
+
     # Write draft content to S3 as new main
     write_document(str(project.user_id), project_id, draft.content)
-
-    # Compute diff stats
-    main_content, _ = read_document(str(project.user_id), project_id)
-    diff_stats = compute_diff_stats(main_content, draft.content)
 
     # Create version record + increment doc_version
     version = await svc.push_to_main(
@@ -232,7 +233,19 @@ async def get_version(
     version = await svc.get_version(db, project_id, version_id)
     if not version:
         raise HTTPException(status_code=404, detail="Version not found")
-    return {"content": version.content, "version_number": version.version_number}
+
+    # Get previous version content for diffing
+    previous_content = ""
+    if version.version_number > 1:
+        prev = await svc.get_version_by_number(db, project_id, version.version_number - 1)
+        if prev:
+            previous_content = prev.content
+
+    return {
+        "content": version.content,
+        "version_number": version.version_number,
+        "previous_content": previous_content,
+    }
 
 
 @router.post("/projects/{project_id}/history/{version_id}/restore")

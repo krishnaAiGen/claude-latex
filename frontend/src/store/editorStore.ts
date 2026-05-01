@@ -77,6 +77,8 @@ interface EditorStore {
   draftVersion: number;       // forked_from_version of current draft
   mainVersion: number;        // current doc_version on main
   mainAhead: boolean;         // true when main was pushed since draft was forked
+  mainContent: string;        // actual content on main branch
+  mainContentLoaded: boolean; // true after mainContent has been fetched
   presence: PresenceUser[];
   comments: Comment[];
   showShareModal: boolean;
@@ -84,6 +86,7 @@ interface EditorStore {
   setMyRole: (role: "owner" | "editor" | "commenter" | "viewer" | null) => void;
   setDraftInfo: (draftVersion: number, mainVersion: number, mainAhead: boolean) => void;
   setMainAhead: (ahead: boolean) => void;
+  setMainContent: (content: string) => void;
   setPresence: (users: PresenceUser[]) => void;
   addPresenceUser: (user: PresenceUser) => void;
   removePresenceUser: (userId: string) => void;
@@ -211,7 +214,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   // Project
   currentProjectId: null,
   currentProjectName: null,
-  setCurrentProjectId: (id) => set({ currentProjectId: id, messages: [], latexContent: "", fileTree: [], pdfUrl: null, compilationStatus: "idle" }),
+  setCurrentProjectId: (id) => set({ currentProjectId: id, messages: [], latexContent: "", fileTree: [], pdfUrl: null, compilationStatus: "idle", mainContent: "", mainContentLoaded: false }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
 
   // Document
@@ -332,6 +335,8 @@ export const useEditorStore = create<EditorStore>((set) => ({
   draftVersion: 0,
   mainVersion: 0,
   mainAhead: false,
+  mainContent: "",
+  mainContentLoaded: false,
   presence: [],
   comments: [],
   showShareModal: false,
@@ -348,6 +353,8 @@ export const useEditorStore = create<EditorStore>((set) => ({
     set({ draftVersion, mainVersion, mainAhead }),
 
   setMainAhead: (ahead) => set({ mainAhead: ahead }),
+
+  setMainContent: (content) => set({ mainContent: content, mainContentLoaded: true }),
 
   setPresence: (users) => set({ presence: users }),
 

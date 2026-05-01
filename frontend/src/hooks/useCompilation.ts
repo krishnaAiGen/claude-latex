@@ -3,11 +3,10 @@
 import { useCallback, useRef } from "react";
 import { compileDocument, getPdfUrl } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
+import { editorViewRef } from "./useDocument";
 
 export function useCompilation() {
   const {
-    latexContent,
-    currentProjectId,
     setCompilationStatus,
     setCompilationErrors,
     setPdfUrl,
@@ -17,9 +16,13 @@ export function useCompilation() {
   const abortRef = useRef<AbortController | null>(null);
 
   const compile = useCallback(async () => {
-    // Read fresh from store to avoid stale closure content
-    const { currentProjectId: pid, latexContent: content } = useEditorStore.getState();
+    const pid = useEditorStore.getState().currentProjectId;
     if (!pid) return;
+
+    // Read content from CodeMirror view and sync to store.
+    // This is when DraftStatusChip, OutlinePanel, SourceControlPanel update.
+    const content = editorViewRef.current?.state.doc.toString() ?? "";
+    useEditorStore.getState().setLatexContent(content);
 
     abortRef.current?.abort();
     abortRef.current = new AbortController();

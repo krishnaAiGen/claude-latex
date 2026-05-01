@@ -1,13 +1,72 @@
 "use client";
 
 import { useCallback, useRef, useEffect } from "react";
-import Editor, { DiffEditor, type OnMount } from "@monaco-editor/react";
 import { useEditorStore } from "@/store/editorStore";
-import { useDocument } from "@/hooks/useDocument";
+import { useDocument, editorViewRef } from "@/hooks/useDocument";
 import { readFile } from "@/lib/api";
 import ReviewBanner from "./ReviewBanner";
 import SelectionToolbar from "./SelectionToolbar";
-import type { editor } from "monaco-editor";
+
+import { EditorView, lineNumbers, keymap, highlightActiveLineGutter, highlightActiveLine, scrollPastEnd } from "@codemirror/view";
+import { EditorState, Compartment, StateField, StateEffect } from "@codemirror/state";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+import { bracketMatching, indentOnInput, foldGutter, foldKeymap, defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { autocompletion, completionKeymap } from "@codemirror/autocomplete";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { latex } from "codemirror-lang-latex";
+import { Decoration, type DecorationSet } from "@codemirror/view";
+import { MergeView } from "@codemirror/merge";
+
+// ── Compartments for dynamic reconfiguration ────────────────────────────────
+const themeCompartment = new Compartment();
+const readOnlyCompartment = new Compartment();
+
+// ── Comment highlight decorations ───────────────────────────────────────────
+const setCommentLines = StateEffect.define<number[]>();
+const flashLine = StateEffect.define<number>();
+
+const commentDecoField = StateField.define<DecorationSet>({
+  create() { return Decoration.none; },
+  update(decos, tr) {
+    for (const e of tr.effects) {
+      if (e.is(setCommentLines)) {
+        const doc = tr.state.doc;
+        const builder: { from: number; to: number; value: Decoration }[] = [];
+        for (const ln of e.value) {
+          if (ln >= 1 && ln <= doc.lines) {
+            const line = doc.line(ln);
+            builder.push({ from: line.from, to: line.from, value: Decoration.line({ class: "comment-highlight" }) });
+          }
+        }
+        return Decoration.set(builder.sort((a, b) => a.from - b.from));
+      }
+    }
+    return decos.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const flashDecoField = StateField.define<DecorationSet>({
+  create() { return Decoration.none; },
+  update(decos, tr) {
+    for (const e of tr.effects) {
+      if (e.is(flashLine)) {
+        const doc = tr.state.doc;
+        if (e.value >= 1 && e.value <= doc.lines) {
+          const line = doc.line(e.value);
+          return Decoration.set([{ from: line.from, to: line.from, value: Decoration.line({ class: "comment-highlight-active" }) }]);
+        }
+        return Decoration.none;
+      }
+    }
+    return decos.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+// ── Light theme (minimal, uses CSS variables) ───────────────────────────────
+const lightTheme = EditorView.theme({}, { dark: false });
 
 export default function EditorPanel() {
   const {
@@ -23,13 +82,18 @@ export default function EditorPanel() {
     comments,
   } = useEditorStore();
   const { handleContentChange } = useDocument();
-  const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
-  const decorationsRef = useRef<editor.IEditorDecorationsCollection | null>(null);
-  const monacoRef = useRef<typeof import("monaco-editor") | null>(null);
+  // Ref wrapper so CodeMirror's closure always uses the latest handleContentChange
+  const handleContentChangeRef = useRef(handleContentChange);
+  handleContentChangeRef.current = handleContentChange;
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const mergeRef = useRef<MergeView | null>(null);
   const prevFileRef = useRef(activeFilePath);
   const selectionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressNextUpdate = useRef(false);
 
-  // Load file content when active file changes
+  // ── Load file content when active file changes ────────────────────────────
   useEffect(() => {
     if (!currentProjectId) return;
     if (activeFilePath !== prevFileRef.current) {
@@ -43,153 +107,259 @@ export default function EditorPanel() {
     }
   }, [activeFilePath, currentProjectId]);
 
-  // Scroll + flash Monaco when a comment card is clicked
+  // ── Create / destroy the main CodeMirror editor ───────────────────────────
+  useEffect(() => {
+    if (reviewMode || !containerRef.current) return;
+
+    // Destroy merge view if exists
+    if (mergeRef.current) {
+      mergeRef.current.destroy();
+      mergeRef.current = null;
+    }
+
+    const startState = EditorState.create({
+      doc: latexContent,
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        history(),
+        foldGutter(),
+        indentOnInput(),
+        bracketMatching(),
+        highlightSelectionMatches(),
+        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+        autocompletion(),
+        EditorView.lineWrapping,
+        EditorState.tabSize.of(2),
+        keymap.of([
+          ...defaultKeymap,
+          ...historyKeymap,
+          ...searchKeymap,
+          ...foldKeymap,
+          ...completionKeymap,
+          indentWithTab,
+        ]),
+        latex({
+          autoCloseTags: true,
+          enableLinting: false,
+          enableTooltips: true,
+          enableAutocomplete: true,
+          autoCloseBrackets: true,
+        }),
+        themeCompartment.of(theme === "dark" ? oneDark : lightTheme),
+        readOnlyCompartment.of(EditorView.editable.of(!editorReadOnly)),
+        commentDecoField,
+        flashDecoField,
+        // Trigger debounced save on doc change — NO doc.toString(), NO store update
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged && !suppressNextUpdate.current) {
+            handleContentChangeRef.current();
+          }
+          suppressNextUpdate.current = false;
+
+          // Selection tracking (debounced, only for non-empty selections)
+          if (update.selectionSet) {
+            const sel = update.state.selection.main;
+            if (sel.empty) {
+              // Only update store if not already null (avoids redundant re-renders)
+              if (useEditorStore.getState().selectedText !== null) {
+                useEditorStore.getState().setSelectedText(null, null);
+              }
+              if (selectionDebounceRef.current) {
+                clearTimeout(selectionDebounceRef.current);
+                selectionDebounceRef.current = null;
+              }
+              return;
+            }
+            if (selectionDebounceRef.current) clearTimeout(selectionDebounceRef.current);
+            selectionDebounceRef.current = setTimeout(() => {
+              const text = update.state.sliceDoc(sel.from, sel.to);
+              const startLine = update.state.doc.lineAt(sel.from).number;
+              const endLine = update.state.doc.lineAt(sel.to).number;
+              useEditorStore.getState().setSelectedText(text, { startLine, endLine });
+            }, 120);
+          }
+        }),
+        // Right-click context menu for "Ask AI"
+        EditorView.domEventHandlers({
+          contextmenu(event, view) {
+            const sel = view.state.selection.main;
+            if (sel.empty) return false;
+            // We don't block the default menu, but we add a keyboard shortcut instead
+            return false;
+          },
+        }),
+        // Ctrl+Shift+A → Ask AI about selection
+        keymap.of([{
+          key: "Ctrl-Shift-a",
+          mac: "Cmd-Shift-a",
+          run(view) {
+            const sel = view.state.selection.main;
+            if (sel.empty) return false;
+            const text = view.state.sliceDoc(sel.from, sel.to);
+            const startLine = view.state.doc.lineAt(sel.from).number;
+            const endLine = view.state.doc.lineAt(sel.to).number;
+            useEditorStore.getState().setSelectedText(text, { startLine, endLine });
+            window.dispatchEvent(new CustomEvent("focus-chat", { detail: { text } }));
+            return true;
+          },
+        }]),
+      ],
+    });
+
+    const view = new EditorView({
+      state: startState,
+      parent: containerRef.current,
+    });
+    viewRef.current = view;
+    editorViewRef.current = view;
+
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+      editorViewRef.current = null;
+    };
+    // Only recreate on reviewMode change — content synced via effects below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewMode]);
+
+  // ── Sync external content changes (file switch, AI edit) into editor ──────
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || reviewMode) return;
+    const currentDoc = view.state.doc.toString();
+    if (currentDoc !== latexContent) {
+      suppressNextUpdate.current = true;
+      view.dispatch({
+        changes: { from: 0, to: currentDoc.length, insert: latexContent },
+      });
+    }
+  }, [latexContent, reviewMode]);
+
+  // ── Toggle theme ──────────────────────────────────────────────────────────
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: themeCompartment.reconfigure(theme === "dark" ? oneDark : lightTheme),
+    });
+  }, [theme]);
+
+  // ── Toggle read-only ──────────────────────────────────────────────────────
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: readOnlyCompartment.reconfigure(EditorView.editable.of(!editorReadOnly)),
+    });
+  }, [editorReadOnly]);
+
+  // ── Comment decorations ───────────────────────────────────────────────────
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const lines = comments
+      .filter((c) => !c.resolved && c.lineNumber != null)
+      .map((c) => c.lineNumber!);
+    view.dispatch({ effects: setCommentLines.of(lines) });
+  }, [comments]);
+
+  // ── Scroll + flash on "reveal-comment-line" event ─────────────────────────
   useEffect(() => {
     const handler = (e: Event) => {
-      const { line, column, word } = (e as CustomEvent).detail as { line: number; column?: number | null; word?: string | null };
-      const ed = editorRef.current;
-      const mo = monacoRef.current;
-      if (!ed || !mo) return;
-      const model = ed.getModel();
-      if (!model) return;
+      const { line, column, word } = (e as CustomEvent).detail as {
+        line: number; column?: number | null; word?: string | null;
+      };
+      const view = viewRef.current;
+      if (!view) return;
+      const doc = view.state.doc;
+      if (line < 1 || line > doc.lines) return;
 
-      // Resolve column: use synctex column if valid, else search for word in source line
-      let col: number | null = (column != null && column > 0) ? column : null;
+      const lineObj = doc.line(line);
+      let pos = lineObj.from;
+      // Resolve column
+      let col: number | null = column != null && column > 0 ? column : null;
       if (col == null && word) {
-        const lineText = model.getLineContent(line);
-        const idx = lineText.indexOf(word);
-        if (idx !== -1) col = idx + 1; // Monaco columns are 1-based
+        const idx = lineObj.text.indexOf(word);
+        if (idx !== -1) col = idx + 1;
       }
+      if (col != null) pos = lineObj.from + col - 1;
 
-      if (col != null) {
-        ed.setPosition({ lineNumber: line, column: col });
-        ed.revealPositionInCenter({ lineNumber: line, column: col });
-      } else {
-        ed.revealLineInCenter(line);
-      }
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: [
+          EditorView.scrollIntoView(pos, { y: "center" }),
+          flashLine.of(line),
+        ],
+      });
 
-      const temp = ed.createDecorationsCollection([{
-        range: new mo.Range(line, 1, line, model.getLineMaxColumn(line)),
-        options: { className: "comment-highlight-active" },
-      }]);
-      setTimeout(() => temp.clear(), 1200);
+      // Clear flash after 1.2s
+      setTimeout(() => {
+        view.dispatch({ effects: flashLine.of(-1) });
+      }, 1200);
     };
-
     window.addEventListener("reveal-comment-line", handler);
     return () => window.removeEventListener("reveal-comment-line", handler);
   }, []);
 
-  // Listen for "insert-latex-from-chat" events from review chatbot
+  // ── Insert code from chat ─────────────────────────────────────────────────
   useEffect(() => {
     const handler = (e: Event) => {
       const { code } = (e as CustomEvent).detail as { code: string };
-      const ed = editorRef.current;
-      if (!ed || !code) return;
-      const position = ed.getPosition();
-      if (position) {
-        ed.executeEdits("review-chat-insert", [{
-          range: {
-            startLineNumber: position.lineNumber,
-            startColumn: position.column,
-            endLineNumber: position.lineNumber,
-            endColumn: position.column,
-          },
-          text: "\n" + code + "\n",
-        }]);
-        ed.focus();
-      }
+      const view = viewRef.current;
+      if (!view || !code) return;
+      const pos = view.state.selection.main.head;
+      view.dispatch({
+        changes: { from: pos, insert: "\n" + code + "\n" },
+      });
+      view.focus();
     };
     window.addEventListener("insert-latex-from-chat", handler);
     return () => window.removeEventListener("insert-latex-from-chat", handler);
   }, []);
 
-  // Apply Monaco comment decorations whenever comments change
+  // ── Create / destroy MergeView for review mode ────────────────────────────
   useEffect(() => {
-    const editorInstance = editorRef.current;
-    const monacoInstance = monacoRef.current;
-    if (!editorInstance || !monacoInstance) return;
-    const model = editorInstance.getModel();
-    if (!model) return;
+    if (!reviewMode || !containerRef.current || originalLatex == null || pendingLatex == null) return;
 
-    const decorations = comments
-      .filter((c) => !c.resolved && c.lineNumber != null)
-      .map((c) => ({
-        range: new monacoInstance.Range(
-          c.lineNumber!,
-          1,
-          c.lineNumber!,
-          model.getLineMaxColumn(c.lineNumber!)
-        ),
-        options: { inlineClassName: "comment-highlight" },
-      }));
-
-    if (!decorationsRef.current) {
-      decorationsRef.current = editorInstance.createDecorationsCollection(decorations);
-    } else {
-      decorationsRef.current.set(decorations);
+    // Destroy main editor if exists
+    if (viewRef.current) {
+      viewRef.current.destroy();
+      viewRef.current = null;
     }
-  }, [comments]);
 
-  const handleEditorMount: OnMount = useCallback((editorInstance, monacoInstance) => {
-    editorRef.current = editorInstance;
-    monacoRef.current = monacoInstance;
-
-    // Track selection — debounced so dragging never re-renders EditorPanel
-    editorInstance.onDidChangeCursorSelection((e) => {
-      const model = editorInstance.getModel();
-      if (!model) return;
-
-      const selection = e.selection;
-      const text = model.getValueInRange(selection);
-
-      if (selectionDebounceRef.current) clearTimeout(selectionDebounceRef.current);
-
-      if (!text) {
-        useEditorStore.getState().setSelectedText(null, null);
-        return;
-      }
-
-      selectionDebounceRef.current = setTimeout(() => {
-        useEditorStore.getState().setSelectedText(text, {
-          startLine: selection.startLineNumber,
-          endLine: selection.endLineNumber,
-        });
-      }, 120);
-    });
-
-    // Add "Ask AI" context menu action
-    editorInstance.addAction({
-      id: "ask-ai",
-      label: "Ask AI About Selection",
-      contextMenuGroupId: "navigation",
-      contextMenuOrder: 0,
-      run: () => {
-        const sel = editorInstance.getSelection();
-        if (!sel) return;
-        const model = editorInstance.getModel();
-        if (!model) return;
-        const text = model.getValueInRange(sel);
-        if (text) {
-          useEditorStore.getState().setSelectedText(text, {
-            startLine: sel.startLineNumber,
-            endLine: sel.endLineNumber,
-          });
-          window.dispatchEvent(new CustomEvent("focus-chat", { detail: { text } }));
-        }
+    const mergeView = new MergeView({
+      a: {
+        doc: originalLatex,
+        extensions: [
+          latex(),
+          EditorView.editable.of(false),
+          themeCompartment.of(theme === "dark" ? oneDark : lightTheme),
+          EditorView.lineWrapping,
+          lineNumbers(),
+        ],
       },
+      b: {
+        doc: pendingLatex,
+        extensions: [
+          latex(),
+          themeCompartment.of(theme === "dark" ? oneDark : lightTheme),
+          EditorView.lineWrapping,
+          lineNumbers(),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged) {
+              useEditorStore.setState({ pendingLatex: update.state.doc.toString() });
+            }
+          }),
+        ],
+      },
+      parent: containerRef.current,
     });
-  }, []);
+    mergeRef.current = mergeView;
 
-  // Track edits to pendingLatex in review mode
-  const handleDiffEditorMount = useCallback(
-    (diffEditor: editor.IStandaloneDiffEditor) => {
-      const modifiedEditor = diffEditor.getModifiedEditor();
-      modifiedEditor.onDidChangeModelContent(() => {
-        useEditorStore.setState({ pendingLatex: modifiedEditor.getValue() });
-      });
-    },
-    []
-  );
+    return () => {
+      mergeView.destroy();
+      mergeRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewMode, originalLatex !== null]);
 
   return (
     <div className="h-full flex flex-col">
@@ -216,54 +386,8 @@ export default function EditorPanel() {
 
       <ReviewBanner />
 
-      <div className="flex-1 overflow-hidden">
-        {reviewMode && originalLatex !== null && pendingLatex !== null ? (
-          <DiffEditor
-            height="100%"
-            language="latex"
-            theme={theme === "dark" ? "vs-dark" : "vs"}
-            original={originalLatex}
-            modified={pendingLatex}
-            onMount={handleDiffEditorMount}
-            options={{
-              minimap: { enabled: false },
-              fontSize: 14,
-              lineNumbers: "on",
-              wordWrap: "on",
-              scrollBeyondLastLine: false,
-              automaticLayout: true,
-              renderSideBySide: false,
-              originalEditable: false,
-              readOnly: false,
-              renderIndicators: true,
-              renderOverviewRuler: true,
-            }}
-          />
-        ) : (
-          <Editor
-            height="100%"
-            defaultLanguage="latex"
-            theme={theme === "dark" ? "vs-dark" : "vs"}
-            value={latexContent}
-            onChange={(value) => handleContentChange(value || "")}
-            onMount={handleEditorMount}
-            options={{
-              readOnly: editorReadOnly,
-              minimap: { enabled: false },
-              fontSize: 14,
-              lineNumbers: "on",
-              wordWrap: "on",
-              scrollBeyondLastLine: false,
-              automaticLayout: true,
-              tabSize: 2,
-              renderWhitespace: "selection",
-            }}
-          />
-        )}
-      </div>
+      <div ref={containerRef} className="cm-container" style={{ flex: 1, minHeight: 0, position: "relative" }} />
 
-      {/* Selection toolbar lives in its own component with its own store subscription
-          so EditorPanel never re-renders when selectedText changes */}
       {!reviewMode && <SelectionToolbar />}
     </div>
   );
