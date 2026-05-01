@@ -42,7 +42,7 @@ function PullModal({
   onClose: () => void;
   onPulled: () => void;
 }) {
-  const { setMainAhead, setLatexContent, setSavedContent, setDraftInfo } = useEditorStore();
+  const { setMainAhead, setLatexContent, setSavedContent, setDraftInfo, setMainContent } = useEditorStore();
   const [pulling, setPulling] = useState(false);
   const [done, setDone] = useState(false);
   const [versions, setVersions] = useState<DocumentVersion[]>([]);
@@ -65,6 +65,7 @@ function PullModal({
       const updated = await getDraft(projectId);
       setLatexContent(updated.content);
       setSavedContent(updated.content);
+      setMainContent(updated.main_content);
       setDraftInfo(updated.forked_from_version, updated.main_version, false);
       setMainAhead(false);
       setDone(true);

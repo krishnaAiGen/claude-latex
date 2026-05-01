@@ -8,11 +8,11 @@ interface Props {
 }
 
 export default function DraftStatusChip({ onPush, onPull }: Props) {
-  const { myRole, mainAhead, latexContent, savedContent } = useEditorStore();
+  const { myRole, mainAhead, latexContent, mainContent, mainContentLoaded } = useEditorStore();
 
   if (myRole !== "owner" && myRole !== "editor") return null;
 
-  const hasChanges = latexContent !== savedContent;
+  const hasChanges = mainContentLoaded && latexContent !== mainContent;
 
   if (mainAhead) {
     return (

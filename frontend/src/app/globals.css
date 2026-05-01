@@ -501,7 +501,19 @@ button:active:not(:disabled) {
 input, textarea {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-/* Monaco comment highlight decorations */
+/* CodeMirror editor container */
+.cm-container .cm-editor {
+  height: 100%;
+  font-size: 14px;
+  font-family: var(--font-mono);
+}
+.cm-container .cm-scroller {
+  overflow: auto;
+}
+.cm-container .cm-merge-view {
+  height: 100%;
+}
+/* Comment highlight decorations */
 .comment-highlight-active {
   background: color-mix(in oklab, #e8b400 45%, transparent) !important;
   border-bottom: 2px solid #e8b400 !important;

@@ -164,6 +164,18 @@ async def push_to_main(
         diff_stats=diff_stats,
     )
     db.add(version)
+
+    # Update pusher's draft forked_from_version so reload doesn't show "main ahead"
+    draft_result = await db.execute(
+        select(DocumentDraft).where(
+            DocumentDraft.project_id == project_id,
+            DocumentDraft.user_id == user_id,
+        )
+    )
+    draft = draft_result.scalar_one_or_none()
+    if draft:
+        draft.forked_from_version = new_version
+
     await db.commit()
     await db.refresh(version)
     return version
@@ -189,6 +201,18 @@ async def get_version(
         select(DocumentVersion).where(
             DocumentVersion.id == version_id,
             DocumentVersion.project_id == project_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def get_version_by_number(
+    db: AsyncSession, project_id: str, version_number: int
+) -> DocumentVersion | None:
+    result = await db.execute(
+        select(DocumentVersion).where(
+            DocumentVersion.project_id == project_id,
+            DocumentVersion.version_number == version_number,
         )
     )
     return result.scalar_one_or_none()

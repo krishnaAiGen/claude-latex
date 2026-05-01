@@ -1,20 +1,25 @@
 "use client";
 
 import { useEffect, useRef, useCallback } from "react";
-import { readFile, writeFile } from "@/lib/api";
+import { readFile, writeFile, getDraft } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
+import type { EditorView } from "@codemirror/view";
+
+// Module-level ref to the CodeMirror EditorView.
+// EditorPanel sets this; auto-save and compile read content from it on-demand.
+// This avoids calling doc.toString() on every keystroke.
+export const editorViewRef: { current: EditorView | null } = { current: null };
 
 export function useDocument() {
   const saveTimeout = useRef<NodeJS.Timeout>(undefined);
   const { setLatexContent, setSavedContent, activeFilePath, currentProjectId } = useEditorStore();
 
-  // Cancel any pending auto-save (call before loading new content externally)
   const cancelPendingSave = useCallback(() => {
     clearTimeout(saveTimeout.current);
   }, []);
 
-  // Load active file on mount — only when authenticated and project selected
+  // Load active file on mount
   useEffect(() => {
     const token = getToken();
     if (!token || !currentProjectId) return;
@@ -28,33 +33,40 @@ export function useDocument() {
         setLatexContent("");
         setSavedContent("");
       });
+
+    getDraft(currentProjectId)
+      .then((draft) => {
+        const store = useEditorStore.getState();
+        store.setMainContent(draft.main_content);
+        store.setDraftInfo(draft.forked_from_version, draft.main_version, draft.main_ahead);
+      })
+      .catch(() => {});
   }, [setLatexContent, setSavedContent, activeFilePath, currentProjectId]);
 
-  // Debounced auto-save to the active file
-  // Reads CURRENT content from store at save time (not stale closure) to prevent
-  // overwriting newly uploaded files with old editor content.
+  // Debounced auto-save — reads content from the CodeMirror view when timer fires
   const debouncedSave = useCallback(
     () => {
       clearTimeout(saveTimeout.current);
       saveTimeout.current = setTimeout(() => {
-        const { activeFilePath, currentProjectId, latexContent, savedContent } = useEditorStore.getState();
+        const { activeFilePath, currentProjectId, savedContent } = useEditorStore.getState();
         if (!currentProjectId) return;
-        // Only save if content actually changed (prevents overwriting uploads)
-        if (latexContent === savedContent) return;
-        writeFile(currentProjectId, activeFilePath, latexContent)
-          .then(() => useEditorStore.getState().setSavedContent(latexContent))
+        const content = editorViewRef.current?.state.doc.toString() ?? "";
+        if (!content || content === savedContent) return;
+        writeFile(currentProjectId, activeFilePath, content)
+          .then(() => useEditorStore.getState().setSavedContent(content))
           .catch(console.error);
       }, 1000);
     },
     []
   );
 
+  // Called on every keystroke — just triggers the save timer.
+  // NO doc.toString(), NO store update, NO re-renders.
   const handleContentChange = useCallback(
-    (content: string) => {
-      setLatexContent(content);
+    () => {
       debouncedSave();
     },
-    [setLatexContent, debouncedSave]
+    [debouncedSave]
   );
 
   return { handleContentChange, cancelPendingSave };

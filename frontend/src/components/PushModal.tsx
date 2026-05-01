@@ -1,48 +1,10 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { X, Check } from "lucide-react";
+import { X, Check, Loader2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { generateDiffSummary, pushToMain, getDraft } from "@/lib/api";
-
-interface DiffLine {
-  type: "add" | "remove" | "context";
-  content: string;
-}
-
-function computeDiff(oldText: string, newText: string): DiffLine[] {
-  const oldLines = oldText.split("\n");
-  const newLines = newText.split("\n");
-  const result: DiffLine[] = [];
-
-  let start = 0;
-  while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) {
-    start++;
-  }
-  let oldEnd = oldLines.length - 1;
-  let newEnd = newLines.length - 1;
-  while (oldEnd > start && newEnd > start && oldLines[oldEnd] === newLines[newEnd]) {
-    oldEnd--;
-    newEnd--;
-  }
-
-  const ctxStart = Math.max(0, start - 3);
-  for (let i = ctxStart; i < start; i++) {
-    result.push({ type: "context", content: oldLines[i] });
-  }
-  for (let i = start; i <= oldEnd; i++) {
-    result.push({ type: "remove", content: oldLines[i] });
-  }
-  for (let i = start; i <= newEnd; i++) {
-    result.push({ type: "add", content: newLines[i] });
-  }
-  const ctxEndOld = Math.min(oldLines.length - 1, oldEnd + 3);
-  for (let i = oldEnd + 1; i <= ctxEndOld; i++) {
-    result.push({ type: "context", content: oldLines[i] });
-  }
-
-  return result;
-}
+import { computeDiff, type DiffLine } from "@/lib/diff";
 
 interface Props {
   projectId: string;
@@ -51,7 +13,7 @@ interface Props {
 }
 
 export default function PushModal({ projectId, onClose, onPushed }: Props) {
-  const { latexContent, savedContent, setMainAhead, setDraftInfo } = useEditorStore();
+  const { latexContent, mainContent, setMainAhead, setDraftInfo, setMainContent } = useEditorStore();
   const [summary, setSummary] = useState("");
   const [diffStats, setDiffStats] = useState<{
     lines_added: number;
@@ -63,9 +25,9 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
   const [done, setDone] = useState(false);
   const initialized = useRef(false);
 
-  const diffLines = computeDiff(savedContent, latexContent);
-  const addCount = diffStats?.lines_added ?? diffLines.filter((l) => l.type === "add").length;
-  const delCount = diffStats?.lines_removed ?? diffLines.filter((l) => l.type === "remove").length;
+  const diffResult = computeDiff(mainContent, latexContent);
+  const addCount = diffStats?.lines_added ?? diffResult.filter((l) => l.type === "add").length;
+  const delCount = diffStats?.lines_removed ?? diffResult.filter((l) => l.type === "remove").length;
 
   useEffect(() => {
     if (initialized.current) return;
@@ -74,7 +36,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
     const load = async () => {
       setGeneratingSummary(true);
       try {
-        const result = await generateDiffSummary(projectId, savedContent, latexContent);
+        const result = await generateDiffSummary(projectId, mainContent, latexContent);
         setSummary(result.summary);
         setDiffStats(result.diff_stats);
       } catch (e) {
@@ -84,7 +46,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
       }
     };
     load();
-  }, [projectId, latexContent, savedContent]);
+  }, [projectId, latexContent, mainContent]);
 
   const handlePush = async () => {
     if (!summary.trim() || pushing) return;
@@ -92,6 +54,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
     try {
       const result = await pushToMain(projectId, summary);
       setMainAhead(false);
+      setMainContent(latexContent);
       const updated = await getDraft(projectId);
       setDraftInfo(updated.forked_from_version, updated.main_version, false);
       setDone(true);
@@ -105,7 +68,25 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
     }
   };
 
-  const hunkHeader = `@@ -1,${savedContent.split("\n").length} +1,${latexContent.split("\n").length} @@ main.tex`;
+  const hunkHeader = `@@ -1,${mainContent.split("\n").length} +1,${latexContent.split("\n").length} @@ main.tex`;
+
+  const renderLineContent = (line: DiffLine) => {
+    if (!line.segments) return line.content || "\u00a0";
+    return line.segments.map((seg, i) => (
+      <span
+        key={i}
+        style={seg.highlighted ? {
+          background: line.type === "add"
+            ? "color-mix(in oklab, var(--ok) 45%, transparent)"
+            : "color-mix(in oklab, var(--err) 40%, transparent)",
+          borderRadius: 2,
+          fontWeight: 600,
+        } : undefined}
+      >
+        {seg.text}
+      </span>
+    ));
+  };
 
   return (
     <div
@@ -290,12 +271,12 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
                 {hunkHeader}
               </div>
               <div style={{ padding: "4px 0" }}>
-                {diffLines.length === 0 ? (
+                {diffResult.length === 0 ? (
                   <div style={{ padding: "20px 14px", fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--ink-4)" }}>
                     No changes
                   </div>
                 ) : (
-                  diffLines.map((line, j) => (
+                  diffResult.map((line, j) => (
                     <div
                       key={j}
                       style={{
@@ -329,6 +310,8 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
                       <div
                         style={{
                           paddingRight: 14,
+                          wordBreak: "break-word",
+                          whiteSpace: "pre-wrap",
                           color:
                             line.type === "add"
                               ? "var(--ink)"
@@ -337,7 +320,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
                               : "var(--ink-2)",
                         }}
                       >
-                        {line.content || "\u00a0"}
+                        {renderLineContent(line)}
                       </div>
                     </div>
                   ))
@@ -372,7 +355,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
               {done ? (
                 <><Check size={13} /> Pushed</>
               ) : pushing ? (
-                <><span className="td" /><span className="td" /><span className="td" /></>
+                <><Loader2 size={13} className="animate-spin" /> Pushing…</>
               ) : (
                 "Push to main"
               )}

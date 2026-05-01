@@ -28,6 +28,7 @@ export interface DocumentDraft {
   updated_at: string;
   main_version: number;
   main_ahead: boolean;
+  main_content: string;
 }
 
 export interface DocumentVersion {

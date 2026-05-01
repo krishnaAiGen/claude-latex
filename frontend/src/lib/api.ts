@@ -265,7 +265,7 @@ export async function getVersionHistory(projectId: string): Promise<{ versions: 
   return res.json();
 }
 
-export async function getVersion(projectId: string, versionId: string): Promise<{ content: string; version_number: number }> {
+export async function getVersion(projectId: string, versionId: string): Promise<{ content: string; version_number: number; previous_content: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/history/${versionId}`, { headers: authHeaders() });
   if (!res.ok) throw new Error("Failed to get version");
   return res.json();
