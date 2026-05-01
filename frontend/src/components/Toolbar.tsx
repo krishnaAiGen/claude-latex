@@ -139,7 +139,6 @@ export default function Toolbar() {
         {currentProjectId && (
           <DraftStatusChip
             onPush={() => setShowPushModal(true)}
-            onPull={() => {}}
           />
         )}
       </div>

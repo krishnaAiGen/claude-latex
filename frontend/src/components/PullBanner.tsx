@@ -240,10 +240,14 @@ function PullModal({
 }
 
 export default function PullBanner({ projectId }: Props) {
-  const { mainAhead, setMainAhead } = useEditorStore();
+  // Pull concept removed — owner pushes directly, no pull needed
+  return null;
+
+  // eslint-disable-next-line no-unreachable
+  const { mainAhead, setMainAhead, myRole } = useEditorStore();
   const [modalOpen, setModalOpen] = useState(false);
 
-  if (!mainAhead) return null;
+  if (!mainAhead || myRole !== "owner") return null;
 
   return (
     <>

@@ -41,8 +41,9 @@ export default function VersionDetailModal({ projectId, version, onClose, onRest
     }
   };
 
-  const addCount = diffResult.filter((l) => l.type === "add").length;
-  const delCount = diffResult.filter((l) => l.type === "remove").length;
+  // Use stored diff_stats (computed at push time) — fallback to local computation
+  const addCount = version.diff_stats?.lines_added ?? diffResult.filter((l) => l.type === "add").length;
+  const delCount = version.diff_stats?.lines_removed ?? diffResult.filter((l) => l.type === "remove").length;
   const pusherName = version.pushed_by?.name || "Unknown";
   const date = new Date(version.created_at).toLocaleString();
 

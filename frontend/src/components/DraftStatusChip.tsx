@@ -4,33 +4,14 @@ import { useEditorStore } from "@/store/editorStore";
 
 interface Props {
   onPush: () => void;
-  onPull: () => void;
 }
 
-export default function DraftStatusChip({ onPush, onPull }: Props) {
-  const { myRole, mainAhead, latexContent, mainContent, mainContentLoaded } = useEditorStore();
+export default function DraftStatusChip({ onPush }: Props) {
+  const { myRole, latexContent, mainContent, mainContentLoaded } = useEditorStore();
 
   if (myRole !== "owner" && myRole !== "editor") return null;
 
   const hasChanges = mainContentLoaded && latexContent !== mainContent;
-
-  if (mainAhead) {
-    return (
-      <div
-        className="flex items-center gap-2 chip"
-        style={{ borderColor: "var(--warn)", color: "var(--warn)" }}
-      >
-        <span>⚠ Main updated</span>
-        <button
-          onClick={onPull}
-          className="btn ghost sm"
-          style={{ fontSize: 11, padding: "2px 8px", color: "var(--warn)", borderColor: "var(--warn)" }}
-        >
-          Pull ↓
-        </button>
-      </div>
-    );
-  }
 
   if (hasChanges && myRole === "owner") {
     return (
