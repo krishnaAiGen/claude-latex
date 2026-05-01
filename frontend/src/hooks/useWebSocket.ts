@@ -106,7 +106,7 @@ export function useWebSocket() {
         }
 
         case "main_updated":
-          store.setMainAhead(true);
+          // Pull removed — owner pushes directly, no pull needed
           break;
 
         case "presence_join":

@@ -155,23 +155,30 @@ async def push_to_main(
     await _require_role(db, project_id, user["id"], "owner")
     project = await _get_project_or_404(db, project_id)
 
-    draft = await svc.get_draft(db, project_id, user["id"])
-    if not draft:
-        raise HTTPException(status_code=400, detail="No draft found — nothing to push")
+    # Read the latest content from S3 (auto-save writes here)
+    current_content, _ = read_document(str(project.user_id), project_id)
+    if not current_content:
+        raise HTTPException(status_code=400, detail="No content found — nothing to push")
 
-    # Read old main content BEFORE overwriting (for diff stats)
-    main_content, _ = read_document(str(project.user_id), project_id)
-    diff_stats = compute_diff_stats(main_content or "", draft.content)
+    # Read the previous main version content for diff stats
+    # For the first push, previous main = current S3 content (same file)
+    # For subsequent pushes, we need the content BEFORE auto-save overwrote it
+    # Since auto-save continuously writes to the same S3 path, we use the
+    # last pushed version's content as the baseline for diffing
+    prev_version_content = ""
+    if project.doc_version > 0:
+        prev_ver = await svc.get_version_by_number(db, project_id, project.doc_version)
+        if prev_ver:
+            prev_version_content = prev_ver.content
 
-    # Write draft content to S3 as new main
-    write_document(str(project.user_id), project_id, draft.content)
+    diff_stats = compute_diff_stats(prev_version_content, current_content)
 
     # Create version record + increment doc_version
     version = await svc.push_to_main(
         db,
         project_id,
         user["id"],
-        draft.content,
+        current_content,
         body.ai_summary,
         diff_stats,
     )
@@ -245,6 +252,8 @@ async def get_version(
         "content": version.content,
         "version_number": version.version_number,
         "previous_content": previous_content,
+        "diff_stats": version.diff_stats,
+        "ai_summary": version.ai_summary,
     }
 
 

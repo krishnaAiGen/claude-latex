@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { GitBranch, GitPullRequest, Upload, Sparkles, Loader2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { saveDraft, getDraft, generateDiffSummary, getVersionHistory } from "@/lib/api";
+import { saveDraft, getDraft, generateDiffSummary, getVersionHistory, readFile } from "@/lib/api";
 import type { DocumentVersion } from "@/lib/types";
 import VersionDetailModal from "./VersionDetailModal";
 
@@ -14,8 +14,8 @@ interface Props {
 export default function SourceControlPanel({ projectId }: Props) {
   const {
     latexContent,
-    myRole, mainAhead, mainContent, mainContentLoaded,
-    setLatexContent, setSavedContent, setDraftInfo, setMainAhead, setMainContent,
+    myRole, mainContent, mainContentLoaded,
+    setLatexContent, setSavedContent, setMainAhead,
     setShowPushModal,
   } = useEditorStore();
 
@@ -23,8 +23,6 @@ export default function SourceControlPanel({ projectId }: Props) {
 
   const [commitMsg, setCommitMsg] = useState("");
   const [genLoading, setGenLoading] = useState(false);
-  const [pulling, setPulling] = useState(false);
-  const [pullDone, setPullDone] = useState(false);
   const [versions, setVersions] = useState<DocumentVersion[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [selectedVersion, setSelectedVersion] = useState<DocumentVersion | null>(null);
@@ -56,24 +54,6 @@ export default function SourceControlPanel({ projectId }: Props) {
     }
   };
 
-  const handlePull = async () => {
-    setPulling(true);
-    try {
-      await saveDraft(projectId, latexContent);
-      const updated = await getDraft(projectId);
-      setLatexContent(updated.content);
-      setSavedContent(updated.content);
-      setMainContent(updated.main_content);
-      setDraftInfo(updated.forked_from_version, updated.main_version, false);
-      setMainAhead(false);
-      setPullDone(true);
-      setTimeout(() => setPullDone(false), 2000);
-    } catch {
-      // ignore
-    } finally {
-      setPulling(false);
-    }
-  };
 
   return (
     <>
@@ -122,40 +102,20 @@ export default function SourceControlPanel({ projectId }: Props) {
             <GitBranch size={13} style={{ color: "var(--ink-3)" }} />
             <span style={{ fontSize: 12, color: "var(--ink-2)", fontFamily: "var(--font-mono)" }}>main</span>
           </div>
-          {mainAhead && (
-            <span style={{ fontSize: 10, color: "var(--warn)", fontFamily: "var(--font-mono)" }}>
-              ↓ behind
-            </span>
-          )}
-          {!mainAhead && needsPush && (
+          {needsPush && (
             <span style={{ fontSize: 10, color: "var(--accent)", fontFamily: "var(--font-mono)" }}>
               ↑ ahead
             </span>
           )}
-          {!mainAhead && !needsPush && (
+          {!needsPush && (
             <span style={{ fontSize: 10, color: "var(--ok)", fontFamily: "var(--font-mono)" }}>
               up to date
             </span>
           )}
         </div>
 
-        {/* Pull / Push buttons */}
+        {/* Push button */}
         <div style={{ display: "flex", gap: 6 }}>
-          <button
-            className="btn sm"
-            style={{ flex: 1, justifyContent: "center" }}
-            onClick={handlePull}
-            disabled={pulling || !mainAhead}
-          >
-            {pulling ? (
-              <Loader2 size={12} className="animate-spin" />
-            ) : pullDone ? (
-              "✓"
-            ) : (
-              <GitPullRequest size={12} />
-            )}
-            {pullDone ? "Pulled" : "Pull"}
-          </button>
           <button
             className="btn accent sm"
             style={{ flex: 1, justifyContent: "center" }}
@@ -355,8 +315,18 @@ export default function SourceControlPanel({ projectId }: Props) {
           onClose={() => setSelectedVersion(null)}
           onRestored={() => {
             setSelectedVersion(null);
+            setMainAhead(false);
+            // Refresh version history
             getVersionHistory(projectId)
               .then((data) => setVersions(data.versions))
+              .catch(console.error);
+            // Reload restored content into the editor
+            readFile(projectId, "main.tex")
+              .then((content) => {
+                const store = useEditorStore.getState();
+                store.setLatexContent(content);
+                store.setSavedContent(content);
+              })
               .catch(console.error);
           }}
           canRestore={myRole === "owner"}
