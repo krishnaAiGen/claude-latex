@@ -183,7 +183,7 @@ def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> None:
                 continue
             s3_files[rel] = obj["ETag"]
 
-    print(f"[sync] S3 files found: {list(s3_files.keys())}")
+    logger.info("[sync] S3 files found: %s", list(s3_files.keys()))
 
     # 2. Read existing manifest
     manifest_path = os.path.join(local_dir, _MANIFEST)
@@ -192,12 +192,12 @@ def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> None:
         try:
             with open(manifest_path, "r") as f:
                 old_manifest = json.load(f)
-            print(f"[sync] Manifest loaded: {list(old_manifest.keys())}")
+            logger.info("[sync] Manifest loaded: %s", list(old_manifest.keys()))
         except (json.JSONDecodeError, OSError):
             old_manifest = {}
-            print("[sync] Manifest exists but failed to parse — treating as empty")
+            logger.warning("[sync] Manifest exists but failed to parse — treating as empty")
     else:
-        print("[sync] No manifest found — first sync, will download all")
+        logger.info("[sync] No manifest found — first sync, will download all")
 
     # 3. Download changed/new files
     downloaded = 0
@@ -207,7 +207,7 @@ def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> None:
             skipped += 1
             continue
         reason = "NEW" if rel not in old_manifest else "CHANGED"
-        print(f"[sync] Downloading ({reason}): {rel}")
+        logger.info("[sync] Downloading (%s): %s", reason, rel)
         local_path = os.path.join(local_dir, rel)
         os.makedirs(os.path.dirname(local_path), exist_ok=True)
         s3.download_file(settings.s3_bucket, prefix + rel, local_path)
@@ -216,7 +216,7 @@ def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> None:
     # 4. Delete local files that were removed from S3 (keep compiler artifacts)
     for rel in list(old_manifest.keys()):
         if rel not in s3_files:
-            print(f"[sync] Deleting (removed from S3): {rel}")
+            logger.info("[sync] Deleting (removed from S3): %s", rel)
             local_path = os.path.join(local_dir, rel)
             if os.path.exists(local_path):
                 os.remove(local_path)
@@ -225,11 +225,10 @@ def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> None:
     with open(manifest_path, "w") as f:
         json.dump(s3_files, f)
 
-    print(f"[sync] Done: {downloaded} downloaded, {skipped} skipped (hash matched)")
+    logger.info("[sync] Done: %d downloaded, %d skipped (hash matched)", downloaded, skipped)
 
-    # List final cache contents for debugging
     cache_files = [f for f in os.listdir(local_dir) if f != _MANIFEST and not f.startswith(".")]
-    print(f"[sync] Cache contents: {cache_files}")
+    logger.info("[sync] Cache contents: %s", cache_files)
 
 
 def upload_from_dir(user_id: str, project_id: str, local_dir: str, filename: str) -> None:
