@@ -513,6 +513,40 @@ input, textarea {
 .cm-container .cm-merge-view {
   height: 100%;
 }
+/* MergeView review mode — green for added, red for deleted */
+.cm-merge-b .cm-changedLine {
+  border-left: 3px solid var(--ok) !important;
+  background: color-mix(in oklab, var(--ok) 10%, transparent) !important;
+}
+.cm-merge-b .cm-changedLineGutter {
+  background: var(--ok) !important;
+  color: white !important;
+}
+.cm-merge-a .cm-changedLine {
+  border-left: 3px solid var(--err) !important;
+  background: color-mix(in oklab, var(--err) 8%, transparent) !important;
+}
+.cm-merge-a .cm-changedLineGutter {
+  background: var(--err) !important;
+  color: white !important;
+}
+.cm-deletedChunk {
+  border-left: 3px solid var(--err) !important;
+  background: color-mix(in oklab, var(--err) 10%, transparent) !important;
+}
+.cm-deletedLineGutter {
+  background: var(--err) !important;
+  color: white !important;
+}
+/* Inline changed text highlighting */
+.cm-merge-b .cm-changedText {
+  background: color-mix(in oklab, var(--ok) 25%, transparent) !important;
+}
+.cm-merge-a .cm-changedText {
+  background: color-mix(in oklab, var(--err) 20%, transparent) !important;
+  text-decoration: line-through;
+}
+
 /* Comment highlight decorations */
 .comment-highlight-active {
   background: color-mix(in oklab, #e8b400 45%, transparent) !important;
