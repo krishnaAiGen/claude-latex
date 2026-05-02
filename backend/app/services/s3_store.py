@@ -8,6 +8,9 @@ from botocore.exceptions import ClientError
 from app.config import settings
 
 logger = logging.getLogger("s3_store")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    logger.addHandler(logging.StreamHandler())
 
 _client = None
 
