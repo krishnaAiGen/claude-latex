@@ -5,6 +5,7 @@ import shutil
 from dataclasses import dataclass, field
 
 from app.config import settings
+from app.services.s3_store import sync_to_cache
 
 
 @dataclass
@@ -158,6 +159,9 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
 
 async def compile_latex(user_id: str, project_id: str, latex_content: str | None = None) -> CompilationResult:
     cache_dir = get_cache_dir(user_id, project_id)
+
+    # Sync project files from S3 to cache (manifest-based: only downloads changed/new files)
+    sync_to_cache(user_id, project_id, cache_dir)
 
     try:
         # Auto-detect the main .tex file
