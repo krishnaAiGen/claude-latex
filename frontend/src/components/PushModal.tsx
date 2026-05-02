@@ -1,10 +1,11 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { X, Check, Loader2 } from "lucide-react";
+import { X, Check, Loader2, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { generateDiffSummary, pushToMain, getDraft } from "@/lib/api";
 import { computeDiff, type DiffLine } from "@/lib/diff";
+import { editorViewRef } from "@/hooks/useDocument";
 
 interface Props {
   projectId: string;
@@ -13,7 +14,11 @@ interface Props {
 }
 
 export default function PushModal({ projectId, onClose, onPushed }: Props) {
-  const { latexContent, mainContent, setMainAhead, setDraftInfo, setMainContent } = useEditorStore();
+  const { mainContent, setMainAhead, setDraftInfo, setMainContent } = useEditorStore();
+  // Read latest editor content from the CodeMirror view (store's latexContent is stale — only updates on compile)
+  const currentContent = editorViewRef.current?.state.doc.toString() ?? "";
+  const safeMainContent = mainContent || "";
+
   const [summary, setSummary] = useState("");
   const [diffStats, setDiffStats] = useState<{
     lines_added: number;
@@ -25,7 +30,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
   const [done, setDone] = useState(false);
   const initialized = useRef(false);
 
-  const diffResult = computeDiff(mainContent, latexContent);
+  const diffResult = computeDiff(safeMainContent, currentContent);
   const addCount = diffStats?.lines_added ?? diffResult.filter((l) => l.type === "add").length;
   const delCount = diffStats?.lines_removed ?? diffResult.filter((l) => l.type === "remove").length;
 
@@ -36,7 +41,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
     const load = async () => {
       setGeneratingSummary(true);
       try {
-        const result = await generateDiffSummary(projectId, mainContent, latexContent);
+        const result = await generateDiffSummary(projectId, safeMainContent, currentContent);
         setSummary(result.summary);
         setDiffStats(result.diff_stats);
       } catch (e) {
@@ -46,7 +51,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
       }
     };
     load();
-  }, [projectId, latexContent, mainContent]);
+  }, [projectId, currentContent, safeMainContent]);
 
   const handlePush = async () => {
     if (!summary.trim() || pushing) return;
@@ -54,7 +59,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
     try {
       const result = await pushToMain(projectId, summary);
       setMainAhead(false);
-      setMainContent(latexContent);
+      setMainContent(currentContent);
       const updated = await getDraft(projectId);
       setDraftInfo(updated.forked_from_version, updated.main_version, false);
       setDone(true);
@@ -68,7 +73,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
     }
   };
 
-  const hunkHeader = `@@ -1,${mainContent.split("\n").length} +1,${latexContent.split("\n").length} @@ main.tex`;
+  const hunkHeader = `@@ -1,${safeMainContent.split("\n").length} +1,${currentContent.split("\n").length} @@ main.tex`;
 
   const renderLineContent = (line: DiffLine) => {
     if (!line.segments) return line.content || "\u00a0";
@@ -216,9 +221,29 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
                 color: "var(--ink-3)",
                 borderTop: "1px solid var(--rule)",
                 marginTop: 8,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
               }}
             >
               ◆ AI summary
+              <button
+                className="btn ghost sm"
+                style={{ padding: "2px 7px", fontSize: 10, gap: 4 }}
+                onClick={() => {
+                  if (generatingSummary) return;
+                  setGeneratingSummary(true);
+                  generateDiffSummary(projectId, safeMainContent, currentContent)
+                    .then((result) => { setSummary(result.summary); setDiffStats(result.diff_stats); })
+                    .catch(console.error)
+                    .finally(() => setGeneratingSummary(false));
+                }}
+                disabled={generatingSummary}
+                title="Regenerate AI summary"
+              >
+                {generatingSummary ? <Loader2 size={10} className="animate-spin" /> : <Sparkles size={10} />}
+                {generatingSummary ? "Generating…" : "Regenerate"}
+              </button>
             </div>
             <div style={{ padding: "6px 12px 12px", flex: 1 }}>
               <textarea
