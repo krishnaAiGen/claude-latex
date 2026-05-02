@@ -16,11 +16,44 @@ import { autocompletion, completionKeymap } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { latex } from "codemirror-lang-latex";
 import { Decoration, type DecorationSet } from "@codemirror/view";
-import { MergeView } from "@codemirror/merge";
+import { MergeView, goToNextChunk } from "@codemirror/merge";
 
 // ── Compartments for dynamic reconfiguration ────────────────────────────────
 const themeCompartment = new Compartment();
 const readOnlyCompartment = new Compartment();
+
+// ── Diff highlighting theme for MergeView (uses CodeMirror's theme scoping) ──
+const diffThemeAdded = EditorView.theme({
+  ".cm-changedLine": {
+    borderLeft: "3px solid #22c55e",
+    backgroundColor: "rgba(34, 197, 94, 0.08)",
+  },
+  ".cm-changedLineGutter": {
+    backgroundColor: "#22c55e !important",
+    color: "white !important",
+  },
+  ".cm-changedText": {
+    backgroundColor: "rgba(34, 197, 94, 0.22)",
+  },
+});
+const diffThemeDeleted = EditorView.theme({
+  ".cm-changedLine": {
+    borderLeft: "3px solid #ef4444",
+    backgroundColor: "rgba(239, 68, 68, 0.08)",
+  },
+  ".cm-changedLineGutter": {
+    backgroundColor: "#ef4444 !important",
+    color: "white !important",
+  },
+  ".cm-changedText": {
+    backgroundColor: "rgba(239, 68, 68, 0.18)",
+    textDecoration: "line-through",
+  },
+  ".cm-deletedChunk": {
+    borderLeft: "3px solid #ef4444",
+    backgroundColor: "rgba(239, 68, 68, 0.1)",
+  },
+});
 
 // ── Comment highlight decorations ───────────────────────────────────────────
 const setCommentLines = StateEffect.define<number[]>();
@@ -334,6 +367,7 @@ export default function EditorPanel() {
           themeCompartment.of(theme === "dark" ? oneDark : lightTheme),
           EditorView.lineWrapping,
           lineNumbers(),
+          diffThemeDeleted,
         ],
       },
       b: {
@@ -343,6 +377,7 @@ export default function EditorPanel() {
           themeCompartment.of(theme === "dark" ? oneDark : lightTheme),
           EditorView.lineWrapping,
           lineNumbers(),
+          diffThemeAdded,
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               useEditorStore.setState({ pendingLatex: update.state.doc.toString() });
@@ -351,8 +386,16 @@ export default function EditorPanel() {
         ],
       },
       parent: containerRef.current,
+      gutter: true,
+      highlightChanges: true,
+      collapseUnchanged: { margin: 3, minSize: 4 },
     });
     mergeRef.current = mergeView;
+
+    // Scroll to the first changed chunk
+    setTimeout(() => {
+      goToNextChunk(mergeView.b);
+    }, 100);
 
     return () => {
       mergeView.destroy();
