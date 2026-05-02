@@ -169,7 +169,7 @@ async def compile_latex(user_id: str, project_id: str, latex_content: str | None
         # Write content to the detected main file
         if latex_content is not None:
             with open(tex_path, "w", encoding="utf-8") as f:
-                f.write(latex_content)
+                f.write(latex_content.replace("\r\n", "\n").replace("\r", "\n"))
 
         if not os.path.exists(tex_path):
             return CompilationResult(

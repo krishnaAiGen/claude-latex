@@ -1,4 +1,4 @@
-import { getToken } from "@/lib/auth";
+import { getToken, clearToken } from "@/lib/auth";
 import {
   invalidateProjects, invalidateReviewProjects, invalidateFileTree, invalidateVersionHistory,
   invalidateComments, invalidateProjectMembers, invalidateProjectInvitations,
@@ -22,6 +22,14 @@ function authHeaders(): Record<string, string> {
 
 function jsonAuthHeaders(): Record<string, string> {
   return { ...authHeaders(), "Content-Type": "application/json" };
+}
+
+function check401(res: Response): void {
+  if (res.status === 401) {
+    clearToken();
+    if (typeof window !== "undefined") window.location.href = "/login";
+    throw new Error("Session expired");
+  }
 }
 
 // Auth APIs
@@ -54,7 +62,7 @@ export async function googleAuthApi(credential: string) {
 
 export async function fetchMe() {
   const res = await fetch(`${API_BASE}/api/auth/me`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Not authenticated");
+  check401(res); if (!res.ok) throw new Error("Not authenticated");
   return res.json();
 }
 
@@ -62,7 +70,7 @@ export async function fetchMe() {
 
 export async function listProjects(): Promise<{ projects: Project[] }> {
   const res = await fetch(`${API_BASE}/api/projects`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to list projects");
+  check401(res); if (!res.ok) throw new Error("Failed to list projects");
   return res.json();
 }
 
@@ -72,7 +80,7 @@ export async function createProject(name: string, description?: string): Promise
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ name, description }),
   });
-  if (!res.ok) throw new Error("Failed to create project");
+  check401(res); if (!res.ok) throw new Error("Failed to create project");
   const data = await res.json();
   invalidateProjects();
   return data;
@@ -94,7 +102,7 @@ export async function fetchDocument(projectId: string): Promise<{
   last_modified: string;
 }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/document`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to fetch document");
+  check401(res); if (!res.ok) throw new Error("Failed to fetch document");
   return res.json();
 }
 
@@ -112,7 +120,7 @@ export async function compileDocument(projectId: string, latex_content: string) 
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ latex_content }),
   });
-  if (!res.ok) throw new Error("Compilation request failed");
+  check401(res); if (!res.ok) throw new Error("Compilation request failed");
   return res.json();
 }
 
@@ -130,7 +138,7 @@ export async function synctexLookup(
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/synctex?${params}`, {
     headers: authHeaders(),
   });
-  if (!res.ok) throw new Error("No mapping");
+  check401(res); if (!res.ok) throw new Error("No mapping");
   return res.json();
 }
 
@@ -143,7 +151,7 @@ export function getPdfUrl(projectId: string): string {
 
 export async function fetchFileTree(projectId: string): Promise<{ files: FileNode[] }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/files`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to fetch file tree");
+  check401(res); if (!res.ok) throw new Error("Failed to fetch file tree");
   return res.json();
 }
 
@@ -151,7 +159,7 @@ export async function readFile(projectId: string, path: string): Promise<string>
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/files/${encodeURIComponent(path)}`, {
     headers: authHeaders(),
   });
-  if (!res.ok) throw new Error("Failed to read file");
+  check401(res); if (!res.ok) throw new Error("Failed to read file");
   const data = await res.json();
   return data.content;
 }
@@ -212,7 +220,7 @@ export async function uploadFile(projectId: string, file: File, parentPath: stri
 
 export async function getDraft(projectId: string): Promise<DocumentDraft> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/draft`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to get draft");
+  check401(res); if (!res.ok) throw new Error("Failed to get draft");
   return res.json();
 }
 
@@ -226,7 +234,7 @@ export async function saveDraft(projectId: string, content: string): Promise<voi
 
 export async function getMemberDraft(projectId: string, memberUserId: string): Promise<{ content: string; forked_from_version: number; updated_at: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/members/${memberUserId}/draft`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to get member draft");
+  check401(res); if (!res.ok) throw new Error("Failed to get member draft");
   return res.json();
 }
 
@@ -240,7 +248,7 @@ export async function generateDiffSummary(
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ main_content: mainContent, draft_content: draftContent }),
   });
-  if (!res.ok) throw new Error("Failed to generate summary");
+  check401(res); if (!res.ok) throw new Error("Failed to generate summary");
   return res.json();
 }
 
@@ -253,7 +261,7 @@ export async function pushToMain(
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ ai_summary: aiSummary }),
   });
-  if (!res.ok) throw new Error("Failed to push to main");
+  check401(res); if (!res.ok) throw new Error("Failed to push to main");
   const data = await res.json();
   invalidateVersionHistory(projectId);
   return data;
@@ -261,13 +269,13 @@ export async function pushToMain(
 
 export async function getVersionHistory(projectId: string): Promise<{ versions: DocumentVersion[] }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/history`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to get version history");
+  check401(res); if (!res.ok) throw new Error("Failed to get version history");
   return res.json();
 }
 
 export async function getVersion(projectId: string, versionId: string): Promise<{ content: string; version_number: number; previous_content: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/history/${versionId}`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to get version");
+  check401(res); if (!res.ok) throw new Error("Failed to get version");
   return res.json();
 }
 
@@ -276,13 +284,13 @@ export async function restoreVersion(projectId: string, versionId: string): Prom
     method: "POST",
     headers: authHeaders(),
   });
-  if (!res.ok) throw new Error("Failed to restore version");
+  check401(res); if (!res.ok) throw new Error("Failed to restore version");
   return res.json();
 }
 
 export async function getProjectMembers(projectId: string): Promise<{ members: ProjectMember[] }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/members`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to get members");
+  check401(res); if (!res.ok) throw new Error("Failed to get members");
   return res.json();
 }
 
@@ -292,7 +300,7 @@ export async function inviteToProject(projectId: string, email: string, role: st
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ email, role }),
   });
-  if (!res.ok) throw new Error("Failed to send invite");
+  check401(res); if (!res.ok) throw new Error("Failed to send invite");
   const data = await res.json();
   invalidateProjectMembers(projectId);
   invalidateProjectInvitations(projectId);
@@ -318,7 +326,7 @@ export async function updateMemberRole(projectId: string, userId: string, role: 
 
 export async function getProjectInvitations(projectId: string): Promise<{ invitations: import("./types").ProjectInvitation[] }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/invitations`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to get invitations");
+  check401(res); if (!res.ok) throw new Error("Failed to get invitations");
   return res.json();
 }
 
@@ -334,13 +342,13 @@ export async function acceptInvitation(token: string): Promise<{ project_id: str
   const res = await fetch(`${API_BASE}/api/invitations/accept?token=${encodeURIComponent(token)}`, {
     headers: authHeaders(),
   });
-  if (!res.ok) throw new Error("Failed to accept invitation");
+  check401(res); if (!res.ok) throw new Error("Failed to accept invitation");
   return res.json();
 }
 
 export async function getComments(projectId: string): Promise<{ comments: Comment[] }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/comments`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to get comments");
+  check401(res); if (!res.ok) throw new Error("Failed to get comments");
   return res.json();
 }
 
@@ -355,7 +363,7 @@ export async function createComment(
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ content, line_number: lineNumber, parent_id: parentId }),
   });
-  if (!res.ok) throw new Error("Failed to create comment");
+  check401(res); if (!res.ok) throw new Error("Failed to create comment");
   const data = await res.json();
   invalidateComments(projectId);
   return data;
@@ -380,13 +388,13 @@ export async function deleteComment(projectId: string, commentId: string): Promi
 
 export async function getMemberDrafts(projectId: string): Promise<{ member_drafts: MemberDraft[] }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/member-drafts`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to get member drafts");
+  check401(res); if (!res.ok) throw new Error("Failed to get member drafts");
   return res.json();
 }
 
 export async function listSharedProjects(): Promise<{ projects: Project[]; shared_projects: Project[] }> {
   const res = await fetch(`${API_BASE}/api/projects`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to list projects");
+  check401(res); if (!res.ok) throw new Error("Failed to list projects");
   return res.json();
 }
 
@@ -394,7 +402,7 @@ export async function listSharedProjects(): Promise<{ projects: Project[]; share
 
 export async function fetchChatMessages(projectId: string) {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/messages`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to fetch chat messages");
+  check401(res); if (!res.ok) throw new Error("Failed to fetch chat messages");
   return res.json();
 }
 
@@ -432,7 +440,7 @@ export async function startReview(projectId: string, config: ReviewConfig): Prom
     headers: jsonAuthHeaders(),
     body: JSON.stringify(config),
   });
-  if (!res.ok) throw new Error("Failed to start review");
+  check401(res); if (!res.ok) throw new Error("Failed to start review");
   const data = await res.json();
   invalidateProjectReviews(projectId);
   return data;
@@ -442,7 +450,7 @@ export async function getReview(projectId: string, reviewId: string): Promise<Re
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/${reviewId}`, {
     headers: authHeaders(),
   });
-  if (!res.ok) throw new Error("Failed to fetch review");
+  check401(res); if (!res.ok) throw new Error("Failed to fetch review");
   return res.json();
 }
 
@@ -451,13 +459,13 @@ export type { ReviewSummary } from "./types";
 
 export async function listReviews(): Promise<ReviewSummary[]> {
   const res = await fetch(`${API_BASE}/api/reviews`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to list reviews");
+  check401(res); if (!res.ok) throw new Error("Failed to list reviews");
   return res.json();
 }
 
 export async function getProjectReviews(projectId: string): Promise<ReviewSummary[]> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/reviews`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to list project reviews");
+  check401(res); if (!res.ok) throw new Error("Failed to list project reviews");
   return res.json();
 }
 
@@ -465,14 +473,14 @@ export async function getProjectReviews(projectId: string): Promise<ReviewSummar
 
 export async function getVenueAreas(): Promise<string[]> {
   const res = await fetch(`${API_BASE}/api/venues/areas`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to fetch venue areas");
+  check401(res); if (!res.ok) throw new Error("Failed to fetch venue areas");
   return res.json();
 }
 
 export async function getVenueTypes(area: string): Promise<string[]> {
   const params = new URLSearchParams({ area });
   const res = await fetch(`${API_BASE}/api/venues/types?${params}`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to fetch venue types");
+  check401(res); if (!res.ok) throw new Error("Failed to fetch venue types");
   return res.json();
 }
 
@@ -482,7 +490,7 @@ export async function searchVenues(area: string, type?: string, q?: string, limi
   if (q) params.set("q", q);
   params.set("limit", String(limit));
   const res = await fetch(`${API_BASE}/api/venues/search?${params}`, { headers: authHeaders() });
-  if (!res.ok) throw new Error("Failed to search venues");
+  check401(res); if (!res.ok) throw new Error("Failed to search venues");
   return res.json();
 }
 
