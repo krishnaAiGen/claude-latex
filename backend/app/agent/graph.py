@@ -83,26 +83,15 @@ async def answer_question(state: AgentState) -> dict:
 
 
 async def respond_to_user(state: AgentState) -> dict:
-    """Format the final response after modification + compilation."""
+    """Format the final response after modification."""
     parts = []
 
     if state.get("modified_latex"):
-        parts.append("I've prepared the following changes:")
+        parts.append("I've prepared the following changes. Review them in the editor and click **Accept** or **Reject**, then compile.")
 
     patches = state.get("raw_patches")
     if patches:
         parts.append(f"\n```\n{patches}\n```\n")
-
-    comp = state.get("compilation_result", {})
-    if comp.get("success"):
-        parts.append("Review the changes in the editor and click **Accept** or **Reject**.")
-    elif comp.get("errors"):
-        error_lines = []
-        for e in comp["errors"]:
-            line_prefix = f"Line {e['line']}: " if e.get("line") else ""
-            error_lines.append(f"- `{line_prefix}{e.get('message', '')}`")
-        parts.append("**Compilation errors:**\n" + "\n".join(error_lines))
-        parts.append("\n*Copy the errors above and paste them back here to ask me to fix them.*")
 
     message = "\n".join(parts) if parts else "Done."
 
@@ -178,7 +167,7 @@ def route_validation(state: AgentState) -> str:
 
     if has_errors and retry_count < 2:
         return "modify_latex"
-    return "compile_pdf"
+    return "respond_to_user"
 
 
 def build_graph() -> StateGraph:
@@ -224,7 +213,7 @@ def build_graph() -> StateGraph:
         route_validation,
         {
             "modify_latex": "modify_latex",
-            "compile_pdf": "compile_pdf",
+            "respond_to_user": "respond_to_user",
         },
     )
 
@@ -239,7 +228,6 @@ def build_graph() -> StateGraph:
     )
 
     # Terminal nodes
-    graph.add_edge("compile_pdf", "respond_to_user")
     graph.add_edge("answer_question", END)
     graph.add_edge("respond_to_user", END)
     graph.add_edge("handle_clarification", END)
