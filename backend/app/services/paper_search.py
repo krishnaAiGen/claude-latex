@@ -14,9 +14,18 @@ from app.config import settings
 
 logger = logging.getLogger("paper_search")
 
+# Optional ToolLogger instance — set by tool_agent before calling search functions
+_tool_logger = None
+
+
+def set_tool_logger(tlog):
+    global _tool_logger
+    _tool_logger = tlog
+
 _SERP_URL = "https://serpapi.com/search.json"
 _SS_MATCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search/match"
 _SS_FIELDS = "abstract,url,externalIds,title,venue"
+_OA_WORKS_URL = "https://api.openalex.org/works"
 
 
 def search_google_scholar(query: str, num: int = 10, venue: str | None = None) -> list[dict]:
@@ -29,6 +38,8 @@ def search_google_scholar(query: str, num: int = 10, venue: str | None = None) -
         query = f'{query} source:"{venue}"'
 
     logger.info("Google Scholar search: '%s' (max %d)", query[:80], num)
+    if _tool_logger:
+        _tool_logger.log_search_start(query, venue, num)
     t0 = time.monotonic()
 
     try:
@@ -86,6 +97,9 @@ def search_google_scholar(query: str, num: int = 10, venue: str | None = None) -
             "link": link,
         })
 
+    if _tool_logger:
+        _tool_logger.log_search_results(papers)
+
     return papers
 
 
@@ -95,6 +109,7 @@ async def fetch_abstract(title: str) -> dict | None:
     if settings.semantic_scholar_api_key:
         headers["x-api-key"] = settings.semantic_scholar_api_key
 
+    short_title = title[:50]
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
@@ -102,18 +117,29 @@ async def fetch_abstract(title: str) -> dict | None:
                 params={"query": title, "fields": _SS_FIELDS},
                 headers=headers,
             )
-            if resp.status_code in (404, 429):
+            if resp.status_code == 404:
+                logger.info("[SS] 404 not found: '%s'", short_title)
                 return None
+            if resp.status_code == 429:
+                logger.warning("[SS] 429 rate limited: '%s'", short_title)
+                return {"_error": "rate_limited", "url": "", "abstract": ""}
             resp.raise_for_status()
             data = resp.json()
 
         papers = data.get("data", [])
         if not papers:
+            logger.info("[SS] No match: '%s'", short_title)
             return None
         paper = papers[0]
 
+        abstract = paper.get("abstract") or ""
+        if not abstract:
+            logger.info("[SS] Found but NO abstract in database: '%s' (SS title: '%s')", short_title, paper.get("title", "?")[:50])
+        else:
+            logger.info("[SS] Found with abstract (%d chars): '%s'", len(abstract), short_title)
+
         result = {
-            "abstract": paper.get("abstract") or "",
+            "abstract": abstract,
             "url": paper.get("url") or "",
             "venue": paper.get("venue") or "",
             "title": paper.get("title") or title,
@@ -124,16 +150,76 @@ async def fetch_abstract(title: str) -> dict | None:
             result["doi_link"] = f"https://doi.org/{ext_ids['DOI']}"
 
         return result
-    except Exception:
+    except httpx.TimeoutException:
+        logger.warning("[SS] Timeout: '%s'", short_title)
+        return None
+    except Exception as e:
+        logger.warning("[SS] Error for '%s': %s", short_title, e)
+        return None
+
+
+def _reconstruct_abstract(inverted_index: dict) -> str:
+    """Reconstruct plain text abstract from OpenAlex's abstract_inverted_index format."""
+    if not inverted_index:
+        return ""
+    word_positions = []
+    for word, positions in inverted_index.items():
+        for pos in positions:
+            word_positions.append((pos, word))
+    word_positions.sort()
+    return " ".join(word for _, word in word_positions)
+
+
+async def fetch_abstract_openalex(doi: str | None, title: str = "") -> dict | None:
+    """Fallback: look up a paper on OpenAlex by DOI and return abstract."""
+    if not doi:
+        return None
+
+    short_title = title[:50] or doi[:50]
+    # Clean DOI — remove https://doi.org/ prefix if present
+    clean_doi = doi.replace("https://doi.org/", "").replace("http://doi.org/", "")
+
+    params: dict = {"select": "id,title,abstract_inverted_index"}
+    if settings.openalex_api_key:
+        params["api_key"] = settings.openalex_api_key
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                f"{_OA_WORKS_URL}/doi:{clean_doi}",
+                params=params,
+                headers={"User-Agent": "claude-latex/1.0 (mailto:support@scholarsk.com)"},
+            )
+            if resp.status_code in (404, 403):
+                logger.info("[OA] Not found: '%s'", short_title)
+                return None
+            resp.raise_for_status()
+            data = resp.json()
+
+        inverted_index = data.get("abstract_inverted_index")
+        if not inverted_index:
+            logger.info("[OA] Found but NO abstract: '%s'", short_title)
+            return None
+
+        abstract = _reconstruct_abstract(inverted_index)
+        logger.info("[OA] Found with abstract (%d chars): '%s'", len(abstract), short_title)
+        return {"abstract": abstract}
+    except httpx.TimeoutException:
+        logger.warning("[OA] Timeout: '%s'", short_title)
+        return None
+    except Exception as e:
+        logger.warning("[OA] Error for '%s': %s", short_title, e)
         return None
 
 
 async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
-    """Enrich papers with full abstracts from Semantic Scholar. Batches of 5, 0.5s delay."""
+    """Enrich papers with abstracts. Cascade: Semantic Scholar → OpenAlex → Google Scholar snippet."""
     if not papers:
         return papers
 
     logger.info("Enriching %d papers with abstracts from Semantic Scholar", len(papers))
+    if _tool_logger:
+        _tool_logger.log_enrich_start(len(papers))
 
     batch_size = 5
     for i in range(0, len(papers), batch_size):
@@ -142,17 +228,43 @@ async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
         results = await asyncio.gather(*tasks)
 
         for paper, result in zip(batch, results):
+            enrich_reason = ""
             if result:
-                if result.get("abstract"):
+                if result.get("_error") == "rate_limited":
+                    enrich_reason = " [RATE LIMITED by Semantic Scholar]"
+                elif result.get("abstract"):
                     paper["abstract"] = result["abstract"]
+                else:
+                    enrich_reason = " [SS: abstract NULL]"
                 if result.get("doi_link"):
                     paper["link"] = result["doi_link"]
                 elif result.get("url"):
                     paper["link"] = result["url"]
+            else:
+                enrich_reason = " [Not found in Semantic Scholar]"
+
+            # OpenAlex fallback — try if SS didn't return abstract
+            if not paper.get("abstract") and paper.get("link"):
+                # Extract DOI from link
+                doi = paper["link"] if "doi.org/" in paper.get("link", "") else None
+                oa_result = await fetch_abstract_openalex(doi, paper.get("title", ""))
+                if oa_result and oa_result.get("abstract"):
+                    paper["abstract"] = oa_result["abstract"]
+                    enrich_reason = " [SS failed → OpenAlex fallback ✓]"
+                elif doi:
+                    enrich_reason += " → [OpenAlex also NULL]"
+            if _tool_logger:
+                _tool_logger.log_enrich_result(
+                    paper.get("title", "?") + enrich_reason,
+                    paper.get("abstract"),
+                    paper.get("link"),
+                )
 
         if i + batch_size < len(papers):
             await asyncio.sleep(0.5)
 
     enriched = sum(1 for p in papers if p.get("abstract"))
     logger.info("Enriched %d/%d papers with abstracts", enriched, len(papers))
+    if _tool_logger:
+        _tool_logger.log_enrich_summary(enriched, len(papers))
     return papers

@@ -150,7 +150,6 @@ async def websocket_endpoint(
                 "turn_count": 0,
                 "search_papers": None,
                 "search_queries": None,
-                "search_depth": None,
                 "venue_preference": None,
                 "tool_shortcut": tool_shortcut,
             }

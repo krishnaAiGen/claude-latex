@@ -1,7 +1,7 @@
-"""Tool agent node — uses LLM with bound tools to handle citation search, etc.
+"""Tool agent node — uses LangGraph's built-in ReAct loop for tool calling.
 
-The LLM decides which tools to call based on the user's instruction.
-Tool results are fed back to the LLM to generate final LaTeX modifications.
+The LLM autonomously decides which tools to call and when to stop.
+Uses create_react_agent from langgraph.prebuilt.
 """
 from __future__ import annotations
 
@@ -9,12 +9,14 @@ import json
 import logging
 
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage, ToolMessage
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from langchain_core.tools import tool
+from langgraph.prebuilt import create_react_agent
 
 from app.agent.state import AgentState
 from app.config import settings
-from app.services.paper_search import search_google_scholar, enrich_with_abstracts
+from app.services.paper_search import search_google_scholar, enrich_with_abstracts, set_tool_logger
+from app.agent.tool_logger import ToolLogger
 
 logger = logging.getLogger("agent.tool_agent")
 
@@ -33,7 +35,7 @@ async def _send_tool_status(step: str, message: str, color: str = "var(--accent-
                 "is_sub_item": is_sub_item,
             }))
     except Exception:
-        pass  # Don't break the tool if WebSocket is unavailable
+        pass
 
 
 # ─── Tool Definitions ────────────────────────────────────────────────────────
@@ -47,9 +49,10 @@ async def google_scholar_search(query: str, venue: str | None = None, num_result
     - Add citations to a claim or paragraph
     - Write a section with references
     - Find related work
+    - Look up a specific paper by title
 
     Args:
-        query: The search query — a topic, claim, or research question.
+        query: The search query — a paper title (for exact lookup) or keywords (for topic search).
         venue: Optional venue/conference name to filter results (e.g., "NeurIPS", "ICML").
         num_results: Number of results to fetch (default 8).
 
@@ -63,9 +66,8 @@ async def google_scholar_search(query: str, venue: str | None = None, num_result
     print(f"[TOOL]   Max results: {num_results}")
     print(f"{'─'*50}")
 
-    # Step 1: Search Google Scholar
-    print(f"[TOOL] → Searching Google Scholar...")
     await _send_tool_status("Search", f"Searching: \"{query[:50]}{'…' if len(query)>50 else ''}\"", "var(--accent-2)")
+
     papers = search_google_scholar(query, num=num_results, venue=venue)
     if not papers:
         print(f"[TOOL] ✗ No papers found")
@@ -79,7 +81,6 @@ async def google_scholar_search(query: str, venue: str | None = None, num_result
     if len(papers) > 3:
         print(f"[TOOL]   ... and {len(papers) - 3} more")
 
-    # Step 2: Enrich with abstracts from Semantic Scholar
     print(f"[TOOL] → Enriching with abstracts from Semantic Scholar...")
     await _send_tool_status("Enrich", f"Fetching abstracts for {len(papers)} papers from Semantic Scholar…", "var(--accent)")
     papers = await enrich_with_abstracts(papers)
@@ -87,26 +88,27 @@ async def google_scholar_search(query: str, venue: str | None = None, num_result
     print(f"[TOOL] ✓ Enriched {enriched}/{len(papers)} papers with abstracts")
     await _send_tool_status("Enrich", f"Enriched {enriched}/{len(papers)} papers with abstracts", "var(--ok)")
 
-    # Format for LLM consumption
     formatted = []
     for i, p in enumerate(papers, 1):
-        entry = {
+        has_full_abstract = bool(p.get("abstract"))
+        has_snippet = bool(p.get("snippet"))
+        abstract_source = "full" if has_full_abstract else ("snippet" if has_snippet else "none")
+        abstract_text = p.get("abstract") or p.get("snippet", "")
+
+        formatted.append({
             "id": f"P{i}",
             "title": p.get("title", ""),
             "authors": p.get("authors", ""),
             "year": p.get("year", 0),
             "venue": p.get("venue", ""),
             "citations": p.get("citations", 0),
-            "abstract": (p.get("abstract") or p.get("snippet", ""))[:500],
+            "abstract": abstract_text,
+            "abstract_source": abstract_source,
             "link": p.get("link", ""),
-        }
-        formatted.append(entry)
+        })
 
-    logger.info("google_scholar_search: returning %d papers", len(formatted))
     return json.dumps({"papers": formatted})
 
-
-# ─── Available Tools ──────────────────────────────────────────────────────────
 
 TOOLS = [google_scholar_search]
 
@@ -115,41 +117,51 @@ TOOLS = [google_scholar_search]
 
 TOOL_AGENT_SYSTEM = """You are a LaTeX document editing assistant with access to academic paper search tools.
 
-When the user asks to cite, find papers, or add references:
-1. Use the google_scholar_search tool to find relevant papers
-2. Formulate good search queries from the user's request — use academic keywords, not the full sentence
-3. If the user mentions a specific venue (e.g., "for NeurIPS"), pass it as the venue parameter
-4. For shallow searches: make 1 focused query. For deep searches: make 2-3 diverse queries (e.g., one for the specific method, one for surveys, one for the broader field)
+You decide the search strategy based on the user's request:
+- If the user provides specific paper titles → search each title exactly as given (one search per paper)
+- If the user asks to find papers on a topic → formulate targeted keyword queries
+- If the user wants both → search given titles first, then search for more by topic
+- If the user asks about a paper's abstract/details → search the title and report what you find
 
-After getting search results:
-- Select the most relevant papers (typically 3-5)
-- Generate LaTeX modifications using SEARCH/REPLACE blocks:
-  - Insert \\cite{authorYear} commands at appropriate locations in the text
-  - Add corresponding BibTeX entries at the end (in a \\begin{thebibliography} or as a note for the user's .bib file)
+You decide when you have enough results. Keep searching until you've found what the user needs.
 
-SEARCH/REPLACE format:
+After collecting papers, generate LaTeX modifications using SEARCH/REPLACE blocks:
 <<<SEARCH
 exact lines from document
 >>>REPLACE
 replacement lines with \\cite{} added
 <<<END
 
-Important:
+Rules:
 - Use \\cite{key} where key is authorYear format (e.g., \\cite{smith2023})
-- Only cite papers that are genuinely relevant to the claim
-- Include the BibTeX entries so the user can add them to their .bib file
+- Include BibTeX entries so the user can add them to their .bib file
 - If no relevant papers are found, say so honestly
+- NEVER generate citations from memory — ALWAYS use the search tool first
+
+CRITICAL — Anti-hallucination rules:
+- Every claim you write about a paper MUST be traceable to the abstract text returned by the tool. Do NOT use your training knowledge to add details.
+- Each paper in the results has an "abstract_source" field:
+  - "full": Full abstract available — extract and include the key contributions, specific methods/techniques, datasets, and quantitative results mentioned in the abstract. Be specific, not vague. For example, instead of "proposed a novel approach", write "proposed a lexical-feature-based approach using 9 URL features to detect phishing in real-time across IoT and cloud devices".
+  - "snippet": Only a short Google Scholar snippet available (often incomplete sentences). ONLY state what the snippet explicitly says. Add "(full paper: <link>)" so the user can verify.
+  - "none": No abstract or snippet available. ONLY mention the paper's title, authors, year, and venue. Do NOT describe its content at all.
+- NEVER fabricate specific numbers (accuracy percentages, dataset sizes, speedups) unless they appear verbatim in the abstract text.
+- When in doubt, write less. A correct 1-sentence summary is better than a hallucinated 3-sentence description.
+- If any papers have abstract_source "snippet" or "none", add a note at the end: "⚠️ Note: Full deatils were not available for [paper titles]. The descriptions above are based on limited information. Please verify details from the original papers."
 """
 
 
 # ─── Tool Agent Node ──────────────────────────────────────────────────────────
 
 async def tool_agent(state: AgentState) -> dict:
-    """Run the tool agent: LLM with bound tools processes the user's request."""
+    """Run the tool agent using LangGraph's built-in ReAct loop."""
+    tlog = ToolLogger(state.get("project_id", ""), state.get("user_instruction", ""))
+    set_tool_logger(tlog)
+
     model = state.get("model") or settings.heavy_model
     extra_kwargs: dict = {}
     if "v4" in model.lower() and "deepseek" in model.lower():
         extra_kwargs["model_kwargs"] = {"extra_body": {"reasoning": {"enabled": True}}}
+
     llm = ChatOpenAI(
         model=model,
         api_key=settings.openrouter_api_key,
@@ -157,31 +169,17 @@ async def tool_agent(state: AgentState) -> dict:
         max_tokens=4096,
         **extra_kwargs,
     )
-    llm_with_tools = llm.bind_tools(TOOLS)
-
-    # Determine search depth from classification
-    search_depth = state.get("search_depth") or "shallow"
-    if search_depth == "deep":
-        max_rounds = 3
-        papers_per_query = 10
-        depth_hint = "This is a DEEP search — make 2-3 different search queries to find 15-20 diverse papers covering the topic comprehensively."
-    else:
-        max_rounds = 1
-        papers_per_query = 5
-        depth_hint = "This is a SHALLOW search — make 1 focused search query to find the 3-5 most relevant papers."
 
     # Build context
     latex = state["latex_content"]
     instruction = state["user_instruction"]
     selected = state.get("selected_text") or ""
 
-    # Build conversation context from summary + recent full messages
     from app.agent.graph import _build_conv_context
     conv_ctx = _build_conv_context(state, max_messages=5)
     if conv_ctx:
         conv_ctx += "\n\n"
 
-    # Truncate latex for context (keep first 2000 + last 1000 chars for large docs)
     if len(latex) > 4000:
         latex_ctx = latex[:2000] + "\n... [document truncated] ...\n" + latex[-1000:]
     else:
@@ -192,131 +190,136 @@ async def tool_agent(state: AgentState) -> dict:
         user_content += f"Selected text:\n```\n{selected}\n```\n\n"
     user_content += f"Document:\n```latex\n{latex_ctx}\n```\n\nInstruction: {instruction}"
 
-    # Add search depth hint
-    user_content += f"\n\n{depth_hint}"
-
-    # Add venue preference if available
     venue_pref = state.get("venue_preference")
     if venue_pref:
         user_content += f"\n\nPreferred venue: {venue_pref}"
 
-    llm_messages = [
-        SystemMessage(content=TOOL_AGENT_SYSTEM),
-        HumanMessage(content=user_content),
-    ]
-
-    # Tool calling loop (max 3 rounds)
-    all_papers = []
     print(f"\n{'='*60}")
-    print(f"[TOOL_AGENT] Starting tool agent")
-    print(f"[TOOL_AGENT] Search depth: {search_depth} (max {max_rounds} rounds, {papers_per_query} papers/query)")
+    print(f"[TOOL_AGENT] Starting ReAct agent")
+    print(f"[TOOL_AGENT] Model: {model}")
     print(f"[TOOL_AGENT] Instruction: {instruction[:80]}{'...' if len(instruction) > 80 else ''}")
-    if venue_pref:
-        print(f"[TOOL_AGENT] Venue preference: {venue_pref}")
     print(f"{'='*60}")
 
-    await _send_tool_status("Init", f"Starting {search_depth} citation search ({max_rounds} round{'s' if max_rounds > 1 else ''})", "var(--accent-3)")
+    tlog.log_llm_call(1, model)
+    tlog.log_llm_prompt(TOOL_AGENT_SYSTEM, user_content)
 
-    for round_num in range(max_rounds):
-        print(f"\n[TOOL_AGENT] ── Round {round_num + 1} ──")
-        print(f"[TOOL_AGENT] → Invoking LLM ({model})...")
-        if round_num > 0:
-            await _send_tool_status("Round", f"Round {round_num + 1}: searching for more papers…", "var(--accent-2)")
-        try:
-            response = await llm_with_tools.ainvoke(llm_messages)
-        except Exception as e:
-            print(f"[FALLBACK] {model} failed in tool loop: {e}")
-            print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
-            fallback_llm = ChatOpenAI(
-                model=settings.fallback_model,
-                api_key=settings.openrouter_api_key,
-                base_url=settings.openrouter_base_url,
-                max_tokens=4096,
-            ).bind_tools(TOOLS)
-            response = await fallback_llm.ainvoke(llm_messages)
-        llm_messages.append(response)
+    await _send_tool_status("Init", "Starting citation search…", "var(--accent-3)")
 
-        usage = response.usage_metadata or {}
-        print(f"[TOOL_AGENT] ✓ LLM response | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
+    # Create ReAct agent — LangGraph handles the tool loop
+    react_agent = create_react_agent(
+        llm,
+        tools=TOOLS,
+        prompt=SystemMessage(content=TOOL_AGENT_SYSTEM),
+    )
 
-        # Check if LLM wants to call tools
-        if not response.tool_calls:
-            print(f"[TOOL_AGENT] ✓ No more tool calls — LLM has final answer")
-            break
+    # Get WebSocket for real-time streaming
+    ws = None
+    try:
+        from app.routers.ws import ws_ctx
+        ws = ws_ctx.get()
+    except Exception:
+        pass
 
-        print(f"[TOOL_AGENT] LLM requested {len(response.tool_calls)} tool call(s)")
-        await _send_tool_status("LLM", f"LLM requesting {len(response.tool_calls)} tool call{'s' if len(response.tool_calls) > 1 else ''}", "var(--accent-3)")
+    async def _run_react(agent, input_messages):
+        """Run ReAct agent with real-time event streaming."""
+        collected_messages = []
+        round_num = 0
 
-        # Execute each tool call
-        for tc in response.tool_calls:
-            tool_name = tc["name"]
-            tool_args = tc["args"]
-            print(f"[TOOL_AGENT] → Calling: {tool_name}({json.dumps(tool_args)[:120]})")
+        async for event in agent.astream_events(
+            {"messages": input_messages},
+            config={"recursion_limit": 16},
+            version="v2",
+        ):
+            kind = event.get("event")
 
-            # Find and execute the tool
-            tool_fn = next((t for t in TOOLS if t.name == tool_name), None)
-            if tool_fn:
-                result = await tool_fn.ainvoke(tool_args)
-                # Collect papers for state
-                try:
-                    parsed = json.loads(result)
-                    if "papers" in parsed:
-                        all_papers.extend(parsed["papers"])
-                        print(f"[TOOL_AGENT] ✓ Tool returned {len(parsed['papers'])} papers")
-                except (json.JSONDecodeError, TypeError):
-                    print(f"[TOOL_AGENT] ✓ Tool returned non-JSON result")
-            else:
-                result = f"Tool '{tool_name}' not found."
-                print(f"[TOOL_AGENT] ✗ Tool '{tool_name}' not found")
+            # Stream LLM tokens in real-time
+            if kind == "on_chat_model_stream":
+                chunk = event.get("data", {}).get("chunk")
+                if chunk and hasattr(chunk, "content") and chunk.content and ws:
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "agent_message_delta",
+                            "content": chunk.content,
+                        }))
+                    except Exception:
+                        pass
 
-            llm_messages.append(ToolMessage(content=result, tool_call_id=tc["id"]))
+            # Track node execution (LLM calls, tool calls)
+            elif kind == "on_chain_start":
+                name = event.get("name", "")
+                if name == "agent":
+                    round_num += 1
+                    if round_num > 1:
+                        print(f"[TOOL_AGENT] ── Round {round_num} ──")
+                        await _send_tool_status("Round", f"Round {round_num}: continuing search…", "var(--accent-2)")
+                elif name == "tools":
+                    print(f"[TOOL_AGENT] → Executing tool calls...")
 
-    # If the last response was a tool call (hit max_rounds), do one final LLM call WITHOUT tools
-    if response.tool_calls:
-        print(f"[TOOL_AGENT] → Hit max rounds — making final LLM call without tools to generate response...")
-        await _send_tool_status("Generate", f"Generating LaTeX with {len(all_papers)} papers…", "var(--accent-3)")
+            # Capture final state from chain end
+            elif kind == "on_chain_end":
+                output = event.get("data", {}).get("output")
+                if isinstance(output, dict) and "messages" in output:
+                    collected_messages = output["messages"]
 
-        # Try user's model first, fallback to Sonnet if anything goes wrong
-        llm_no_tools = ChatOpenAI(
-            model=model,
+        return collected_messages
+
+    # Run with streaming — fallback on error
+    try:
+        messages = await _run_react(react_agent, [HumanMessage(content=user_content)])
+    except Exception as e:
+        print(f"[FALLBACK] {model} failed in ReAct loop: {e}")
+        tlog.log_fallback(model, settings.fallback_model, str(e))
+        fallback_llm = ChatOpenAI(
+            model=settings.fallback_model,
             api_key=settings.openrouter_api_key,
             base_url=settings.openrouter_base_url,
             max_tokens=4096,
         )
-        try:
-            response = await llm_no_tools.ainvoke(llm_messages)
-            final_text = response.content or ""
-            if len(final_text.strip()) < 100:
-                raise ValueError(f"Response too short ({len(final_text.strip())} chars)")
-        except Exception as e:
-            print(f"[FALLBACK] {model} failed for final generation: {e}")
-            print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
-            llm_fallback = ChatOpenAI(
-                model=settings.fallback_model,
-                api_key=settings.openrouter_api_key,
-                base_url=settings.openrouter_base_url,
-                max_tokens=4096,
-            )
-            response = await llm_fallback.ainvoke(llm_messages)
+        react_fallback = create_react_agent(
+            fallback_llm,
+            tools=TOOLS,
+            prompt=SystemMessage(content=TOOL_AGENT_SYSTEM),
+        )
+        messages = await _run_react(react_fallback, [HumanMessage(content=user_content)])
 
-        usage = response.usage_metadata or {}
-        print(f"[TOOL_AGENT] ✓ Final response | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
+    # Extract final response from the last AI message
+    final_content = ""
+    for m in reversed(messages):
+        if hasattr(m, "type") and m.type == "ai" and m.content:
+            final_content = m.content
+            break
 
-    # Final response from LLM (after all tool calls)
-    final_content = response.content or ""
+    # Collect all papers from tool results
+    all_papers = []
+    for m in messages:
+        if hasattr(m, "type") and m.type == "tool" and m.content:
+            try:
+                parsed = json.loads(m.content)
+                if "papers" in parsed:
+                    all_papers.extend(parsed["papers"])
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+    # Log results
+    tool_call_count = sum(1 for m in messages if hasattr(m, "type") and m.type == "tool")
+    llm_call_count = sum(1 for m in messages if hasattr(m, "type") and m.type == "ai")
     print(f"\n[TOOL_AGENT] ── Results ──")
-    print(f"[TOOL_AGENT] Total papers collected: {len(all_papers)}")
+    print(f"[TOOL_AGENT] LLM calls: {llm_call_count} | Tool calls: {tool_call_count}")
+    print(f"[TOOL_AGENT] Papers collected: {len(all_papers)}")
     if all_papers:
-        await _send_tool_status("Done", f"Collected {len(all_papers)} papers — generating citations…", "var(--accent-3)")
-    if all_papers:
+        await _send_tool_status("Done", f"Collected {len(all_papers)} papers", "var(--accent-3)")
         for p in all_papers[:5]:
             print(f"[TOOL_AGENT]   • {p.get('title', '?')[:60]} ({p.get('year', '?')})")
         if len(all_papers) > 5:
             print(f"[TOOL_AGENT]   ... and {len(all_papers) - 5} more")
     has_patches = "<<<SEARCH" in final_content
-    print(f"[TOOL_AGENT] Has SEARCH/REPLACE patches: {has_patches}")
-    print(f"[TOOL_AGENT] Response length: {len(final_content)} chars")
+    print(f"[TOOL_AGENT] Has patches: {has_patches} | Response: {len(final_content)} chars")
     print(f"{'='*60}\n")
+
+    tlog.log_llm_response(final_content, {})
+    tlog.log_final_output(len(all_papers), has_patches, len(final_content))
+    if has_patches:
+        tlog.log_patches(final_content)
 
     # Apply SEARCH/REPLACE patches if present
     modified_latex = None
@@ -332,6 +335,8 @@ async def tool_agent(state: AgentState) -> dict:
             modified_latex = patched
             raw_patches = final_content
             diff = compute_diff(state["latex_content"], patched)
+
+    tlog.close()
 
     return {
         "response_message": final_content,

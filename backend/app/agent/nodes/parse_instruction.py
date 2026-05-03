@@ -27,8 +27,7 @@ Respond with ONLY a JSON object (no markdown, no explanation):
     }
   ],
   "confidence": "high" or "low",
-  "clarification": null or "question to ask the user",
-  "search_depth": "shallow" or "deep" or null
+  "clarification": null or "question to ask the user"
 }
 
 Rules:
@@ -41,8 +40,7 @@ Rules:
 - An instruction can have multiple actions (e.g., "explain X and fix it" = question + modify).
 - For "question" type, list the sections the user is asking about.
 - If unsure which sections, set scope to "global".
-- Use "cite" when the user asks to: find papers, cite a claim, add references, find related work, write with citations, search for academic papers, look up a paper's abstract/details/results/methodology, describe a specific paper, or find information about a paper. If the user mentions @google_scholar anywhere, always use "cite".
-- "search_depth": only set for "cite" type. "shallow" = cite a single claim or find 1-2 specific papers (1 search, ~5 papers). "deep" = write a full section with citations, find related work comprehensively, or compare multiple approaches (~3 searches, 15-20 papers). null for non-cite actions."""
+- Use "cite" when the user asks to: find papers, cite a claim, add references, find related work, write with citations, search for academic papers, look up a paper's abstract/details/results/methodology, describe a specific paper, or find information about a paper. If the user mentions @google_scholar anywhere, always use "cite"."""
 
 
 async def parse_instruction(state: AgentState) -> dict:
@@ -122,13 +120,10 @@ async def parse_instruction(state: AgentState) -> dict:
     first_action = actions[0] if actions else {"type": "modify"}
     intent = first_action.get("type", "modify")
 
-    search_depth = classification.get("search_depth")
-
     usage = response.usage_metadata or {}
-    print(f"[PARSE] Intent: {intent} | Scope: {first_action.get('scope', '?')} | Sections: {first_action.get('sections', [])} | Confidence: {classification.get('confidence', '?')}{f' | Search depth: {search_depth}' if search_depth else ''} | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
+    print(f"[PARSE] Intent: {intent} | Scope: {first_action.get('scope', '?')} | Sections: {first_action.get('sections', [])} | Confidence: {classification.get('confidence', '?')} | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
 
     return {
         "classification": classification,
         "parsed_intent": intent,
-        "search_depth": search_depth,
     }
