@@ -94,24 +94,13 @@ async def modify_latex(state: AgentState) -> dict:
         doc_context = extract_full_document(latex)
         context_note = "(full document)"
 
-    # Build conversation context from checkpointed messages (last 5 turns)
-    conversation_context = ""
-    messages = state.get("messages", [])
-    # Filter to human/AI messages only, skip system messages, take last 10 (5 turns = 5 user + 5 AI)
-    chat_history = [
-        m for m in messages
-        if hasattr(m, "type") and m.type in ("human", "ai")
-    ]
-    recent = chat_history[-11:-1]  # last 10 messages (exclude current), i.e., 5 turns
-    if recent:
-        history_parts = []
-        for m in recent:
-            role = "User" if m.type == "human" else "AI"
-            # Truncate long AI responses to save tokens
-            content = m.content[:300] + "..." if len(m.content) > 300 else m.content
-            history_parts.append(f"{role}: {content}")
-        conversation_context = "Recent conversation:\n" + "\n".join(history_parts) + "\n\n"
-        print(f"[MODIFY] Including {len(recent)} messages of conversation context")
+    # Build conversation context from summary + recent full messages
+    from app.agent.graph import _build_conv_context
+    conversation_context = _build_conv_context(state, max_messages=5)
+    if conversation_context:
+        conversation_context += "\n\n"
+        msg_count = len([m for m in state.get("messages", []) if hasattr(m, "type") and m.type in ("human", "ai")])
+        print(f"[MODIFY] Including conversation context ({msg_count} total messages, summary: {'yes' if state.get('conversation_summary') else 'no'})")
 
     user_msg = f"{conversation_context}{annotation}Document {context_note}:\n```\n{doc_context}\n```\n\nInstruction: {instruction}"
 

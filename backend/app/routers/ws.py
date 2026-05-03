@@ -97,11 +97,11 @@ async def websocket_endpoint(
             context = data.get("context", {})
             model = data.get("model")
 
-            # Detect @tool shortcuts (e.g., "@google_scholar find papers on X")
+            # Detect @tool shortcuts — anywhere in the message
             tool_shortcut = None
-            if content.strip().startswith("@google_scholar"):
+            if "@google_scholar" in content:
                 tool_shortcut = "google_scholar"
-                content = content.strip().removeprefix("@google_scholar").strip()
+                content = content.replace("@google_scholar", "").strip()
 
             print(f"\n{'='*60}")
             print(f"[CHAT] User: {user_id[:8]}... | Project: {project_id[:8]}...")
@@ -146,9 +146,10 @@ async def websocket_endpoint(
                 "compilation_result": None,
                 "response_message": None,
                 "retry_count": 0,
+                "conversation_summary": None,
+                "turn_count": 0,
                 "search_papers": None,
                 "search_queries": None,
-                "search_depth": None,
                 "venue_preference": None,
                 "tool_shortcut": tool_shortcut,
             }
@@ -253,6 +254,23 @@ async def websocket_endpoint(
                     "type": "ai_done",
                     "user_id": user_id,
                 })
+
+                # Run memory summarization in background (doesn't block response)
+                import asyncio
+                from app.agent.nodes.summarize_memory import summarize_memory
+                async def _bg_summarize():
+                    try:
+                        state_snapshot = await graph.aget_state(config)
+                        if state_snapshot and state_snapshot.values:
+                            current_state = dict(state_snapshot.values)
+                            result = await summarize_memory(current_state)
+                            if result.get("conversation_summary"):
+                                # Update the checkpointed state with the new summary
+                                await graph.aupdate_state(config, result)
+                                print(f"[MEMORY] Background summary saved")
+                    except Exception as e:
+                        print(f"[MEMORY] Background summarization failed: {e}")
+                asyncio.create_task(_bg_summarize())
 
             except WebSocketDisconnect:
                 print(f"[WS] Client disconnected during processing")
