@@ -8,6 +8,7 @@ from app.agent.nodes.analyze_latex import analyze_latex
 from app.agent.nodes.modify_latex import modify_latex
 from app.agent.nodes.validate_latex import validate_latex
 from app.agent.nodes.compile_pdf import compile_pdf
+from app.agent.nodes.tool_agent import tool_agent
 from app.config import settings
 
 
@@ -48,17 +49,31 @@ async def answer_question(state: AgentState) -> dict:
         doc_context = latex
         context_note = ""
 
-    response = await llm.ainvoke(
-        [
-            SystemMessage(
-                content="You are a helpful LaTeX expert. Answer the user's question about their document concisely. Use conversation history for context when available."
-            ),
-            HumanMessage(
-                content=f"{conv_ctx}{annotation}Document {context_note}:\n```latex\n{doc_context}\n```\n\n"
-                f"Question: {state['user_instruction']}"
-            ),
-        ]
-    )
+    msgs = [
+        SystemMessage(
+            content="You are a helpful LaTeX expert. Answer the user's question about their document concisely. Use conversation history for context when available."
+        ),
+        HumanMessage(
+            content=f"{conv_ctx}{annotation}Document {context_note}:\n```latex\n{doc_context}\n```\n\n"
+            f"Question: {state['user_instruction']}"
+        ),
+    ]
+
+    try:
+        response = await llm.ainvoke(msgs)
+        if not (response.content or "").strip():
+            raise ValueError("Empty response")
+    except Exception as e:
+        print(f"[FALLBACK] {model} failed in answer_question: {e}")
+        print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
+        fallback_llm = ChatOpenAI(
+            model=settings.fallback_model,
+            api_key=settings.openrouter_api_key,
+            base_url=settings.openrouter_base_url,
+            max_tokens=1024,
+        )
+        response = await fallback_llm.ainvoke(msgs)
+
     usage = response.usage_metadata or {}
     print(f"[ANSWER] Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
     return {
@@ -68,26 +83,15 @@ async def answer_question(state: AgentState) -> dict:
 
 
 async def respond_to_user(state: AgentState) -> dict:
-    """Format the final response after modification + compilation."""
+    """Format the final response after modification."""
     parts = []
 
     if state.get("modified_latex"):
-        parts.append("I've prepared the following changes:")
+        parts.append("I've prepared the following changes. Review them in the editor and click **Accept** or **Reject**, then compile.")
 
     patches = state.get("raw_patches")
     if patches:
         parts.append(f"\n```\n{patches}\n```\n")
-
-    comp = state.get("compilation_result", {})
-    if comp.get("success"):
-        parts.append("Review the changes in the editor and click **Accept** or **Reject**.")
-    elif comp.get("errors"):
-        error_lines = []
-        for e in comp["errors"]:
-            line_prefix = f"Line {e['line']}: " if e.get("line") else ""
-            error_lines.append(f"- `{line_prefix}{e.get('message', '')}`")
-        parts.append("**Compilation errors:**\n" + "\n".join(error_lines))
-        parts.append("\n*Copy the errors above and paste them back here to ask me to fix them.*")
 
     message = "\n".join(parts) if parts else "Done."
 
@@ -113,6 +117,10 @@ async def handle_clarification(state: AgentState) -> dict:
 
 def route_after_parse(state: AgentState) -> str:
     """Route based on classification result."""
+    # If tool shortcut was set (e.g., @google_scholar), go straight to tool_agent
+    if state.get("tool_shortcut"):
+        return "tool_agent"
+
     classification = state.get("classification") or {}
 
     # Low confidence → ask for clarification
@@ -124,6 +132,8 @@ def route_after_parse(state: AgentState) -> str:
         return "modify_latex"
 
     first_type = actions[0].get("type", "modify")
+    if first_type == "cite":
+        return "tool_agent"
     if first_type == "question":
         # Check if there's also a modify action
         if len(actions) > 1 and actions[1].get("type") == "modify":
@@ -157,7 +167,7 @@ def route_validation(state: AgentState) -> str:
 
     if has_errors and retry_count < 2:
         return "modify_latex"
-    return "compile_pdf"
+    return "respond_to_user"
 
 
 def build_graph() -> StateGraph:
@@ -173,6 +183,7 @@ def build_graph() -> StateGraph:
     graph.add_node("answer_then_modify", answer_then_modify)
     graph.add_node("respond_to_user", respond_to_user)
     graph.add_node("handle_clarification", handle_clarification)
+    graph.add_node("tool_agent", tool_agent)
 
     # Entry: analyze first (build skeleton + ref map), then classify
     graph.set_entry_point("analyze_latex")
@@ -187,6 +198,7 @@ def build_graph() -> StateGraph:
             "answer_question": "answer_question",
             "answer_then_modify": "answer_then_modify",
             "handle_clarification": "handle_clarification",
+            "tool_agent": "tool_agent",
         },
     )
 
@@ -201,12 +213,21 @@ def build_graph() -> StateGraph:
         route_validation,
         {
             "modify_latex": "modify_latex",
-            "compile_pdf": "compile_pdf",
+            "respond_to_user": "respond_to_user",
+        },
+    )
+
+    # Tool agent: if it modified LaTeX, validate+compile; otherwise end
+    graph.add_conditional_edges(
+        "tool_agent",
+        lambda state: "validate_latex" if state.get("modified_latex") else END,
+        {
+            "validate_latex": "validate_latex",
+            END: END,
         },
     )
 
     # Terminal nodes
-    graph.add_edge("compile_pdf", "respond_to_user")
     graph.add_edge("answer_question", END)
     graph.add_edge("respond_to_user", END)
     graph.add_edge("handle_clarification", END)

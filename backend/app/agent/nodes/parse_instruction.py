@@ -20,18 +20,19 @@ Respond with ONLY a JSON object (no markdown, no explanation):
 {
   "actions": [
     {
-      "type": "modify" or "question",
+      "type": "modify" or "question" or "cite",
       "scope": "local" or "global",
       "sections": ["Section Name 1", "Section Name 2"],
       "include_preamble": true or false
     }
   ],
   "confidence": "high" or "low",
-  "clarification": null or "question to ask the user"
+  "clarification": null or "question to ask the user",
+  "search_depth": "shallow" or "deep" or null
 }
 
 Rules:
-- "type": "modify" = user wants to change/add/remove content. "question" = user is asking about the document.
+- "type": "modify" = user wants to change/add/remove content. "question" = user is asking about the document. "cite" = user wants to find papers, add citations, or write content with references.
 - "scope": "local" = change affects specific sections only. "global" = change affects the whole document (e.g., renaming a variable everywhere, rewriting style).
 - "sections": list the section TITLES that need to be read/modified. Use exact titles from the skeleton.
 - "include_preamble": true if the change involves packages, \\newcommand, document class, or adding new environments.
@@ -39,7 +40,9 @@ Rules:
 - "clarification": if confidence is low, write a short question to ask the user.
 - An instruction can have multiple actions (e.g., "explain X and fix it" = question + modify).
 - For "question" type, list the sections the user is asking about.
-- If unsure which sections, set scope to "global"."""
+- If unsure which sections, set scope to "global".
+- Use "cite" when the user asks to: find papers, cite a claim, add references, find related work, write with citations, or search for academic papers.
+- "search_depth": only set for "cite" type. "shallow" = cite a single claim or find 1-2 specific papers (1 search, ~5 papers). "deep" = write a full section with citations, find related work comprehensively, or compare multiple approaches (~3 searches, 15-20 papers). null for non-cite actions."""
 
 
 async def parse_instruction(state: AgentState) -> dict:
@@ -59,24 +62,47 @@ async def parse_instruction(state: AgentState) -> dict:
 
     user_msg = "\n".join(context_parts) + f"\n\nInstruction: {instruction}"
 
-    response = await llm.ainvoke(
-        [
-            SystemMessage(content=SYSTEM_PROMPT),
-            HumanMessage(content=user_msg),
-        ]
-    )
+    msgs = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=user_msg),
+    ]
 
-    raw = response.content.strip()
+    response = await llm.ainvoke(msgs)
+    raw = (response.content or "").strip()
 
-    # Parse JSON, fallback to global modify on failure
-    try:
-        # Strip markdown code fences if present
-        if raw.startswith("```"):
-            raw = "\n".join(raw.split("\n")[1:])
-            if raw.endswith("```"):
-                raw = raw[:-3]
-        classification = json.loads(raw)
-    except json.JSONDecodeError:
+    # Parse JSON
+    classification = None
+    def _try_parse(text: str) -> dict | None:
+        t = text.strip()
+        if t.startswith("```"):
+            t = "\n".join(t.split("\n")[1:])
+            if t.endswith("```"):
+                t = t[:-3]
+        try:
+            return json.loads(t)
+        except json.JSONDecodeError:
+            return None
+
+    classification = _try_parse(raw)
+
+    # If JSON parse failed and model is DeepSeek, retry with Sonnet
+    if classification is None:
+        print(f"[PARSE] JSON parse failed with {settings.light_model}, retrying with {settings.fallback_model}...")
+        fallback_llm = ChatOpenAI(
+            model=settings.fallback_model,
+            api_key=settings.openrouter_api_key,
+            base_url=settings.openrouter_base_url,
+            max_tokens=512,
+        )
+        try:
+            response = await fallback_llm.ainvoke(msgs)
+            raw = (response.content or "").strip()
+            classification = _try_parse(raw)
+        except Exception as e:
+            print(f"[FALLBACK] Fallback also failed: {e}")
+
+    # Final fallback: default to global modify
+    if classification is None:
         print(f"[PARSE] JSON parse failed, falling back to global modify. Raw: {raw[:200]}")
         classification = {
             "actions": [{"type": "modify", "scope": "global", "sections": [], "include_preamble": False}],
@@ -89,10 +115,13 @@ async def parse_instruction(state: AgentState) -> dict:
     first_action = actions[0] if actions else {"type": "modify"}
     intent = first_action.get("type", "modify")
 
+    search_depth = classification.get("search_depth")
+
     usage = response.usage_metadata or {}
-    print(f"[PARSE] Intent: {intent} | Scope: {first_action.get('scope', '?')} | Sections: {first_action.get('sections', [])} | Confidence: {classification.get('confidence', '?')} | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
+    print(f"[PARSE] Intent: {intent} | Scope: {first_action.get('scope', '?')} | Sections: {first_action.get('sections', [])} | Confidence: {classification.get('confidence', '?')}{f' | Search depth: {search_depth}' if search_depth else ''} | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
 
     return {
         "classification": classification,
         "parsed_intent": intent,
+        "search_depth": search_depth,
     }

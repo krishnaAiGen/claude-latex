@@ -53,9 +53,15 @@ export function useWebSocket() {
       switch (data.type) {
         case "agent_thinking":
           store.setAgentProcessing(true);
+          store.clearToolSteps();
           break;
 
         case "agent_message_delta":
+          store.appendStreamingContent(data.content);
+          break;
+
+        case "agent_reasoning_delta":
+          // Show reasoning tokens dimmed/collapsed (prefix with 💭)
           store.appendStreamingContent(data.content);
           break;
 
@@ -86,10 +92,24 @@ export function useWebSocket() {
           break;
         }
 
-        case "compile_status":
+        case "compile_status": {
           store.setCompilationStatus(
             data.status === "compile_pdf" ? "compiling" : "idle"
           );
+          // Show tool_agent status in streaming content
+          if (data.status === "tool_agent") {
+            store.appendStreamingContent("\n🔍 *Searching for papers...*\n");
+          }
+          break;
+        }
+
+        case "tool_status":
+          store.addToolStep({
+            label: data.step || "Tool",
+            message: data.message,
+            color: data.color || "var(--accent-2)",
+            isSubItem: data.is_sub_item || false,
+          });
           break;
 
         case "error": {

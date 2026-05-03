@@ -23,6 +23,13 @@ class AgentState(TypedDict):
     comment_line: int | None
     comment_text: str | None
 
+    # Tool agent fields
+    search_papers: list[dict] | None     # Papers found by citation search
+    search_queries: list[str] | None     # Queries used for search
+    search_depth: str | None             # "shallow" (1 query, 5 papers) or "deep" (3 queries, 15-20 papers)
+    venue_preference: str | None         # User's preferred venue/field
+    tool_shortcut: str | None            # "@google_scholar" etc — skip classification
+
     # Stage 2 results
     modified_latex: str | None
     raw_patches: str | None

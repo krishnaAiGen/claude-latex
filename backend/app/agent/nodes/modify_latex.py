@@ -11,11 +11,16 @@ from app.utils.section_extractor import extract_sections, extract_full_document,
 
 def _get_llm(state: AgentState, max_tokens: int = 4096) -> ChatOpenAI:
     model = state.get("model") or settings.heavy_model
+    kwargs: dict = {}
+    # Enable reasoning for DeepSeek V4 Pro
+    if "v4" in model.lower() and "deepseek" in model.lower():
+        kwargs["model_kwargs"] = {"extra_body": {"reasoning": {"enabled": True}}}
     return ChatOpenAI(
         model=model,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
         max_tokens=max_tokens,
+        **kwargs,
     )
 
 
@@ -124,14 +129,27 @@ async def modify_latex(state: AgentState) -> dict:
     print(f"[MODIFY] Scope: {scope} | Sections: {target_sections} | Preamble: {include_preamble}")
     print(f"[MODIFY] Context: {len(doc_context)} chars (~{input_tokens_approx} tokens est.) vs full doc {len(latex)} chars")
 
-    response = await llm.ainvoke(
-        [
-            SystemMessage(content=SYSTEM_PROMPT),
-            HumanMessage(content=user_msg),
-        ]
-    )
+    msgs = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=user_msg),
+    ]
 
-    response_text = response.content.strip()
+    try:
+        response = await llm.ainvoke(msgs)
+        response_text = (response.content or "").strip()
+        if not response_text:
+            raise ValueError("Empty response")
+    except Exception as e:
+        print(f"[FALLBACK] {model_name} failed in modify_latex: {e}")
+        print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
+        fallback_llm = ChatOpenAI(
+            model=settings.fallback_model,
+            api_key=settings.openrouter_api_key,
+            base_url=settings.openrouter_base_url,
+            max_tokens=4096,
+        )
+        response = await fallback_llm.ainvoke(msgs)
+        response_text = (response.content or "").strip()
     usage = response.usage_metadata or {}
     print(f"[MODIFY] Tokens: input={usage.get('input_tokens', '?')} output={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
 
