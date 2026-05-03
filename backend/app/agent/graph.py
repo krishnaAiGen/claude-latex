@@ -12,6 +12,28 @@ from app.agent.nodes.tool_agent import tool_agent
 from app.config import settings
 
 
+def _build_conv_context(state: dict, max_messages: int = 10) -> str:
+    """Build conversation context from summary + recent FULL messages (no truncation)."""
+    parts = []
+    summary = state.get("conversation_summary")
+    if summary:
+        parts.append(f"Conversation summary (earlier turns):\n{summary}\n")
+
+    messages = state.get("messages", [])
+    chat_history = [m for m in messages if hasattr(m, "type") and m.type in ("human", "ai")]
+    recent = chat_history[-(max_messages + 1):-1] if len(chat_history) > 1 else []
+    if recent:
+        msg_parts = []
+        for m in recent:
+            role = "User" if m.type == "human" else "AI"
+            # Keep full content — no 300-char truncation
+            content = m.content if len(m.content) <= 1500 else m.content[:1500] + "..."
+            msg_parts.append(f"{role}: {content}")
+        parts.append("Recent messages:\n" + "\n".join(msg_parts))
+
+    return "\n\n".join(parts) if parts else ""
+
+
 async def answer_question(state: AgentState) -> dict:
     """Answer a question about the document without modifying it."""
     from langchain_core.messages import SystemMessage, HumanMessage
@@ -24,18 +46,10 @@ async def answer_question(state: AgentState) -> dict:
         base_url=settings.openrouter_base_url,
         max_tokens=1024,
     )
-    # Build conversation context from checkpointed messages
-    messages = state.get("messages", [])
-    chat_history = [m for m in messages if hasattr(m, "type") and m.type in ("human", "ai")]
-    recent = chat_history[-11:-1]
-    conv_ctx = ""
-    if recent:
-        parts = []
-        for m in recent:
-            role = "User" if m.type == "human" else "AI"
-            content = m.content[:300] + "..." if len(m.content) > 300 else m.content
-            parts.append(f"{role}: {content}")
-        conv_ctx = "Recent conversation:\n" + "\n".join(parts) + "\n\n"
+    # Build conversation context from summary + recent full messages
+    conv_ctx = _build_conv_context(state, max_messages=5)
+    if conv_ctx:
+        conv_ctx += "\n\n"
 
     latex = state["latex_content"]
     annotation = ""
@@ -217,7 +231,7 @@ def build_graph() -> StateGraph:
         },
     )
 
-    # Tool agent: if it modified LaTeX, validate+compile; otherwise end
+    # Tool agent: if it modified LaTeX, validate; otherwise end
     graph.add_conditional_edges(
         "tool_agent",
         lambda state: "validate_latex" if state.get("modified_latex") else END,

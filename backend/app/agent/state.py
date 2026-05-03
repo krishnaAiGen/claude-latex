@@ -30,6 +30,10 @@ class AgentState(TypedDict):
     venue_preference: str | None         # User's preferred venue/field
     tool_shortcut: str | None            # "@google_scholar" etc — skip classification
 
+    # Rolling memory
+    conversation_summary: str | None  # Compressed summary of past turns (updated every 5 turns)
+    turn_count: int                   # Counts turns since last summary
+
     # Stage 2 results
     modified_latex: str | None
     raw_patches: str | None

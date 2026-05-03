@@ -41,7 +41,7 @@ Rules:
 - An instruction can have multiple actions (e.g., "explain X and fix it" = question + modify).
 - For "question" type, list the sections the user is asking about.
 - If unsure which sections, set scope to "global".
-- Use "cite" when the user asks to: find papers, cite a claim, add references, find related work, write with citations, or search for academic papers.
+- Use "cite" when the user asks to: find papers, cite a claim, add references, find related work, write with citations, search for academic papers, look up a paper's abstract/details/results/methodology, describe a specific paper, or find information about a paper. If the user mentions @google_scholar anywhere, always use "cite".
 - "search_depth": only set for "cite" type. "shallow" = cite a single claim or find 1-2 specific papers (1 search, ~5 papers). "deep" = write a full section with citations, find related work comprehensively, or compare multiple approaches (~3 searches, 15-20 papers). null for non-cite actions."""
 
 
@@ -50,7 +50,14 @@ async def parse_instruction(state: AgentState) -> dict:
     ref_map = state.get("ref_map_summary") or "No references"
     instruction = state["user_instruction"]
 
-    context_parts = [f"Document structure:\n{skeleton}"]
+    context_parts = []
+
+    # Inject conversation summary for follow-up understanding
+    summary = state.get("conversation_summary")
+    if summary:
+        context_parts.append(f"Conversation history summary:\n{summary}\n")
+
+    context_parts.append(f"Document structure:\n{skeleton}")
     if ref_map and ref_map != "No references":
         context_parts.append(f"\n{ref_map}")
     if state.get("comment_line"):

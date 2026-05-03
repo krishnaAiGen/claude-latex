@@ -175,18 +175,11 @@ async def tool_agent(state: AgentState) -> dict:
     instruction = state["user_instruction"]
     selected = state.get("selected_text") or ""
 
-    # Build conversation history
-    messages = state.get("messages", [])
-    chat_history = [m for m in messages if hasattr(m, "type") and m.type in ("human", "ai")]
-    recent = chat_history[-11:-1]
-    conv_ctx = ""
-    if recent:
-        parts = []
-        for m in recent:
-            role = "User" if m.type == "human" else "AI"
-            content = m.content[:300] + "..." if len(m.content) > 300 else m.content
-            parts.append(f"{role}: {content}")
-        conv_ctx = "Recent conversation:\n" + "\n".join(parts) + "\n\n"
+    # Build conversation context from summary + recent full messages
+    from app.agent.graph import _build_conv_context
+    conv_ctx = _build_conv_context(state, max_messages=5)
+    if conv_ctx:
+        conv_ctx += "\n\n"
 
     # Truncate latex for context (keep first 2000 + last 1000 chars for large docs)
     if len(latex) > 4000:
