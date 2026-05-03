@@ -6,9 +6,10 @@ import { useEditorStore } from "@/store/editorStore";
 import { useChat } from "@/hooks/useChat";
 import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
+import ToolTimeline from "./ToolTimeline";
 
 export default function ChatPanel() {
-  const { messages, isAgentProcessing, streamingContent } = useEditorStore();
+  const { messages, isAgentProcessing, streamingContent, toolSteps } = useEditorStore();
   const { sendMessage, stopStream } = useChat();
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -111,8 +112,21 @@ export default function ChatPanel() {
           </div>
         )}
 
+        {/* Tool progress timeline */}
+        {isAgentProcessing && toolSteps.length > 0 && (
+          <div
+            className="px-4 py-3 border-b animate-fadeIn"
+            style={{ backgroundColor: "var(--bg-2)", borderColor: "var(--rule)" }}
+          >
+            <div style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase", marginBottom: 6 }}>
+              🔍 tool activity · {toolSteps.length} steps
+            </div>
+            <ToolTimeline entries={toolSteps} isRunning={isAgentProcessing && !streamingContent} />
+          </div>
+        )}
+
         {/* Processing indicator with animated dots */}
-        {isAgentProcessing && !streamingContent && (
+        {isAgentProcessing && !streamingContent && toolSteps.length === 0 && (
           <div
             className="px-4 py-3 flex items-center gap-3 animate-fadeIn"
             style={{ color: "var(--ink-3)" }}

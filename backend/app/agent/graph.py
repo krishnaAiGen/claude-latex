@@ -8,6 +8,7 @@ from app.agent.nodes.analyze_latex import analyze_latex
 from app.agent.nodes.modify_latex import modify_latex
 from app.agent.nodes.validate_latex import validate_latex
 from app.agent.nodes.compile_pdf import compile_pdf
+from app.agent.nodes.tool_agent import tool_agent
 from app.config import settings
 
 
@@ -113,6 +114,10 @@ async def handle_clarification(state: AgentState) -> dict:
 
 def route_after_parse(state: AgentState) -> str:
     """Route based on classification result."""
+    # If tool shortcut was set (e.g., @google_scholar), go straight to tool_agent
+    if state.get("tool_shortcut"):
+        return "tool_agent"
+
     classification = state.get("classification") or {}
 
     # Low confidence → ask for clarification
@@ -124,6 +129,8 @@ def route_after_parse(state: AgentState) -> str:
         return "modify_latex"
 
     first_type = actions[0].get("type", "modify")
+    if first_type == "cite":
+        return "tool_agent"
     if first_type == "question":
         # Check if there's also a modify action
         if len(actions) > 1 and actions[1].get("type") == "modify":
@@ -173,6 +180,7 @@ def build_graph() -> StateGraph:
     graph.add_node("answer_then_modify", answer_then_modify)
     graph.add_node("respond_to_user", respond_to_user)
     graph.add_node("handle_clarification", handle_clarification)
+    graph.add_node("tool_agent", tool_agent)
 
     # Entry: analyze first (build skeleton + ref map), then classify
     graph.set_entry_point("analyze_latex")
@@ -187,6 +195,7 @@ def build_graph() -> StateGraph:
             "answer_question": "answer_question",
             "answer_then_modify": "answer_then_modify",
             "handle_clarification": "handle_clarification",
+            "tool_agent": "tool_agent",
         },
     )
 
@@ -202,6 +211,16 @@ def build_graph() -> StateGraph:
         {
             "modify_latex": "modify_latex",
             "compile_pdf": "compile_pdf",
+        },
+    )
+
+    # Tool agent: if it modified LaTeX, validate+compile; otherwise end
+    graph.add_conditional_edges(
+        "tool_agent",
+        lambda state: "validate_latex" if state.get("modified_latex") else END,
+        {
+            "validate_latex": "validate_latex",
+            END: END,
         },
     )
 

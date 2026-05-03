@@ -5,6 +5,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { REVIEW_AGENTS } from "@/lib/reviewConstants";
 import { getReview } from "@/lib/api";
 import ReasoningStream from "./ReasoningStream";
+import ToolTimeline from "@/components/ToolTimeline";
 
 const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
 
@@ -374,85 +375,18 @@ export default function ReviewRunning({ projectId }: Props) {
             live stream · {log.length} events
           </div>
           <div style={{ flex: 1, overflow: "auto", paddingRight: 4, paddingBottom: 20 }}>
-            {log.length === 0 ? (
-              <div style={{ color: "var(--ink-3)", fontSize: 12, padding: 20, textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
-                <span style={{ display: "inline-flex", gap: 3 }}>
-                  {[0, 1, 2].map(i => (
-                    <span key={i} className="thinking-dot" style={{ background: "var(--accent-3)", width: 5, height: 5, borderRadius: "50%", animationDelay: `${i * 0.15}s` }} />
-                  ))}
-                </span>
-                <span>Connecting to review pipeline…</span>
-              </div>
-            ) : (
-              <div style={{ position: "relative", paddingLeft: 24 }}>
-                {/* Vertical timeline line */}
-                <div style={{
-                  position: "absolute", left: 7, top: 8, bottom: 8, width: 2,
-                  background: "var(--rule)", borderRadius: 1,
-                }} />
-
-                {log.map((e, i) => {
-                  const agent = REVIEW_AGENTS.find(x => x.id === e.t);
-                  const color = e.t === "benchmark" ? "var(--accent-2)" : agent?.color ?? "var(--ink-3)";
-                  const label = e.t === "benchmark" ? "Search" : agent?.label ?? "Pipeline";
-                  const isFirst = i === 0;
-                  // Indent sub-items (messages starting with spaces)
-                  const isSubItem = e.m.startsWith("  ");
-
-                  return (
-                    <div
-                      key={i}
-                      className="fadein"
-                      style={{
-                        position: "relative",
-                        paddingBottom: i < log.length - 1 ? 4 : 0,
-                        paddingTop: 4,
-                        marginLeft: isSubItem ? 16 : 0,
-                      }}
-                    >
-                      {/* Timeline dot */}
-                      <div style={{
-                        position: "absolute",
-                        left: isSubItem ? -40 : -24,
-                        top: 8,
-                        width: isSubItem ? 6 : 10,
-                        height: isSubItem ? 6 : 10,
-                        borderRadius: "50%",
-                        background: isFirst ? color : isSubItem ? "var(--bg-2)" : color,
-                        border: isSubItem ? `2px solid ${color}` : isFirst ? `2px solid ${color}` : "none",
-                        boxShadow: isFirst ? `0 0 0 3px color-mix(in oklab, ${color} 15%, transparent)` : "none",
-                        zIndex: 1,
-                      }} />
-
-                      {/* Content */}
-                      <div style={{
-                        display: "flex", alignItems: "flex-start", gap: 8,
-                        padding: isSubItem ? "2px 0" : "4px 0",
-                      }}>
-                        {!isSubItem && (
-                          <span style={{
-                            fontSize: 9, fontWeight: 700, letterSpacing: ".05em", textTransform: "uppercase",
-                            color: color, fontFamily: "var(--font-mono)",
-                            padding: "1px 5px", background: `color-mix(in oklab, ${color} 8%, transparent)`,
-                            borderRadius: 3, flexShrink: 0, marginTop: 1,
-                          }}>
-                            {label}
-                          </span>
-                        )}
-                        <span style={{
-                          fontSize: isSubItem ? 11.5 : 12.5,
-                          color: isSubItem ? "var(--ink-3)" : "var(--ink-2)",
-                          lineHeight: 1.4,
-                          fontFamily: isSubItem ? "var(--font-mono)" : "inherit",
-                        }}>
-                          {isSubItem ? e.m.trim() : e.m}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <ToolTimeline
+              entries={log.map(e => {
+                const agent = REVIEW_AGENTS.find(x => x.id === e.t);
+                return {
+                  label: e.t === "benchmark" ? "Search" : agent?.label ?? "Pipeline",
+                  message: e.m,
+                  color: e.t === "benchmark" ? "var(--accent-2)" : agent?.color ?? "var(--ink-3)",
+                  isSubItem: e.m.startsWith("  "),
+                };
+              })}
+              isRunning={!completedRef.current}
+            />
           </div>
         </div>
       </div>

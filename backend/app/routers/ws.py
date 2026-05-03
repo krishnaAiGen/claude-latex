@@ -1,3 +1,4 @@
+import contextvars
 import json
 import time
 import traceback
@@ -13,6 +14,9 @@ from app.db import AsyncSessionLocal
 from app.models.user import Project
 from app.services.document_store import read_document
 from app.services.auth import decode_token
+
+# Context var for passing WebSocket to tool_agent (so it can send progress events)
+ws_ctx: contextvars.ContextVar[WebSocket | None] = contextvars.ContextVar("ws_ctx", default=None)
 
 router = APIRouter()
 
@@ -93,9 +97,17 @@ async def websocket_endpoint(
             context = data.get("context", {})
             model = data.get("model")
 
+            # Detect @tool shortcuts (e.g., "@google_scholar find papers on X")
+            tool_shortcut = None
+            if content.strip().startswith("@google_scholar"):
+                tool_shortcut = "google_scholar"
+                content = content.strip().removeprefix("@google_scholar").strip()
+
             print(f"\n{'='*60}")
             print(f"[CHAT] User: {user_id[:8]}... | Project: {project_id[:8]}...")
             print(f"[CHAT] Model: {model or 'default'}")
+            if tool_shortcut:
+                print(f"[CHAT] Tool shortcut: @{tool_shortcut}")
             print(f"[CHAT] Instruction: {content[:100]}{'...' if len(content) > 100 else ''}")
             if context.get("selected_text"):
                 print(f"[CHAT] Selection: {context['selected_text'][:80]}...")
@@ -134,6 +146,11 @@ async def websocket_endpoint(
                 "compilation_result": None,
                 "response_message": None,
                 "retry_count": 0,
+                "search_papers": None,
+                "search_queries": None,
+                "search_depth": None,
+                "venue_preference": None,
+                "tool_shortcut": tool_shortcut,
             }
 
             thread_id = f"{user_id}_{project_id}"
@@ -150,6 +167,7 @@ async def websocket_endpoint(
                 )
 
                 final_state = None
+                ws_ctx.set(ws)  # Make WebSocket available to tool_agent via contextvars
                 async for event in graph.astream_events(initial_state, config, version="v2"):
                     kind = event.get("event")
 
@@ -166,7 +184,7 @@ async def websocket_endpoint(
 
                     elif kind == "on_chain_start":
                         name = event.get("name", "")
-                        if name in ("compile_pdf", "modify_latex", "parse_instruction", "analyze_latex", "answer_question"):
+                        if name in ("compile_pdf", "modify_latex", "parse_instruction", "analyze_latex", "answer_question", "tool_agent"):
                             print(f"[STREAM] {time.strftime('%H:%M:%S')} | Node: {name}")
                             try:
                                 await ws.send_text(json.dumps({
@@ -184,6 +202,19 @@ async def websocket_endpoint(
                             if final_state is None:
                                 final_state = dict(initial_state)
                             final_state.update(output)
+                        # Stream tool_status if the tool agent returned papers
+                        if isinstance(output, dict) and output.get("search_papers"):
+                            papers = output["search_papers"]
+                            print(f"[TOOL] Found {len(papers)} papers")
+                            try:
+                                await ws.send_text(json.dumps({
+                                    "type": "tool_status",
+                                    "tool": "google_scholar",
+                                    "message": f"Found {len(papers)} relevant papers",
+                                    "paper_count": len(papers),
+                                }))
+                            except Exception:
+                                pass
 
                 if final_state is None:
                     state_snapshot = await graph.aget_state(config)

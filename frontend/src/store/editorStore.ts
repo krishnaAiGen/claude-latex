@@ -174,6 +174,9 @@ interface EditorStore {
   setAgentProcessing: (processing: boolean) => void;
   appendStreamingContent: (content: string) => void;
   clearStreamingContent: () => void;
+  toolSteps: { label: string; message: string; color: string; isSubItem?: boolean }[];
+  addToolStep: (step: { label: string; message: string; color: string; isSubItem?: boolean }) => void;
+  clearToolSteps: () => void;
   setCompilationStatus: (
     status: "idle" | "compiling" | "success" | "error"
   ) => void;
@@ -446,6 +449,9 @@ export const useEditorStore = create<EditorStore>((set) => ({
     })),
 
   clearStreamingContent: () => set({ streamingContent: "" }),
+  toolSteps: [],
+  addToolStep: (step) => set((state) => ({ toolSteps: [...state.toolSteps, step] })),
+  clearToolSteps: () => set({ toolSteps: [] }),
 
   setCompilationStatus: (status) => set({ compilationStatus: status }),
 

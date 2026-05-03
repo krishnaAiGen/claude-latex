@@ -262,4 +262,5 @@ export type WSMessage =
   | { type: "ai_thinking"; user_id: string; user_name: string }
   | { type: "ai_done"; user_id: string }
   | { type: "comment_added"; comment: Comment }
-  | { type: "comment_resolved"; comment_id: string; resolved: boolean };
+  | { type: "comment_resolved"; comment_id: string; resolved: boolean }
+  | { type: "tool_status"; tool?: string; step?: string; message: string; color?: string; is_sub_item?: boolean; paper_count?: number };
