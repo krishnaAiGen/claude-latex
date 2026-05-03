@@ -49,17 +49,31 @@ async def answer_question(state: AgentState) -> dict:
         doc_context = latex
         context_note = ""
 
-    response = await llm.ainvoke(
-        [
-            SystemMessage(
-                content="You are a helpful LaTeX expert. Answer the user's question about their document concisely. Use conversation history for context when available."
-            ),
-            HumanMessage(
-                content=f"{conv_ctx}{annotation}Document {context_note}:\n```latex\n{doc_context}\n```\n\n"
-                f"Question: {state['user_instruction']}"
-            ),
-        ]
-    )
+    msgs = [
+        SystemMessage(
+            content="You are a helpful LaTeX expert. Answer the user's question about their document concisely. Use conversation history for context when available."
+        ),
+        HumanMessage(
+            content=f"{conv_ctx}{annotation}Document {context_note}:\n```latex\n{doc_context}\n```\n\n"
+            f"Question: {state['user_instruction']}"
+        ),
+    ]
+
+    try:
+        response = await llm.ainvoke(msgs)
+        if not (response.content or "").strip():
+            raise ValueError("Empty response")
+    except Exception as e:
+        print(f"[FALLBACK] {model} failed in answer_question: {e}")
+        print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
+        fallback_llm = ChatOpenAI(
+            model=settings.fallback_model,
+            api_key=settings.openrouter_api_key,
+            base_url=settings.openrouter_base_url,
+            max_tokens=1024,
+        )
+        response = await fallback_llm.ainvoke(msgs)
+
     usage = response.usage_metadata or {}
     print(f"[ANSWER] Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
     return {

@@ -62,24 +62,47 @@ async def parse_instruction(state: AgentState) -> dict:
 
     user_msg = "\n".join(context_parts) + f"\n\nInstruction: {instruction}"
 
-    response = await llm.ainvoke(
-        [
-            SystemMessage(content=SYSTEM_PROMPT),
-            HumanMessage(content=user_msg),
-        ]
-    )
+    msgs = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=user_msg),
+    ]
 
-    raw = response.content.strip()
+    response = await llm.ainvoke(msgs)
+    raw = (response.content or "").strip()
 
-    # Parse JSON, fallback to global modify on failure
-    try:
-        # Strip markdown code fences if present
-        if raw.startswith("```"):
-            raw = "\n".join(raw.split("\n")[1:])
-            if raw.endswith("```"):
-                raw = raw[:-3]
-        classification = json.loads(raw)
-    except json.JSONDecodeError:
+    # Parse JSON
+    classification = None
+    def _try_parse(text: str) -> dict | None:
+        t = text.strip()
+        if t.startswith("```"):
+            t = "\n".join(t.split("\n")[1:])
+            if t.endswith("```"):
+                t = t[:-3]
+        try:
+            return json.loads(t)
+        except json.JSONDecodeError:
+            return None
+
+    classification = _try_parse(raw)
+
+    # If JSON parse failed and model is DeepSeek, retry with Sonnet
+    if classification is None:
+        print(f"[PARSE] JSON parse failed with {settings.light_model}, retrying with {settings.fallback_model}...")
+        fallback_llm = ChatOpenAI(
+            model=settings.fallback_model,
+            api_key=settings.openrouter_api_key,
+            base_url=settings.openrouter_base_url,
+            max_tokens=512,
+        )
+        try:
+            response = await fallback_llm.ainvoke(msgs)
+            raw = (response.content or "").strip()
+            classification = _try_parse(raw)
+        except Exception as e:
+            print(f"[FALLBACK] Fallback also failed: {e}")
+
+    # Final fallback: default to global modify
+    if classification is None:
         print(f"[PARSE] JSON parse failed, falling back to global modify. Raw: {raw[:200]}")
         classification = {
             "actions": [{"type": "modify", "scope": "global", "sections": [], "include_preamble": False}],

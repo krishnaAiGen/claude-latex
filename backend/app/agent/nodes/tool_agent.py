@@ -147,11 +147,15 @@ Important:
 async def tool_agent(state: AgentState) -> dict:
     """Run the tool agent: LLM with bound tools processes the user's request."""
     model = state.get("model") or settings.heavy_model
+    extra_kwargs: dict = {}
+    if "v4" in model.lower() and "deepseek" in model.lower():
+        extra_kwargs["model_kwargs"] = {"extra_body": {"reasoning": {"enabled": True}}}
     llm = ChatOpenAI(
         model=model,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
         max_tokens=4096,
+        **extra_kwargs,
     )
     llm_with_tools = llm.bind_tools(TOOLS)
 
@@ -225,7 +229,18 @@ async def tool_agent(state: AgentState) -> dict:
         print(f"[TOOL_AGENT] → Invoking LLM ({model})...")
         if round_num > 0:
             await _send_tool_status("Round", f"Round {round_num + 1}: searching for more papers…", "var(--accent-2)")
-        response = await llm_with_tools.ainvoke(llm_messages)
+        try:
+            response = await llm_with_tools.ainvoke(llm_messages)
+        except Exception as e:
+            print(f"[FALLBACK] {model} failed in tool loop: {e}")
+            print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
+            fallback_llm = ChatOpenAI(
+                model=settings.fallback_model,
+                api_key=settings.openrouter_api_key,
+                base_url=settings.openrouter_base_url,
+                max_tokens=4096,
+            ).bind_tools(TOOLS)
+            response = await fallback_llm.ainvoke(llm_messages)
         llm_messages.append(response)
 
         usage = response.usage_metadata or {}
@@ -262,6 +277,37 @@ async def tool_agent(state: AgentState) -> dict:
                 print(f"[TOOL_AGENT] ✗ Tool '{tool_name}' not found")
 
             llm_messages.append(ToolMessage(content=result, tool_call_id=tc["id"]))
+
+    # If the last response was a tool call (hit max_rounds), do one final LLM call WITHOUT tools
+    if response.tool_calls:
+        print(f"[TOOL_AGENT] → Hit max rounds — making final LLM call without tools to generate response...")
+        await _send_tool_status("Generate", f"Generating LaTeX with {len(all_papers)} papers…", "var(--accent-3)")
+
+        # Try user's model first, fallback to Sonnet if anything goes wrong
+        llm_no_tools = ChatOpenAI(
+            model=model,
+            api_key=settings.openrouter_api_key,
+            base_url=settings.openrouter_base_url,
+            max_tokens=4096,
+        )
+        try:
+            response = await llm_no_tools.ainvoke(llm_messages)
+            final_text = response.content or ""
+            if len(final_text.strip()) < 100:
+                raise ValueError(f"Response too short ({len(final_text.strip())} chars)")
+        except Exception as e:
+            print(f"[FALLBACK] {model} failed for final generation: {e}")
+            print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
+            llm_fallback = ChatOpenAI(
+                model=settings.fallback_model,
+                api_key=settings.openrouter_api_key,
+                base_url=settings.openrouter_base_url,
+                max_tokens=4096,
+            )
+            response = await llm_fallback.ainvoke(llm_messages)
+
+        usage = response.usage_metadata or {}
+        print(f"[TOOL_AGENT] ✓ Final response | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
 
     # Final response from LLM (after all tool calls)
     final_content = response.content or ""

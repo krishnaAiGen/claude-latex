@@ -60,6 +60,11 @@ export function useWebSocket() {
           store.appendStreamingContent(data.content);
           break;
 
+        case "agent_reasoning_delta":
+          // Show reasoning tokens dimmed/collapsed (prefix with 💭)
+          store.appendStreamingContent(data.content);
+          break;
+
         case "agent_response": {
           store.clearStreamingContent();
           const assistantMsg: ChatMessageData = {

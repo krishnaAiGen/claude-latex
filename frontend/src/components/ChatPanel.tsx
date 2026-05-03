@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useCallback } from "react";
 import { Bot } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useChat } from "@/hooks/useChat";
@@ -12,11 +12,30 @@ export default function ChatPanel() {
   const { messages, isAgentProcessing, streamingContent, toolSteps } = useEditorStore();
   const { sendMessage, stopStream } = useChat();
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const userScrolledUp = useRef(false);
 
-  // Auto-scroll to bottom on new messages
+  // Track if user scrolled up (to prevent forced auto-scroll)
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    userScrolledUp.current = distFromBottom > 100;
+  }, []);
+
+  // Auto-scroll to bottom — only if user is near the bottom
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, streamingContent]);
+    if (!userScrolledUp.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, streamingContent, toolSteps]);
+
+  // Reset scroll lock when agent finishes
+  useEffect(() => {
+    if (!isAgentProcessing) {
+      userScrolledUp.current = false;
+    }
+  }, [isAgentProcessing]);
 
   // Handle AI actions dispatched from comment cards
   useEffect(() => {
@@ -61,7 +80,11 @@ export default function ChatPanel() {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto">
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 overflow-y-auto"
+        onScroll={handleScroll}
+      >
         {messages.length === 0 && !isAgentProcessing && (
           <div className="flex items-center justify-center h-full p-6">
             <div className="text-center max-w-xs">
@@ -91,7 +114,20 @@ export default function ChatPanel() {
           <ChatMessage key={msg.id} message={msg} />
         ))}
 
-        {/* Streaming response */}
+        {/* Tool progress timeline (shows FIRST — search happens before LLM response) */}
+        {isAgentProcessing && toolSteps.length > 0 && (
+          <div
+            className="px-4 py-3 border-b animate-fadeIn"
+            style={{ backgroundColor: "var(--bg-2)", borderColor: "var(--rule)" }}
+          >
+            <div style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase", marginBottom: 6 }}>
+              🔍 tool activity · {toolSteps.length} steps
+            </div>
+            <ToolTimeline entries={toolSteps} isRunning={isAgentProcessing && !streamingContent} />
+          </div>
+        )}
+
+        {/* Streaming response (shows AFTER tool timeline — LLM generates response with found papers) */}
         {isAgentProcessing && streamingContent && (
           <div
             className="px-4 py-3 border-b"
@@ -112,20 +148,7 @@ export default function ChatPanel() {
           </div>
         )}
 
-        {/* Tool progress timeline */}
-        {isAgentProcessing && toolSteps.length > 0 && (
-          <div
-            className="px-4 py-3 border-b animate-fadeIn"
-            style={{ backgroundColor: "var(--bg-2)", borderColor: "var(--rule)" }}
-          >
-            <div style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase", marginBottom: 6 }}>
-              🔍 tool activity · {toolSteps.length} steps
-            </div>
-            <ToolTimeline entries={toolSteps} isRunning={isAgentProcessing && !streamingContent} />
-          </div>
-        )}
-
-        {/* Processing indicator with animated dots */}
+        {/* Processing indicator with animated dots (only when no tools and no streaming) */}
         {isAgentProcessing && !streamingContent && toolSteps.length === 0 && (
           <div
             className="px-4 py-3 flex items-center gap-3 animate-fadeIn"

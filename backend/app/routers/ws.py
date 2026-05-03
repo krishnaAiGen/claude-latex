@@ -173,14 +173,26 @@ async def websocket_endpoint(
 
                     if kind == "on_chat_model_stream":
                         chunk = event.get("data", {}).get("chunk")
-                        if chunk and hasattr(chunk, "content") and chunk.content:
-                            try:
-                                await ws.send_text(json.dumps({
-                                    "type": "agent_message_delta",
-                                    "content": chunk.content,
-                                }))
-                            except Exception:
-                                return
+                        if chunk:
+                            # Stream reasoning tokens (DeepSeek V4 Pro)
+                            reasoning = getattr(chunk, "reasoning_content", None) or getattr(chunk, "reasoning", None)
+                            if reasoning:
+                                try:
+                                    await ws.send_text(json.dumps({
+                                        "type": "agent_reasoning_delta",
+                                        "content": reasoning,
+                                    }))
+                                except Exception:
+                                    return
+                            # Stream content tokens
+                            if hasattr(chunk, "content") and chunk.content:
+                                try:
+                                    await ws.send_text(json.dumps({
+                                        "type": "agent_message_delta",
+                                        "content": chunk.content,
+                                    }))
+                                except Exception:
+                                    return
 
                     elif kind == "on_chain_start":
                         name = event.get("name", "")

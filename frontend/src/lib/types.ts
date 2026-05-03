@@ -4,11 +4,15 @@ export interface ModelOption {
   tier: "Best" | "Medium" | "Lowest";
   inputPrice: string;
   outputPrice: string;
+  reasoning?: boolean;
+  disabled?: boolean;
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
   { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15" },
-  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38" },
+  { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true },
+  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$2", outputPrice: "$8", reasoning: true, disabled: true },
+  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabled: true },
 ];
 
 export interface Project {
@@ -253,6 +257,7 @@ export interface ReviewConfig {
 export type WSMessage =
   | { type: "agent_thinking"; content: string }
   | { type: "agent_message_delta"; content: string }
+  | { type: "agent_reasoning_delta"; content: string }
   | AgentResponse
   | { type: "compile_status"; status: string }
   | { type: "error"; message: string }

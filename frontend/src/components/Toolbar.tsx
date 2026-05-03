@@ -184,15 +184,18 @@ export default function Toolbar() {
                   {AVAILABLE_MODELS.filter(m => m.tier === tier).map(model => (
                     <button
                       key={model.id}
-                      onClick={() => { setSelectedModel(model.id); setModelDropdownOpen(false); }}
+                      onClick={() => { if (!model.disabled) { setSelectedModel(model.id); setModelDropdownOpen(false); } }}
+                      disabled={model.disabled}
                       className="w-full flex items-center gap-2 px-3 py-2 text-xs transition-colors"
                       style={{
                         background: selectedModel === model.id ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "transparent",
-                        color: "var(--ink)",
+                        color: model.disabled ? "var(--ink-4)" : "var(--ink)",
                         borderLeft: selectedModel === model.id ? "2px solid var(--accent)" : "2px solid transparent",
+                        opacity: model.disabled ? 0.5 : 1,
+                        cursor: model.disabled ? "not-allowed" : "pointer",
                       }}
                       onMouseEnter={e => {
-                        if (selectedModel !== model.id) e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)";
+                        if (selectedModel !== model.id && !model.disabled) e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)";
                       }}
                       onMouseLeave={e => {
                         if (selectedModel !== model.id) e.currentTarget.style.background = "transparent";
@@ -201,12 +204,12 @@ export default function Toolbar() {
                       <span
                         style={{
                           width: 8, height: 8, borderRadius: "50%",
-                          background: TIER_COLORS[model.tier],
+                          background: model.disabled ? "var(--ink-4)" : TIER_COLORS[model.tier],
                           flexShrink: 0,
                         }}
                       />
                       <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", flex: 1 }}>
-                        <span style={{ fontWeight: 600 }}>{model.name}</span>
+                        <span style={{ fontWeight: 600 }}>{model.name} {model.disabled && <span style={{ fontSize: 9, color: "var(--ink-4)", fontWeight: 400 }}>Coming soon</span>}</span>
                         <span style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
                           {model.inputPrice} / {model.outputPrice}
                         </span>
