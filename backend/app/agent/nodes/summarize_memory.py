@@ -85,6 +85,9 @@ async def summarize_memory(state: AgentState) -> dict:
         usage = response.usage_metadata or {}
         print(f"[MEMORY] Summary generated ({len(new_summary)} chars) | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
         print(f"[MEMORY] Summary: {new_summary[:150]}...")
+
+        from app.services.usage_tracker import track_llm_response
+        await track_llm_response("writing", "summarize_memory", settings.light_model, response)
     except Exception as e:
         print(f"[MEMORY] Summarization failed: {e} — keeping existing summary")
         new_summary = existing_summary

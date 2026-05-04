@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, Sun, Moon, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical } from "lucide-react";
+import { Play, Download, Sun, Moon, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -11,6 +11,7 @@ import DraftStatusChip from "@/components/DraftStatusChip";
 import PresenceStack from "@/components/PresenceStack";
 import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
+import TokenUsageDropdown from "@/components/TokenUsageDropdown";
 
 const TIER_COLORS: Record<string, string> = {
   Best: "var(--ok)",
@@ -27,13 +28,18 @@ export default function Toolbar() {
     appMode, setAppMode, setReviewPhase,
   } = useEditorStore();
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
 
-  // Close dropdown on outside click
+  // Close dropdowns on outside click
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setModelDropdownOpen(false);
+      }
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", handler);
@@ -225,6 +231,9 @@ export default function Toolbar() {
           )}
         </div>}
 
+        {/* Token usage */}
+        <TokenUsageDropdown />
+
         {/* Presence avatars + Invite */}
         <PresenceStack onInvite={() => setShowShareModal(true)} />
 
@@ -279,20 +288,89 @@ export default function Toolbar() {
           </button>
         )}
 
-        {/* User info + logout */}
+        {/* User menu dropdown */}
         {user && (
-          <>
-            <span className="text-xs" style={{ color: "var(--ink-3)", fontFamily: "var(--font-mono)", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {user.email}
-            </span>
+          <div className="relative" ref={userMenuRef}>
             <button
-              onClick={() => { logout(); router.push("/login"); }}
-              className="btn ghost icon"
-              title="Sign out"
+              onClick={() => setUserMenuOpen(!userMenuOpen)}
+              className="btn sm"
+              style={{ gap: 5 }}
             >
-              <LogOut size={14} style={{ color: "var(--ink-3)" }} />
+              <span
+                style={{
+                  width: 22, height: 22, borderRadius: "50%",
+                  background: "var(--accent)", color: "white",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  fontSize: 10, fontWeight: 700, flexShrink: 0,
+                }}
+              >
+                {(user.name || user.email || "?")[0].toUpperCase()}
+              </span>
+              <ChevronDown size={12} style={{ color: "var(--ink-3)" }} />
             </button>
-          </>
+
+            {userMenuOpen && (
+              <div
+                className="card absolute right-0 top-full mt-1 z-50 animate-fadeIn"
+                style={{ width: 220, padding: 0 }}
+              >
+                {/* User info */}
+                <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--rule)" }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>
+                    {user.name || "User"}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {user.email}
+                  </div>
+                </div>
+
+                {/* Credits section */}
+                <div style={{ borderBottom: "1px solid var(--rule)" }}>
+                  <button
+                    onClick={() => { setUserMenuOpen(false); router.push("/settings"); }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs transition-colors"
+                    style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink)" }}
+                    onMouseEnter={e => e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)"}
+                    onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                  >
+                    <Sparkles size={13} style={{ color: "var(--accent)" }} />
+                    <span style={{ flex: 1, textAlign: "left" }}>Credits & Coupon</span>
+                    <span style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
+                      {useEditorStore.getState().usage
+                        ? useEditorStore.getState().usage!.is_unlimited
+                          ? "\u221E"
+                          : `${Math.max(0, Math.round(useEditorStore.getState().usage!.credits_limit - useEditorStore.getState().usage!.credits_used))}c`
+                        : "—"}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Actions */}
+                <div style={{ padding: 4 }}>
+                  <button
+                    onClick={() => { setUserMenuOpen(false); router.push("/settings"); }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded"
+                    style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink)" }}
+                    onMouseEnter={e => e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)"}
+                    onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                  >
+                    <Settings size={13} style={{ color: "var(--ink-3)" }} />
+                    Account Settings
+                  </button>
+                  <button
+                    onClick={() => { setUserMenuOpen(false); logout(); router.push("/login"); }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded"
+                    style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--err)" }}
+                    onMouseEnter={e => e.currentTarget.style.background = "color-mix(in oklab, var(--err) 8%, transparent)"}
+                    onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                  >
+                    <LogOut size={13} />
+                    Sign Out
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
     </div>

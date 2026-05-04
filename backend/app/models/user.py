@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import String, Boolean, DateTime, Text, ForeignKey, JSON, Integer
+from sqlalchemy import String, Boolean, DateTime, Text, ForeignKey, JSON, Integer, Float
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -17,6 +17,8 @@ class User(Base):
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     google_id: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, index=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    plan: Mapped[str] = mapped_column(String(20), nullable=False, default="free")  # free | pro | unlimited
+    credits_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 0 = no coupon redeemed yet
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

@@ -16,6 +16,7 @@ import type {
   MetaRecommendation,
   BenchmarkPaper,
   ReviewConfig,
+  UsageSummary,
 } from "@/lib/types";
 
 interface AuthUser {
@@ -174,6 +175,8 @@ interface EditorStore {
   setAgentProcessing: (processing: boolean) => void;
   appendStreamingContent: (content: string) => void;
   clearStreamingContent: () => void;
+  usage: UsageSummary | null;
+  setUsage: (u: UsageSummary) => void;
   toolSteps: { label: string; message: string; color: string; isSubItem?: boolean }[];
   addToolStep: (step: { label: string; message: string; color: string; isSubItem?: boolean }) => void;
   clearToolSteps: () => void;
@@ -449,6 +452,8 @@ export const useEditorStore = create<EditorStore>((set) => ({
     })),
 
   clearStreamingContent: () => set({ streamingContent: "" }),
+  usage: null,
+  setUsage: (u) => set({ usage: u }),
   toolSteps: [],
   addToolStep: (step) => set((state) => ({ toolSteps: [...state.toolSteps, step] })),
   clearToolSteps: () => set({ toolSteps: [] }),

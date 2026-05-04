@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { REVIEW_AGENTS } from "@/lib/reviewConstants";
-import { getReview } from "@/lib/api";
+import { getReview, cancelReview } from "@/lib/api";
 import ReasoningStream from "./ReasoningStream";
 import ToolTimeline from "@/components/ToolTimeline";
 
@@ -28,7 +28,7 @@ interface Props {
 }
 
 export default function ReviewRunning({ projectId }: Props) {
-  const { reviewConfig, reviewId, reviewProjectId, setReviewResults } = useEditorStore();
+  const { reviewConfig, reviewId, reviewProjectId, setReviewResults, setReviewPhase } = useEditorStore();
   // Use the project ID that was used to start the review (not the editor's URL project)
   const effectiveProjectId = reviewProjectId || projectId;
   const venueName = reviewConfig?.venue || "Custom venue";
@@ -266,7 +266,18 @@ export default function ReviewRunning({ projectId }: Props) {
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--ink-3)" }}>{totalFindings} findings drafted</div>
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--ink-4)" }}>{(t * 0.22).toFixed(1)}s elapsed</div>
           </div>
-          <button className="btn sm">■ Cancel</button>
+          <button
+            className="btn sm"
+            style={{ background: "var(--err)", color: "white", borderColor: "var(--err)" }}
+            onClick={() => {
+              if (reviewId && effectiveProjectId) {
+                cancelReview(effectiveProjectId, reviewId).catch(console.error);
+              }
+              setReviewPhase("setup");
+            }}
+          >
+            ■ Cancel
+          </button>
         </div>
       </div>
 

@@ -81,6 +81,10 @@ async def parse_instruction(state: AgentState) -> dict:
     response = await llm.ainvoke(msgs)
     raw = (response.content or "").strip()
 
+    # Track usage
+    from app.services.usage_tracker import track_llm_response
+    await track_llm_response("writing", "parse_instruction", settings.light_model, response)
+
     # Parse JSON
     classification = None
     def _try_parse(text: str) -> dict | None:
@@ -109,6 +113,7 @@ async def parse_instruction(state: AgentState) -> dict:
             response = await fallback_llm.ainvoke(msgs)
             raw = (response.content or "").strip()
             classification = _try_parse(raw)
+            await track_llm_response("writing", "parse_instruction", settings.fallback_model, response)
         except Exception as e:
             print(f"[FALLBACK] Fallback also failed: {e}")
 

@@ -29,6 +29,9 @@ logger = logging.getLogger("review.router")
 
 router = APIRouter()
 
+# Track running review pipeline tasks so we can cancel them
+_running_tasks: dict[str, asyncio.Task] = {}
+
 
 class StartReviewRequest(BaseModel):
     venue: str
@@ -205,6 +208,13 @@ async def start_review(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # Check quota before starting review
+    from app.services.usage_tracker import check_quota
+    allowed, remaining, reason = await check_quota(user["id"])
+    if not allowed:
+        msg = "Please redeem a coupon in Account Settings first." if reason == "no_coupon" else "No credits remaining. Please add a coupon."
+        raise HTTPException(status_code=403, detail=msg)
+
     latex, _ = read_document(user["id"], project_id)
 
     review = Review(
@@ -221,7 +231,7 @@ async def start_review(
     await db.commit()
 
     logger.info("[review:%s] queued pipeline venue=%s topic=%s mode=%s", review.id, body.venue, body.topic, body.mode)
-    asyncio.create_task(run_review_pipeline(
+    task = asyncio.create_task(run_review_pipeline(
         review_id=review.id,
         project_id=project_id,
         user_id=user["id"],
@@ -230,8 +240,36 @@ async def start_review(
         topic=body.topic,
         mode=body.mode,
     ))
+    _running_tasks[review.id] = task
+    task.add_done_callback(lambda _: _running_tasks.pop(review.id, None))
 
     return {"review_id": review.id}
+
+
+@router.post("/projects/{project_id}/review/{review_id}/cancel")
+async def cancel_review(
+    project_id: str,
+    review_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Cancel a running review pipeline."""
+    review = await db.get(Review, review_id)
+    if not review:
+        raise HTTPException(status_code=404, detail="Review not found")
+
+    # Cancel the asyncio task if still running
+    task = _running_tasks.pop(review_id, None)
+    if task and not task.done():
+        task.cancel()
+        logger.info("[review:%s] pipeline cancelled by user", review_id)
+
+    # Update DB status
+    if review.status in ("pending", "running"):
+        review.status = "cancelled"
+        await db.commit()
+
+    return {"status": "cancelled"}
 
 
 # ── GET /api/projects/{project_id}/review/{review_id} ───────────────────────

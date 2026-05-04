@@ -154,6 +154,10 @@ async def _classify_query(query: str) -> str:
         result = (response.content or "").strip().lower()
         classification = "general" if "general" in result else "review"
         logger.info("[review-chat] Classified '%s' as: %s", query[:50], classification)
+
+        from app.services.usage_tracker import track_llm_response
+        await track_llm_response("review", "review_chat_classify", settings.chat_router_model, response)
+
         return classification
     except Exception as e:
         logger.warning("[review-chat] Classification failed: %s — defaulting to 'review'", e)
@@ -310,6 +314,13 @@ async def run_review_chat_stream(
 
         elapsed = time.monotonic() - t0
         clog.log_response(full_response, elapsed)
+
+        # Track usage (estimate from text lengths — streaming doesn't provide exact counts)
+        from app.services.usage_tracker import record_usage, usage_user_id_ctx
+        uid = usage_user_id_ctx.get() or user_id
+        input_est = sum(len(str(m.content)) for m in final_messages) // 4
+        output_est = len(full_response) // 4
+        await record_usage(uid, None, "review", "review_chat", settings.chat_answer_model, input_est, output_est)
 
         return full_response
     finally:

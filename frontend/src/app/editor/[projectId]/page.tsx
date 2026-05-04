@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { useParams, useSearchParams } from "next/navigation";
+import { useParams, useSearchParams, useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import {
   Panel,
@@ -24,7 +24,7 @@ import SourceControlPanel from "@/components/SourceControlPanel";
 import ReviewModeWrapper from "@/components/review/ReviewModeWrapper";
 import ReviewChat from "@/components/review/ReviewChat";
 import { ReviewAgentsPanel, ReviewFindingsPanel, ReviewBenchmarksPanel } from "@/components/review/ReviewSidebarPanels";
-import { fetchDocument } from "@/lib/api";
+import { fetchDocument, fetchUsage } from "@/lib/api";
 
 // fetch project metadata including role and name
 async function fetchProjectMeta(projectId: string): Promise<{ role: "owner" | "editor" | "commenter" | "viewer"; name: string }> {
@@ -42,6 +42,7 @@ async function fetchProjectMeta(projectId: string): Promise<{ role: "owner" | "e
 export default function EditorPage() {
   const params = useParams();
   const searchParams = useSearchParams();
+  const router = useRouter();
   const projectId = params.projectId as string;
   const {
     sidebarOpen,
@@ -56,10 +57,19 @@ export default function EditorPage() {
     isDirty,
     appMode,
     setAppMode,
+    token,
   } = useEditorStore();
 
   const [sidebarWidth, setSidebarWidth] = useState(248);
   const sidebarResizing = useRef(false);
+
+  // Credit gate: redirect to /settings if no coupon redeemed
+  useEffect(() => {
+    if (!token) return;
+    fetchUsage().then((u) => {
+      if (!u.has_credits && !u.is_unlimited) router.push("/settings");
+    }).catch(() => {});
+  }, [token, router]);
 
   // Set the current project when page loads
   useEffect(() => {

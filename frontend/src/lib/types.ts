@@ -123,6 +123,15 @@ export interface SelectionContext {
   };
 }
 
+export interface UsageSummary {
+  credits_used: number;
+  credits_limit: number;
+  by_category: { writing: number; research: number; review: number };
+  plan: string;
+  is_unlimited: boolean;
+  has_credits: boolean;
+}
+
 export interface ChatMessageData {
   id: string;
   role: "user" | "assistant";

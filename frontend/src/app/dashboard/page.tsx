@@ -1,13 +1,13 @@
 "use client";
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { createProject, deleteProject, uploadForReview } from "@/lib/api";
+import { createProject, deleteProject, uploadForReview, fetchUsage } from "@/lib/api";
 import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
 
@@ -236,7 +236,15 @@ function WritingRow({
 
 export default function DashboardPage() {
   const router = useRouter();
-  const { user, logout, theme, toggleTheme } = useEditorStore();
+  const { user, logout, theme, toggleTheme, token } = useEditorStore();
+
+  // Credit gate: redirect to /settings if no coupon redeemed
+  useEffect(() => {
+    if (!token) return;
+    fetchUsage().then((u) => {
+      if (!u.has_credits && !u.is_unlimited) router.push("/settings");
+    }).catch(() => {});
+  }, [token, router]);
 
   const [activeMode, setActiveMode] = useState<DashMode>(() => {
     if (typeof window !== "undefined") {
@@ -255,6 +263,18 @@ export default function DashboardPage() {
   const sharedProjects: Project[] = projData?.shared_projects ?? [];
   const reviewProjects: ReviewProject[] = revProjData ?? [];
   const loading = projLoading || revProjLoading;
+
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement>(null);
+
+  // Close user menu on outside click
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) setUserMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
 
   const [creatingLoading, setCreatingLoading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -385,23 +405,77 @@ export default function DashboardPage() {
             {theme === "dark" ? <Sun size={14} style={{ color: "var(--warn)" }} /> : <Moon size={14} style={{ color: "var(--ink-3)" }} />}
           </button>
 
-          {/* Avatar + logout */}
+          {/* User menu dropdown */}
           {user && (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <div style={{
-                width: 26, height: 26, borderRadius: "50%",
-                background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))",
-                display: "grid", placeItems: "center", color: "white",
-                fontSize: 11, fontWeight: 700, flexShrink: 0,
-              }}>
-                {userInitials}
-              </div>
-              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>{userName}</span>
-              <ChevronDown size={13} style={{ color: "var(--ink-3)" }} />
-              <div style={{ width: 1, height: 16, background: "var(--rule)", margin: "0 4px" }} />
-              <button onClick={() => { logout(); router.push("/login"); }} className="btn ghost icon sm" title="Sign out">
-                <LogOut size={13} style={{ color: "var(--ink-4)" }} />
+            <div style={{ position: "relative" }} ref={userMenuRef}>
+              <button
+                onClick={() => setUserMenuOpen(!userMenuOpen)}
+                style={{ display: "flex", alignItems: "center", gap: 8, background: "none", border: "none", cursor: "pointer", padding: "4px 0" }}
+              >
+                <div style={{
+                  width: 26, height: 26, borderRadius: "50%",
+                  background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))",
+                  display: "grid", placeItems: "center", color: "white",
+                  fontSize: 11, fontWeight: 700, flexShrink: 0,
+                }}>
+                  {userInitials}
+                </div>
+                <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>{userName}</span>
+                <ChevronDown size={13} style={{ color: "var(--ink-3)" }} />
               </button>
+
+              {userMenuOpen && (
+                <div
+                  className="card animate-fadeIn"
+                  style={{ position: "absolute", right: 0, top: "100%", marginTop: 4, width: 220, padding: 0, zIndex: 50 }}
+                >
+                  {/* User info */}
+                  <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--rule)" }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>{userName}</div>
+                    <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {user.email}
+                    </div>
+                  </div>
+
+                  {/* Credits section */}
+                  <div style={{ borderBottom: "1px solid var(--rule)" }}>
+                    <button
+                      onClick={() => { setUserMenuOpen(false); router.push("/settings"); }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs transition-colors"
+                      style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink)" }}
+                      onMouseEnter={e => e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)"}
+                      onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                    >
+                      <Sparkles size={13} style={{ color: "var(--accent)" }} />
+                      <span style={{ flex: 1, textAlign: "left" }}>Credits & Coupon</span>
+                    </button>
+                  </div>
+
+                  {/* Actions */}
+                  <div style={{ padding: 4 }}>
+                    <button
+                      onClick={() => { setUserMenuOpen(false); router.push("/settings"); }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded"
+                      style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink)" }}
+                      onMouseEnter={e => e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)"}
+                      onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                    >
+                      <Settings size={13} style={{ color: "var(--ink-3)" }} />
+                      Account Settings
+                    </button>
+                    <button
+                      onClick={() => { setUserMenuOpen(false); logout(); router.push("/login"); }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded"
+                      style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--err)" }}
+                      onMouseEnter={e => e.currentTarget.style.background = "color-mix(in oklab, var(--err) 8%, transparent)"}
+                      onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                    >
+                      <LogOut size={13} />
+                      Sign Out
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -145,11 +145,14 @@ async def modify_latex(state: AgentState) -> dict:
             HumanMessage(content=user_msg),
         ]
 
+    from app.services.usage_tracker import track_llm_response
+
     try:
         response = await llm.ainvoke(msgs)
         response_text = (response.content or "").strip()
         if not response_text:
             raise ValueError("Empty response")
+        await track_llm_response("writing", "modify_latex", model_name, response)
     except Exception as e:
         print(f"[FALLBACK] {model_name} failed in modify_latex: {e}")
         print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
@@ -161,6 +164,7 @@ async def modify_latex(state: AgentState) -> dict:
         )
         response = await fallback_llm.ainvoke(msgs)
         response_text = (response.content or "").strip()
+        await track_llm_response("writing", "modify_latex", settings.fallback_model, response)
     usage = response.usage_metadata or {}
     print(f"[MODIFY] Tokens: input={usage.get('input_tokens', '?')} output={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
 
