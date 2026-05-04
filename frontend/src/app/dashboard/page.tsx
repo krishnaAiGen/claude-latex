@@ -238,6 +238,11 @@ export default function DashboardPage() {
   const router = useRouter();
   const { user, logout, theme, toggleTheme, token } = useEditorStore();
 
+  // Onboarding gate: redirect if not completed
+  useEffect(() => {
+    if (user && user.onboarding_completed === false) router.push("/onboarding");
+  }, [user, router]);
+
   // Credit gate: redirect to /settings if no coupon redeemed
   useEffect(() => {
     if (!token) return;
@@ -358,6 +363,40 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen paper-bg" style={{ display: "flex", flexDirection: "column", height: "100vh", overflow: "hidden" }}>
+
+      {/* Rate us banner — shows until user submits a review */}
+      {user && user.has_reviewed === false && (
+        <div
+          style={{
+            background: "color-mix(in oklab, var(--warn) 10%, var(--bg))",
+            borderBottom: "1px solid color-mix(in oklab, var(--warn) 20%, var(--rule))",
+            padding: "6px 20px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            fontSize: 12,
+            color: "var(--ink-2)",
+          }}
+        >
+          <span>Enjoying ScholarSK? We&apos;d love your feedback.</span>
+          <button
+            onClick={() => router.push("/settings#review")}
+            style={{
+              background: "none",
+              border: "1px solid var(--warn)",
+              borderRadius: 4,
+              color: "var(--warn)",
+              fontSize: 11,
+              fontWeight: 600,
+              padding: "2px 8px",
+              cursor: "pointer",
+            }}
+          >
+            Rate us
+          </button>
+        </div>
+      )}
 
       {/* ── Header ── */}
       <header style={{

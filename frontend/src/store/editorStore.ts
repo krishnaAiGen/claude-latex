@@ -23,6 +23,8 @@ interface AuthUser {
   id: string;
   email: string;
   name: string | null;
+  onboarding_completed?: boolean;
+  has_reviewed?: boolean;
 }
 
 interface EditorStore {

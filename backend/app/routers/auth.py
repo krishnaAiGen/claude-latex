@@ -13,6 +13,19 @@ from app.services.auth import (
     verify_google_token,
 )
 from app.middleware.auth import get_current_user, get_admin_user
+from app.models.user import User
+
+
+def _user_dict(user) -> dict:
+    """Standard user response dict."""
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "name": user.name,
+        "is_admin": user.is_admin,
+        "onboarding_completed": user.onboarding_completed,
+        "has_reviewed": user.has_reviewed,
+    }
 
 router = APIRouter()
 
@@ -35,15 +48,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     token = create_token(str(user.id))
-    return {
-        "token": token,
-        "user": {
-            "id": str(user.id),
-            "email": user.email,
-            "name": user.name,
-            "is_admin": user.is_admin,
-        },
-    }
+    return {"token": token, "user": _user_dict(user)}
 
 
 class GoogleAuthRequest(BaseModel):
@@ -78,20 +83,15 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
             user = await create_oauth_user(db, email=email, name=name, google_id=google_id)
 
     token = create_token(str(user.id))
-    return {
-        "token": token,
-        "user": {
-            "id": str(user.id),
-            "email": user.email,
-            "name": user.name,
-            "is_admin": user.is_admin,
-        },
-    }
+    return {"token": token, "user": _user_dict(user)}
 
 
 @router.get("/auth/me")
-async def get_me(user: dict = Depends(get_current_user)):
-    return {"user": user}
+async def get_me(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    db_user = await db.get(User, user["id"])
+    if not db_user:
+        return {"user": user}
+    return {"user": _user_dict(db_user)}
 
 
 @router.post("/auth/create-user")
@@ -101,10 +101,43 @@ async def admin_create_user(
     db: AsyncSession = Depends(get_db),
 ):
     user = await create_user(db, body.email, body.password, body.name)
-    return {
-        "user": {
-            "id": str(user.id),
-            "email": user.email,
-            "name": user.name,
-        }
-    }
+    return {"user": _user_dict(user)}
+
+
+# ─── Onboarding ──────────────────────────────────────────────────────────────
+
+class OnboardingRequest(BaseModel):
+    role: str | None = None
+    organization: str | None = None
+    institution: str | None = None
+
+
+@router.post("/auth/onboarding")
+async def complete_onboarding(
+    body: OnboardingRequest,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    db_user = await db.get(User, user["id"])
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    db_user.role = body.role
+    db_user.organization = body.organization
+    db_user.institution = body.institution
+    db_user.onboarding_completed = True
+    await db.commit()
+    await db.refresh(db_user)
+    return {"user": _user_dict(db_user)}
+
+
+@router.post("/auth/skip-onboarding")
+async def skip_onboarding(
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    db_user = await db.get(User, user["id"])
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    db_user.onboarding_completed = True
+    await db.commit()
+    return {"success": True}

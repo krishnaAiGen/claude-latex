@@ -92,3 +92,86 @@ async def redeem_coupon(body: RedeemRequest, user: dict = Depends(get_current_us
         "is_unlimited": plan == "unlimited",
         "message": "Unlimited access activated!" if plan == "unlimited" else f"Added {credits_added} credits. New balance: {new_balance}",
     }
+
+
+# ─── User Reviews ────────────────────────────────────────────────────────────
+
+from app.models.user_review import UserReview
+
+
+class ReviewRequest(BaseModel):
+    rating: int
+    text: str | None = None
+
+
+@router.post("/reviews/user-review")
+async def submit_review(body: ReviewRequest, user: dict = Depends(get_current_user)):
+    if not 1 <= body.rating <= 5:
+        raise HTTPException(status_code=400, detail="Rating must be 1-5")
+
+    async with AsyncSessionLocal() as db:
+        # Upsert — one review per user
+        existing = await db.execute(
+            select(UserReview).where(UserReview.user_id == user["id"])
+        )
+        review = existing.scalar_one_or_none()
+
+        if review:
+            review.rating = body.rating
+            review.text = body.text
+        else:
+            review = UserReview(user_id=user["id"], rating=body.rating, text=body.text)
+            db.add(review)
+
+        # Set has_reviewed flag on user
+        db_user = await db.get(User, user["id"])
+        if db_user:
+            db_user.has_reviewed = True
+
+        await db.commit()
+
+    return {"success": True, "message": "Thank you for your review!"}
+
+
+@router.get("/reviews/user-review")
+async def get_my_review(user: dict = Depends(get_current_user)):
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(UserReview).where(UserReview.user_id == user["id"])
+        )
+        review = result.scalar_one_or_none()
+        if not review:
+            return {"review": None}
+        return {
+            "review": {
+                "rating": review.rating,
+                "text": review.text,
+                "created_at": review.created_at.isoformat() if review.created_at else None,
+            }
+        }
+
+
+@router.get("/reviews/approved")
+async def get_approved_reviews():
+    """Public endpoint — returns approved reviews for landing page."""
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(UserReview, User)
+            .join(User, UserReview.user_id == User.id)
+            .where(UserReview.approved == True)
+            .order_by(UserReview.created_at.desc())
+            .limit(20)
+        )
+        rows = result.all()
+        return {
+            "reviews": [
+                {
+                    "rating": review.rating,
+                    "text": review.text,
+                    "name": u.name or "Anonymous",
+                    "role": u.role,
+                    "institution": u.institution,
+                }
+                for review, u in rows
+            ]
+        }

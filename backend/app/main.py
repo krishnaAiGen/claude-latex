@@ -10,6 +10,7 @@ import app.models.collaboration  # noqa: F401 — registers tables with Base.met
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
 import app.models.usage  # noqa: F401 — registers token_usage table with Base.metadata
 import app.models.coupon  # noqa: F401 — registers coupon tables with Base.metadata
+import app.models.user_review  # noqa: F401 — registers user_reviews table with Base.metadata
 from app.services.auth import ensure_admin_exists
 from app.services.venue_index import load_venues
 from app.agent.graph import init_agent

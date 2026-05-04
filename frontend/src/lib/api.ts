@@ -527,6 +527,30 @@ export async function uploadChatAttachment(projectId: string, file: File): Promi
   return res.json();
 }
 
+// ─── Onboarding API ─────────────────────────────────────────────────────────
+
+export async function submitOnboarding(data: { role?: string; organization?: string; institution?: string }) {
+  const res = await fetch(`${API_BASE}/api/auth/onboarding`, { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify(data) });
+  check401(res); if (!res.ok) throw new Error("Failed to save onboarding"); return res.json();
+}
+
+export async function skipOnboarding() {
+  const res = await fetch(`${API_BASE}/api/auth/skip-onboarding`, { method: "POST", headers: jsonAuthHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to skip onboarding"); return res.json();
+}
+
+// ─── User Review API ────────────────────────────────────────────────────────
+
+export async function submitUserReview(rating: number, text?: string) {
+  const res = await fetch(`${API_BASE}/api/reviews/user-review`, { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify({ rating, text }) });
+  check401(res); if (!res.ok) throw new Error("Failed to submit review"); return res.json();
+}
+
+export async function getMyReview(): Promise<{ review: { rating: number; text: string | null; created_at: string } | null }> {
+  const res = await fetch(`${API_BASE}/api/reviews/user-review`, { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch review"); return res.json();
+}
+
 // ─── Usage API ──────────────────────────────────────────────────────────────
 
 import type { UsageSummary } from "./types";

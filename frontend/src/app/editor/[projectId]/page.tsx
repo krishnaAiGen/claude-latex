@@ -58,10 +58,16 @@ export default function EditorPage() {
     appMode,
     setAppMode,
     token,
+    user,
   } = useEditorStore();
 
   const [sidebarWidth, setSidebarWidth] = useState(248);
   const sidebarResizing = useRef(false);
+
+  // Onboarding gate
+  useEffect(() => {
+    if (user && user.onboarding_completed === false) router.push("/onboarding");
+  }, [user, router]);
 
   // Credit gate: redirect to /settings if no coupon redeemed
   useEffect(() => {
