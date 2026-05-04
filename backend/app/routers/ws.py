@@ -111,6 +111,8 @@ async def websocket_endpoint(
             print(f"[CHAT] Instruction: {content[:100]}{'...' if len(content) > 100 else ''}")
             if context.get("selected_text"):
                 print(f"[CHAT] Selection: {context['selected_text'][:80]}...")
+            if context.get("attachments"):
+                print(f"[CHAT] Attachments: {len(context['attachments'])} ({', '.join(a.get('file_type', '?') for a in context['attachments'])})")
             print(f"{'='*60}")
 
             # Read current document from S3 using owner's prefix
@@ -150,6 +152,7 @@ async def websocket_endpoint(
                 "turn_count": 0,
                 "search_papers": None,
                 "search_queries": None,
+                "attachments": context.get("attachments") or None,
                 "venue_preference": None,
                 "tool_shortcut": tool_shortcut,
             }

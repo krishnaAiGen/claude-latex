@@ -111,6 +111,16 @@ async def modify_latex(state: AgentState) -> dict:
         r = state["selection_range"]
         user_msg += f"\n(Lines {r.get('start_line', '?')}-{r.get('end_line', '?')})"
 
+    # Inject attachment content (PDF text or image reference)
+    attachments = state.get("attachments") or []
+    for att in attachments:
+        if att.get("file_type") == "pdf":
+            user_msg += f"\n\nAttached PDF ({att.get('filename', 'document')}):\n```\n{att.get('content', '')[:8000]}\n```"
+        elif att.get("file_type") == "image":
+            user_msg += f"\n\nAttached image: {att.get('filename', 'image')} (see image content below)"
+    if attachments:
+        print(f"[MODIFY] {len(attachments)} attachment(s) injected into prompt")
+
     llm = _get_llm(state)
     model_name = state.get("model") or settings.heavy_model
     input_tokens_approx = len(user_msg) // 4  # rough estimate
@@ -118,10 +128,22 @@ async def modify_latex(state: AgentState) -> dict:
     print(f"[MODIFY] Scope: {scope} | Sections: {target_sections} | Preamble: {include_preamble}")
     print(f"[MODIFY] Context: {len(doc_context)} chars (~{input_tokens_approx} tokens est.) vs full doc {len(latex)} chars")
 
-    msgs = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=user_msg),
-    ]
+    # Build message — use multimodal content if images are attached
+    image_attachments = [a for a in attachments if a.get("file_type") == "image" and a.get("content")]
+    if image_attachments:
+        # Multimodal message: text + images
+        content_parts: list = [{"type": "text", "text": user_msg}]
+        for img in image_attachments:
+            content_parts.append({"type": "image_url", "image_url": {"url": img["content"]}})
+        msgs = [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content=content_parts),
+        ]
+    else:
+        msgs = [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content=user_msg),
+        ]
 
     try:
         response = await llm.ainvoke(msgs)

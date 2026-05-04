@@ -1,8 +1,17 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { Send, X, Code, Square, Search, Sparkles } from "lucide-react";
+import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { uploadChatAttachment } from "@/lib/api";
+
+interface AttachmentData {
+  attachment_id: string;
+  filename: string;
+  file_type: "pdf" | "image";
+  content: string;
+  size_bytes: number;
+}
 
 // Available tools that can be triggered with @ mention
 const AVAILABLE_TOOLS = [
@@ -19,7 +28,7 @@ const AVAILABLE_TOOLS = [
 ];
 
 interface ChatInputProps {
-  onSend: (content: string) => void;
+  onSend: (content: string, attachments?: AttachmentData[]) => void;
   onStop?: () => void;
 }
 
@@ -28,8 +37,11 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
   const [showTools, setShowTools] = useState(false);
   const [toolFilter, setToolFilter] = useState("");
   const [selectedToolIdx, setSelectedToolIdx] = useState(0);
+  const [attachments, setAttachments] = useState<AttachmentData[]>([]);
+  const [uploading, setUploading] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const { selectedText, selectionRange, isAgentProcessing, setSelectedText } =
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId } =
     useEditorStore();
 
   // Auto-resize textarea
@@ -92,13 +104,33 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
     setTimeout(() => textareaRef.current?.focus(), 0);
   }, [input]);
 
+  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !currentProjectId) return;
+    setUploading(true);
+    try {
+      const result = await uploadChatAttachment(currentProjectId, file);
+      setAttachments(prev => [...prev, result]);
+    } catch (err) {
+      console.error("Failed to upload attachment:", err);
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }, [currentProjectId]);
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments(prev => prev.filter(a => a.attachment_id !== id));
+  }, []);
+
   const handleSend = useCallback(() => {
     const trimmed = input.trim();
     if (!trimmed || isAgentProcessing) return;
-    onSend(trimmed);
+    onSend(trimmed, attachments.length > 0 ? attachments : undefined);
     setInput("");
+    setAttachments([]);
     setShowTools(false);
-  }, [input, isAgentProcessing, onSend]);
+  }, [input, isAgentProcessing, onSend, attachments]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -213,6 +245,45 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
         </div>
       )}
 
+      {/* Hidden file input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf,.png,.jpg,.jpeg,.webp"
+        onChange={handleFileUpload}
+        style={{ display: "none" }}
+      />
+
+      {/* Attachment previews */}
+      {attachments.length > 0 && (
+        <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+          {attachments.map(a => (
+            <div
+              key={a.attachment_id}
+              className="flex items-center gap-1.5 px-2 py-1 rounded text-xs border"
+              style={{
+                backgroundColor: "var(--bg-3)",
+                borderColor: a.file_type === "pdf" ? "var(--accent)" : "var(--accent-2)",
+                color: "var(--ink-2)",
+              }}
+            >
+              {a.file_type === "pdf" ? <FileText size={11} style={{ color: "var(--accent)" }} /> : <ImageIcon size={11} style={{ color: "var(--accent-2)" }} />}
+              <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.filename}</span>
+              <button onClick={() => removeAttachment(a.attachment_id)} className="hover:opacity-80">
+                <X size={10} style={{ color: "var(--ink-3)" }} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Uploading indicator */}
+      {uploading && (
+        <div className="flex items-center gap-2 mb-2 text-xs" style={{ color: "var(--ink-3)" }}>
+          <Loader2 size={12} className="animate-spin" /> Uploading attachment…
+        </div>
+      )}
+
       {/* Show selected text indicator */}
       {selectedText && (
         <div
@@ -275,13 +346,22 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
         )}
       </div>
 
-      {/* Hint */}
-      <div style={{ fontSize: 10, color: "var(--ink-4)", marginTop: 4, fontFamily: "var(--font-mono)" }}>
-        <span className="kbd" style={{ fontSize: 9 }}>@</span> tools
-        {" · "}
-        <span className="kbd" style={{ fontSize: 9 }}>Enter</span> send
-        {" · "}
-        <span className="kbd" style={{ fontSize: 9 }}>Shift+Enter</span> newline
+      {/* Hint + attach */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
+        <button
+          onClick={() => fileInputRef.current?.click()}
+          disabled={uploading || isAgentProcessing}
+          className="hover:opacity-80 disabled:opacity-40"
+          style={{ background: "none", border: "none", cursor: "pointer", padding: 0, display: "flex" }}
+          title="Attach PDF or image"
+        >
+          <Paperclip size={13} style={{ color: "var(--ink-3)" }} />
+        </button>
+        <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
+          <span className="kbd" style={{ fontSize: 9 }}>@</span> tools
+          {" · "}
+          <span className="kbd" style={{ fontSize: 9 }}>Enter</span> send
+        </span>
       </div>
     </div>
   );

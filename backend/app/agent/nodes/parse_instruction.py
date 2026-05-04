@@ -67,6 +67,12 @@ async def parse_instruction(state: AgentState) -> dict:
 
     user_msg = "\n".join(context_parts) + f"\n\nInstruction: {instruction}"
 
+    # Let classifier know attachments provide context (avoid low confidence)
+    attachments = state.get("attachments") or []
+    if attachments:
+        att_desc = ", ".join(f"{a.get('file_type')}: {a.get('filename')}" for a in attachments)
+        user_msg += f"\n\n[Attached: {att_desc}. Attachment provides visual context — treat instruction as high confidence.]"
+
     msgs = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=user_msg),

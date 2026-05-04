@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.config import settings
-from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues
+from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
@@ -30,6 +30,7 @@ app.include_router(chat.router, prefix="/api")
 app.include_router(collaboration.router, prefix="/api")
 app.include_router(review.router, prefix="/api")
 app.include_router(venues.router, prefix="/api")
+app.include_router(chat_attachments.router, prefix="/api")
 app.include_router(ws.router)
 
 

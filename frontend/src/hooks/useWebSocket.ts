@@ -178,6 +178,7 @@ export function useWebSocket() {
         selection_range?: { start_line: number; end_line: number };
         comment_line?: number;
         comment_text?: string;
+        attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
       }
     ) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
