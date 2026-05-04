@@ -519,6 +519,18 @@ async def run_review_pipeline(
             "message": f"Review complete — {len(final_findings)} findings, verdict: {meta.verdict}",
         })
 
+    except asyncio.CancelledError:
+        logger.info("[review:%s] pipeline cancelled by user", review_id)
+        async with AsyncSessionLocal() as db:
+            review = await db.get(Review, review_id)
+            if review and review.status in ("pending", "running"):
+                review.status = "cancelled"
+                await db.commit()
+        await redis.publish(
+            f"review:{review_id}",
+            json.dumps({"type": "error", "stage": "cancelled", "pct": 0, "message": "Review cancelled"}),
+        )
+
     except Exception as exc:
         logger.exception("[review:%s] pipeline failed: %s", review_id, exc)
         rlog.log_pipeline_error(exc)
@@ -533,6 +545,18 @@ async def run_review_pipeline(
             json.dumps({"type": "error", "stage": "error", "pct": 0, "message": str(exc)}),
         )
     finally:
+        # Always record token usage — even on cancel/error
+        tracker.print_summary()
+        from app.services.usage_tracker import record_usage
+        for call in tracker.calls:
+            try:
+                await record_usage(
+                    user_id, project_id, "review", call.get("source", "review_agent"),
+                    call.get("model", ""), call.get("prompt_tokens", 0), call.get("completion_tokens", 0),
+                )
+            except Exception:
+                pass  # don't let usage recording failure break cleanup
+
         rlog.close()
         await redis.aclose()
 

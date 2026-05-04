@@ -75,4 +75,8 @@ async def generate_diff_summary(
     )
 
     response = await llm.ainvoke(prompt)
+
+    from app.services.usage_tracker import track_llm_response
+    await track_llm_response("writing", "diff_summary", settings.light_model, response)
+
     return response.content.strip()

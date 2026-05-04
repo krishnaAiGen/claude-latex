@@ -446,6 +446,15 @@ export async function startReview(projectId: string, config: ReviewConfig): Prom
   return data;
 }
 
+export async function cancelReview(projectId: string, reviewId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/${reviewId}/cancel`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to cancel review");
+}
+
 export async function getReview(projectId: string, reviewId: string): Promise<ReviewResult> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/${reviewId}`, {
     headers: authHeaders(),
@@ -514,6 +523,31 @@ export async function uploadChatAttachment(projectId: string, file: File): Promi
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Upload failed" }));
     throw new Error(err.detail || "Failed to upload attachment");
+  }
+  return res.json();
+}
+
+// ─── Usage API ──────────────────────────────────────────────────────────────
+
+import type { UsageSummary } from "./types";
+
+export async function fetchUsage(): Promise<UsageSummary> {
+  const res = await fetch(`${API_BASE}/api/usage`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to fetch usage");
+  return res.json();
+}
+
+export async function redeemCoupon(code: string): Promise<{ success: boolean; credits_added: number; new_balance: number; is_unlimited: boolean; message: string }> {
+  const res = await fetch(`${API_BASE}/api/coupons/redeem`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ code }),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Invalid coupon" }));
+    throw new Error(err.detail || "Failed to redeem coupon");
   }
   return res.json();
 }

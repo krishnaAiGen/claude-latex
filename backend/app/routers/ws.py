@@ -115,6 +115,22 @@ async def websocket_endpoint(
                 print(f"[CHAT] Attachments: {len(context['attachments'])} ({', '.join(a.get('file_type', '?') for a in context['attachments'])})")
             print(f"{'='*60}")
 
+            # Check quota before running agent
+            from app.services.usage_tracker import check_quota, usage_user_id_ctx, usage_project_id_ctx
+            allowed, remaining, reason = await check_quota(user_id)
+            if not allowed:
+                msg = (
+                    "Please redeem a coupon in Account Settings to start using AI tools."
+                    if reason == "no_coupon"
+                    else "You've used all your credits. Enter a new coupon code in Account Settings to continue."
+                )
+                await ws.send_text(json.dumps({"type": "error", "message": msg}))
+                continue
+
+            # Set context vars for usage tracking in agent nodes
+            usage_user_id_ctx.set(user_id)
+            usage_project_id_ctx.set(project_id)
+
             # Read current document from S3 using owner's prefix
             latex_content, _ = read_document(owner_id, project_id)
             print(f"[DOC] Loaded main.tex ({len(latex_content)} chars)")

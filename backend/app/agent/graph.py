@@ -92,10 +92,13 @@ async def answer_question(state: AgentState) -> dict:
         human_msg,
     ]
 
+    from app.services.usage_tracker import track_llm_response
+
     try:
         response = await llm.ainvoke(msgs)
         if not (response.content or "").strip():
             raise ValueError("Empty response")
+        await track_llm_response("writing", "answer_question", model, response)
     except Exception as e:
         print(f"[FALLBACK] {model} failed in answer_question: {e}")
         print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
@@ -106,6 +109,7 @@ async def answer_question(state: AgentState) -> dict:
             max_tokens=1024,
         )
         response = await fallback_llm.ainvoke(msgs)
+        await track_llm_response("writing", "answer_question", settings.fallback_model, response)
 
     usage = response.usage_metadata or {}
     print(f"[ANSWER] Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")

@@ -300,6 +300,13 @@ async def tool_agent(state: AgentState) -> dict:
             except (json.JSONDecodeError, TypeError):
                 pass
 
+    # Track token usage — sum from all AI messages in the ReAct loop
+    from app.services.usage_tracker import track_llm_response
+    used_model = model
+    for m in messages:
+        if hasattr(m, "type") and m.type == "ai":
+            await track_llm_response("research", "tool_agent", used_model, m)
+
     # Log results
     tool_call_count = sum(1 for m in messages if hasattr(m, "type") and m.type == "tool")
     llm_call_count = sum(1 for m in messages if hasattr(m, "type") and m.type == "ai")
