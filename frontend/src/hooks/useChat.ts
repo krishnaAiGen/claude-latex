@@ -46,6 +46,7 @@ export function useChat() {
         selection_range?: { start_line: number; end_line: number };
         comment_line?: number;
         comment_text?: string;
+        attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
       },
     ) => {
       const resolvedSelectedText = overrideContext?.selected_text ?? selectedText ?? null;
@@ -79,6 +80,7 @@ export function useChat() {
         selection_range: context?.selection_range ?? undefined,
         comment_line: overrideContext?.comment_line,
         comment_text: overrideContext?.comment_text,
+        attachments: overrideContext?.attachments,
       });
     },
     [

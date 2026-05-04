@@ -23,6 +23,9 @@ class AgentState(TypedDict):
     comment_line: int | None
     comment_text: str | None
 
+    # Attachments (PDF text or image base64)
+    attachments: list[dict] | None  # [{id, filename, file_type, content}]
+
     # Tool agent fields
     search_papers: list[dict] | None     # Papers found by citation search
     search_queries: list[str] | None     # Queries used for search

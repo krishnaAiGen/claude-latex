@@ -63,14 +63,33 @@ async def answer_question(state: AgentState) -> dict:
         doc_context = latex
         context_note = ""
 
+    # Build user content text
+    user_text = (
+        f"{conv_ctx}{annotation}Document {context_note}:\n```latex\n{doc_context}\n```\n\n"
+        f"Question: {state['user_instruction']}"
+    )
+
+    # Inject attachment content
+    attachments = state.get("attachments") or []
+    for att in attachments:
+        if att.get("file_type") == "pdf":
+            user_text += f"\n\nAttached PDF ({att.get('filename', 'document')}):\n```\n{att.get('content', '')[:8000]}\n```"
+
+    # Build message — multimodal if images attached
+    image_attachments = [a for a in attachments if a.get("file_type") == "image" and a.get("content")]
+    if image_attachments:
+        content_parts: list = [{"type": "text", "text": user_text}]
+        for img in image_attachments:
+            content_parts.append({"type": "image_url", "image_url": {"url": img["content"]}})
+        human_msg = HumanMessage(content=content_parts)
+    else:
+        human_msg = HumanMessage(content=user_text)
+
     msgs = [
         SystemMessage(
             content="You are a helpful LaTeX expert. Answer the user's question about their document concisely. Use conversation history for context when available."
         ),
-        HumanMessage(
-            content=f"{conv_ctx}{annotation}Document {context_note}:\n```latex\n{doc_context}\n```\n\n"
-            f"Question: {state['user_instruction']}"
-        ),
+        human_msg,
     ]
 
     try:
@@ -136,6 +155,16 @@ def route_after_parse(state: AgentState) -> str:
         return "tool_agent"
 
     classification = state.get("classification") or {}
+
+    # When attachments are present, never ask for clarification — the attachment IS the context
+    if state.get("attachments") and classification.get("confidence") == "low":
+        actions = classification.get("actions", [])
+        first_type = (actions[0].get("type") if actions else "modify")
+        if first_type == "cite":
+            return "tool_agent"
+        if first_type == "question":
+            return "answer_question"
+        return "modify_latex"
 
     # Low confidence → ask for clarification
     if classification.get("confidence") == "low" and classification.get("clarification"):

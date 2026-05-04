@@ -494,6 +494,30 @@ export async function searchVenues(area: string, type?: string, q?: string, limi
   return res.json();
 }
 
+// ─── Chat Attachment Upload API ──────────────────────────────────────────────
+
+export async function uploadChatAttachment(projectId: string, file: File): Promise<{
+  attachment_id: string;
+  filename: string;
+  file_type: "pdf" | "image";
+  content: string;
+  size_bytes: number;
+}> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/attachment`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: formData,
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Upload failed" }));
+    throw new Error(err.detail || "Failed to upload attachment");
+  }
+  return res.json();
+}
+
 // ─── Review Upload API ───────────────────────────────────────────────────────
 
 export async function uploadForReview(file: File): Promise<{ project_id: string }> {

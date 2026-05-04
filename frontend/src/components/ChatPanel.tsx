@@ -167,7 +167,12 @@ export default function ChatPanel() {
       </div>
 
       {/* Input with stop button */}
-      <ChatInput onSend={sendMessage} onStop={stopStream} />
+      <ChatInput
+        onSend={(content, attachments) => {
+          sendMessage(content, attachments ? { attachments } : undefined);
+        }}
+        onStop={stopStream}
+      />
     </div>
   );
 }
