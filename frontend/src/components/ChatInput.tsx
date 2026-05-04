@@ -347,21 +347,29 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
       </div>
 
       {/* Hint + attach */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6, fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
         <button
           onClick={() => fileInputRef.current?.click()}
           disabled={uploading || isAgentProcessing}
           className="hover:opacity-80 disabled:opacity-40"
-          style={{ background: "none", border: "none", cursor: "pointer", padding: 0, display: "flex" }}
+          style={{
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
+            fontSize: 11,
+            padding: "3px 8px",
+            borderRadius: 4,
+            border: "1px solid var(--rule)",
+            background: "var(--bg-3)",
+            color: "var(--ink-2)",
+          }}
           title="Attach PDF or image"
         >
-          <Paperclip size={13} style={{ color: "var(--ink-3)" }} />
+          <Paperclip size={13} style={{ color: "var(--ink-1)" }} />
+          <span>Attach</span>
         </button>
-        <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
-          <span className="kbd" style={{ fontSize: 9 }}>@</span> tools
-          {" · "}
-          <span className="kbd" style={{ fontSize: 9 }}>Enter</span> send
-        </span>
+        <span style={{ color: "var(--ink-4)" }}><span className="kbd" style={{ fontSize: 9 }}>@</span> tools</span>
       </div>
     </div>
   );
