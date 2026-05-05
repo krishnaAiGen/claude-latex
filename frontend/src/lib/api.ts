@@ -588,6 +588,30 @@ export async function saveResearchContent(projectId: string, content: object): P
   check401(res); if (!res.ok) throw new Error("Failed to save content");
 }
 
+export async function fetchResearchChatHistory(projectId: string): Promise<{ messages: Array<{ role: string; content: string; timestamp: string }> }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, { headers: authHeaders() });
+  check401(res); if (!res.ok) return { messages: [] };
+  return res.json();
+}
+
+export async function saveResearchChatHistory(projectId: string, messages: Array<{ role: string; content: string; timestamp: string }>): Promise<void> {
+  await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, {
+    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ messages }),
+  }).catch(() => {});
+}
+
+export async function fetchResearchNotes(projectId: string): Promise<{ notes: Array<{ id: string; color: string; subject: string; text: string; time: string }> }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, { headers: authHeaders() });
+  check401(res); if (!res.ok) return { notes: [] };
+  return res.json();
+}
+
+export async function saveResearchNotes(projectId: string, notes: Array<{ id: string; color: string; subject: string; text: string; time: string }>): Promise<void> {
+  await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, {
+    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ notes }),
+  }).catch(() => {});
+}
+
 // ─── Usage API ──────────────────────────────────────────────────────────────
 
 import type { UsageSummary } from "./types";

@@ -18,6 +18,7 @@ import {
   Copy, Download,
 } from "lucide-react";
 import { saveResearchContent, fetchResearchContent } from "@/lib/api";
+import { useEditorStore } from "@/store/editorStore";
 
 const HL_COLORS = [
   { id: "yellow", color: "oklch(92% 0.16 95)", label: "Yellow" },
@@ -35,6 +36,10 @@ export default function ResearchEditor({ projectId }: Props) {
   const [fontSize, setFontSize] = useState(14);
   const [wordCount, setWordCount] = useState(0);
   const [saved, setSaved] = useState(true);
+  const [contentLoading, setContentLoading] = useState(true);
+  const loadedRef = useRef(false);
+  const isLoadingContentRef = useRef(false);
+  const { setResearchEditorInstance } = useEditorStore();
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -56,6 +61,8 @@ export default function ResearchEditor({ projectId }: Props) {
       },
     },
     onUpdate: ({ editor: ed }) => {
+      // Skip saves triggered by the initial content load
+      if (isLoadingContentRef.current) return;
       setSaved(false);
       setWordCount(ed.getText().split(/\s+/).filter(Boolean).length);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -65,21 +72,43 @@ export default function ResearchEditor({ projectId }: Props) {
     },
   });
 
+  // Register editor instance in store so other components (e.g. ResearchChat) can insert content
   useEffect(() => {
+    if (!editor) return;
+    setResearchEditorInstance(editor);
+    return () => setResearchEditorInstance(null);
+  }, [editor, setResearchEditorInstance]);
+
+  useEffect(() => {
+    // Guard: only load once per component lifetime
+    if (!editor || loadedRef.current) return;
+    loadedRef.current = true;
+    isLoadingContentRef.current = true;
+    setContentLoading(true);
     fetchResearchContent(projectId).then((r) => {
-      if (r.content && editor) {
-        editor.commands.setContent(r.content);
+      if (r.content) {
+        editor.commands.setContent(r.content); // onUpdate suppressed via isLoadingContentRef
         setWordCount(editor.getText().split(/\s+/).filter(Boolean).length);
       }
-    }).catch(() => {});
-  }, [projectId, editor]);
+    }).catch(() => {}).finally(() => {
+      isLoadingContentRef.current = false;
+      setContentLoading(false);
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor]);
 
   const copyMarkdown = useCallback(() => {
     if (!editor) return;
     navigator.clipboard.writeText(editor.getText()).catch(() => {});
   }, [editor]);
 
-  if (!editor) return null;
+  if (!editor || contentLoading) return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--ink-4)" }}>
+      <div style={{ width: 20, height: 20, border: "2px solid var(--accent)", borderTopColor: "transparent", borderRadius: "50%", animation: "spin .8s linear infinite" }} />
+      <span style={{ fontSize: 12, fontFamily: "var(--font-mono)" }}>{!editor ? "Loading editor…" : "Loading notes…"}</span>
+      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+    </div>
+  );
 
   const ToolBtn = ({ onClick, active, children, title }: { onClick: () => void; active?: boolean; children: React.ReactNode; title: string }) => (
     <button
@@ -173,7 +202,7 @@ export default function ResearchEditor({ projectId }: Props) {
       </div>
 
       {/* Document area — paper-like surface */}
-      <div style={{ flex: 1, overflow: "auto", padding: "30px 20px 60px", display: "flex", justifyContent: "center", background: "var(--bg)" }}>
+      <div style={{ flex: 1, overflow: "auto", padding: "30px 20px 60px", display: "flex", justifyContent: "center", alignItems: "flex-start", background: "var(--bg)" }}>
         <div style={{
           width: "min(100%, 760px)",
           background: "var(--paper)",
@@ -181,9 +210,12 @@ export default function ResearchEditor({ projectId }: Props) {
           borderRadius: 12,
           boxShadow: "var(--shadow-1)",
           padding: "54px 64px",
+          minWidth: 0,
+          boxSizing: "border-box",
         }}>
           <style>{`
             .ed-doc { outline: none; min-height: 400px; font-size: ${fontSize}px; line-height: 1.65; color: var(--ink-2); font-family: var(--font-ui); caret-color: var(--accent); }
+            .ed-doc, .ed-doc * { overflow-wrap: break-word; word-break: break-word; max-width: 100%; }
             .ed-doc:focus { outline: none; }
             .ed-doc h1, .ed-doc h2, .ed-doc h3 { font-family: var(--font-serif); letter-spacing: -0.01em; line-height: 1.1; color: var(--ink); }
             .ed-doc h1 { font-size: 1.9em; margin: 0 0 6px; font-weight: 600; }
@@ -193,8 +225,9 @@ export default function ResearchEditor({ projectId }: Props) {
             .ed-doc li { margin: 0 0 6px; }
             .ed-doc blockquote { border-left: 3px solid var(--accent); margin: 0 0 12px; padding: 8px 16px; color: var(--ink-3); background: color-mix(in oklab, var(--accent) 5%, transparent); border-radius: 0 8px 8px 0; }
             .ed-doc code { font-family: var(--font-mono); font-size: .9em; background: color-mix(in oklab, var(--ink) 6%, transparent); padding: 1px 4px; border-radius: 3px; }
-            .ed-doc table { border-collapse: collapse; width: 100%; margin: 12px 0; }
-            .ed-doc th, .ed-doc td { border: 1px solid var(--rule); padding: 6px 10px; font-size: 13px; text-align: left; }
+            .ed-doc .tableWrapper { overflow-x: auto; overflow-y: visible; margin: 12px 0; max-width: 100%; -webkit-overflow-scrolling: touch; }
+            .ed-doc table { border-collapse: collapse; width: max-content; min-width: 100%; margin: 0; }
+            .ed-doc th, .ed-doc td { border: 1px solid var(--rule); padding: 6px 10px; font-size: 13px; text-align: left; white-space: nowrap; }
             .ed-doc th { background: var(--bg-2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); }
             .ed-doc mark { padding: 0 1px; border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
             .ed-doc .is-empty::before { content: attr(data-placeholder); color: var(--ink-4); pointer-events: none; float: left; height: 0; }

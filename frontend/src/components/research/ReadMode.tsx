@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
 import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
 import type { ResearchPaperData } from "@/lib/types";
 
@@ -22,19 +23,55 @@ interface Props {
 }
 
 export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: Props) {
-  const { researchPapers } = useEditorStore();
+  const { researchPapers, setResearchPapers } = useEditorStore();
   const [activeColor, setActiveColor] = useState("hl-y");
-  const [notes, setNotes] = useState<{ id: string; color: string; anchor: string; text: string; time: string }[]>([]);
-  const [newNote, setNewNote] = useState("");
+  const [notes, setNotes] = useState<{ id: string; color: string; subject: string; text: string; time: string }[]>([]);
+  const [noteSubject, setNoteSubject] = useState("");
+  const [noteText, setNoteText] = useState("");
+  const notesLoadedRef = useRef(false);
+  const saveNotesTimerRef = useRef<NodeJS.Timeout>(undefined);
 
-  const paper = researchPapers.find((p) => p.id === paperId) || researchPapers[0];
-  const queue = researchPapers.slice(0, 15);
+  // Load papers if store is empty (e.g. navigated directly to Read mode)
+  useEffect(() => {
+    if (researchPapers.length === 0 && projectId) {
+      fetchResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
+    }
+  }, [projectId, researchPapers.length, setResearchPapers]);
 
-  const addNote = () => {
-    if (!newNote.trim()) return;
-    setNotes((ns) => [...ns, { id: crypto.randomUUID(), color: activeColor, anchor: "(selection)", text: newNote.trim(), time: "now" }]);
-    setNewNote("");
-  };
+  // Load persisted notes on mount
+  useEffect(() => {
+    if (notesLoadedRef.current) return;
+    notesLoadedRef.current = true;
+    fetchResearchNotes(projectId).then((r) => {
+      if (r.notes.length > 0) setNotes(r.notes);
+    }).catch(() => {});
+  }, [projectId]);
+
+  // Persist notes whenever they change (debounced)
+  useEffect(() => {
+    if (!notesLoadedRef.current) return;
+    if (saveNotesTimerRef.current) clearTimeout(saveNotesTimerRef.current);
+    saveNotesTimerRef.current = setTimeout(() => {
+      saveResearchNotes(projectId, notes);
+    }, 800);
+    return () => { if (saveNotesTimerRef.current) clearTimeout(saveNotesTimerRef.current); };
+  }, [projectId, notes]);
+
+  const paper = researchPapers.find((p: ResearchPaperData) => p.id === paperId) || researchPapers[0];
+  const queue = researchPapers;
+
+  const addNote = useCallback(() => {
+    if (!noteText.trim()) return;
+    setNotes((ns) => [...ns, {
+      id: crypto.randomUUID(),
+      color: activeColor,
+      subject: noteSubject.trim(),
+      text: noteText.trim(),
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    }]);
+    setNoteSubject("");
+    setNoteText("");
+  }, [noteText, noteSubject, activeColor]);
 
   return (
     <div style={{ width: "100%", height: "100%", overflow: "hidden" }}>
@@ -191,12 +228,18 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
         {/* Note composer */}
         <div style={{ padding: 10, borderBottom: "1px solid var(--rule)" }}>
           <div style={{ background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 9 }}>
+            <input
+              value={noteSubject}
+              onChange={(e) => setNoteSubject(e.target.value)}
+              placeholder="Subject (optional)"
+              style={{ width: "100%", padding: "8px 10px 4px", background: "transparent", border: "none", borderBottom: "1px solid var(--rule)", outline: "none", fontFamily: "var(--font-ui)", fontSize: 11.5, fontWeight: 600, color: "var(--ink)" }}
+            />
             <textarea
-              value={newNote}
-              onChange={(e) => setNewNote(e.target.value)}
-              placeholder="Add a note about this paper…"
-              rows={3}
-              style={{ width: "100%", padding: "8px 10px", background: "transparent", border: "none", outline: "none", resize: "none", fontFamily: "var(--font-ui)", fontSize: 12, color: "var(--ink)", minHeight: 60 }}
+              value={noteText}
+              onChange={(e) => setNoteText(e.target.value)}
+              placeholder="Write your note…"
+              rows={2}
+              style={{ width: "100%", padding: "6px 10px", background: "transparent", border: "none", outline: "none", resize: "none", fontFamily: "var(--font-ui)", fontSize: 12, color: "var(--ink)", minHeight: 44 }}
             />
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 8px 6px" }}>
               <div style={{ display: "flex", gap: 3 }}>
@@ -212,7 +255,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                   />
                 ))}
               </div>
-              <button onClick={addNote} className="btn sm primary" disabled={!newNote.trim()} style={{ padding: "4px 9px" }}>
+              <button onClick={addNote} className="btn sm primary" disabled={!noteText.trim()} style={{ padding: "4px 9px" }}>
                 Save
               </button>
             </div>
@@ -228,11 +271,15 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
           )}
           {notes.map((n) => (
             <div key={n.id} style={{ padding: "8px 10px", border: "1px solid var(--rule)", borderRadius: 8, background: "var(--paper)" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 5 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
                 <span style={{ width: 10, height: 10, borderRadius: 3, background: HL_COLORS.find((c) => c.id === n.color)?.color || "var(--accent)" }} />
-                <span style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  &quot;{n.anchor}&quot;
-                </span>
+                {n.subject ? (
+                  <span style={{ fontSize: 11, fontWeight: 600, color: "var(--ink)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {n.subject}
+                  </span>
+                ) : (
+                  <span style={{ flex: 1 }} />
+                )}
                 <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{n.time}</span>
               </div>
               <div style={{ fontSize: 12, color: "var(--ink-2)", lineHeight: 1.45 }}>{n.text}</div>

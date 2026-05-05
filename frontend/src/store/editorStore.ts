@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { startReview as startReviewApi } from "@/lib/api";
+import type { Editor } from "@tiptap/react";
 import type {
   ChatMessageData,
   Comment,
@@ -148,6 +149,7 @@ interface EditorStore {
   researchChatMessages: ChatMessageData[];
   researchStreaming: string;
   isResearchProcessing: boolean;
+  researchEditorInstance: Editor | null;
   setResearchPapers: (papers: ResearchPaperData[]) => void;
   addResearchPaper: (paper: ResearchPaperData) => void;
   removeResearchPaper: (id: string) => void;
@@ -157,6 +159,7 @@ interface EditorStore {
   appendResearchStreaming: (content: string) => void;
   clearResearchStreaming: () => void;
   setResearchProcessing: (p: boolean) => void;
+  setResearchEditorInstance: (editor: Editor | null) => void;
 
   // Left sidebar
   leftTab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks";
@@ -361,6 +364,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   researchChatMessages: [],
   researchStreaming: "",
   isResearchProcessing: false,
+  researchEditorInstance: null,
   setResearchPapers: (papers) => set({ researchPapers: papers }),
   addResearchPaper: (paper) => set((s) => ({ researchPapers: [paper, ...s.researchPapers] })),
   removeResearchPaper: (id) => set((s) => ({ researchPapers: s.researchPapers.filter((p) => p.id !== id) })),
@@ -370,6 +374,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   appendResearchStreaming: (content) => set((s) => ({ researchStreaming: s.researchStreaming + content })),
   clearResearchStreaming: () => set({ researchStreaming: "" }),
   setResearchProcessing: (p) => set({ isResearchProcessing: p }),
+  setResearchEditorInstance: (editor) => set({ researchEditorInstance: editor }),
 
   // Collaboration
   myRole: null,

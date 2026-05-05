@@ -68,7 +68,10 @@ export default function PaperLibrary({ projectId }: Props) {
     }
     // Advanced filters
     if (advPublisher) xs = xs.filter((p) => p.publisher === advPublisher);
-    if (advQuartile) xs = xs.filter((p) => p.sjr_quartile === advQuartile);
+    if (advQuartile) {
+      if (advQuartile === "Unranked") xs = xs.filter((p) => !p.sjr_quartile);
+      else xs = xs.filter((p) => p.sjr_quartile === advQuartile);
+    }
     if (advMinSjr) { const min = parseFloat(advMinSjr); if (!isNaN(min)) xs = xs.filter((p) => (p.sjr || 0) >= min); }
     if (advMinCitations) { const min = parseInt(advMinCitations); if (!isNaN(min)) xs = xs.filter((p) => p.citations >= min); }
     // Sort
@@ -187,7 +190,7 @@ export default function PaperLibrary({ projectId }: Props) {
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Quartile</label>
               <div style={{ display: "flex", gap: 3 }}>
-                {["Q1", "Q2", "Q3", "Q4"].map((q) => (
+                {["Q1", "Q2", "Q3", "Q4", "Unranked"].map((q) => (
                   <button
                     key={q}
                     onClick={() => setAdvQuartile(advQuartile === q ? "" : q)}

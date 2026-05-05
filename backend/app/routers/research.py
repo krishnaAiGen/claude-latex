@@ -204,3 +204,91 @@ async def save_content(
         ContentType="application/json",
     )
     return {"status": "saved"}
+
+
+# ─── Research Chat History (S3) ─────────────────────────────────────────────
+
+def _chat_history_key(user_id: str, project_id: str) -> str:
+    return f"research/{user_id}/{project_id}/chat_history.json"
+
+
+@router.get("/projects/{project_id}/research/chat/history")
+async def get_chat_history(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+):
+    s3 = get_s3()
+    key = _chat_history_key(user["id"], project_id)
+    try:
+        obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
+        data = json.loads(obj["Body"].read().decode("utf-8"))
+        return {"messages": data.get("messages", [])}
+    except s3.exceptions.NoSuchKey:
+        return {"messages": []}
+    except Exception:
+        return {"messages": []}
+
+
+class SaveChatHistoryRequest(BaseModel):
+    messages: list[dict]
+
+
+@router.put("/projects/{project_id}/research/chat/history")
+async def save_chat_history(
+    project_id: str,
+    body: SaveChatHistoryRequest,
+    user: dict = Depends(get_current_user),
+):
+    s3 = get_s3()
+    key = _chat_history_key(user["id"], project_id)
+    s3.put_object(
+        Bucket=settings.s3_bucket,
+        Key=key,
+        Body=json.dumps({"messages": body.messages}).encode("utf-8"),
+        ContentType="application/json",
+    )
+    return {"status": "saved"}
+
+
+# ─── Research Notes (S3) ────────────────────────────────────────────────────
+
+def _notes_key(user_id: str, project_id: str) -> str:
+    return f"research/{user_id}/{project_id}/notes.json"
+
+
+@router.get("/projects/{project_id}/research/notes")
+async def get_notes(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+):
+    s3 = get_s3()
+    key = _notes_key(user["id"], project_id)
+    try:
+        obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
+        data = json.loads(obj["Body"].read().decode("utf-8"))
+        return {"notes": data.get("notes", [])}
+    except s3.exceptions.NoSuchKey:
+        return {"notes": []}
+    except Exception:
+        return {"notes": []}
+
+
+class SaveNotesRequest(BaseModel):
+    notes: list[dict]
+
+
+@router.put("/projects/{project_id}/research/notes")
+async def save_notes(
+    project_id: str,
+    body: SaveNotesRequest,
+    user: dict = Depends(get_current_user),
+):
+    s3 = get_s3()
+    key = _notes_key(user["id"], project_id)
+    s3.put_object(
+        Bucket=settings.s3_bucket,
+        Key=key,
+        Body=json.dumps({"notes": body.notes}).encode("utf-8"),
+        ContentType="application/json",
+    )
+    return {"status": "saved"}

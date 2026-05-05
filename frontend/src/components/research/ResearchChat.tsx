@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Send, Square, Sparkles, Plus, MoreHorizontal } from "lucide-react";
+import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -9,6 +9,8 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { useEditorStore } from "@/store/editorStore";
 import { useWebSocket } from "@/hooks/useWebSocket";
+import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
+import { marked } from "marked";
 import type { ChatMessageData } from "@/lib/types";
 
 const SUGGESTIONS = [
@@ -56,11 +58,12 @@ const mdComponents = {
   ),
 };
 
-export default function ResearchChat(_props: Props) {
+export default function ResearchChat({ projectId }: Props) {
   const {
-    researchChatMessages, addResearchChatMessage,
+    researchChatMessages, addResearchChatMessage, setResearchChatMessages,
     researchStreaming, clearResearchStreaming,
     isResearchProcessing, setResearchProcessing,
+    researchEditorInstance,
     user,
   } = useEditorStore();
 
@@ -68,6 +71,38 @@ export default function ResearchChat(_props: Props) {
   const [input, setInput] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const saveTimerRef = useRef<NodeJS.Timeout>(undefined);
+  const historyLoadedRef = useRef(false);
+
+  // Load previous chat history on mount
+  useEffect(() => {
+    if (historyLoadedRef.current || researchChatMessages.length > 0) return;
+    historyLoadedRef.current = true;
+    fetchResearchChatHistory(projectId).then((r) => {
+      if (r.messages.length > 0) {
+        setResearchChatMessages(r.messages.map((m) => ({
+          id: crypto.randomUUID(),
+          role: m.role as "user" | "assistant",
+          content: m.content,
+          timestamp: new Date(m.timestamp),
+        })));
+      }
+    }).catch(() => {});
+  }, [projectId, researchChatMessages.length, setResearchChatMessages]);
+
+  // Persist chat history whenever messages change (debounced)
+  useEffect(() => {
+    if (!historyLoadedRef.current || researchChatMessages.length === 0) return;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveResearchChatHistory(projectId, researchChatMessages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
+      })));
+    }, 1000);
+    return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
+  }, [projectId, researchChatMessages]);
 
   // Auto-scroll
   useEffect(() => {
@@ -101,6 +136,25 @@ export default function ResearchChat(_props: Props) {
   }, [input, isResearchProcessing, addResearchChatMessage, setResearchProcessing, clearResearchStreaming, sendResearchMessage]);
 
   const userInitial = (user?.name || user?.email || "U")[0].toUpperCase();
+
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedEditorId, setCopiedEditorId] = useState<string | null>(null);
+
+  const handleCopy = useCallback((id: string, content: string) => {
+    navigator.clipboard.writeText(content).then(() => {
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1500);
+    }).catch(() => {});
+  }, []);
+
+  const handleCopyToEditor = useCallback((id: string, content: string) => {
+    if (!researchEditorInstance) return;
+    const html = marked(content) as string;
+    const end = researchEditorInstance.state.doc.content.size;
+    researchEditorInstance.chain().focus().setTextSelection(end).insertContent(html).run();
+    setCopiedEditorId(id);
+    setTimeout(() => setCopiedEditorId(null), 1500);
+  }, [researchEditorInstance]);
 
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column", overflow: "hidden", background: "var(--bg)" }}>
@@ -157,9 +211,29 @@ export default function ResearchChat(_props: Props) {
                   {msg.content}
                 </div>
               ) : (
-                <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
-                  <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{msg.content}</ReactMarkdown>
-                </div>
+                <>
+                  <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
+                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{msg.content}</ReactMarkdown>
+                  </div>
+                  <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
+                    <button
+                      onClick={() => handleCopy(msg.id, msg.content)}
+                      title="Copy"
+                      style={{ appearance: "none", border: "1px solid var(--rule)", borderRadius: 6, background: "var(--paper)", cursor: "pointer", padding: "3px 7px", display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: copiedId === msg.id ? "var(--ok)" : "var(--ink-3)", transition: "color .15s" }}
+                    >
+                      {copiedId === msg.id ? <Check size={11} /> : <Copy size={11} />}
+                      {copiedId === msg.id ? "Copied" : "Copy"}
+                    </button>
+                    <button
+                      onClick={() => handleCopyToEditor(msg.id, msg.content)}
+                      title="Copy to editor"
+                      style={{ appearance: "none", border: "1px solid var(--rule)", borderRadius: 6, background: "var(--paper)", cursor: "pointer", padding: "3px 7px", display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: copiedEditorId === msg.id ? "var(--ok)" : "var(--ink-3)", transition: "color .15s" }}
+                    >
+                      {copiedEditorId === msg.id ? <Check size={11} /> : <FileText size={11} />}
+                      {copiedEditorId === msg.id ? "Added" : "Copy to editor"}
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           </div>

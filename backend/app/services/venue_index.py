@@ -176,7 +176,7 @@ def lookup_venue(venue_name: str) -> dict | None:
         titles,
         scorer=fuzz.WRatio,
         limit=1,
-        score_cutoff=70,
+        score_cutoff=85,
     )
     if not matches:
         return None
