@@ -22,6 +22,7 @@ import OutlinePanel from "@/components/OutlinePanel";
 import ActivityBar from "@/components/ActivityBar";
 import SourceControlPanel from "@/components/SourceControlPanel";
 import ReviewModeWrapper from "@/components/review/ReviewModeWrapper";
+import ResearchModeWrapper from "@/components/research/ResearchModeWrapper";
 import ReviewChat from "@/components/review/ReviewChat";
 import { ReviewAgentsPanel, ReviewFindingsPanel, ReviewBenchmarksPanel } from "@/components/review/ReviewSidebarPanels";
 import { fetchDocument, fetchUsage } from "@/lib/api";
@@ -92,11 +93,11 @@ export default function EditorPage() {
     });
   }, [projectId, setMyRole, setCurrentProjectName]);
 
-  // Auto-switch to review mode if ?mode=review is in the URL
+  // Auto-switch mode from URL ?mode=review or ?mode=research
   useEffect(() => {
-    if (searchParams.get("mode") === "review") {
-      setAppMode("review");
-    }
+    const mode = searchParams.get("mode");
+    if (mode === "review") setAppMode("review");
+    else if (mode === "research") setAppMode("research");
   }, [searchParams, setAppMode]);
 
   // Show loader until store is synced with URL param
@@ -106,6 +107,18 @@ export default function EditorPage() {
         <div className="flex flex-col items-center gap-3 animate-fadeIn">
           <Loader2 size={32} className="animate-spin" style={{ color: "var(--accent)" }} />
           <p className="text-sm" style={{ color: "var(--ink-3)" }}>Loading project...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Research mode: own clean layout — no sidebar, no writing/review tabs
+  if (appMode === "research") {
+    return (
+      <div className="h-screen flex flex-col">
+        <Toolbar />
+        <div className="flex-1 flex overflow-hidden">
+          <ResearchModeWrapper projectId={projectId} />
         </div>
       </div>
     );

@@ -105,8 +105,8 @@ export default function Toolbar() {
 
         <div className="w-px h-4 mx-1" style={{ background: "var(--rule)" }} />
 
-        {/* Writing / Review mode toggle */}
-        <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 8, overflow: "hidden", padding: 2, gap: 2, background: "var(--bg)" }}>
+        {/* Writing / Review mode toggle (hidden in research mode) */}
+        {appMode !== "research" && <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 8, overflow: "hidden", padding: 2, gap: 2, background: "var(--bg)" }}>
           <button
             onClick={() => setAppMode("writing")}
             style={{
@@ -134,7 +134,7 @@ export default function Toolbar() {
             <FlaskConical size={12} />
             Review
           </button>
-        </div>
+        </div>}
 
         {isDirty && appMode !== "review" && (
           <span className="chip" style={{ color: "var(--warn)", borderColor: "color-mix(in oklab, var(--warn) 30%, var(--rule))" }}>
@@ -253,7 +253,7 @@ export default function Toolbar() {
         </button>
 
         {/* Compile / Stop (writing mode only) */}
-        {appMode !== "review" && (isCompiling ? (
+        {appMode === "writing" && (isCompiling ? (
           <button onClick={stopCompile} className="btn sm" style={{ background: "var(--err)", color: "white", borderColor: "var(--err)" }}>
             <Loader2 size={13} className="animate-spin" />
             Stop
@@ -265,7 +265,7 @@ export default function Toolbar() {
           </button>
         ))}
 
-        {appMode !== "review" && (
+        {appMode === "writing" && (
           <a
             href={currentProjectId ? getPdfUrl(currentProjectId) : "#"}
             target="_blank"

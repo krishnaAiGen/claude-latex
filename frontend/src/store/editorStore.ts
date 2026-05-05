@@ -17,6 +17,7 @@ import type {
   BenchmarkPaper,
   ReviewConfig,
   UsageSummary,
+  ResearchPaperData,
 } from "@/lib/types";
 
 interface AuthUser {
@@ -140,6 +141,22 @@ interface EditorStore {
   setReviewChatProcessing: (processing: boolean) => void;
   appendReviewChatStreaming: (content: string) => void;
   clearReviewChatStreaming: () => void;
+
+  // Research mode
+  researchPapers: ResearchPaperData[];
+  researchChatMode: "plan" | "edit";
+  researchChatMessages: ChatMessageData[];
+  researchStreaming: string;
+  isResearchProcessing: boolean;
+  setResearchPapers: (papers: ResearchPaperData[]) => void;
+  addResearchPaper: (paper: ResearchPaperData) => void;
+  removeResearchPaper: (id: string) => void;
+  setResearchChatMode: (mode: "plan" | "edit") => void;
+  addResearchChatMessage: (msg: ChatMessageData) => void;
+  setResearchChatMessages: (msgs: ChatMessageData[]) => void;
+  appendResearchStreaming: (content: string) => void;
+  clearResearchStreaming: () => void;
+  setResearchProcessing: (p: boolean) => void;
 
   // Left sidebar
   leftTab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks";
@@ -337,6 +354,22 @@ export const useEditorStore = create<EditorStore>((set) => ({
   setReviewChatProcessing: (processing) => set({ isReviewChatProcessing: processing }),
   appendReviewChatStreaming: (content) => set((s) => ({ reviewChatStreaming: s.reviewChatStreaming + content })),
   clearReviewChatStreaming: () => set({ reviewChatStreaming: "" }),
+
+  // Research mode
+  researchPapers: [],
+  researchChatMode: "plan",
+  researchChatMessages: [],
+  researchStreaming: "",
+  isResearchProcessing: false,
+  setResearchPapers: (papers) => set({ researchPapers: papers }),
+  addResearchPaper: (paper) => set((s) => ({ researchPapers: [paper, ...s.researchPapers] })),
+  removeResearchPaper: (id) => set((s) => ({ researchPapers: s.researchPapers.filter((p) => p.id !== id) })),
+  setResearchChatMode: (mode) => set({ researchChatMode: mode }),
+  addResearchChatMessage: (msg) => set((s) => ({ researchChatMessages: [...s.researchChatMessages, msg] })),
+  setResearchChatMessages: (msgs) => set({ researchChatMessages: msgs }),
+  appendResearchStreaming: (content) => set((s) => ({ researchStreaming: s.researchStreaming + content })),
+  clearResearchStreaming: () => set({ researchStreaming: "" }),
+  setResearchProcessing: (p) => set({ isResearchProcessing: p }),
 
   // Collaboration
   myRole: null,

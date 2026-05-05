@@ -74,11 +74,11 @@ export async function listProjects(): Promise<{ projects: Project[] }> {
   return res.json();
 }
 
-export async function createProject(name: string, description?: string): Promise<{ project: Project }> {
+export async function createProject(name: string, description?: string, source?: string): Promise<{ project: Project }> {
   const res = await fetch(`${API_BASE}/api/projects`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ name, description }),
+    body: JSON.stringify({ name, description, source }),
   });
   check401(res); if (!res.ok) throw new Error("Failed to create project");
   const data = await res.json();
@@ -549,6 +549,43 @@ export async function submitUserReview(rating: number, text?: string) {
 export async function getMyReview(): Promise<{ review: { rating: number; text: string | null; created_at: string } | null }> {
   const res = await fetch(`${API_BASE}/api/reviews/user-review`, { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to fetch review"); return res.json();
+}
+
+// ─── Research API ───────────────────────────────────────────────────────────
+
+import type { ResearchPaperData } from "./types";
+
+export async function fetchResearchPapers(projectId: string, q?: string): Promise<{ papers: ResearchPaperData[]; total: number }> {
+  const url = new URL(`${API_BASE}/api/projects/${projectId}/research/papers`);
+  if (q) url.searchParams.set("q", q);
+  const res = await fetch(url.toString(), { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch papers");
+  return res.json();
+}
+
+export async function deleteResearchPaper(projectId: string, paperId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}`, { method: "DELETE", headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to delete paper");
+}
+
+export async function updatePaper(projectId: string, paperId: string, data: { user_notes?: string | null; pinned?: boolean }): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}`, {
+    method: "PATCH", headers: jsonAuthHeaders(), body: JSON.stringify(data),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to update paper");
+}
+
+export async function fetchResearchContent(projectId: string): Promise<{ content: object | null }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/content`, { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch content");
+  return res.json();
+}
+
+export async function saveResearchContent(projectId: string, content: object): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/content`, {
+    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ content }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to save content");
 }
 
 // ─── Usage API ──────────────────────────────────────────────────────────────

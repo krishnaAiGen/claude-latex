@@ -299,12 +299,12 @@ export default function DashboardPage() {
     if (!name) return;
     setCreatingLoading(true);
     try {
-      await createProject(name);
+      await createProject(name, undefined, activeMode === "research" ? "research" : "writing");
       setNewName(""); setCreating(false);
       showToast(`"${name}" created`);
     } catch { showToast("Failed to create"); }
     finally { setCreatingLoading(false); }
-  }, [newName]);
+  }, [newName, activeMode]);
 
   const handleDelete = useCallback(async (id: string, name: string) => {
     setDeletingId(id);
@@ -336,7 +336,7 @@ export default function DashboardPage() {
   const hero = HERO_TEXT[activeMode];
 
   // Writing shows projects, Research is separate (coming soon), Review shows review projects + writing projects
-  const rawList = activeMode === "writing" ? projects : [];
+  const rawList = activeMode === "writing" ? projects.filter(p => !p.source || p.source === "writing") : [];
   const visible = rawList.filter(p => p.name.toLowerCase().includes(filter.toLowerCase()));
   const visibleReviewProjects = reviewProjects.filter((rp: ReviewProject) =>
     rp.name.toLowerCase().includes(filter.toLowerCase()) ||
@@ -737,20 +737,62 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* Research: coming soon */}
-          {!loading && activeMode === "research" && (
-            <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
-              <div style={{
-                width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
-                background: "conic-gradient(from 210deg, var(--accent-2), var(--accent-3), var(--accent), var(--accent-2))",
-                display: "grid", placeItems: "center", fontSize: 28, fontFamily: "var(--font-serif)", color: "white",
-              }}>Σ</div>
-              <p style={{ fontSize: 16, fontWeight: 600, color: "var(--ink)", marginBottom: 6 }}>Research collections — coming soon</p>
-              <p style={{ fontSize: 13, color: "var(--ink-3)", marginBottom: 6 }}>
-                Reading lists, literature reviews, and annotated paper libraries will be available here.
-              </p>
-            </div>
-          )}
+          {/* Research projects */}
+          {!loading && activeMode === "research" && (() => {
+            const researchProjects = projects.filter((p) => p.source === "research");
+            if (researchProjects.length === 0) return (
+              <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
+                <div style={{
+                  width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
+                  background: "conic-gradient(from 210deg, var(--accent-2), var(--accent-3), var(--accent), var(--accent-2))",
+                  display: "grid", placeItems: "center", fontSize: 28, fontFamily: "var(--font-serif)", color: "white",
+                }}>Σ</div>
+                <p style={{ fontSize: 16, fontWeight: 600, color: "var(--ink)", marginBottom: 6 }}>No research collections yet</p>
+                <p style={{ fontSize: 13, color: "var(--ink-3)" }}>
+                  Create a collection to start indexing papers and brainstorming ideas.
+                </p>
+              </div>
+            );
+            return (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 12 }}>
+                {researchProjects.map((p) => (
+                  <div
+                    key={p.id}
+                    className="card"
+                    onClick={() => router.push(`/editor/${p.id}?mode=research`)}
+                    style={{ padding: 16, cursor: "pointer", transition: "box-shadow .15s", position: "relative" }}
+                    onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "var(--shadow-2)")}
+                    onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "")}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                      <BookOpen size={16} style={{ color: "var(--accent-2)" }} />
+                      <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", flex: 1 }}>{p.name}</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginBottom: 10 }}>
+                      {new Date(p.created_at).toLocaleDateString()}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); handleDelete(p.id, p.name); }}
+                        className="btn ghost icon sm"
+                        style={{ color: "var(--err)" }}
+                        title="Delete collection"
+                      >
+                        {deletingId === p.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                      </button>
+                      <button
+                        className="btn sm"
+                        onClick={(e) => { e.stopPropagation(); router.push(`/editor/${p.id}?mode=research`); }}
+                        style={{ gap: 4 }}
+                      >
+                        Open <span style={{ fontSize: 13 }}>→</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
 
           {/* Writing: empty state */}
           {!loading && activeMode === "writing" && projects.length === 0 && (

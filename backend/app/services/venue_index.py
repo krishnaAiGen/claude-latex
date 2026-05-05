@@ -163,3 +163,23 @@ def search_venues(
         results.append({**venue, "_score": score})
 
     return results
+
+
+def lookup_venue(venue_name: str) -> dict | None:
+    """Fuzzy-match a venue name against ALL loaded venues. Returns best match or None."""
+    if not _all_venues or not venue_name or not venue_name.strip():
+        return None
+
+    titles = [v["title"] for v in _all_venues]
+    matches = process.extract(
+        venue_name.strip(),
+        titles,
+        scorer=fuzz.WRatio,
+        limit=1,
+        score_cutoff=70,
+    )
+    if not matches:
+        return None
+
+    _, score, idx = matches[0]
+    return _all_venues[idx]

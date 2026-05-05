@@ -52,16 +52,23 @@ export function useWebSocket() {
 
       switch (data.type) {
         case "agent_thinking":
-          store.setAgentProcessing(true);
-          store.clearToolSteps();
+          if (store.appMode === "research") {
+            store.setResearchProcessing(true);
+          } else {
+            store.setAgentProcessing(true);
+            store.clearToolSteps();
+          }
           break;
 
         case "agent_message_delta":
-          store.appendStreamingContent(data.content);
+          if (store.appMode === "research") {
+            store.appendResearchStreaming(data.content);
+          } else {
+            store.appendStreamingContent(data.content);
+          }
           break;
 
         case "agent_reasoning_delta":
-          // Show reasoning tokens dimmed/collapsed (prefix with 💭)
           store.appendStreamingContent(data.content);
           break;
 
@@ -113,15 +120,26 @@ export function useWebSocket() {
           break;
 
         case "error": {
-          store.clearStreamingContent();
-          const errorMsg: ChatMessageData = {
-            id: crypto.randomUUID(),
-            role: "assistant",
-            content: `Error: ${data.message}`,
-            timestamp: new Date(),
-          };
-          store.addMessage(errorMsg);
-          store.setAgentProcessing(false);
+          if (store.appMode === "research") {
+            store.clearResearchStreaming();
+            store.addResearchChatMessage({
+              id: crypto.randomUUID(),
+              role: "assistant",
+              content: `Error: ${data.message}`,
+              timestamp: new Date(),
+            });
+            store.setResearchProcessing(false);
+          } else {
+            store.clearStreamingContent();
+            const errorMsg: ChatMessageData = {
+              id: crypto.randomUUID(),
+              role: "assistant",
+              content: `Error: ${data.message}`,
+              timestamp: new Date(),
+            };
+            store.addMessage(errorMsg);
+            store.setAgentProcessing(false);
+          }
           break;
         }
 
@@ -165,6 +183,19 @@ export function useWebSocket() {
         case "comment_resolved":
           store.updateCommentResolved(data.comment_id, data.resolved);
           break;
+
+        // ── Research mode messages ──────────────────────────────────
+        case "research_chat_response": {
+          store.clearResearchStreaming();
+          store.addResearchChatMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: data.message,
+            timestamp: new Date(),
+          });
+          store.setResearchProcessing(false);
+          break;
+        }
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -230,5 +261,19 @@ export function useWebSocket() {
     };
   }, [connect]);
 
-  return { sendMessage, stopStream };
+  const sendResearchMessage = useCallback(
+    (content: string, model?: string) => {
+      if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+      wsRef.current.send(
+        JSON.stringify({
+          type: "research_chat_message",
+          content,
+          model: model || useEditorStore.getState().selectedModel,
+        })
+      );
+    },
+    []
+  );
+
+  return { sendMessage, sendResearchMessage, stopStream };
 }

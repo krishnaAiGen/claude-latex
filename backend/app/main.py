@@ -4,13 +4,14 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.config import settings
-from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage
+from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
 import app.models.usage  # noqa: F401 — registers token_usage table with Base.metadata
 import app.models.coupon  # noqa: F401 — registers coupon tables with Base.metadata
 import app.models.user_review  # noqa: F401 — registers user_reviews table with Base.metadata
+import app.models.research  # noqa: F401 — registers research_papers table with Base.metadata
 from app.services.auth import ensure_admin_exists
 from app.services.venue_index import load_venues
 from app.agent.graph import init_agent
@@ -35,6 +36,7 @@ app.include_router(review.router, prefix="/api")
 app.include_router(venues.router, prefix="/api")
 app.include_router(chat_attachments.router, prefix="/api")
 app.include_router(usage.router, prefix="/api")
+app.include_router(research.router, prefix="/api")
 app.include_router(ws.router)
 
 

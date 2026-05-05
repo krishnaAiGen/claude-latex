@@ -1,0 +1,47 @@
+"""Research mode models — indexed papers in a collection."""
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import String, Boolean, DateTime, Text, Integer, Float, ForeignKey, Index, JSON
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.dialects.postgresql import UUID
+
+from app.db import Base
+
+
+class ResearchPaper(Base):
+    __tablename__ = "research_papers"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    authors: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    venue: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    abstract: Mapped[str | None] = mapped_column(Text, nullable=True)
+    abstract_source: Mapped[str] = mapped_column(String(20), nullable=False, default="none")
+    link: Mapped[str | None] = mapped_column(Text, nullable=True)
+    doi: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    citations: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    source: Mapped[str | None] = mapped_column(String(50), nullable=True)  # arXiv, IEEE Xplore, PubMed, etc.
+    tags: Mapped[list | None] = mapped_column(JSON, nullable=True)  # ["Multimodal FL", "Mental Health"]
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    has_pdf: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # relevance score
+    # Venue metadata (from SCImago lookup)
+    sjr: Mapped[float | None] = mapped_column(Float, nullable=True)
+    h_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sjr_quartile: Mapped[str | None] = mapped_column(String(5), nullable=True)  # Q1, Q2, Q3, Q4
+    publisher: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    user_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    added_by: Mapped[str] = mapped_column(String(20), nullable=False, default="ai")  # "ai" | "manual"
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        Index("ix_research_papers_project", "project_id"),
+    )
