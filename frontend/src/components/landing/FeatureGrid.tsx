@@ -19,6 +19,7 @@ const FEATURES: Array<{ mode: Mode; icon: string; kind: AnimKind; title: string;
   { mode: "review",   icon: "◎", kind: "agents",     title: "4 specialist agents",        text: "Novelty, Soundness, Rigor, Clarity each read the full paper independently and draft findings against venue criteria." },
   { mode: "review",   icon: "⊟", kind: "findings",   title: "Findings + Benchmarks",      text: "Issues and strengths in one panel. Comparison against the venue’s acceptance criteria in another." },
   { mode: "review",   icon: "✓", kind: "fixes",      title: "One-click fixes",            text: "Every finding ships with a suggested patch. Apply via the same diff view as Writing — straight into your .tex." },
+  { mode: "writing",  icon: "⌬", kind: "models",     title: "Multiple models",             text: "Pick the right brain for each turn — Sonnet 4.6 for hard reasoning, DeepSeek V3.2 for cheap drafts, Qwen 3 235B for free fallback. Same chat, swap mid-thread." },
 ];
 
 export default function FeatureGrid() {

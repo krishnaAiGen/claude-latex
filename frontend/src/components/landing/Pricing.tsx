@@ -17,16 +17,16 @@ const PLANS: Plan[] = [
   {
     name: "Free",
     price: "$0",
-    period: "forever",
+    period: "",
     cta: "Start free",
     highlighted: false,
     features: [
-      "1,000 credits / month",
+      "1,000 credits",
       "All three modes — Research, Writing, Review",
       "CodeMirror editor + Tiptap notes",
       "PDF viewer with Make-note linking",
       "Live compile + diff view",
-      "Sonnet 4.5 · @google_scholar",
+      "Sonnet 4.6 · @google_scholar",
     ],
   },
   {
@@ -51,7 +51,7 @@ export default function Pricing() {
   const user = useEditorStore((s) => s.user);
 
   const handleClick = () => {
-    router.push(user ? "/dashboard" : "/login");
+    router.push("/login");
   };
 
   return (
@@ -80,11 +80,11 @@ export default function Pricing() {
               fontWeight: 400,
             }}
           >
-            Free, every month,{" "}
-            <em style={{ fontStyle: "italic", color: "var(--accent)" }}>forever.</em>
+            Free to start,{" "}
+            <em style={{ fontStyle: "italic", color: "var(--accent)" }}>no card required.</em>
           </h2>
           <p style={{ fontSize: 17, color: "var(--ink-3)", lineHeight: 1.6, margin: "16px 0 28px", maxWidth: 460 }}>
-            <strong style={{ color: "var(--ink)" }}>1,000 credits every month</strong>, no card required. Unlimited compiles, all three modes, full diff view. Upgrade to Pro for 15,000 credits and unlimited projects when you need more room.
+            <strong style={{ color: "var(--ink)" }}>1,000 credits</strong> included on signup, no card required. Unlimited compiles, all three modes, full diff view. Upgrade to Pro for 15,000 credits and unlimited projects when you need more room.
           </p>
           <button
             className="btn primary"

@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 
 export type AnimKind =
   | "codemirror" | "aichat" | "scholar" | "diff" | "collab" | "files"
   | "library" | "queue" | "makenote"
   | "agents" | "findings" | "fixes"
-  | "comments" | "imgmath" | "history";
+  | "comments" | "imgmath" | "history" | "models";
 
 function useLoop(period = 4000) {
   const [t, setT] = useState(0);
@@ -394,6 +394,46 @@ export default function FeatureAnim({ kind, color }: { kind: AnimKind; color: st
             <span>main.tex L128</span>
             <span style={{ marginLeft: "auto", color: p >= 2 ? "var(--ok)" : "var(--ink-4)" }}>{p >= 2 ? "✓ patched" : "○ pending"}</span>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "models") {
+    const models: { tier: string; tColor: string; name: string; cost: string; soon?: boolean }[] = [
+      { tier: "BEST",   tColor: "#0a7d3e", name: "Claude Sonnet 4.6", cost: "$3 / $15" },
+      { tier: "BEST",   tColor: "#0a7d3e", name: "DeepSeek V4 Pro",   cost: "$2 / $8",      soon: true },
+      { tier: "MEDIUM", tColor: "#1e6fc4", name: "DeepSeek V3.2",     cost: "$0.25 / $0.38" },
+      { tier: "LOWEST", tColor: "#c47a1e", name: "Qwen 3 235B",       cost: "$0.07 / $0.15", soon: true },
+    ];
+    const sel = Math.floor(t * 3) % 3;
+    const activeIdx = [0, 2, 0][sel];
+    return (
+      <div style={wrap}>
+        <div style={{ ...inner, padding: 6, gap: 2 }}>
+          {models.map((m, i) => {
+            const isActive = i === activeIdx;
+            const lastTier = i > 0 && models[i - 1].tier === m.tier;
+            return (
+              <React.Fragment key={i}>
+                {!lastTier && (
+                  <div style={{ fontSize: 7, fontWeight: 700, letterSpacing: ".1em", color: m.tColor, padding: "2px 4px 1px" }}>
+                    {m.tier}
+                  </div>
+                )}
+                <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "3px 5px", borderRadius: 3, background: isActive ? `color-mix(in oklab, ${m.tColor} 10%, var(--paper))` : "transparent", transition: "background .25s" }}>
+                  <span style={{ width: 5, height: 5, borderRadius: "50%", background: isActive ? m.tColor : "var(--ink-4)", flexShrink: 0 }} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 8.5, fontWeight: isActive ? 700 : 500, color: m.soon ? "var(--ink-4)" : "var(--ink)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {m.name}{m.soon && <span style={{ fontWeight: 400, color: "var(--ink-4)", marginLeft: 3, fontSize: 7.5 }}>Coming soon</span>}
+                    </div>
+                    <div style={{ fontSize: 7.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{m.cost}</div>
+                  </div>
+                  {isActive && <span style={{ color: m.tColor, fontSize: 9, fontWeight: 700 }}>✓</span>}
+                </div>
+              </React.Fragment>
+            );
+          })}
         </div>
       </div>
     );

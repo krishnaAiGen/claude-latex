@@ -492,6 +492,32 @@ body {
   color: var(--ink);
 }
 
+/* ── Landing responsive ── */
+@media (max-width: 960px) {
+  .hero-grid {
+    grid-template-columns: 1fr !important;
+    min-height: auto !important;
+  }
+  .hero-left {
+    padding: 40px 24px 24px !important;
+  }
+  .hero-right {
+    padding: 0 24px 48px !important;
+    background: none !important;
+  }
+  .hero-right > form,
+  .hero-right > div {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .landing-nav-links {
+    display: none !important;
+  }
+}
+
 /* ── Landing-specific keyframes ── */
 @keyframes triProgress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 @keyframes searchPulse { 0% { transform: scale(1); opacity: .8; } 100% { transform: scale(2.2); opacity: 0; } }
