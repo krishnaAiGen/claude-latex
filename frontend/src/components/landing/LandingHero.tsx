@@ -7,9 +7,9 @@ const CHIPS = ["CodeMirror LaTeX", "@google_scholar", "Tiptap notes", "PDF → M
 
 export default function LandingHero() {
   return (
-    <section style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", minHeight: "calc(100vh - 60px)" }}>
+    <section className="hero-grid" style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", minHeight: "calc(100vh - 60px)" }}>
       {/* LEFT — editorial */}
-      <div style={{ position: "relative", padding: "48px 56px 32px", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+      <div className="hero-left" style={{ position: "relative", padding: "48px 56px 32px", display: "flex", flexDirection: "column", overflow: "hidden" }}>
         <div
           className="grid-lines"
           style={{ position: "absolute", inset: 0, opacity: 0.5, maskImage: "radial-gradient(ellipse at 30% 40%, black, transparent 70%)", WebkitMaskImage: "radial-gradient(ellipse at 30% 40%, black, transparent 70%)", pointerEvents: "none" }}
@@ -38,6 +38,7 @@ export default function LandingHero() {
       {/* RIGHT — auth card */}
       <div
         id="auth-card"
+        className="hero-right"
         style={{ display: "grid", placeItems: "center", padding: "48px 32px", background: "linear-gradient(180deg, transparent, color-mix(in oklab, var(--accent) 5%, transparent))" }}
       >
         <HeroAuthCard />

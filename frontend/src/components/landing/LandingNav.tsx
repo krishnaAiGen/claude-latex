@@ -56,7 +56,7 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
       <div style={{ maxWidth: 1240, margin: "0 auto", padding: "14px 32px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <Mark />
 
-        <nav style={{ display: "flex", gap: 24, fontSize: 13 }}>
+        <nav className="landing-nav-links" style={{ display: "flex", gap: 24, fontSize: 13 }}>
           {NAV_LINKS.map(({ label, id }) => {
             const active = activeId === id;
             return (
