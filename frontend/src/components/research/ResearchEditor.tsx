@@ -225,10 +225,14 @@ export default function ResearchEditor({ projectId }: Props) {
             .ed-doc li { margin: 0 0 6px; }
             .ed-doc blockquote { border-left: 3px solid var(--accent); margin: 0 0 12px; padding: 8px 16px; color: var(--ink-3); background: color-mix(in oklab, var(--accent) 5%, transparent); border-radius: 0 8px 8px 0; }
             .ed-doc code { font-family: var(--font-mono); font-size: .9em; background: color-mix(in oklab, var(--ink) 6%, transparent); padding: 1px 4px; border-radius: 3px; }
-            .ed-doc .tableWrapper { overflow-x: auto; overflow-y: visible; margin: 12px 0; max-width: 100%; -webkit-overflow-scrolling: touch; }
-            .ed-doc table { border-collapse: collapse; width: max-content; min-width: 100%; margin: 0; }
-            .ed-doc th, .ed-doc td { border: 1px solid var(--rule); padding: 6px 10px; font-size: 13px; text-align: left; white-space: nowrap; }
-            .ed-doc th { background: var(--bg-2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); }
+            .ed-doc .tableWrapper { overflow-x: auto; overflow-y: visible; margin: 12px 0; max-width: 100%; -webkit-overflow-scrolling: touch; position: relative; }
+            .ed-doc table { border-collapse: collapse; width: 100%; table-layout: fixed; margin: 0; }
+            .ed-doc th, .ed-doc td { border: 1px solid var(--rule); padding: 6px 10px; font-size: 13px; text-align: left; word-break: break-word; overflow-wrap: break-word; vertical-align: top; }
+            .ed-doc th { background: var(--bg-2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); white-space: nowrap; }
+            .ed-doc .column-resize-handle { position: absolute; right: -2px; top: 0; bottom: 0; width: 4px; background: var(--accent); opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 2; }
+            .ed-doc .tableWrapper:hover .column-resize-handle { opacity: 0.5; }
+            .ed-doc .resize-cursor { cursor: col-resize; }
+            .ed-doc td.selectedCell, .ed-doc th.selectedCell { background: color-mix(in oklab, var(--accent) 10%, transparent); outline: 2px solid var(--accent); outline-offset: -1px; }
             .ed-doc mark { padding: 0 1px; border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
             .ed-doc .is-empty::before { content: attr(data-placeholder); color: var(--ink-4); pointer-events: none; float: left; height: 0; }
           `}</style>

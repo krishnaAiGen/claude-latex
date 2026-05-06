@@ -12,8 +12,11 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
-    // Skip auth check on login page
+    // Skip auth check on public route (landing)
     if (pathname === "/login") {
+      const token = getToken();
+      const storedUser = getStoredUser();
+      if (token && storedUser && !user) setAuth(storedUser, token);
       setChecked(true);
       return;
     }
@@ -22,7 +25,6 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
     const storedUser = getStoredUser();
 
     if (token && storedUser && !user) {
-      // Restore from localStorage
       setAuth(storedUser, token);
       setChecked(true);
     } else if (!token) {

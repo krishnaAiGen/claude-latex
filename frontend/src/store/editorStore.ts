@@ -211,6 +211,9 @@ interface EditorStore {
   toolSteps: { label: string; message: string; color: string; isSubItem?: boolean }[];
   addToolStep: (step: { label: string; message: string; color: string; isSubItem?: boolean }) => void;
   clearToolSteps: () => void;
+  researchToolSteps: { label: string; message: string; color: string; isSubItem?: boolean }[];
+  addResearchToolStep: (step: { label: string; message: string; color: string; isSubItem?: boolean }) => void;
+  clearResearchToolSteps: () => void;
   setCompilationStatus: (
     status: "idle" | "compiling" | "success" | "error"
   ) => void;
@@ -523,6 +526,9 @@ export const useEditorStore = create<EditorStore>((set) => ({
   toolSteps: [],
   addToolStep: (step) => set((state) => ({ toolSteps: [...state.toolSteps, step] })),
   clearToolSteps: () => set({ toolSteps: [] }),
+  researchToolSteps: [],
+  addResearchToolStep: (step) => set((state) => ({ researchToolSteps: [...state.researchToolSteps, step] })),
+  clearResearchToolSteps: () => set({ researchToolSteps: [] }),
 
   setCompilationStatus: (status) => set({ compilationStatus: status }),
 

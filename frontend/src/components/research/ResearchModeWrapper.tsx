@@ -16,6 +16,7 @@ interface Props {
 export default function ResearchModeWrapper({ projectId }: Props) {
   const [subMode, setSubMode] = useState<"research" | "read">("research");
   const [readingPaperId, setReadingPaperId] = useState<string | null>(null);
+  const [highlightPaperId, setHighlightPaperId] = useState<string | null>(null);
   const { currentProjectName, researchPapers } = useEditorStore();
 
   const paperCount = researchPapers.length;
@@ -105,7 +106,7 @@ export default function ResearchModeWrapper({ projectId }: Props) {
         <div className="flex-1 overflow-hidden">
           <Group orientation="horizontal">
             <Panel defaultSize={25} minSize={15}>
-              <PaperLibrary projectId={projectId} />
+              <PaperLibrary projectId={projectId} highlightPaperId={highlightPaperId} />
             </Panel>
 
             <Separator
@@ -123,7 +124,14 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             />
 
             <Panel defaultSize={25} minSize={18}>
-              <ResearchChat projectId={projectId} />
+              <ResearchChat
+                projectId={projectId}
+                onCitationClick={(paperId) => {
+                  setHighlightPaperId(paperId);
+                  // Reset after a tick so clicking the same paper again re-triggers the effect
+                  setTimeout(() => setHighlightPaperId(null), 100);
+                }}
+              />
             </Panel>
           </Group>
         </div>

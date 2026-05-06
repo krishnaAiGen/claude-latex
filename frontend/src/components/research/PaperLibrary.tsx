@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { fetchResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
@@ -9,9 +9,10 @@ import type { ResearchPaperData } from "@/lib/types";
 
 interface Props {
   projectId: string;
+  highlightPaperId?: string | null;
 }
 
-export default function PaperLibrary({ projectId }: Props) {
+export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   const { researchPapers, setResearchPapers, removeResearchPaper, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
   const { query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations } = researchLibraryFilters;
   const setQuery = (v: string) => setResearchLibraryFilters({ query: v });
@@ -23,6 +24,18 @@ export default function PaperLibrary({ projectId }: Props) {
   const setAdvMinCitations = (v: string) => setResearchLibraryFilters({ advMinCitations: v });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  // When a citation is clicked, expand + scroll to the highlighted paper
+  useEffect(() => {
+    if (!highlightPaperId) return;
+    setSelectedId(highlightPaperId);
+    // Clear filters so the paper is visible
+    setResearchLibraryFilters({ query: "", filter: "all" });
+    setTimeout(() => {
+      rowRefs.current.get(highlightPaperId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
+  }, [highlightPaperId, setResearchLibraryFilters]);
 
   const loadPapers = useCallback(() => {
     fetchResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
@@ -295,14 +308,15 @@ export default function PaperLibrary({ projectId }: Props) {
           </div>
         )}
         {visible.map((p) => (
-          <PaperRow
-            key={p.id}
-            paper={p}
-            selected={selectedId === p.id}
-            onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
-            onPin={() => handlePin(p)}
-            onDelete={() => handleDelete(p.id)}
-          />
+          <div key={p.id} ref={(el) => { if (el) rowRefs.current.set(p.id, el); else rowRefs.current.delete(p.id); }}>
+            <PaperRow
+              paper={p}
+              selected={selectedId === p.id}
+              onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
+              onPin={() => handlePin(p)}
+              onDelete={() => handleDelete(p.id)}
+            />
+          </div>
         ))}
         {visible.length === 0 && !isProcessing && (
           <div style={{ padding: "30px 12px", textAlign: "center", color: "var(--ink-4)" }}>

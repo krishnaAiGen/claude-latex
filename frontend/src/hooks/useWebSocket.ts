@@ -54,6 +54,7 @@ export function useWebSocket() {
         case "agent_thinking":
           if (store.appMode === "research") {
             store.setResearchProcessing(true);
+            store.clearResearchToolSteps();
           } else {
             store.setAgentProcessing(true);
             store.clearToolSteps();
@@ -111,12 +112,21 @@ export function useWebSocket() {
         }
 
         case "tool_status":
-          store.addToolStep({
-            label: data.step || "Tool",
-            message: data.message,
-            color: data.color || "var(--accent-2)",
-            isSubItem: data.is_sub_item || false,
-          });
+          if (store.appMode === "research") {
+            store.addResearchToolStep({
+              label: data.step || "Tool",
+              message: data.message,
+              color: data.color || "var(--accent-2)",
+              isSubItem: data.is_sub_item || false,
+            });
+          } else {
+            store.addToolStep({
+              label: data.step || "Tool",
+              message: data.message,
+              color: data.color || "var(--accent-2)",
+              isSubItem: data.is_sub_item || false,
+            });
+          }
           break;
 
         case "error": {
@@ -186,6 +196,7 @@ export function useWebSocket() {
 
         // ── Research mode messages ──────────────────────────────────
         case "research_chat_response": {
+          store.clearResearchToolSteps();
           store.clearResearchStreaming();
           store.addResearchChatMessage({
             id: crypto.randomUUID(),

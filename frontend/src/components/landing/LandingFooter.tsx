@@ -1,0 +1,125 @@
+"use client";
+
+import Mark from "./Mark";
+
+const COLUMNS: Array<{ title: string; links: string[] }> = [
+  {
+    title: "Product",
+    links: ["Research mode", "Writing mode", "Review mode", "Pricing", "Changelog"],
+  },
+  {
+    title: "Company",
+    links: ["About", "Blog", "Careers", "Contact"],
+  },
+  {
+    title: "Legal",
+    links: ["Terms of Service", "Privacy Policy", "Acceptable Use", "Data & Security"],
+  },
+];
+
+export default function LandingFooter() {
+  return (
+    <footer
+      style={{
+        background: "var(--bg-2)",
+        borderTop: "1px solid var(--rule)",
+        marginTop: 40,
+      }}
+    >
+      <div style={{ maxWidth: 1240, margin: "0 auto", padding: "48px 32px 24px" }}>
+        <div
+          className="footer-grid"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1.5fr 1fr 1fr 1fr",
+            gap: 32,
+            paddingBottom: 32,
+            borderBottom: "1px solid var(--rule)",
+          }}
+        >
+          <div>
+            <Mark size={26} />
+            <p style={{ fontSize: 13, color: "var(--ink-3)", lineHeight: 1.55, margin: "16px 0 0", maxWidth: 320 }}>
+              The AI-native LaTeX workspace for researchers. Built in San Francisco for the academic community.
+            </p>
+          </div>
+          {COLUMNS.map((col) => (
+            <div key={col.title}>
+              <div
+                style={{
+                  fontFamily: "var(--font-mono)",
+                  fontSize: 11,
+                  letterSpacing: ".08em",
+                  textTransform: "uppercase",
+                  color: "var(--ink-3)",
+                  marginBottom: 14,
+                }}
+              >
+                {col.title}
+              </div>
+              <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 8 }}>
+                {col.links.map((link) => (
+                  <li key={link}>
+                    <a
+                      href="#"
+                      style={{
+                        fontSize: 13,
+                        color: "var(--ink-2)",
+                        textDecoration: "none",
+                        transition: "color .15s var(--ease)",
+                      }}
+                      onMouseEnter={(e) => (e.currentTarget.style.color = "var(--accent)")}
+                      onMouseLeave={(e) => (e.currentTarget.style.color = "var(--ink-2)")}
+                    >
+                      {link}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            paddingTop: 20,
+            gap: 16,
+            flexWrap: "wrap",
+          }}
+        >
+          <div
+            style={{
+              fontFamily: "var(--font-mono)",
+              fontSize: 11,
+              color: "var(--ink-3)",
+              letterSpacing: ".06em",
+            }}
+          >
+            © 2026 ai·latex, Inc. All rights reserved. · v1.0.0
+          </div>
+          <div
+            style={{
+              fontFamily: "var(--font-mono)",
+              fontSize: 11,
+              color: "var(--ink-3)",
+              letterSpacing: ".06em",
+            }}
+          >
+            SOC 2 Type II · GDPR · FERPA
+          </div>
+        </div>
+      </div>
+
+      <style jsx>{`
+        @media (max-width: 760px) {
+          :global(.footer-grid) {
+            grid-template-columns: 1fr 1fr !important;
+          }
+        }
+      `}</style>
+    </footer>
+  );
+}
