@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 import app.agent.graph as agent_module
 from app.agent.state import AgentState
+from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
 from app.services.document_store import read_document
@@ -210,14 +211,16 @@ async def websocket_endpoint(
                                 except Exception:
                                     return
                             # Stream content tokens
-                            if hasattr(chunk, "content") and chunk.content:
-                                try:
-                                    await ws.send_text(json.dumps({
-                                        "type": "agent_message_delta",
-                                        "content": chunk.content,
-                                    }))
-                                except Exception:
-                                    return
+                            if hasattr(chunk, "content"):
+                                text = extract_chunk_text(chunk.content)
+                                if text:
+                                    try:
+                                        await ws.send_text(json.dumps({
+                                            "type": "agent_message_delta",
+                                            "content": text,
+                                        }))
+                                    except Exception:
+                                        return
 
                     elif kind == "on_chain_start":
                         name = event.get("name", "")

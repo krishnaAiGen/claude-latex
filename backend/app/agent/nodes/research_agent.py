@@ -21,6 +21,8 @@ from app.models.research import ResearchPaper
 from app.services.paper_search import search_google_scholar, enrich_with_abstracts
 from app.agent.research_logger import ResearchLogger
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from app.agent.utils import extract_chunk_text
 
 logger = logging.getLogger("agent.research")
 
@@ -62,28 +64,34 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
         await _send_status("Search", "No papers found", "var(--err)")
         return json.dumps({"indexed": 0, "message": "No papers found. Try different keywords."})
 
-    await _send_status("Found", f"Found {len(papers)} papers, fetching abstracts...", "var(--ok)")
-    papers = await enrich_with_abstracts(papers)
+    # Pre-filter: only enrich papers not already in the collection (saves SS API calls)
+    async with AsyncSessionLocal() as db:
+        existing_rows = await db.execute(
+            select(ResearchPaper.title).where(ResearchPaper.project_id == pid)
+        )
+        existing_titles = {row[0] for row in existing_rows.all()}
 
-    # Insert into DB (skip duplicates)
+    new_papers = [p for p in papers if p.get("title", "") not in existing_titles]
+    already_have = len(papers) - len(new_papers)
+
+    if not new_papers:
+        await _send_status("Indexed", f"All {len(papers)} papers already in collection", "var(--ok)")
+        return json.dumps({"indexed": 0, "total_found": len(papers), "already_indexed": already_have,
+                           "message": "All found papers are already in your collection.", "papers": []})
+
+    if already_have:
+        await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, enriching {len(new_papers)} new)...", "var(--ok)")
+    else:
+        await _send_status("Found", f"Found {len(papers)} papers, fetching abstracts...", "var(--ok)")
+
+    new_papers = await enrich_with_abstracts(new_papers)
+
+    # Upsert — ON CONFLICT DO NOTHING handles any remaining races atomically
     indexed = 0
     async with AsyncSessionLocal() as db:
-        for p in papers:
-            existing = await db.execute(
-                select(ResearchPaper).where(
-                    ResearchPaper.project_id == pid,
-                    ResearchPaper.title == p.get("title", ""),
-                )
-            )
-            if existing.scalar_one_or_none():
-                continue
-
-            # Enrich with SCImago venue metadata
+        for p in new_papers:
             venue_name = p.get("venue", "")
-            sjr_val = None
-            h_idx = None
-            quartile = None
-            pub = None
+            sjr_val = h_idx = quartile = pub = None
             if venue_name:
                 from app.services.venue_index import lookup_venue
                 match = lookup_venue(venue_name)
@@ -93,7 +101,7 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
                     quartile = match.get("sjr_quartile")
                     pub = match.get("publisher")
 
-            paper = ResearchPaper(
+            stmt = pg_insert(ResearchPaper).values(
                 id=uuid4(),
                 project_id=pid,
                 title=p.get("title", ""),
@@ -109,9 +117,10 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
                 sjr_quartile=quartile,
                 publisher=pub,
                 added_by="ai",
-            )
-            db.add(paper)
-            indexed += 1
+            ).on_conflict_do_nothing(index_elements=["project_id", "title"])
+            result = await db.execute(stmt)
+            if result.rowcount > 0:
+                indexed += 1
         await db.commit()
 
     await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
@@ -184,9 +193,9 @@ async def remove_paper_from_collection(paper_title: str) -> str:
             select(ResearchPaper).where(
                 ResearchPaper.project_id == pid,
                 ResearchPaper.title.ilike(f"%{paper_title}%"),
-            )
+            ).limit(1)
         )
-        paper = result.scalar_one_or_none()
+        paper = result.scalars().first()
         if not paper:
             return json.dumps({"removed": False, "message": f"Paper not found: {paper_title}"})
         title = paper.title
@@ -252,7 +261,28 @@ async def run_research_agent(
         max_tokens=4096,
     )
 
-    user_content = f"Instruction: {user_instruction}"
+    # Inject existing collection so LLM knows what's already indexed
+    async with AsyncSessionLocal() as db:
+        existing_rows = await db.execute(
+            select(ResearchPaper.title, ResearchPaper.year, ResearchPaper.authors)
+            .where(ResearchPaper.project_id == project_id)
+            .order_by(ResearchPaper.created_at.desc())
+        )
+        existing_papers = existing_rows.all()
+
+    if existing_papers:
+        lines = [f"- {r[0]} ({r[2].split(',')[0] if r[2] else '?'}, {r[1] or '?'})"
+                 for r in existing_papers[:60]]
+        collection_ctx = (
+            f"Already indexed in this collection ({len(existing_papers)} papers):\n"
+            + "\n".join(lines)
+            + "\n\nSearch for papers NOT already in this list. "
+              "If the user asks about the current collection, use get_collection_summary."
+        )
+        user_content = collection_ctx + "\n\n---\nUser instruction: " + user_instruction
+    else:
+        user_content = f"Instruction: {user_instruction}"
+
     if editor_content:
         user_content += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
 
@@ -277,11 +307,13 @@ async def run_research_agent(
         kind = event.get("event")
         if kind == "on_chat_model_stream":
             chunk = event.get("data", {}).get("chunk")
-            if chunk and hasattr(chunk, "content") and chunk.content and ws:
-                try:
-                    await ws.send_text(json.dumps({"type": "agent_message_delta", "content": chunk.content}))
-                except Exception:
-                    pass
+            if chunk and hasattr(chunk, "content") and ws:
+                text = extract_chunk_text(chunk.content)
+                if text:
+                    try:
+                        await ws.send_text(json.dumps({"type": "agent_message_delta", "content": text}))
+                    except Exception:
+                        pass
         elif kind == "on_chain_end":
             output = event.get("data", {}).get("output")
             if isinstance(output, dict) and "messages" in output:

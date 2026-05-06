@@ -12,6 +12,7 @@ from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
+from app.agent.utils import extract_chunk_text
 
 from app.agent.state import AgentState
 from app.config import settings
@@ -235,14 +236,16 @@ async def tool_agent(state: AgentState) -> dict:
             # Stream LLM tokens in real-time
             if kind == "on_chat_model_stream":
                 chunk = event.get("data", {}).get("chunk")
-                if chunk and hasattr(chunk, "content") and chunk.content and ws:
-                    try:
-                        await ws.send_text(json.dumps({
-                            "type": "agent_message_delta",
-                            "content": chunk.content,
-                        }))
-                    except Exception:
-                        pass
+                if chunk and hasattr(chunk, "content") and ws:
+                    text = extract_chunk_text(chunk.content)
+                    if text:
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "agent_message_delta",
+                                "content": text,
+                            }))
+                        except Exception:
+                            pass
 
             # Track node execution (LLM calls, tool calls)
             elif kind == "on_chain_start":

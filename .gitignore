@@ -19,6 +19,7 @@ backend/data/
 *.log
 *.csv
 *.json
+features.md
 
 # Environment & Secrets
 .env

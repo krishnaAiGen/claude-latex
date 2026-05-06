@@ -212,56 +212,68 @@ async def fetch_abstract_openalex(doi: str | None, title: str = "") -> dict | No
         return None
 
 
+# Semaphore: enforce at most 1 concurrent Semantic Scholar request with a gap between each
+_ss_semaphore = asyncio.Semaphore(1)
+_SS_REQUEST_GAP = 1.1  # seconds between SS requests — stays safely under the free-tier 1 req/s limit
+
+
+async def _fetch_abstract_rate_limited(title: str) -> dict | None:
+    """Wrapper that serialises Semantic Scholar requests to avoid 429s."""
+    async with _ss_semaphore:
+        result = await fetch_abstract(title)
+        await asyncio.sleep(_SS_REQUEST_GAP)
+        return result
+
+
 async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
-    """Enrich papers with abstracts. Cascade: Semantic Scholar → OpenAlex → Google Scholar snippet."""
+    """Enrich papers with abstracts. Cascade: Semantic Scholar → OpenAlex → Google Scholar snippet.
+
+    Semantic Scholar requests are serialised (one at a time, 1.1s gap) to respect the
+    free-tier rate limit and avoid 429 blocks.
+    """
     if not papers:
         return papers
 
-    logger.info("Enriching %d papers with abstracts from Semantic Scholar", len(papers))
+    logger.info("Enriching %d papers with abstracts (sequential SS requests)", len(papers))
     if _tool_logger:
         _tool_logger.log_enrich_start(len(papers))
 
-    batch_size = 5
-    for i in range(0, len(papers), batch_size):
-        batch = papers[i:i + batch_size]
-        tasks = [fetch_abstract(p["title"]) for p in batch]
-        results = await asyncio.gather(*tasks)
+    # Fire all requests "concurrently" — the semaphore makes them sequential
+    tasks = [_fetch_abstract_rate_limited(p["title"]) for p in papers]
+    results = await asyncio.gather(*tasks)
 
-        for paper, result in zip(batch, results):
-            enrich_reason = ""
-            if result:
-                if result.get("_error") == "rate_limited":
-                    enrich_reason = " [RATE LIMITED by Semantic Scholar]"
-                elif result.get("abstract"):
-                    paper["abstract"] = result["abstract"]
-                else:
-                    enrich_reason = " [SS: abstract NULL]"
-                if result.get("doi_link"):
-                    paper["link"] = result["doi_link"]
-                elif result.get("url"):
-                    paper["link"] = result["url"]
+    for paper, result in zip(papers, results):
+        enrich_reason = ""
+        if result:
+            if result.get("_error") == "rate_limited":
+                enrich_reason = " [RATE LIMITED by Semantic Scholar]"
+            elif result.get("abstract"):
+                paper["abstract"] = result["abstract"]
             else:
-                enrich_reason = " [Not found in Semantic Scholar]"
+                enrich_reason = " [SS: abstract NULL]"
+            if result.get("doi_link"):
+                paper["link"] = result["doi_link"]
+            elif result.get("url"):
+                paper["link"] = result["url"]
+        else:
+            enrich_reason = " [Not found in Semantic Scholar]"
 
-            # OpenAlex fallback — try if SS didn't return abstract
-            if not paper.get("abstract") and paper.get("link"):
-                # Extract DOI from link
-                doi = paper["link"] if "doi.org/" in paper.get("link", "") else None
-                oa_result = await fetch_abstract_openalex(doi, paper.get("title", ""))
-                if oa_result and oa_result.get("abstract"):
-                    paper["abstract"] = oa_result["abstract"]
-                    enrich_reason = " [SS failed → OpenAlex fallback ✓]"
-                elif doi:
-                    enrich_reason += " → [OpenAlex also NULL]"
-            if _tool_logger:
-                _tool_logger.log_enrich_result(
-                    paper.get("title", "?") + enrich_reason,
-                    paper.get("abstract"),
-                    paper.get("link"),
-                )
+        # OpenAlex fallback — try if SS didn't return abstract
+        if not paper.get("abstract") and paper.get("link"):
+            doi = paper["link"] if "doi.org/" in paper.get("link", "") else None
+            oa_result = await fetch_abstract_openalex(doi, paper.get("title", ""))
+            if oa_result and oa_result.get("abstract"):
+                paper["abstract"] = oa_result["abstract"]
+                enrich_reason = " [SS failed → OpenAlex fallback ✓]"
+            elif doi:
+                enrich_reason += " → [OpenAlex also NULL]"
 
-        if i + batch_size < len(papers):
-            await asyncio.sleep(0.5)
+        if _tool_logger:
+            _tool_logger.log_enrich_result(
+                paper.get("title", "?") + enrich_reason,
+                paper.get("abstract"),
+                paper.get("link"),
+            )
 
     enriched = sum(1 for p in papers if p.get("abstract"))
     logger.info("Enriched %d/%d papers with abstracts", enriched, len(papers))

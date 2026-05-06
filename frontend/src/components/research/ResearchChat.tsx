@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -9,6 +9,7 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { useEditorStore } from "@/store/editorStore";
 import { useWebSocket } from "@/hooks/useWebSocket";
+import ToolTimeline from "@/components/ToolTimeline";
 import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
 import { marked } from "marked";
 import type { ChatMessageData } from "@/lib/types";
@@ -23,61 +24,105 @@ const SUGGESTIONS = [
   "Make a comparison table",
 ];
 
+import type { ResearchPaperData } from "@/lib/types";
+
 interface Props {
   projectId: string;
+  onCitationClick?: (paperId: string) => void;
 }
 
-const mdComponents = {
-  code: ({ className, children, ...props }: { className?: string; children?: React.ReactNode }) => {
-    const isInline = !className;
-    if (isInline) {
-      return <code style={{ backgroundColor: "var(--bg-3)", color: "var(--accent)", padding: "1px 4px", borderRadius: 3, fontSize: "0.85em", border: "1px solid var(--rule)" }} {...props}>{children}</code>;
-    }
-    return <code className={className} {...props}>{children}</code>;
-  },
-  pre: ({ children }: { children?: React.ReactNode }) => (
-    <pre style={{ padding: 12, borderRadius: 8, margin: "8px 0", overflowX: "auto", fontSize: 12, fontFamily: "var(--font-mono)", backgroundColor: "var(--bg-3)", border: "1px solid var(--rule)", color: "var(--ink)" }}>{children}</pre>
-  ),
-  table: ({ children }: { children?: React.ReactNode }) => (
-    <div style={{ margin: "8px 0", overflowX: "auto" }}>
-      <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse", border: "1px solid var(--rule)" }}>{children}</table>
-    </div>
-  ),
-  thead: ({ children }: { children?: React.ReactNode }) => <thead style={{ backgroundColor: "var(--bg-3)" }}>{children}</thead>,
-  th: ({ children }: { children?: React.ReactNode }) => (
-    <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, color: "var(--ink)", borderBottom: "1px solid var(--rule)", borderRight: "1px solid var(--rule)" }}>{children}</th>
-  ),
-  td: ({ children }: { children?: React.ReactNode }) => (
-    <td style={{ padding: "5px 10px", color: "var(--ink)", borderBottom: "1px solid var(--rule)", borderRight: "1px solid var(--rule)" }}>{children}</td>
-  ),
-  blockquote: ({ children }: { children?: React.ReactNode }) => (
-    <blockquote style={{ paddingLeft: 12, margin: "8px 0", borderLeft: "2px solid var(--accent)", color: "var(--ink-3)", fontStyle: "italic" }}>{children}</blockquote>
-  ),
-  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", textDecoration: "underline" }}>{children}</a>
-  ),
-};
+// Pre-process markdown: replace [Author, Year] citation patterns with
+// markdown links pointing to matching papers — [text](#paper-id)
+function linkCitations(content: string, papers: ResearchPaperData[]): string {
+  return content.replace(/\[([^\]]{3,80})\]/g, (match, inner) => {
+    const yearMatch = inner.match(/\b(\d{4})\b/);
+    if (!yearMatch) return match; // no year → not a citation
+    const year = parseInt(yearMatch[1]);
+    if (year < 1990 || year > 2030) return match;
 
-export default function ResearchChat({ projectId }: Props) {
+    // Extract first "word" as the author surname guess
+    const authorPart = inner.split(/[,\s]/)[0].replace(/[^a-zA-Z]/g, "");
+    if (authorPart.length < 2) return match;
+
+    const paper = papers.find((p) =>
+      p.year === year &&
+      p.authors.toLowerCase().includes(authorPart.toLowerCase())
+    );
+    if (!paper) return match;
+    return `[${inner}](#paper-${paper.id})`;
+  });
+}
+
+function makeMdComponents(onCitationClick?: (id: string) => void) {
+  return {
+    code: ({ className, children, ...props }: { className?: string; children?: React.ReactNode }) => {
+      const isInline = !className;
+      if (isInline) return <code style={{ backgroundColor: "var(--bg-3)", color: "var(--accent)", padding: "1px 4px", borderRadius: 3, fontSize: "0.85em", border: "1px solid var(--rule)" }} {...props}>{children}</code>;
+      return <code className={className} {...props}>{children}</code>;
+    },
+    pre: ({ children }: { children?: React.ReactNode }) => (
+      <pre style={{ padding: 12, borderRadius: 8, margin: "8px 0", overflowX: "auto", fontSize: 12, fontFamily: "var(--font-mono)", backgroundColor: "var(--bg-3)", border: "1px solid var(--rule)", color: "var(--ink)" }}>{children}</pre>
+    ),
+    table: ({ children }: { children?: React.ReactNode }) => (
+      <div style={{ margin: "12px 0", overflowX: "auto" }}>
+        <table style={{ width: "100%", fontSize: 12, borderCollapse: "collapse", border: "1px solid var(--rule)" }}>{children}</table>
+      </div>
+    ),
+    thead: ({ children }: { children?: React.ReactNode }) => <thead style={{ backgroundColor: "var(--bg-3)" }}>{children}</thead>,
+    th: ({ children }: { children?: React.ReactNode }) => (
+      <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, color: "var(--ink)", borderBottom: "1px solid var(--rule)", borderRight: "1px solid var(--rule)" }}>{children}</th>
+    ),
+    td: ({ children }: { children?: React.ReactNode }) => (
+      <td style={{ padding: "5px 10px", color: "var(--ink)", borderBottom: "1px solid var(--rule)", borderRight: "1px solid var(--rule)" }}>{children}</td>
+    ),
+    blockquote: ({ children }: { children?: React.ReactNode }) => (
+      <blockquote style={{ paddingLeft: 12, margin: "8px 0", borderLeft: "2px solid var(--accent)", color: "var(--ink-3)", fontStyle: "italic" }}>{children}</blockquote>
+    ),
+    a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
+      if (href?.startsWith("#paper-")) {
+        const paperId = href.slice(7);
+        return (
+          <button
+            className="research-cite"
+            onClick={() => onCitationClick?.(paperId)}
+            title="View paper in collection"
+          >
+            {children}
+          </button>
+        );
+      }
+      return <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", textDecoration: "underline" }}>{children}</a>;
+    },
+  };
+}
+
+export default function ResearchChat({ projectId, onCitationClick }: Props) {
   const {
     researchChatMessages, addResearchChatMessage, setResearchChatMessages,
     researchStreaming, clearResearchStreaming,
     isResearchProcessing, setResearchProcessing,
+    researchToolSteps, researchPapers,
     researchEditorInstance,
     user,
   } = useEditorStore();
+
+  const mdComponents = useMemo(
+    () => makeMdComponents(onCitationClick),
+    [onCitationClick]
+  );
 
   const { sendResearchMessage } = useWebSocket();
   const [input, setInput] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const saveTimerRef = useRef<NodeJS.Timeout>(undefined);
-  const historyLoadedRef = useRef(false);
+  const loadedProjectRef = useRef<string | null>(null);
 
-  // Load previous chat history on mount
+  // Load history whenever projectId changes — clears old messages first
   useEffect(() => {
-    if (historyLoadedRef.current || researchChatMessages.length > 0) return;
-    historyLoadedRef.current = true;
+    if (loadedProjectRef.current === projectId) return; // already loaded this project
+    loadedProjectRef.current = projectId;
+    setResearchChatMessages([]); // clear previous project's messages immediately
     fetchResearchChatHistory(projectId).then((r) => {
       if (r.messages.length > 0) {
         setResearchChatMessages(r.messages.map((m) => ({
@@ -88,11 +133,12 @@ export default function ResearchChat({ projectId }: Props) {
         })));
       }
     }).catch(() => {});
-  }, [projectId, researchChatMessages.length, setResearchChatMessages]);
+  }, [projectId, setResearchChatMessages]);
 
   // Persist chat history whenever messages change (debounced)
   useEffect(() => {
-    if (!historyLoadedRef.current || researchChatMessages.length === 0) return;
+    // Only save when we're fully loaded for this project and have messages
+    if (loadedProjectRef.current !== projectId || researchChatMessages.length === 0) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       saveResearchChatHistory(projectId, researchChatMessages.map((m) => ({
@@ -213,7 +259,7 @@ export default function ResearchChat({ projectId }: Props) {
               ) : (
                 <>
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{msg.content}</ReactMarkdown>
+                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(msg.content, researchPapers)}</ReactMarkdown>
                   </div>
                   <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
                     <button
@@ -250,7 +296,16 @@ export default function ResearchChat({ projectId }: Props) {
           </div>
         )}
 
-        {isResearchProcessing && !researchStreaming && (
+        {researchToolSteps.length > 0 && (
+          <div className="fadein" style={{ padding: "10px 12px", borderRadius: 10, background: "var(--paper)", border: "1px solid var(--rule)" }}>
+            <div style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
+              🔍 <span>indexing · {researchToolSteps.length} step{researchToolSteps.length !== 1 ? "s" : ""}</span>
+            </div>
+            <ToolTimeline entries={researchToolSteps} isRunning={isResearchProcessing && !researchStreaming} />
+          </div>
+        )}
+
+        {isResearchProcessing && !researchStreaming && researchToolSteps.length === 0 && (
           <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
             <div style={{ width: 24, height: 24, borderRadius: 6, flexShrink: 0, display: "grid", placeItems: "center", background: "linear-gradient(135deg, var(--accent), var(--accent-3))", color: "white" }}>
               <Sparkles size={12} />

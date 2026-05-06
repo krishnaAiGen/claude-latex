@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import String, Boolean, DateTime, Text, Integer, Float, ForeignKey, Index, JSON
+from sqlalchemy import String, Boolean, DateTime, Text, Integer, Float, ForeignKey, Index, JSON, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -44,4 +44,5 @@ class ResearchPaper(Base):
 
     __table_args__ = (
         Index("ix_research_papers_project", "project_id"),
+        UniqueConstraint("project_id", "title", name="uq_research_paper_project_title"),
     )
