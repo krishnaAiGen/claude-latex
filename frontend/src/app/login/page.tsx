@@ -236,9 +236,9 @@ export default function LoginPage() {
         onClick={toggleTheme}
         className="btn ghost icon"
         style={{ position: "absolute", top: 16, right: 16, zIndex: 10 }}
-        title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+        title="Toggle theme"
       >
-        {theme === "dark" ? <Sun size={15} style={{ color: "var(--warn)" }} /> : <Moon size={15} style={{ color: "var(--ink-3)" }} />}
+        {(theme === "obsidian" || theme === "dusk") ? <Sun size={15} style={{ color: "var(--warn)" }} /> : <Moon size={15} style={{ color: "var(--ink-3)" }} />}
       </button>
       {/* LEFT — editorial */}
       <div style={{ position: "relative", padding: "32px 40px", display: "flex", flexDirection: "column", overflow: "hidden" }}>

@@ -7,7 +7,7 @@ import {
   BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { createProject, deleteProject, uploadForReview, fetchUsage } from "@/lib/api";
+import { createProject, deleteProject, uploadForReview, fetchUsage, fetchDashboardStats } from "@/lib/api";
 import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
 
@@ -21,11 +21,7 @@ const MODE_META = {
   review: { label: "Review", noun: "venue", accent: "var(--accent-3)", blurb: "Assigned conferences, journals, and rebuttal rounds." },
 } as const;
 
-const STATS: Record<DashMode, [string, string, string][]> = {
-  writing: [["Words", "16,080", "this month"], ["Equations", "94", "rendered"], ["Compiles", "312", "99.1% ok"]],
-  research: [["Papers", "214", "in library"], ["Highlights", "733", "captured"], ["Notes", "130", "written"]],
-  review: [["Assigned", "13", "this cycle"], ["Submitted", "8", "on time"], ["Rebuttals", "4", "to read"]],
-};
+// Stats are fetched dynamically — see useDashboardStats in the component
 
 const BAR_COLORS = ["var(--accent)", "var(--accent-2)", "var(--accent-3)"];
 const GLYPHS = ["∫", "Σ", "∇"];
@@ -261,6 +257,17 @@ export default function DashboardPage() {
   const [view, setView] = useState<"grid" | "list">("grid");
   const [filter, setFilter] = useState("");
   const [creating, setCreating] = useState(false);
+
+  // Dashboard stats
+  const [dashStats, setDashStats] = useState<{
+    research: { papers: number; conversations: number; notes: number };
+    writing: { words: number; conversations: number };
+    review: { reviewed: number };
+  } | null>(null);
+
+  useEffect(() => {
+    fetchDashboardStats().then(setDashStats).catch(() => {});
+  }, []);
   const [newName, setNewName] = useState("");
   const { data: projData, isLoading: projLoading } = useProjects();
   const { data: revProjData, isLoading: revProjLoading } = useReviewProjects();
@@ -334,6 +341,23 @@ export default function DashboardPage() {
 
   const meta = MODE_META[activeMode];
   const hero = HERO_TEXT[activeMode];
+
+  const dash = dashStats;
+  const fmt = (n: number) => n.toLocaleString();
+  const statsCards: [string, string, string][] = activeMode === "research"
+    ? [
+        ["Papers", dash ? fmt(dash.research.papers) : "—", "indexed"],
+        ["Conversations", dash ? fmt(dash.research.conversations) : "—", "total"],
+        ["Notes", dash ? fmt(dash.research.notes) : "—", "written"],
+      ]
+    : activeMode === "writing"
+    ? [
+        ["Words", dash ? fmt(dash.writing.words) : "—", "across projects"],
+        ["Conversations", dash ? fmt(dash.writing.conversations) : "—", "total"],
+      ]
+    : [
+        ["Reviewed", dash ? fmt(dash.review.reviewed) : "—", "by agent"],
+      ];
 
   // Writing shows projects, Research is separate (coming soon), Review shows review projects + writing projects
   const rawList = activeMode === "writing" ? projects.filter(p => !p.source || p.source === "writing") : [];
@@ -441,7 +465,7 @@ export default function DashboardPage() {
 
           {/* Theme */}
           <button onClick={toggleTheme} className="btn ghost icon" title="Toggle theme">
-            {theme === "dark" ? <Sun size={14} style={{ color: "var(--warn)" }} /> : <Moon size={14} style={{ color: "var(--ink-3)" }} />}
+            {(theme === "obsidian" || theme === "dusk") ? <Sun size={14} style={{ color: "var(--warn)" }} /> : <Moon size={14} style={{ color: "var(--ink-3)" }} />}
           </button>
 
           {/* User menu dropdown */}
@@ -594,8 +618,8 @@ export default function DashboardPage() {
             </div>
 
             {/* Right: stats */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
-              {STATS[activeMode].map(([k, v, s]) => (
+            <div style={{ display: "grid", gridTemplateColumns: `repeat(${statsCards.length}, 1fr)`, gap: 12 }}>
+              {statsCards.map(([k, v, s]) => (
                 <div key={k} className="card" style={{ padding: 14 }}>
                   <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>{k}</div>
                   <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, letterSpacing: "-0.01em", marginTop: 2, color: "var(--ink)" }}>{v}</div>

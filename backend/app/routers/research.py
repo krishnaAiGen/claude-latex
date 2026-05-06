@@ -3,7 +3,7 @@
 import json
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -160,6 +160,71 @@ async def update_paper(
         paper.pinned = body.pinned
     await db.commit()
     return {"status": "updated"}
+
+
+# ─── PDF Upload ──────────────────────────────────────────────────────────────
+
+def _pdf_key(paper_id: str) -> str:
+    return f"research/pdfs/{paper_id}.pdf"
+
+
+@router.post("/projects/{project_id}/research/papers/{paper_id}/pdf")
+async def upload_paper_pdf(
+    project_id: str,
+    paper_id: str,
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    paper = await db.get(ResearchPaper, paper_id)
+    if not paper or str(paper.project_id) != project_id:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty file")
+
+    s3 = get_s3()
+    s3.put_object(
+        Bucket=settings.s3_bucket,
+        Key=_pdf_key(paper_id),
+        Body=data,
+        ContentType="application/pdf",
+    )
+
+    paper.has_pdf = True
+    await db.commit()
+    return {"status": "uploaded", "has_pdf": True}
+
+
+@router.get("/projects/{project_id}/research/papers/{paper_id}/pdf")
+async def stream_paper_pdf(
+    project_id: str,
+    paper_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from fastapi.responses import StreamingResponse
+
+    paper = await db.get(ResearchPaper, paper_id)
+    if not paper or str(paper.project_id) != project_id:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if not paper.has_pdf:
+        raise HTTPException(status_code=404, detail="No PDF uploaded for this paper")
+
+    s3 = get_s3()
+    obj = s3.get_object(Bucket=settings.s3_bucket, Key=_pdf_key(paper_id))
+    body = obj["Body"]
+
+    def _iter():
+        while chunk := body.read(65536):
+            yield chunk
+
+    return StreamingResponse(
+        _iter(),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{paper_id}.pdf"'},
+    )
 
 
 # ─── Editor Content (S3) ────────────────────────────────────────────────────

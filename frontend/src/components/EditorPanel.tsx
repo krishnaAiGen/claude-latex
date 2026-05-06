@@ -180,7 +180,7 @@ export default function EditorPanel() {
           enableAutocomplete: true,
           autoCloseBrackets: true,
         }),
-        themeCompartment.of(theme === "dark" ? oneDark : lightTheme),
+        themeCompartment.of((theme === "obsidian" || theme === "dusk") ? oneDark : lightTheme),
         readOnlyCompartment.of(EditorView.editable.of(!editorReadOnly)),
         commentDecoField,
         flashDecoField,
@@ -273,7 +273,7 @@ export default function EditorPanel() {
   // ── Toggle theme ──────────────────────────────────────────────────────────
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: themeCompartment.reconfigure(theme === "dark" ? oneDark : lightTheme),
+      effects: themeCompartment.reconfigure((theme === "obsidian" || theme === "dusk") ? oneDark : lightTheme),
     });
   }, [theme]);
 
@@ -364,7 +364,7 @@ export default function EditorPanel() {
         extensions: [
           latex(),
           EditorView.editable.of(false),
-          themeCompartment.of(theme === "dark" ? oneDark : lightTheme),
+          themeCompartment.of((theme === "obsidian" || theme === "dusk") ? oneDark : lightTheme),
           EditorView.lineWrapping,
           lineNumbers(),
           diffThemeDeleted,
@@ -374,7 +374,7 @@ export default function EditorPanel() {
         doc: pendingLatex,
         extensions: [
           latex(),
-          themeCompartment.of(theme === "dark" ? oneDark : lightTheme),
+          themeCompartment.of((theme === "obsidian" || theme === "dusk") ? oneDark : lightTheme),
           EditorView.lineWrapping,
           lineNumbers(),
           diffThemeAdded,

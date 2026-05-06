@@ -176,7 +176,8 @@ interface EditorStore {
   activeFilePath: string;
 
   // Theme
-  theme: "dark" | "light";
+  theme: "light" | "obsidian" | "parchment" | "slate" | "dusk";
+  setTheme: (theme: "light" | "obsidian" | "parchment" | "slate" | "dusk") => void;
 
   // WebSocket
   wsConnected: boolean;
@@ -185,7 +186,7 @@ interface EditorStore {
   toggleSidebar: () => void;
   setFileTree: (tree: FileNode[]) => void;
   setActiveFile: (path: string) => void;
-  toggleTheme: () => void;
+  toggleTheme: () => void; // kept for compat — cycles through themes
   setLatexContent: (content: string) => void;
   setSavedContent: (content: string) => void;
   setSelectedText: (
@@ -445,7 +446,13 @@ export const useEditorStore = create<EditorStore>((set) => ({
   fileTree: [],
   activeFilePath: "main.tex",
 
-  theme: (typeof window !== "undefined" && localStorage.getItem("theme") === "dark") ? "dark" : "light",
+  theme: (() => {
+    if (typeof window === "undefined") return "light";
+    const saved = localStorage.getItem("theme");
+    if (saved === "obsidian" || saved === "parchment" || saved === "slate" || saved === "dusk") return saved;
+    if (saved === "dark") return "obsidian"; // migrate old value
+    return "light";
+  })() as "light" | "obsidian" | "parchment" | "slate" | "dusk",
 
   wsConnected: false,
 
@@ -456,12 +463,21 @@ export const useEditorStore = create<EditorStore>((set) => ({
 
   setActiveFile: (path) => set({ activeFilePath: path }),
 
+  setTheme: (next) => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem("theme", next);
+      document.documentElement.setAttribute("data-theme", next === "light" ? "" : next);
+    }
+    set({ theme: next });
+  },
+
   toggleTheme: () =>
     set((state) => {
-      const next = state.theme === "dark" ? "light" : "dark";
+      const order = ["light", "obsidian", "parchment", "slate", "dusk"] as const;
+      const next = order[(order.indexOf(state.theme) + 1) % order.length];
       if (typeof window !== "undefined") {
         localStorage.setItem("theme", next);
-        document.documentElement.setAttribute("data-theme", next === "dark" ? "dark" : "");
+        document.documentElement.setAttribute("data-theme", next === "light" ? "" : next);
       }
       return { theme: next };
     }),

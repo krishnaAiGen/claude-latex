@@ -588,6 +588,25 @@ export async function saveResearchContent(projectId: string, content: object): P
   check401(res); if (!res.ok) throw new Error("Failed to save content");
 }
 
+export async function uploadPaperPdf(projectId: string, paperId: string, file: File): Promise<void> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: formData,
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Upload failed" }));
+    throw new Error(err.detail || "Failed to upload PDF");
+  }
+}
+
+export function getPaperStreamUrl(projectId: string, paperId: string): string {
+  return `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`;
+}
+
 export async function fetchResearchChatHistory(projectId: string): Promise<{ messages: Array<{ role: string; content: string; timestamp: string }> }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, { headers: authHeaders() });
   check401(res); if (!res.ok) return { messages: [] };
@@ -610,6 +629,19 @@ export async function saveResearchNotes(projectId: string, notes: Array<{ id: st
   await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, {
     method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ notes }),
   }).catch(() => {});
+}
+
+// ─── Dashboard Stats API ─────────────────────────────────────────────────────
+
+export async function fetchDashboardStats(): Promise<{
+  research: { papers: number; conversations: number; notes: number };
+  writing: { words: number; conversations: number };
+  review: { reviewed: number };
+}> {
+  const res = await fetch(`${API_BASE}/api/stats`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) return { research: { papers: 0, conversations: 0, notes: 0 }, writing: { words: 0, conversations: 0 }, review: { reviewed: 0 } };
+  return res.json();
 }
 
 // ─── Usage API ──────────────────────────────────────────────────────────────

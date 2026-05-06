@@ -104,7 +104,7 @@ export default function PaperRow({ paper, selected, onSelect, onPin, onDelete, o
           </span>
         )}
         <span style={{ fontSize: 9.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginLeft: "auto" }}>
-          {paper.citations}×
+          cited by {paper.citations.toLocaleString()}
         </span>
       </div>
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, Sun, Moon, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -21,7 +21,7 @@ const TIER_COLORS: Record<string, string> = {
 
 export default function Toolbar() {
   const {
-    compilationStatus, isDirty, wsConnected, theme, toggleTheme,
+    compilationStatus, isDirty, wsConnected, theme, setTheme,
     toggleSidebar, sidebarOpen, user, logout, currentProjectId, currentProjectName,
     selectedModel, setSelectedModel, isAgentProcessing,
     myRole, showPushModal, setShowPushModal, showShareModal, setShowShareModal,
@@ -51,12 +51,9 @@ export default function Toolbar() {
   const isCompiling = compilationStatus === "compiling";
   const isActive = isCompiling || isAgentProcessing;
 
-  // Apply theme on mount and toggle
+  // Apply theme on mount and change
   useEffect(() => {
-    document.documentElement.setAttribute(
-      "data-theme",
-      theme === "dark" ? "dark" : ""
-    );
+    document.documentElement.setAttribute("data-theme", theme === "light" ? "" : theme);
   }, [theme]);
 
   return (
@@ -239,18 +236,33 @@ export default function Toolbar() {
 
         <div className="w-px h-4" style={{ background: "var(--rule)" }} />
 
-        {/* Theme toggle */}
-        <button
-          onClick={toggleTheme}
-          className="btn ghost icon"
-          title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-        >
-          {theme === "dark" ? (
-            <Sun size={15} style={{ color: "var(--warn)" }} />
-          ) : (
-            <Moon size={15} style={{ color: "var(--ink-3)" }} />
-          )}
-        </button>
+        {/* Theme picker */}
+        {(["light", "obsidian", "parchment", "slate", "dusk"] as const).map((t) => {
+          const SWATCHES: Record<string, [string, string]> = {
+            light:    ["#eef2f6", "#4a9e6b"],
+            obsidian: ["#1a1815", "#7ecb98"],
+            parchment:["#e8e1d4", "#b07d2a"],
+            slate:    ["#eeecf5", "#7b4fc8"],
+            dusk:     ["#0d0f1c", "#e0634a"],
+          };
+          const [bg, accent] = SWATCHES[t];
+          return (
+            <button
+              key={t}
+              onClick={() => setTheme(t)}
+              title={t.charAt(0).toUpperCase() + t.slice(1)}
+              style={{
+                appearance: "none", border: "none", padding: 0, cursor: "pointer",
+                width: 16, height: 16, borderRadius: "50%",
+                background: `linear-gradient(135deg, ${bg} 50%, ${accent} 50%)`,
+                outline: theme === t ? "2px solid var(--accent)" : "2px solid transparent",
+                outlineOffset: 2,
+                flexShrink: 0,
+                transition: "outline .15s",
+              }}
+            />
+          );
+        })}
 
         {/* Compile / Stop (writing mode only) */}
         {appMode === "writing" && (isCompiling ? (

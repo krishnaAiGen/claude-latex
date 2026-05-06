@@ -237,10 +237,32 @@ export default function PaperLibrary({ projectId }: Props) {
               />
             </div>
 
+            {/* Sort */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Sort by</label>
+              <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
+                {[["relevance", "Relevance"], ["year", "Year"], ["citations", "Citations"], ["sjr", "SJR"]].map(([val, label]) => (
+                  <button
+                    key={val}
+                    onClick={() => setSortBy(val)}
+                    style={{
+                      appearance: "none", border: `1px solid ${sortBy === val ? "var(--accent)" : "var(--rule)"}`,
+                      background: sortBy === val ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "var(--paper)",
+                      color: sortBy === val ? "var(--accent)" : "var(--ink-3)",
+                      padding: "2px 7px", borderRadius: 4, fontSize: 10, fontWeight: 600, cursor: "pointer",
+                      fontFamily: "var(--font-mono)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {/* Clear */}
-            {activeAdvFilterCount > 0 && (
+            {(activeAdvFilterCount > 0 || sortBy !== "relevance") && (
               <button
-                onClick={() => { setAdvPublisher(""); setAdvQuartile(""); setAdvMinSjr(""); setAdvMinCitations(""); }}
+                onClick={() => { setAdvPublisher(""); setAdvQuartile(""); setAdvMinSjr(""); setAdvMinCitations(""); setSortBy("relevance"); }}
                 style={{ appearance: "none", border: "none", background: "transparent", color: "var(--err)", fontSize: 10, cursor: "pointer", padding: 0, textAlign: "left" }}
               >
                 Clear all filters
@@ -250,19 +272,9 @@ export default function PaperLibrary({ projectId }: Props) {
         )}
       </div>
 
-      {/* Sort bar */}
-      <div style={{ padding: "6px 12px", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
-        <span>{visible.length} shown · sorted by</span>
-        <select
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value)}
-          style={{ appearance: "none", background: "transparent", border: "none", color: "var(--ink-2)", fontFamily: "var(--font-mono)", fontSize: 11, cursor: "pointer", outline: "none" }}
-        >
-          <option value="relevance">relevance</option>
-          <option value="year">year</option>
-          <option value="citations">citations</option>
-          <option value="sjr">SJR score</option>
-        </select>
+      {/* Count bar */}
+      <div style={{ padding: "5px 12px", fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
+        {visible.length} shown
       </div>
 
       {/* Paper list */}

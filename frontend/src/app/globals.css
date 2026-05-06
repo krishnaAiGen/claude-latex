@@ -57,7 +57,9 @@
   --accent-hover: color-mix(in oklab, var(--accent) 90%, black);
 }
 
-[data-theme="dark"] {
+/* ── Obsidian (dark) ── */
+[data-theme="dark"],
+[data-theme="obsidian"] {
   --bg: #12110f;
   --bg-2: #1a1815;
   --bg-3: #22201c;
@@ -74,6 +76,80 @@
   --accent-3: oklch(75% 0.13 80);
   --shadow-2: 0 1px 0 rgba(0,0,0,0.4), 0 10px 30px -12px rgba(0,0,0,0.55);
   --shadow-3: 0 22px 60px -28px rgba(0,0,0,0.7);
+}
+
+/* ── Parchment (warm cream — from screenshot) ── */
+[data-theme="parchment"] {
+  --bg: #e8e1d4;
+  --bg-2: #dfd7c8;
+  --bg-3: #d4cab8;
+  --ink: #1c1710;
+  --ink-2: #3d3220;
+  --ink-3: #7a6a52;
+  --ink-4: #b5a48a;
+  --rule: #cbbfa8;
+  --rule-2: #d5c9b4;
+  --paper: #faf5ec;
+  --paper-hi: #fffdf7;
+  --accent: oklch(55% 0.14 65);
+  --accent-2: oklch(60% 0.13 40);
+  --accent-3: oklch(65% 0.12 100);
+  --accent-fg: #ffffff;
+  --ok: oklch(52% 0.14 150);
+  --warn: oklch(62% 0.16 65);
+  --err: oklch(52% 0.2 25);
+  --shadow-1: 0 1px 0 rgba(28,23,16,0.05), 0 2px 6px rgba(28,23,16,0.06);
+  --shadow-2: 0 1px 0 rgba(28,23,16,0.06), 0 10px 30px -12px rgba(28,23,16,0.22);
+  --shadow-3: 0 22px 60px -28px rgba(28,23,16,0.38);
+}
+
+/* ── Slate (cool violet) ── */
+[data-theme="slate"] {
+  --bg: #eeecf5;
+  --bg-2: #e5e2f0;
+  --bg-3: #d8d5ea;
+  --ink: #1a1628;
+  --ink-2: #342d4c;
+  --ink-3: #6b6285;
+  --ink-4: #a89ec0;
+  --rule: #cdc9de;
+  --rule-2: #d8d4e8;
+  --paper: #f8f7fc;
+  --paper-hi: #ffffff;
+  --accent: oklch(50% 0.18 280);
+  --accent-2: oklch(62% 0.16 220);
+  --accent-3: oklch(68% 0.14 320);
+  --accent-fg: #ffffff;
+  --ok: oklch(52% 0.14 150);
+  --warn: oklch(62% 0.16 70);
+  --err: oklch(52% 0.2 25);
+  --shadow-1: 0 1px 0 rgba(26,22,40,0.04), 0 2px 6px rgba(26,22,40,0.05);
+  --shadow-2: 0 1px 0 rgba(26,22,40,0.05), 0 10px 30px -12px rgba(26,22,40,0.18);
+  --shadow-3: 0 22px 60px -28px rgba(26,22,40,0.32);
+}
+
+/* ── Dusk (dark navy + coral) ── */
+[data-theme="dusk"] {
+  --bg: #0d0f1c;
+  --bg-2: #141728;
+  --bg-3: #1c2034;
+  --ink: #eef0ff;
+  --ink-2: #c0c6e8;
+  --ink-3: #7880aa;
+  --ink-4: #484e72;
+  --rule: #232740;
+  --rule-2: #1c2038;
+  --paper: #141728;
+  --paper-hi: #1c2034;
+  --accent: oklch(68% 0.18 22);
+  --accent-2: oklch(72% 0.14 195);
+  --accent-3: oklch(72% 0.14 300);
+  --accent-fg: #ffffff;
+  --ok: oklch(65% 0.15 150);
+  --warn: oklch(68% 0.16 70);
+  --err: oklch(62% 0.2 25);
+  --shadow-2: 0 1px 0 rgba(0,0,0,0.5), 0 10px 30px -12px rgba(0,0,0,0.6);
+  --shadow-3: 0 22px 60px -28px rgba(0,0,0,0.75);
 }
 
 /* ── Base ── */

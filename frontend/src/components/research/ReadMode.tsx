@@ -4,8 +4,9 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
 import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes } from "@/lib/api";
+import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
+import PaperPdfViewer from "./PaperPdfViewer";
 import type { ResearchPaperData } from "@/lib/types";
 
 const HL_COLORS = [
@@ -23,13 +24,23 @@ interface Props {
 }
 
 export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: Props) {
-  const { researchPapers, setResearchPapers } = useEditorStore();
+  const { researchPapers, setResearchPapers, token } = useEditorStore();
   const [activeColor, setActiveColor] = useState("hl-y");
-  const [notes, setNotes] = useState<{ id: string; color: string; subject: string; text: string; time: string }[]>([]);
+  const [noteFilter, setNoteFilter] = useState<"all" | "paper">("all");
+  const [highlightTarget, setHighlightTarget] = useState<{ quote: string; page: number } | null>(null);
+  const [pendingQuote, setPendingQuote] = useState<{ text: string; page: number } | null>(null);
+  const [notes, setNotes] = useState<{
+    id: string; color: string; subject: string; text: string; time: string;
+    paper_id?: string; paper_title?: string; quote?: string; page?: number;
+  }[]>([]);
   const [noteSubject, setNoteSubject] = useState("");
   const [noteText, setNoteText] = useState("");
   const notesLoadedRef = useRef(false);
   const saveNotesTimerRef = useRef<NodeJS.Timeout>(undefined);
+  const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Load papers if store is empty (e.g. navigated directly to Read mode)
   useEffect(() => {
@@ -60,6 +71,31 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const paper = researchPapers.find((p: ResearchPaperData) => p.id === paperId) || researchPapers[0];
   const queue = researchPapers;
 
+  // Stream URL computed directly — no fetch needed
+  const pdfStreamUrl = paper?.has_pdf ? getPaperStreamUrl(projectId, paper.id) : null;
+
+  const handleUploadClick = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !paper) return;
+    e.target.value = "";
+    setUploading(true);
+    setUploadError(null);
+    try {
+      await uploadPaperPdf(projectId, paper.id, file);
+      // Refresh paper list so has_pdf becomes true
+      const refreshed = await fetchResearchPapers(projectId);
+      setResearchPapers(refreshed.papers);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  }, [paper, projectId, setResearchPapers]);
+
   const addNote = useCallback(() => {
     if (!noteText.trim()) return;
     setNotes((ns) => [...ns, {
@@ -68,13 +104,32 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
       subject: noteSubject.trim(),
       text: noteText.trim(),
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      paper_id: paper?.id,
+      paper_title: paper?.title,
+      quote: pendingQuote?.text,
+      page: pendingQuote?.page,
     }]);
     setNoteSubject("");
     setNoteText("");
-  }, [noteText, noteSubject, activeColor]);
+    setPendingQuote(null);
+  }, [noteText, noteSubject, activeColor, paper, pendingQuote]);
+
+  const handleTextSelect = useCallback((quote: string, page: number) => {
+    setPendingQuote({ text: quote, page });
+    setNoteText((t) => t || "");
+    // Defer focus so the quote preview renders first
+    setTimeout(() => noteTextareaRef.current?.focus(), 50);
+  }, []);
 
   return (
     <div style={{ width: "100%", height: "100%", overflow: "hidden" }}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="application/pdf"
+        style={{ display: "none" }}
+        onChange={handleFileChange}
+      />
       <Group orientation="horizontal">
       <Panel defaultSize={20} minSize={12}>
       {/* Reading queue sidebar */}
@@ -131,8 +186,8 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               Index papers in Research mode, then come here to read.<br />
               Or upload a PDF directly.
             </div>
-            <button className="btn" style={{ gap: 6 }}>
-              <Upload size={13} /> Upload PDF
+            <button className="btn" style={{ gap: 6 }} onClick={handleUploadClick} disabled={uploading}>
+              <Upload size={13} /> {uploading ? "Uploading…" : "Upload PDF"}
             </button>
           </div>
         ) : (
@@ -160,12 +215,17 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               />
             ))}
             <span style={{ flex: 1 }} />
-            {!paper.has_pdf && (
+            {!paper.has_pdf && !uploading && (
               <span style={{ fontSize: 10.5, color: "var(--warn)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <AlertTriangle size={11} /> No PDF available
+                <AlertTriangle size={11} /> No PDF
               </span>
             )}
-            <button className="btn ghost sm"><Upload size={11} /> Upload PDF</button>
+            {uploadError && (
+              <span style={{ fontSize: 10.5, color: "var(--err)", fontFamily: "var(--font-mono)" }}>{uploadError}</span>
+            )}
+            <button className="btn ghost sm" onClick={handleUploadClick} disabled={uploading}>
+              <Upload size={11} /> {uploading ? "Uploading…" : paper.has_pdf ? "Replace PDF" : "Upload PDF"}
+            </button>
             {paper.link && (
               <a href={paper.link} target="_blank" rel="noopener noreferrer" className="btn ghost sm">
                 <ExternalLink size={11} />
@@ -204,9 +264,25 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               </div>
             )}
 
-            <div style={{ fontSize: 14, color: "var(--ink-4)", fontStyle: "italic", textAlign: "center", padding: "40px 0" }}>
-              Full paper content would render here when PDF is uploaded.
-            </div>
+            {pdfStreamUrl ? (
+              <PaperPdfViewer
+                url={pdfStreamUrl}
+                token={token ?? ""}
+                title={paper.title}
+                highlightTarget={highlightTarget}
+                onTextSelect={handleTextSelect}
+              />
+            ) : (
+              <div style={{ fontSize: 13, color: "var(--ink-4)", fontStyle: "italic", textAlign: "center", padding: "40px 0", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+                <Upload size={28} style={{ opacity: 0.25 }} />
+                {paper.has_pdf ? "Loading PDF…" : "Upload a PDF to read the full paper here."}
+                {!paper.has_pdf && (
+                  <button className="btn sm" onClick={handleUploadClick} disabled={uploading}>
+                    <Upload size={12} /> {uploading ? "Uploading…" : "Upload PDF"}
+                  </button>
+                )}
+              </div>
+            )}
           </article>
         </div>
         )}
@@ -218,15 +294,53 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
       <Panel defaultSize={20} minSize={12}>
       {/* Notes panel */}
       <aside style={{ height: "100%", background: "var(--bg-2)", display: "flex", flexDirection: "column", overflow: "hidden" }}>
-        <div style={{ padding: "12px 12px 8px", borderBottom: "1px solid var(--rule)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
-            Notes · {notes.length}
+        <div style={{ padding: "10px 10px 8px", borderBottom: "1px solid var(--rule)" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+            <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
+              Notes · {notes.length}
+            </div>
+            <Filter size={11} style={{ color: "var(--ink-4)" }} />
           </div>
-          <button className="btn icon ghost sm"><Filter size={11} /></button>
+          {/* Filter tabs */}
+          <div style={{ display: "flex", gap: 3 }}>
+            {(["all", "paper"] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => setNoteFilter(f)}
+                style={{
+                  appearance: "none", flex: 1, cursor: "pointer",
+                  padding: "3px 0", borderRadius: 5, fontSize: 10.5, fontWeight: 600,
+                  border: `1px solid ${noteFilter === f ? "color-mix(in oklab, var(--accent) 35%, var(--rule))" : "var(--rule)"}`,
+                  background: noteFilter === f ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
+                  color: noteFilter === f ? "var(--accent)" : "var(--ink-3)",
+                }}
+              >
+                {f === "all" ? "All notes" : "This paper"}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Note composer */}
         <div style={{ padding: 10, borderBottom: "1px solid var(--rule)" }}>
+          {/* Quote preview from PDF selection */}
+          {pendingQuote && (
+            <div style={{
+              marginBottom: 6, padding: "5px 8px", borderLeft: "2px solid var(--accent)",
+              background: "color-mix(in oklab, var(--accent) 6%, transparent)",
+              borderRadius: "0 6px 6px 0", fontSize: 10.5, color: "var(--ink-3)",
+              display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 4,
+            }}>
+              <span style={{ lineHeight: 1.4, flex: 1 }}>
+                <span style={{ fontWeight: 600, fontFamily: "var(--font-mono)", color: "var(--accent)" }}>p.{pendingQuote.page} · </span>
+                "{pendingQuote.text.length > 80 ? pendingQuote.text.slice(0, 80) + "…" : pendingQuote.text}"
+              </span>
+              <button
+                onClick={() => setPendingQuote(null)}
+                style={{ appearance: "none", border: "none", background: "transparent", cursor: "pointer", color: "var(--ink-4)", padding: 0, flexShrink: 0, fontSize: 14, lineHeight: 1 }}
+              >×</button>
+            </div>
+          )}
           <div style={{ background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 9 }}>
             <input
               value={noteSubject}
@@ -235,6 +349,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               style={{ width: "100%", padding: "8px 10px 4px", background: "transparent", border: "none", borderBottom: "1px solid var(--rule)", outline: "none", fontFamily: "var(--font-ui)", fontSize: 11.5, fontWeight: 600, color: "var(--ink)" }}
             />
             <textarea
+              ref={noteTextareaRef}
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
               placeholder="Write your note…"
@@ -264,27 +379,58 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
 
         {/* Notes list */}
         <div style={{ flex: 1, overflow: "auto", padding: "8px 10px", display: "flex", flexDirection: "column", gap: 6 }}>
-          {notes.length === 0 && (
-            <div style={{ padding: "20px 12px", textAlign: "center", color: "var(--ink-4)", fontSize: 12 }}>
-              No notes yet. Add one above.
-            </div>
-          )}
-          {notes.map((n) => (
-            <div key={n.id} style={{ padding: "8px 10px", border: "1px solid var(--rule)", borderRadius: 8, background: "var(--paper)" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
-                <span style={{ width: 10, height: 10, borderRadius: 3, background: HL_COLORS.find((c) => c.id === n.color)?.color || "var(--accent)" }} />
-                {n.subject ? (
-                  <span style={{ fontSize: 11, fontWeight: 600, color: "var(--ink)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {n.subject}
-                  </span>
-                ) : (
-                  <span style={{ flex: 1 }} />
-                )}
-                <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{n.time}</span>
+          {(() => {
+            const visible = noteFilter === "paper"
+              ? notes.filter((n) => n.paper_id === paper?.id)
+              : notes;
+            if (visible.length === 0) return (
+              <div style={{ padding: "20px 12px", textAlign: "center", color: "var(--ink-4)", fontSize: 12 }}>
+                {noteFilter === "paper" ? "No notes for this paper yet." : "No notes yet. Add one above."}
               </div>
-              <div style={{ fontSize: 12, color: "var(--ink-2)", lineHeight: 1.45 }}>{n.text}</div>
-            </div>
-          ))}
+            );
+            return visible.map((n) => (
+              <div
+                key={n.id}
+                onClick={() => {
+                  if (n.quote && n.page) setHighlightTarget({ quote: n.quote, page: n.page });
+                }}
+                style={{
+                  padding: "8px 10px", border: "1px solid var(--rule)", borderRadius: 8,
+                  background: "var(--paper)",
+                  cursor: n.quote ? "pointer" : "default",
+                  transition: "border-color .15s",
+                }}
+                title={n.quote ? `Click to jump to p.${n.page} in PDF` : undefined}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 4 }}>
+                  <span style={{ width: 10, height: 10, borderRadius: 3, flexShrink: 0, background: HL_COLORS.find((c) => c.id === n.color)?.color || "var(--accent)" }} />
+                  {n.subject ? (
+                    <span style={{ fontSize: 11, fontWeight: 600, color: "var(--ink)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {n.subject}
+                    </span>
+                  ) : <span style={{ flex: 1 }} />}
+                  {n.page && (
+                    <span style={{ fontSize: 9.5, color: "var(--accent)", fontFamily: "var(--font-mono)", fontWeight: 600 }}>p.{n.page}</span>
+                  )}
+                  <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{n.time}</span>
+                </div>
+                {n.quote && (
+                  <div style={{
+                    fontSize: 10.5, color: "var(--ink-3)", fontStyle: "italic",
+                    borderLeft: "2px solid var(--accent)", paddingLeft: 6, marginBottom: 5, lineHeight: 1.35,
+                  }}>
+                    "{n.quote.length > 100 ? n.quote.slice(0, 100) + "…" : n.quote}"
+                  </div>
+                )}
+                <div style={{ fontSize: 12, color: "var(--ink-2)", lineHeight: 1.45 }}>{n.text}</div>
+                {noteFilter === "all" && n.paper_title && (
+                  <div style={{ marginTop: 4, fontSize: 9.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {n.paper_title.length > 40 ? n.paper_title.slice(0, 40) + "…" : n.paper_title}
+                  </div>
+                )}
+              </div>
+            ));
+          })()}
         </div>
 
         <div style={{ padding: "8px 12px", borderTop: "1px solid var(--rule)", fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", display: "flex", justifyContent: "space-between" }}>
