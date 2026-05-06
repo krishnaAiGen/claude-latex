@@ -197,14 +197,16 @@ export default function LoginPage() {
   const theme = useEditorStore((s) => s.theme);
   const toggleTheme = useEditorStore((s) => s.toggleTheme);
 
-  // After auth, check for a pending invitation token saved by /invite page
-  const redirectAfterAuth = useCallback(() => {
+  // After auth, route: invite > onboarding > dashboard
+  const redirectAfterAuth = useCallback((authUser?: { onboarding_completed?: boolean }) => {
     const pendingInvite = typeof window !== "undefined"
       ? sessionStorage.getItem("pending_invite")
       : null;
     if (pendingInvite) {
       sessionStorage.removeItem("pending_invite");
       router.push(`/invite?token=${encodeURIComponent(pendingInvite)}`);
+    } else if (authUser && !authUser.onboarding_completed) {
+      router.push("/onboarding");
     } else {
       router.push("/dashboard");
     }
@@ -218,7 +220,7 @@ export default function LoginPage() {
       try {
         const data = await loginApi(email, password);
         setAuth(data.user, data.token);
-        redirectAfterAuth();
+        redirectAfterAuth(data.user);
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Login failed");
       } finally {
@@ -234,9 +236,9 @@ export default function LoginPage() {
         onClick={toggleTheme}
         className="btn ghost icon"
         style={{ position: "absolute", top: 16, right: 16, zIndex: 10 }}
-        title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+        title="Toggle theme"
       >
-        {theme === "dark" ? <Sun size={15} style={{ color: "var(--warn)" }} /> : <Moon size={15} style={{ color: "var(--ink-3)" }} />}
+        {(theme === "obsidian" || theme === "dusk") ? <Sun size={15} style={{ color: "var(--warn)" }} /> : <Moon size={15} style={{ color: "var(--ink-3)" }} />}
       </button>
       {/* LEFT — editorial */}
       <div style={{ position: "relative", padding: "32px 40px", display: "flex", flexDirection: "column", overflow: "hidden" }}>
@@ -291,13 +293,16 @@ export default function LoginPage() {
               <button
                 key={k}
                 type="button"
-                onClick={() => setMode(k)}
+                onClick={() => k === "signin" && setMode(k)}
+                disabled={k === "signup"}
                 style={{
-                  flex: 1, padding: "7px 10px", borderRadius: 7, border: "none", cursor: "pointer",
+                  flex: 1, padding: "7px 10px", borderRadius: 7, border: "none",
+                  cursor: k === "signup" ? "not-allowed" : "pointer",
                   background: mode === k ? "var(--paper)" : "transparent",
                   color: mode === k ? "var(--ink)" : "var(--ink-3)",
                   boxShadow: mode === k ? "var(--shadow-1)" : "none",
                   fontWeight: 600, fontSize: 13, transition: "all .18s var(--ease)",
+                  opacity: k === "signup" ? 0.4 : 1,
                 }}
               >{l}</button>
             ))}
@@ -358,11 +363,17 @@ export default function LoginPage() {
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <button type="button" className="btn" style={{ justifyContent: "center" }}>ORCID</button>
+            <button type="button" className="btn" disabled style={{ justifyContent: "center", opacity: 0.4, cursor: "not-allowed", gap: 6 }}>
+              <svg width="14" height="14" viewBox="0 0 256 256" fill="none"><path d="M256 128c0 70.7-57.3 128-128 128S0 198.7 0 128 57.3 0 128 0s128 57.3 128 128z" fill="#A6CE39"/><path d="M86.3 186.2H70.9V79.1h15.4v107.1zm-7.7-120c-5.7 0-10.3-4.6-10.3-10.3S73 45.6 78.6 45.6s10.3 4.6 10.3 10.3-4.6 10.3-10.3 10.3zm55.4 120h-15.4v-55.3c0-14.7-.5-33.6-20.5-33.6-20.5 0-23.6 16-23.6 32.6v56.3H59.1V79.1h14.8v14.6h.2c4.9-8.1 14.5-16.6 29.8-16.6 27.3 0 32.3 18 32.3 41.3v67.8h.2z" fill="white"/></svg>
+              ORCID
+            </button>
             <div style={{ position: "relative" }}>
               <button type="button" disabled={googleLoading} className="btn"
-                style={{ justifyContent: "center", width: "100%", opacity: googleLoading ? 0.6 : 1 }}>
-                {googleLoading ? <><span className="td" /><span className="td" /><span className="td" /></> : "Google"}
+                style={{ justifyContent: "center", width: "100%", opacity: googleLoading ? 0.6 : 1, gap: 6 }}>
+                {googleLoading ? <><span className="td" /><span className="td" /><span className="td" /></> : <>
+                  <svg width="14" height="14" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59A14.5 14.5 0 019.5 24c0-1.59.28-3.14.76-4.59l-7.98-6.19A23.99 23.99 0 000 24c0 3.77.9 7.35 2.56 10.54l7.97-5.95z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 5.95C6.51 42.62 14.62 48 24 48z"/></svg>
+                  Google
+                </>}
               </button>
               <div style={{ position: "absolute", inset: 0, opacity: 0, overflow: "hidden" }}>
                 <GoogleLogin
@@ -373,7 +384,7 @@ export default function LoginPage() {
                     try {
                       const data = await googleAuthApi(credentialResponse.credential);
                       setAuth(data.user, data.token);
-                      redirectAfterAuth();
+                      redirectAfterAuth(data.user);
                     } catch (err: unknown) {
                       setError(err instanceof Error ? err.message : "Google sign-in failed");
                     } finally {

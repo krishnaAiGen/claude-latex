@@ -19,6 +19,13 @@ class User(Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     plan: Mapped[str] = mapped_column(String(20), nullable=False, default="free")  # free | pro | unlimited
     credits_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 0 = no coupon redeemed yet
+    # Onboarding
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    role: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    organization: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    institution: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Review
+    has_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

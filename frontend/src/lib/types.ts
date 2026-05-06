@@ -12,14 +12,14 @@ export const AVAILABLE_MODELS: ModelOption[] = [
   { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15" },
   { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true },
   { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$2", outputPrice: "$8", reasoning: true, disabled: true },
-  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabled: true },
+  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38" },
 ];
 
 export interface Project {
   id: string;
   name: string;
   description: string | null;
-  source?: "writing" | "review";
+  source?: "writing" | "review" | "research";
   created_at: string;
   updated_at: string;
   role?: "owner" | "editor" | "commenter" | "viewer";
@@ -151,7 +151,32 @@ export interface AgentResponse {
 
 // ─── Review Mode ───────────────────────────────────────────────────────────────
 
-export type AppMode = "writing" | "review";
+export type AppMode = "writing" | "review" | "research";
+
+export interface ResearchPaperData {
+  id: string;
+  title: string;
+  authors: string;
+  year: number | null;
+  venue: string | null;
+  abstract: string | null;
+  abstract_source: string;
+  link: string | null;
+  doi: string | null;
+  citations: number;
+  source: string | null;
+  tags: string[];
+  pinned: boolean;
+  has_pdf: boolean;
+  score: number;
+  sjr: number | null;
+  h_index: number | null;
+  sjr_quartile: string | null;  // Q1, Q2, Q3, Q4
+  publisher: string | null;
+  user_notes: string | null;
+  added_by: string;
+  created_at: string | null;
+}
 export type ReviewPhase = "history" | "setup" | "running" | "done";
 
 export interface ReviewFinding {
@@ -277,4 +302,5 @@ export type WSMessage =
   | { type: "ai_done"; user_id: string }
   | { type: "comment_added"; comment: Comment }
   | { type: "comment_resolved"; comment_id: string; resolved: boolean }
-  | { type: "tool_status"; tool?: string; step?: string; message: string; color?: string; is_sub_item?: boolean; paper_count?: number };
+  | { type: "tool_status"; tool?: string; step?: string; message: string; color?: string; is_sub_item?: boolean; paper_count?: number }
+  | { type: "research_chat_response"; message: string };

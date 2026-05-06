@@ -1,0 +1,326 @@
+"use client";
+
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { useEditorStore } from "@/store/editorStore";
+import { fetchResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
+import PaperRow from "./PaperRow";
+import type { ResearchPaperData } from "@/lib/types";
+
+interface Props {
+  projectId: string;
+}
+
+export default function PaperLibrary({ projectId }: Props) {
+  const { researchPapers, setResearchPapers, removeResearchPaper, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
+  const { query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations } = researchLibraryFilters;
+  const setQuery = (v: string) => setResearchLibraryFilters({ query: v });
+  const setFilter = (v: string) => setResearchLibraryFilters({ filter: v });
+  const setSortBy = (v: string) => setResearchLibraryFilters({ sortBy: v });
+  const setAdvPublisher = (v: string) => setResearchLibraryFilters({ advPublisher: v });
+  const setAdvQuartile = (v: string) => setResearchLibraryFilters({ advQuartile: v });
+  const setAdvMinSjr = (v: string) => setResearchLibraryFilters({ advMinSjr: v });
+  const setAdvMinCitations = (v: string) => setResearchLibraryFilters({ advMinCitations: v });
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const loadPapers = useCallback(() => {
+    fetchResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
+  }, [projectId, setResearchPapers]);
+
+  useEffect(() => { loadPapers(); }, [loadPapers]);
+
+  // Refresh when research processing ends
+  const isProcessing = useEditorStore((s) => s.isResearchProcessing);
+  useEffect(() => {
+    if (!isProcessing) setTimeout(loadPapers, 1000);
+  }, [isProcessing, loadPapers]);
+
+  // Compute tag counts
+  const tagCounts = useMemo(() => {
+    const c: Record<string, number> = {};
+    researchPapers.forEach((p) => (p.tags || []).forEach((t) => (c[t] = (c[t] || 0) + 1)));
+    return c;
+  }, [researchPapers]);
+
+  // Unique publishers for dropdown
+  const publishers = useMemo(() => {
+    const set = new Set<string>();
+    researchPapers.forEach((p) => { if (p.publisher) set.add(p.publisher); });
+    return [...set].sort();
+  }, [researchPapers]);
+
+  const activeAdvFilterCount = [advPublisher, advQuartile, advMinSjr, advMinCitations].filter(Boolean).length;
+
+  // Filter + sort
+  const visible = useMemo(() => {
+    let xs = [...researchPapers];
+    // Text search
+    if (query) {
+      const q = query.toLowerCase();
+      xs = xs.filter((p) => p.title.toLowerCase().includes(q) || (p.abstract || "").toLowerCase().includes(q) || p.authors.toLowerCase().includes(q));
+    }
+    // Category filter
+    if (filter === "pinned") xs = xs.filter((p) => p.pinned);
+    else if (filter === "pdf") xs = xs.filter((p) => p.has_pdf);
+    else if (filter.startsWith("tag:")) {
+      const tag = filter.slice(4);
+      xs = xs.filter((p) => (p.tags || []).includes(tag));
+    }
+    // Advanced filters
+    if (advPublisher) xs = xs.filter((p) => p.publisher === advPublisher);
+    if (advQuartile) {
+      if (advQuartile === "Unranked") xs = xs.filter((p) => !p.sjr_quartile);
+      else xs = xs.filter((p) => p.sjr_quartile === advQuartile);
+    }
+    if (advMinSjr) { const min = parseFloat(advMinSjr); if (!isNaN(min)) xs = xs.filter((p) => (p.sjr || 0) >= min); }
+    if (advMinCitations) { const min = parseInt(advMinCitations); if (!isNaN(min)) xs = xs.filter((p) => p.citations >= min); }
+    // Sort
+    if (sortBy === "year") xs.sort((a, b) => (b.year || 0) - (a.year || 0));
+    else if (sortBy === "citations") xs.sort((a, b) => b.citations - a.citations);
+    else if (sortBy === "sjr") xs.sort((a, b) => (b.sjr || 0) - (a.sjr || 0));
+    else xs.sort((a, b) => b.score - a.score);
+    return xs;
+  }, [researchPapers, query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations]);
+
+  const handleDelete = async (id: string) => {
+    try { await deleteResearchPaper(projectId, id); removeResearchPaper(id); } catch { /* */ }
+  };
+
+  const handlePin = async (paper: ResearchPaperData) => {
+    try {
+      await updatePaper(projectId, paper.id, { pinned: !paper.pinned });
+      loadPapers();
+    } catch { /* */ }
+  };
+
+  const pinnedCount = researchPapers.filter((p) => p.pinned).length;
+  const pdfCount = researchPapers.filter((p) => p.has_pdf).length;
+
+  const FilterPill = ({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) => (
+    <button
+      onClick={onClick}
+      style={{
+        appearance: "none",
+        border: `1px solid ${on ? "color-mix(in oklab, var(--accent) 35%, var(--rule))" : "var(--rule)"}`,
+        background: on ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
+        color: on ? "var(--accent)" : "var(--ink-3)",
+        padding: "3px 9px", borderRadius: 999, fontSize: 11, fontWeight: 500, cursor: "pointer",
+        display: "inline-flex", alignItems: "center", gap: 4, transition: "all .12s",
+      }}
+    >
+      {children}
+    </button>
+  );
+
+  return (
+    <div style={{ height: "100%", display: "flex", flexDirection: "column", background: "var(--bg-2)", overflow: "hidden" }}>
+      {/* Header + search */}
+      <div style={{ padding: "12px 12px 8px", borderBottom: "1px solid var(--rule)" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+          <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
+            Paper Collection
+          </div>
+          <button className="btn icon ghost sm" title="Manual upload"><Upload size={12} /></button>
+        </div>
+        <div style={{ position: "relative" }}>
+          <Search size={13} style={{ position: "absolute", left: 9, top: 9, color: "var(--ink-4)" }} />
+          <input
+            className="input"
+            style={{ paddingLeft: 30, fontSize: 12.5 }}
+            placeholder={`Filter ${researchPapers.length} papers…`}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
+      {/* Filter pills */}
+      <div style={{ padding: "8px 10px 6px", display: "flex", gap: 4, flexWrap: "wrap", borderBottom: "1px solid var(--rule)" }}>
+        <FilterPill on={filter === "all"} onClick={() => setFilter("all")}>All</FilterPill>
+        <FilterPill on={filter === "pinned"} onClick={() => setFilter("pinned")}><Star size={10} /> Pinned</FilterPill>
+        <FilterPill on={filter === "pdf"} onClick={() => setFilter("pdf")}><FileText size={10} /> PDF</FilterPill>
+        {Object.entries(tagCounts).slice(0, 3).map(([t, n]) => (
+          <FilterPill key={t} on={filter === `tag:${t}`} onClick={() => setFilter(filter === `tag:${t}` ? "all" : `tag:${t}`)}>
+            {t} <span style={{ opacity: 0.5 }}>{n}</span>
+          </FilterPill>
+        ))}
+      </div>
+
+      {/* Advanced filters toggle + dropdown */}
+      <div style={{ padding: "4px 10px", borderBottom: "1px solid var(--rule)" }}>
+        <button
+          onClick={() => setShowAdvanced(!showAdvanced)}
+          style={{
+            appearance: "none", border: `1px solid ${activeAdvFilterCount > 0 ? "color-mix(in oklab, var(--accent) 40%, var(--rule))" : "var(--rule)"}`,
+            background: activeAdvFilterCount > 0 ? "color-mix(in oklab, var(--accent) 8%, transparent)" : "transparent",
+            color: activeAdvFilterCount > 0 ? "var(--accent)" : "var(--ink-3)",
+            padding: "3px 8px", borderRadius: 6, fontSize: 11, fontWeight: 500, cursor: "pointer",
+            display: "inline-flex", alignItems: "center", gap: 4, width: "100%", justifyContent: "space-between",
+          }}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <SlidersHorizontal size={11} />
+            Advanced Filters
+            {activeAdvFilterCount > 0 && (
+              <span style={{ background: "var(--accent)", color: "white", borderRadius: 99, padding: "0 5px", fontSize: 9, fontWeight: 700 }}>
+                {activeAdvFilterCount}
+              </span>
+            )}
+          </span>
+          <ChevronDown size={10} style={{ transform: showAdvanced ? "rotate(180deg)" : "none", transition: "transform .15s" }} />
+        </button>
+
+        {showAdvanced && (
+          <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6, paddingBottom: 4 }}>
+            {/* Publisher */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Publisher</label>
+              <select
+                value={advPublisher}
+                onChange={(e) => setAdvPublisher(e.target.value)}
+                className="input"
+                style={{ flex: 1, fontSize: 11, padding: "3px 6px" }}
+              >
+                <option value="">All</option>
+                {publishers.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </div>
+
+            {/* Quartile */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Quartile</label>
+              <div style={{ display: "flex", gap: 3 }}>
+                {["Q1", "Q2", "Q3", "Q4", "Unranked"].map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => setAdvQuartile(advQuartile === q ? "" : q)}
+                    style={{
+                      appearance: "none", border: `1px solid ${advQuartile === q ? "var(--accent)" : "var(--rule)"}`,
+                      background: advQuartile === q ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "var(--paper)",
+                      color: advQuartile === q ? "var(--accent)" : "var(--ink-3)",
+                      padding: "2px 7px", borderRadius: 4, fontSize: 10, fontWeight: 600, cursor: "pointer",
+                      fontFamily: "var(--font-mono)",
+                    }}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Min SJR */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Min SJR</label>
+              <input
+                className="input"
+                type="number"
+                step="0.1"
+                min="0"
+                value={advMinSjr}
+                onChange={(e) => setAdvMinSjr(e.target.value)}
+                placeholder="e.g. 1.0"
+                style={{ flex: 1, fontSize: 11, padding: "3px 6px" }}
+              />
+            </div>
+
+            {/* Min Citations */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Min Cites</label>
+              <input
+                className="input"
+                type="number"
+                min="0"
+                value={advMinCitations}
+                onChange={(e) => setAdvMinCitations(e.target.value)}
+                placeholder="e.g. 50"
+                style={{ flex: 1, fontSize: 11, padding: "3px 6px" }}
+              />
+            </div>
+
+            {/* Sort */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Sort by</label>
+              <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
+                {[["relevance", "Relevance"], ["year", "Year"], ["citations", "Citations"], ["sjr", "SJR"]].map(([val, label]) => (
+                  <button
+                    key={val}
+                    onClick={() => setSortBy(val)}
+                    style={{
+                      appearance: "none", border: `1px solid ${sortBy === val ? "var(--accent)" : "var(--rule)"}`,
+                      background: sortBy === val ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "var(--paper)",
+                      color: sortBy === val ? "var(--accent)" : "var(--ink-3)",
+                      padding: "2px 7px", borderRadius: 4, fontSize: 10, fontWeight: 600, cursor: "pointer",
+                      fontFamily: "var(--font-mono)",
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Clear */}
+            {(activeAdvFilterCount > 0 || sortBy !== "relevance") && (
+              <button
+                onClick={() => { setAdvPublisher(""); setAdvQuartile(""); setAdvMinSjr(""); setAdvMinCitations(""); setSortBy("relevance"); }}
+                style={{ appearance: "none", border: "none", background: "transparent", color: "var(--err)", fontSize: 10, cursor: "pointer", padding: 0, textAlign: "left" }}
+              >
+                Clear all filters
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Count bar */}
+      <div style={{ padding: "5px 12px", fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
+        {visible.length} shown
+      </div>
+
+      {/* Paper list */}
+      <div style={{ flex: 1, overflow: "auto", padding: "2px 8px 12px" }}>
+        {isProcessing && (
+          <div style={{ padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ fontSize: 12, color: "var(--accent)", display: "flex", alignItems: "center", gap: 8, fontFamily: "var(--font-mono)" }}>
+              <RefreshCw size={12} className="animate-spin" />
+              Indexing papers…
+            </div>
+            {[...Array(4)].map((_, i) => (
+              <div key={i} style={{ padding: 10, border: "1px solid var(--rule)", borderRadius: 8, background: "var(--paper)" }}>
+                <div style={{ height: 11, borderRadius: 3, width: `${60 + Math.random() * 30}%`, background: "var(--bg-3)", marginBottom: 6 }} />
+                <div style={{ height: 9, borderRadius: 3, width: `${40 + Math.random() * 25}%`, background: "var(--bg-3)" }} />
+              </div>
+            ))}
+          </div>
+        )}
+        {visible.map((p) => (
+          <PaperRow
+            key={p.id}
+            paper={p}
+            selected={selectedId === p.id}
+            onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
+            onPin={() => handlePin(p)}
+            onDelete={() => handleDelete(p.id)}
+          />
+        ))}
+        {visible.length === 0 && !isProcessing && (
+          <div style={{ padding: "30px 12px", textAlign: "center", color: "var(--ink-4)" }}>
+            <div style={{ fontSize: 13, marginBottom: 6 }}>
+              {researchPapers.length === 0 ? "No papers yet. Use the chat to search and index papers." : "No papers match this filter."}
+            </div>
+            {filter !== "all" && (
+              <button className="btn sm" onClick={() => setFilter("all")}>Clear filter</button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Footer */}
+      <div style={{ padding: "8px 12px", borderTop: "1px solid var(--rule)", background: "var(--bg-2)", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
+        <span>{pinnedCount} pinned · {pdfCount} with PDF</span>
+        <button className="btn ghost sm" onClick={loadPapers}><RefreshCw size={11} /> Refresh</button>
+      </div>
+    </div>
+  );
+}

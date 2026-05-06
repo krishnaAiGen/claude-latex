@@ -74,11 +74,11 @@ export async function listProjects(): Promise<{ projects: Project[] }> {
   return res.json();
 }
 
-export async function createProject(name: string, description?: string): Promise<{ project: Project }> {
+export async function createProject(name: string, description?: string, source?: string): Promise<{ project: Project }> {
   const res = await fetch(`${API_BASE}/api/projects`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ name, description }),
+    body: JSON.stringify({ name, description, source }),
   });
   check401(res); if (!res.ok) throw new Error("Failed to create project");
   const data = await res.json();
@@ -524,6 +524,123 @@ export async function uploadChatAttachment(projectId: string, file: File): Promi
     const err = await res.json().catch(() => ({ detail: "Upload failed" }));
     throw new Error(err.detail || "Failed to upload attachment");
   }
+  return res.json();
+}
+
+// ─── Onboarding API ─────────────────────────────────────────────────────────
+
+export async function submitOnboarding(data: { role?: string; organization?: string; institution?: string }) {
+  const res = await fetch(`${API_BASE}/api/auth/onboarding`, { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify(data) });
+  check401(res); if (!res.ok) throw new Error("Failed to save onboarding"); return res.json();
+}
+
+export async function skipOnboarding() {
+  const res = await fetch(`${API_BASE}/api/auth/skip-onboarding`, { method: "POST", headers: jsonAuthHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to skip onboarding"); return res.json();
+}
+
+// ─── User Review API ────────────────────────────────────────────────────────
+
+export async function submitUserReview(rating: number, text?: string) {
+  const res = await fetch(`${API_BASE}/api/reviews/user-review`, { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify({ rating, text }) });
+  check401(res); if (!res.ok) throw new Error("Failed to submit review"); return res.json();
+}
+
+export async function getMyReview(): Promise<{ review: { rating: number; text: string | null; created_at: string } | null }> {
+  const res = await fetch(`${API_BASE}/api/reviews/user-review`, { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch review"); return res.json();
+}
+
+// ─── Research API ───────────────────────────────────────────────────────────
+
+import type { ResearchPaperData } from "./types";
+
+export async function fetchResearchPapers(projectId: string, q?: string): Promise<{ papers: ResearchPaperData[]; total: number }> {
+  const url = new URL(`${API_BASE}/api/projects/${projectId}/research/papers`);
+  if (q) url.searchParams.set("q", q);
+  const res = await fetch(url.toString(), { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch papers");
+  return res.json();
+}
+
+export async function deleteResearchPaper(projectId: string, paperId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}`, { method: "DELETE", headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to delete paper");
+}
+
+export async function updatePaper(projectId: string, paperId: string, data: { user_notes?: string | null; pinned?: boolean }): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}`, {
+    method: "PATCH", headers: jsonAuthHeaders(), body: JSON.stringify(data),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to update paper");
+}
+
+export async function fetchResearchContent(projectId: string): Promise<{ content: object | null }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/content`, { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch content");
+  return res.json();
+}
+
+export async function saveResearchContent(projectId: string, content: object): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/content`, {
+    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ content }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to save content");
+}
+
+export async function uploadPaperPdf(projectId: string, paperId: string, file: File): Promise<void> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: formData,
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Upload failed" }));
+    throw new Error(err.detail || "Failed to upload PDF");
+  }
+}
+
+export function getPaperStreamUrl(projectId: string, paperId: string): string {
+  return `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`;
+}
+
+export async function fetchResearchChatHistory(projectId: string): Promise<{ messages: Array<{ role: string; content: string; timestamp: string }> }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, { headers: authHeaders() });
+  check401(res); if (!res.ok) return { messages: [] };
+  return res.json();
+}
+
+export async function saveResearchChatHistory(projectId: string, messages: Array<{ role: string; content: string; timestamp: string }>): Promise<void> {
+  await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, {
+    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ messages }),
+  }).catch(() => {});
+}
+
+export async function fetchResearchNotes(projectId: string): Promise<{ notes: Array<{ id: string; color: string; subject: string; text: string; time: string }> }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, { headers: authHeaders() });
+  check401(res); if (!res.ok) return { notes: [] };
+  return res.json();
+}
+
+export async function saveResearchNotes(projectId: string, notes: Array<{ id: string; color: string; subject: string; text: string; time: string }>): Promise<void> {
+  await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, {
+    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ notes }),
+  }).catch(() => {});
+}
+
+// ─── Dashboard Stats API ─────────────────────────────────────────────────────
+
+export async function fetchDashboardStats(): Promise<{
+  research: { papers: number; conversations: number; notes: number };
+  writing: { words: number; conversations: number };
+  review: { reviewed: number };
+}> {
+  const res = await fetch(`${API_BASE}/api/stats`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) return { research: { papers: 0, conversations: 0, notes: 0 }, writing: { words: 0, conversations: 0 }, review: { reviewed: 0 } };
   return res.json();
 }
 

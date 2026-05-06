@@ -90,6 +90,11 @@ async def websocket_endpoint(
                 await _handle_review_chat(ws, data, user_id)
                 continue
 
+            # ── Research chat message ─────────────────────────────────────
+            if msg_type == "research_chat_message":
+                await _handle_research_chat(ws, data, user_id, project_id)
+                continue
+
             if msg_type != "chat_message":
                 continue
 
@@ -439,5 +444,60 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
                 "type": "error",
                 "message": f"Review chat error: {str(e)}",
             }))
+        except Exception:
+            pass
+
+
+# ── Research Chat Handler ────────────────────────────────────────────────────
+
+async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str) -> None:
+    """Handle a research_chat_message WebSocket event."""
+    from app.agent.nodes.research_agent import run_research_agent
+    from app.services.usage_tracker import check_quota, usage_user_id_ctx, usage_project_id_ctx
+
+    content = data.get("content", "")
+    model = data.get("model")
+    editor_content = data.get("editor_content")
+
+    if not content:
+        return
+
+    # Quota check
+    allowed, _, reason = await check_quota(user_id)
+    if not allowed:
+        msg = "Please redeem a coupon to use research tools." if reason == "no_coupon" else "No credits remaining."
+        await ws.send_text(json.dumps({"type": "error", "message": msg}))
+        return
+
+    print(f"\n[research-chat] User: {user_id[:8]}... | Project: {project_id[:8]}...")
+    print(f"[research-chat] Query: {content[:100]}")
+
+    try:
+        await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Researching..."}))
+
+        # Set context vars for usage tracking
+        usage_user_id_ctx.set(user_id)
+        usage_project_id_ctx.set(project_id)
+        ws_ctx.set(ws)
+
+        result = await run_research_agent(
+            project_id=project_id,
+            user_instruction=content,
+            model=model,
+            editor_content=editor_content,
+        )
+
+        await ws.send_text(json.dumps({
+            "type": "research_chat_response",
+            "message": result.get("response_message", ""),
+        }))
+
+        print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
+
+    except Exception as e:
+        print(f"[research-chat] Error: {e}")
+        traceback.print_exc()
+        try:
+            await ws.send_text(json.dumps({"type": "error", "message": f"Research error: {str(e)}"}))
         except Exception:
             pass

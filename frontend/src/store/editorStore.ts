@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { startReview as startReviewApi } from "@/lib/api";
+import type { Editor } from "@tiptap/react";
 import type {
   ChatMessageData,
   Comment,
@@ -17,12 +18,15 @@ import type {
   BenchmarkPaper,
   ReviewConfig,
   UsageSummary,
+  ResearchPaperData,
 } from "@/lib/types";
 
 interface AuthUser {
   id: string;
   email: string;
   name: string | null;
+  onboarding_completed?: boolean;
+  has_reviewed?: boolean;
 }
 
 interface EditorStore {
@@ -139,6 +143,32 @@ interface EditorStore {
   appendReviewChatStreaming: (content: string) => void;
   clearReviewChatStreaming: () => void;
 
+  // Research mode
+  researchPapers: ResearchPaperData[];
+  researchLibraryFilters: {
+    query: string; filter: string; sortBy: string;
+    advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string;
+  };
+  setResearchLibraryFilters: (f: Partial<{
+    query: string; filter: string; sortBy: string;
+    advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string;
+  }>) => void;
+  researchChatMode: "plan" | "edit";
+  researchChatMessages: ChatMessageData[];
+  researchStreaming: string;
+  isResearchProcessing: boolean;
+  researchEditorInstance: Editor | null;
+  setResearchPapers: (papers: ResearchPaperData[]) => void;
+  addResearchPaper: (paper: ResearchPaperData) => void;
+  removeResearchPaper: (id: string) => void;
+  setResearchChatMode: (mode: "plan" | "edit") => void;
+  addResearchChatMessage: (msg: ChatMessageData) => void;
+  setResearchChatMessages: (msgs: ChatMessageData[]) => void;
+  appendResearchStreaming: (content: string) => void;
+  clearResearchStreaming: () => void;
+  setResearchProcessing: (p: boolean) => void;
+  setResearchEditorInstance: (editor: Editor | null) => void;
+
   // Left sidebar
   leftTab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks";
   setLeftTab: (tab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks") => void;
@@ -154,7 +184,8 @@ interface EditorStore {
   activeFilePath: string;
 
   // Theme
-  theme: "dark" | "light";
+  theme: "light" | "obsidian" | "parchment" | "slate" | "dusk";
+  setTheme: (theme: "light" | "obsidian" | "parchment" | "slate" | "dusk") => void;
 
   // WebSocket
   wsConnected: boolean;
@@ -163,7 +194,7 @@ interface EditorStore {
   toggleSidebar: () => void;
   setFileTree: (tree: FileNode[]) => void;
   setActiveFile: (path: string) => void;
-  toggleTheme: () => void;
+  toggleTheme: () => void; // kept for compat — cycles through themes
   setLatexContent: (content: string) => void;
   setSavedContent: (content: string) => void;
   setSelectedText: (
@@ -336,6 +367,26 @@ export const useEditorStore = create<EditorStore>((set) => ({
   appendReviewChatStreaming: (content) => set((s) => ({ reviewChatStreaming: s.reviewChatStreaming + content })),
   clearReviewChatStreaming: () => set({ reviewChatStreaming: "" }),
 
+  // Research mode
+  researchPapers: [],
+  researchLibraryFilters: { query: "", filter: "all", sortBy: "relevance", advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "" },
+  setResearchLibraryFilters: (f) => set((s) => ({ researchLibraryFilters: { ...s.researchLibraryFilters, ...f } })),
+  researchChatMode: "plan",
+  researchChatMessages: [],
+  researchStreaming: "",
+  isResearchProcessing: false,
+  researchEditorInstance: null,
+  setResearchPapers: (papers) => set({ researchPapers: papers }),
+  addResearchPaper: (paper) => set((s) => ({ researchPapers: [paper, ...s.researchPapers] })),
+  removeResearchPaper: (id) => set((s) => ({ researchPapers: s.researchPapers.filter((p) => p.id !== id) })),
+  setResearchChatMode: (mode) => set({ researchChatMode: mode }),
+  addResearchChatMessage: (msg) => set((s) => ({ researchChatMessages: [...s.researchChatMessages, msg] })),
+  setResearchChatMessages: (msgs) => set({ researchChatMessages: msgs }),
+  appendResearchStreaming: (content) => set((s) => ({ researchStreaming: s.researchStreaming + content })),
+  clearResearchStreaming: () => set({ researchStreaming: "" }),
+  setResearchProcessing: (p) => set({ isResearchProcessing: p }),
+  setResearchEditorInstance: (editor) => set({ researchEditorInstance: editor }),
+
   // Collaboration
   myRole: null,
   draftVersion: 0,
@@ -405,7 +456,13 @@ export const useEditorStore = create<EditorStore>((set) => ({
   fileTree: [],
   activeFilePath: "main.tex",
 
-  theme: (typeof window !== "undefined" && localStorage.getItem("theme") === "dark") ? "dark" : "light",
+  theme: (() => {
+    if (typeof window === "undefined") return "light";
+    const saved = localStorage.getItem("theme");
+    if (saved === "obsidian" || saved === "parchment" || saved === "slate" || saved === "dusk") return saved;
+    if (saved === "dark") return "obsidian"; // migrate old value
+    return "light";
+  })() as "light" | "obsidian" | "parchment" | "slate" | "dusk",
 
   wsConnected: false,
 
@@ -416,12 +473,21 @@ export const useEditorStore = create<EditorStore>((set) => ({
 
   setActiveFile: (path) => set({ activeFilePath: path }),
 
+  setTheme: (next) => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem("theme", next);
+      document.documentElement.setAttribute("data-theme", next === "light" ? "" : next);
+    }
+    set({ theme: next });
+  },
+
   toggleTheme: () =>
     set((state) => {
-      const next = state.theme === "dark" ? "light" : "dark";
+      const order = ["light", "obsidian", "parchment", "slate", "dusk"] as const;
+      const next = order[(order.indexOf(state.theme) + 1) % order.length];
       if (typeof window !== "undefined") {
         localStorage.setItem("theme", next);
-        document.documentElement.setAttribute("data-theme", next === "dark" ? "dark" : "");
+        document.documentElement.setAttribute("data-theme", next === "light" ? "" : next);
       }
       return { theme: next };
     }),

@@ -48,9 +48,9 @@ export function useVenueTypes(area: string | null) {
 
 // ── Semi-static data (revalidate in background) ──────────────────────────
 
-/** List all projects for current user. */
+/** List all projects for current user (writing + research). */
 export function useProjects() {
-  return useSWR("/api/projects?source=writing", fetcher, {
+  return useSWR("/api/projects", fetcher, {
     revalidateOnFocus: true, dedupingInterval: 600000,
   });
 }
@@ -141,7 +141,7 @@ export function useSharedProjects() {
 
 // ── Cache invalidation helpers ────────────────────────────────────────────
 
-export function invalidateProjects() { mutate("/api/projects?source=writing"); }
+export function invalidateProjects() { mutate("/api/projects"); }
 export function invalidateReviews() { mutate("/api/reviews"); }
 export function invalidateReviewProjects() { mutate("/api/review-projects"); }
 export function invalidateProjectReviews(pid: string) { mutate(`/api/projects/${pid}/reviews`); }

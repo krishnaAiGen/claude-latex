@@ -16,6 +16,7 @@ router = APIRouter()
 class CreateProjectRequest(BaseModel):
     name: str
     description: str | None = None
+    source: str | None = None  # "writing" | "research"
 
 
 class UpdateProjectRequest(BaseModel):
@@ -72,17 +73,20 @@ async def create_project(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    source = body.source or "writing"
     project = Project(
         user_id=user["id"],
         name=body.name,
         description=body.description,
+        source=source,
     )
     db.add(project)
     await db.commit()
     await db.refresh(project)
 
-    # Create default main.tex in S3
-    ensure_default_tex(user["id"], str(project.id), DEFAULT_LATEX)
+    # Create default main.tex in S3 (only for writing projects)
+    if source == "writing":
+        ensure_default_tex(user["id"], str(project.id), DEFAULT_LATEX)
 
     return {
         "project": {

@@ -7,7 +7,7 @@ import {
   BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { createProject, deleteProject, uploadForReview, fetchUsage } from "@/lib/api";
+import { createProject, deleteProject, uploadForReview, fetchUsage, fetchDashboardStats } from "@/lib/api";
 import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
 
@@ -21,11 +21,7 @@ const MODE_META = {
   review: { label: "Review", noun: "venue", accent: "var(--accent-3)", blurb: "Assigned conferences, journals, and rebuttal rounds." },
 } as const;
 
-const STATS: Record<DashMode, [string, string, string][]> = {
-  writing: [["Words", "16,080", "this month"], ["Equations", "94", "rendered"], ["Compiles", "312", "99.1% ok"]],
-  research: [["Papers", "214", "in library"], ["Highlights", "733", "captured"], ["Notes", "130", "written"]],
-  review: [["Assigned", "13", "this cycle"], ["Submitted", "8", "on time"], ["Rebuttals", "4", "to read"]],
-};
+// Stats are fetched dynamically — see useDashboardStats in the component
 
 const BAR_COLORS = ["var(--accent)", "var(--accent-2)", "var(--accent-3)"];
 const GLYPHS = ["∫", "Σ", "∇"];
@@ -238,6 +234,11 @@ export default function DashboardPage() {
   const router = useRouter();
   const { user, logout, theme, toggleTheme, token } = useEditorStore();
 
+  // Onboarding gate: redirect if not completed
+  useEffect(() => {
+    if (user && user.onboarding_completed === false) router.push("/onboarding");
+  }, [user, router]);
+
   // Credit gate: redirect to /settings if no coupon redeemed
   useEffect(() => {
     if (!token) return;
@@ -256,6 +257,17 @@ export default function DashboardPage() {
   const [view, setView] = useState<"grid" | "list">("grid");
   const [filter, setFilter] = useState("");
   const [creating, setCreating] = useState(false);
+
+  // Dashboard stats
+  const [dashStats, setDashStats] = useState<{
+    research: { papers: number; conversations: number; notes: number };
+    writing: { words: number; conversations: number };
+    review: { reviewed: number };
+  } | null>(null);
+
+  useEffect(() => {
+    fetchDashboardStats().then(setDashStats).catch(() => {});
+  }, []);
   const [newName, setNewName] = useState("");
   const { data: projData, isLoading: projLoading } = useProjects();
   const { data: revProjData, isLoading: revProjLoading } = useReviewProjects();
@@ -294,12 +306,12 @@ export default function DashboardPage() {
     if (!name) return;
     setCreatingLoading(true);
     try {
-      await createProject(name);
+      await createProject(name, undefined, activeMode === "research" ? "research" : "writing");
       setNewName(""); setCreating(false);
       showToast(`"${name}" created`);
     } catch { showToast("Failed to create"); }
     finally { setCreatingLoading(false); }
-  }, [newName]);
+  }, [newName, activeMode]);
 
   const handleDelete = useCallback(async (id: string, name: string) => {
     setDeletingId(id);
@@ -330,8 +342,25 @@ export default function DashboardPage() {
   const meta = MODE_META[activeMode];
   const hero = HERO_TEXT[activeMode];
 
+  const dash = dashStats;
+  const fmt = (n: number) => n.toLocaleString();
+  const statsCards: [string, string, string][] = activeMode === "research"
+    ? [
+        ["Papers", dash ? fmt(dash.research.papers) : "—", "indexed"],
+        ["Conversations", dash ? fmt(dash.research.conversations) : "—", "total"],
+        ["Notes", dash ? fmt(dash.research.notes) : "—", "written"],
+      ]
+    : activeMode === "writing"
+    ? [
+        ["Words", dash ? fmt(dash.writing.words) : "—", "across projects"],
+        ["Conversations", dash ? fmt(dash.writing.conversations) : "—", "total"],
+      ]
+    : [
+        ["Reviewed", dash ? fmt(dash.review.reviewed) : "—", "by agent"],
+      ];
+
   // Writing shows projects, Research is separate (coming soon), Review shows review projects + writing projects
-  const rawList = activeMode === "writing" ? projects : [];
+  const rawList = activeMode === "writing" ? projects.filter(p => !p.source || p.source === "writing") : [];
   const visible = rawList.filter(p => p.name.toLowerCase().includes(filter.toLowerCase()));
   const visibleReviewProjects = reviewProjects.filter((rp: ReviewProject) =>
     rp.name.toLowerCase().includes(filter.toLowerCase()) ||
@@ -358,6 +387,40 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen paper-bg" style={{ display: "flex", flexDirection: "column", height: "100vh", overflow: "hidden" }}>
+
+      {/* Rate us banner — shows until user submits a review */}
+      {user && user.has_reviewed === false && (
+        <div
+          style={{
+            background: "color-mix(in oklab, var(--warn) 10%, var(--bg))",
+            borderBottom: "1px solid color-mix(in oklab, var(--warn) 20%, var(--rule))",
+            padding: "6px 20px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 8,
+            fontSize: 12,
+            color: "var(--ink-2)",
+          }}
+        >
+          <span>Enjoying ScholarSK? We&apos;d love your feedback.</span>
+          <button
+            onClick={() => router.push("/settings#review")}
+            style={{
+              background: "none",
+              border: "1px solid var(--warn)",
+              borderRadius: 4,
+              color: "var(--warn)",
+              fontSize: 11,
+              fontWeight: 600,
+              padding: "2px 8px",
+              cursor: "pointer",
+            }}
+          >
+            Rate us
+          </button>
+        </div>
+      )}
 
       {/* ── Header ── */}
       <header style={{
@@ -402,7 +465,7 @@ export default function DashboardPage() {
 
           {/* Theme */}
           <button onClick={toggleTheme} className="btn ghost icon" title="Toggle theme">
-            {theme === "dark" ? <Sun size={14} style={{ color: "var(--warn)" }} /> : <Moon size={14} style={{ color: "var(--ink-3)" }} />}
+            {(theme === "obsidian" || theme === "dusk") ? <Sun size={14} style={{ color: "var(--warn)" }} /> : <Moon size={14} style={{ color: "var(--ink-3)" }} />}
           </button>
 
           {/* User menu dropdown */}
@@ -555,8 +618,8 @@ export default function DashboardPage() {
             </div>
 
             {/* Right: stats */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
-              {STATS[activeMode].map(([k, v, s]) => (
+            <div style={{ display: "grid", gridTemplateColumns: `repeat(${statsCards.length}, 1fr)`, gap: 12 }}>
+              {statsCards.map(([k, v, s]) => (
                 <div key={k} className="card" style={{ padding: 14 }}>
                   <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>{k}</div>
                   <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, letterSpacing: "-0.01em", marginTop: 2, color: "var(--ink)" }}>{v}</div>
@@ -698,20 +761,62 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* Research: coming soon */}
-          {!loading && activeMode === "research" && (
-            <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
-              <div style={{
-                width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
-                background: "conic-gradient(from 210deg, var(--accent-2), var(--accent-3), var(--accent), var(--accent-2))",
-                display: "grid", placeItems: "center", fontSize: 28, fontFamily: "var(--font-serif)", color: "white",
-              }}>Σ</div>
-              <p style={{ fontSize: 16, fontWeight: 600, color: "var(--ink)", marginBottom: 6 }}>Research collections — coming soon</p>
-              <p style={{ fontSize: 13, color: "var(--ink-3)", marginBottom: 6 }}>
-                Reading lists, literature reviews, and annotated paper libraries will be available here.
-              </p>
-            </div>
-          )}
+          {/* Research projects */}
+          {!loading && activeMode === "research" && (() => {
+            const researchProjects = projects.filter((p) => p.source === "research");
+            if (researchProjects.length === 0) return (
+              <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
+                <div style={{
+                  width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
+                  background: "conic-gradient(from 210deg, var(--accent-2), var(--accent-3), var(--accent), var(--accent-2))",
+                  display: "grid", placeItems: "center", fontSize: 28, fontFamily: "var(--font-serif)", color: "white",
+                }}>Σ</div>
+                <p style={{ fontSize: 16, fontWeight: 600, color: "var(--ink)", marginBottom: 6 }}>No research collections yet</p>
+                <p style={{ fontSize: 13, color: "var(--ink-3)" }}>
+                  Create a collection to start indexing papers and brainstorming ideas.
+                </p>
+              </div>
+            );
+            return (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 12 }}>
+                {researchProjects.map((p) => (
+                  <div
+                    key={p.id}
+                    className="card"
+                    onClick={() => router.push(`/editor/${p.id}?mode=research`)}
+                    style={{ padding: 16, cursor: "pointer", transition: "box-shadow .15s", position: "relative" }}
+                    onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "var(--shadow-2)")}
+                    onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "")}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                      <BookOpen size={16} style={{ color: "var(--accent-2)" }} />
+                      <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", flex: 1 }}>{p.name}</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginBottom: 10 }}>
+                      {new Date(p.created_at).toLocaleDateString()}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); handleDelete(p.id, p.name); }}
+                        className="btn ghost icon sm"
+                        style={{ color: "var(--err)" }}
+                        title="Delete collection"
+                      >
+                        {deletingId === p.id ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                      </button>
+                      <button
+                        className="btn sm"
+                        onClick={(e) => { e.stopPropagation(); router.push(`/editor/${p.id}?mode=research`); }}
+                        style={{ gap: 4 }}
+                      >
+                        Open <span style={{ fontSize: 13 }}>→</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
 
           {/* Writing: empty state */}
           {!loading && activeMode === "writing" && projects.length === 0 && (

@@ -2,9 +2,9 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Ticket, Zap, User } from "lucide-react";
+import { ArrowLeft, Ticket, Zap, User, Star } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { fetchUsage, redeemCoupon } from "@/lib/api";
+import { fetchUsage, redeemCoupon, getMyReview, submitUserReview } from "@/lib/api";
 import type { UsageSummary } from "@/lib/types";
 
 export default function SettingsPage() {
@@ -14,6 +14,14 @@ export default function SettingsPage() {
   const [couponCode, setCouponCode] = useState("");
   const [redeeming, setRedeeming] = useState(false);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
+
+  // Review state
+  const [reviewRating, setReviewRating] = useState(0);
+  const [reviewText, setReviewText] = useState("");
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewMessage, setReviewMessage] = useState<{ text: string; ok: boolean } | null>(null);
+  const [existingReview, setExistingReview] = useState<{ rating: number; text: string | null } | null>(null);
+  const [editingReview, setEditingReview] = useState(false);
 
   const loadUsage = useCallback(() => {
     if (!token) return;
@@ -26,6 +34,14 @@ export default function SettingsPage() {
       return;
     }
     loadUsage();
+    // Load existing review
+    getMyReview().then((r) => {
+      if (r.review) {
+        setExistingReview(r.review);
+        setReviewRating(r.review.rating);
+        setReviewText(r.review.text || "");
+      }
+    }).catch(() => {});
   }, [token, router, loadUsage]);
 
   const handleRedeem = async () => {
@@ -44,6 +60,25 @@ export default function SettingsPage() {
       setMessage({ text: (err as Error).message, ok: false });
     } finally {
       setRedeeming(false);
+    }
+  };
+
+  const handleReviewSubmit = async () => {
+    if (reviewRating === 0) return;
+    setReviewSubmitting(true);
+    setReviewMessage(null);
+    try {
+      await submitUserReview(reviewRating, reviewText || undefined);
+      setReviewMessage({ text: "Thank you for your review!", ok: true });
+      setExistingReview({ rating: reviewRating, text: reviewText || null });
+      setEditingReview(false);
+      // Update user flag in store
+      const store = useEditorStore.getState();
+      if (store.user) store.setAuth({ ...store.user, has_reviewed: true }, store.token!);
+    } catch (err) {
+      setReviewMessage({ text: (err as Error).message, ok: false });
+    } finally {
+      setReviewSubmitting(false);
     }
   };
 
@@ -250,6 +285,106 @@ export default function SettingsPage() {
               >
                 Upgrade to Pro — Coming Soon
               </button>
+            )}
+          </div>
+        </section>
+        {/* Review Section */}
+        <section id="review" style={{ marginBottom: 32 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
+            <Star size={16} style={{ color: "var(--warn)" }} />
+            <h2 style={{ fontSize: 14, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".05em", fontFamily: "var(--font-mono)", color: "var(--ink-2)", margin: 0 }}>
+              Rate ScholarSK
+            </h2>
+          </div>
+
+          <div className="card" style={{ padding: "20px" }}>
+            {existingReview && !editingReview ? (
+              <>
+                <div style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 8 }}>
+                  {[1, 2, 3, 4, 5].map((s) => (
+                    <Star
+                      key={s}
+                      size={20}
+                      fill={s <= existingReview.rating ? "var(--warn)" : "none"}
+                      style={{ color: "var(--warn)" }}
+                    />
+                  ))}
+                </div>
+                {existingReview.text && (
+                  <p style={{ fontSize: 13, color: "var(--ink-2)", margin: "0 0 10px", fontStyle: "italic" }}>
+                    &ldquo;{existingReview.text}&rdquo;
+                  </p>
+                )}
+                <button
+                  onClick={() => setEditingReview(true)}
+                  style={{ background: "none", border: "none", color: "var(--accent)", fontSize: 12, cursor: "pointer", padding: 0, textDecoration: "underline" }}
+                >
+                  Edit review
+                </button>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: 13, color: "var(--ink-3)", marginBottom: 10 }}>
+                  How would you rate your experience?
+                </div>
+
+                {/* Star picker */}
+                <div style={{ display: "flex", gap: 4, marginBottom: 12 }}>
+                  {[1, 2, 3, 4, 5].map((s) => (
+                    <button
+                      key={s}
+                      onClick={() => setReviewRating(s)}
+                      style={{ background: "none", border: "none", cursor: "pointer", padding: 2 }}
+                    >
+                      <Star
+                        size={24}
+                        fill={s <= reviewRating ? "var(--warn)" : "none"}
+                        style={{ color: "var(--warn)", transition: "all .15s" }}
+                      />
+                    </button>
+                  ))}
+                </div>
+
+                {/* Text */}
+                <textarea
+                  className="textarea"
+                  value={reviewText}
+                  onChange={(e) => setReviewText(e.target.value)}
+                  placeholder="Tell us what you think (optional)"
+                  rows={3}
+                  style={{ width: "100%", fontSize: 13, marginBottom: 10 }}
+                />
+
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <button
+                    onClick={handleReviewSubmit}
+                    disabled={reviewRating === 0 || reviewSubmitting}
+                    className="btn accent sm"
+                  >
+                    {reviewSubmitting ? "Submitting..." : existingReview ? "Update Review" : "Submit Review"}
+                  </button>
+                  {editingReview && (
+                    <button
+                      onClick={() => setEditingReview(false)}
+                      style={{ background: "none", border: "none", color: "var(--ink-4)", fontSize: 12, cursor: "pointer" }}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+
+                {reviewMessage && (
+                  <div
+                    style={{
+                      marginTop: 10, padding: "8px 12px", borderRadius: 6, fontSize: 12, fontWeight: 500,
+                      background: reviewMessage.ok ? "color-mix(in oklab, var(--ok) 12%, transparent)" : "color-mix(in oklab, var(--err) 12%, transparent)",
+                      color: reviewMessage.ok ? "var(--ok)" : "var(--err)",
+                    }}
+                  >
+                    {reviewMessage.text}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </section>
