@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter } from "lucide-react";
+import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
@@ -24,7 +24,11 @@ interface Props {
 }
 
 export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: Props) {
-  const { researchPapers, setResearchPapers, token } = useEditorStore();
+  const { researchPapers, setResearchPapers, token, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
+  const { query: queueSearch, filter: queueFilter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations } = researchLibraryFilters;
+  const setQueueSearch = (v: string) => setResearchLibraryFilters({ query: v });
+  const setQueueFilter = (v: string) => setResearchLibraryFilters({ filter: v });
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [activeColor, setActiveColor] = useState("hl-y");
   const [noteFilter, setNoteFilter] = useState<"all" | "paper">("all");
   const [highlightTarget, setHighlightTarget] = useState<{ quote: string; page: number } | null>(null);
@@ -134,40 +138,171 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
       <Panel defaultSize={20} minSize={12}>
       {/* Reading queue sidebar */}
       <aside style={{ height: "100%", background: "var(--bg-2)", display: "flex", flexDirection: "column", overflow: "hidden" }}>
-        <div style={{ padding: "12px 12px 8px", borderBottom: "1px solid var(--rule)" }}>
-          <button className="btn ghost sm" onClick={onBack} style={{ padding: "4px 8px" }}>
-            <ArrowLeft size={11} /> Research
-          </button>
-          <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginTop: 8 }}>
-            Reading queue
+        {/* Header */}
+        <div style={{ padding: "10px 10px 8px", borderBottom: "1px solid var(--rule)" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+            <button className="btn ghost sm" onClick={onBack} style={{ padding: "4px 8px" }}>
+              <ArrowLeft size={11} /> Research
+            </button>
+            <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{queue.length} papers</span>
           </div>
-        </div>
-        <div style={{ flex: 1, overflow: "auto", padding: "4px 6px" }}>
-          {queue.length === 0 && (
-            <div style={{ padding: "20px 10px", textAlign: "center", color: "var(--ink-4)", fontSize: 11 }}>
-              No papers indexed yet. Use Research mode to search and add papers.
+          {/* Search */}
+          <div style={{ position: "relative", marginBottom: 6 }}>
+            <Search size={11} style={{ position: "absolute", left: 7, top: 7, color: "var(--ink-4)" }} />
+            <input
+              className="input"
+              value={queueSearch}
+              onChange={(e) => setQueueSearch(e.target.value)}
+              placeholder="Filter papers…"
+              style={{ paddingLeft: 24, fontSize: 11, padding: "5px 8px 5px 24px" }}
+            />
+          </div>
+          {/* Filter pills */}
+          <div style={{ display: "flex", gap: 3, marginBottom: 5 }}>
+            {([["all", "All"], ["pinned", "Pinned"], ["pdf", "PDF"]] as const).map(([val, label]) => (
+              <button
+                key={val}
+                onClick={() => setQueueFilter(val)}
+                style={{
+                  appearance: "none", flex: 1, cursor: "pointer", padding: "3px 0",
+                  borderRadius: 5, fontSize: 10, fontWeight: 600,
+                  border: `1px solid ${queueFilter === val ? "color-mix(in oklab, var(--accent) 35%, var(--rule))" : "var(--rule)"}`,
+                  background: queueFilter === val ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
+                  color: queueFilter === val ? "var(--accent)" : "var(--ink-3)",
+                  display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 3,
+                }}
+              >
+                {val === "pinned" && <Star size={9} />}
+                {val === "pdf" && <FileText size={9} />}
+                {label}
+              </button>
+            ))}
+          </div>
+          {/* Advanced filters toggle */}
+          <button
+            onClick={() => setShowAdvanced(!showAdvanced)}
+            style={{
+              appearance: "none", width: "100%", cursor: "pointer", padding: "3px 6px",
+              borderRadius: 5, fontSize: 10, fontWeight: 500,
+              border: `1px solid ${(advPublisher || advQuartile || advMinSjr || advMinCitations) ? "color-mix(in oklab, var(--accent) 40%, var(--rule))" : "var(--rule)"}`,
+              background: (advPublisher || advQuartile || advMinSjr || advMinCitations) ? "color-mix(in oklab, var(--accent) 8%, transparent)" : "transparent",
+              color: (advPublisher || advQuartile || advMinSjr || advMinCitations) ? "var(--accent)" : "var(--ink-3)",
+              display: "flex", alignItems: "center", justifyContent: "space-between",
+            }}
+          >
+            <span style={{ display: "flex", alignItems: "center", gap: 3 }}>
+              <SlidersHorizontal size={9} /> Advanced · Sort
+            </span>
+            <ChevronDown size={9} style={{ transform: showAdvanced ? "rotate(180deg)" : "none", transition: "transform .15s" }} />
+          </button>
+          {showAdvanced && (
+            <div style={{ marginTop: 5, display: "flex", flexDirection: "column", gap: 4 }}>
+              {/* Sort */}
+              <div style={{ display: "flex", gap: 2 }}>
+                {[["relevance", "Rel"], ["year", "Year"], ["citations", "Cites"], ["sjr", "SJR"]].map(([v, l]) => (
+                  <button key={v} onClick={() => setResearchLibraryFilters({ sortBy: v })}
+                    style={{ appearance: "none", flex: 1, cursor: "pointer", padding: "2px 0", borderRadius: 4, fontSize: 9.5, fontWeight: 600,
+                      border: `1px solid ${sortBy === v ? "var(--accent)" : "var(--rule)"}`,
+                      background: sortBy === v ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "transparent",
+                      color: sortBy === v ? "var(--accent)" : "var(--ink-3)", fontFamily: "var(--font-mono)",
+                    }}>{l}</button>
+                ))}
+              </div>
+              {/* Quartile */}
+              <div style={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
+                {["Q1","Q2","Q3","Q4","Unranked"].map((q) => (
+                  <button key={q} onClick={() => setResearchLibraryFilters({ advQuartile: advQuartile === q ? "" : q })}
+                    style={{ appearance: "none", cursor: "pointer", padding: "2px 5px", borderRadius: 4, fontSize: 9.5, fontWeight: 600,
+                      border: `1px solid ${advQuartile === q ? "var(--accent)" : "var(--rule)"}`,
+                      background: advQuartile === q ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "transparent",
+                      color: advQuartile === q ? "var(--accent)" : "var(--ink-3)", fontFamily: "var(--font-mono)",
+                    }}>{q}</button>
+                ))}
+              </div>
+              {/* Min citations */}
+              <input className="input" type="number" min="0" value={advMinCitations}
+                onChange={(e) => setResearchLibraryFilters({ advMinCitations: e.target.value })}
+                placeholder="Min citations" style={{ fontSize: 10, padding: "3px 6px" }} />
+              {/* Min SJR */}
+              <input className="input" type="number" step="0.1" min="0" value={advMinSjr}
+                onChange={(e) => setResearchLibraryFilters({ advMinSjr: e.target.value })}
+                placeholder="Min SJR score" style={{ fontSize: 10, padding: "3px 6px" }} />
+              {(advPublisher || advQuartile || advMinSjr || advMinCitations || sortBy !== "relevance") && (
+                <button onClick={() => setResearchLibraryFilters({ advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "", sortBy: "relevance" })}
+                  style={{ appearance: "none", border: "none", background: "transparent", color: "var(--err)", fontSize: 9.5, cursor: "pointer", padding: 0, textAlign: "left" }}>
+                  Clear all
+                </button>
+              )}
             </div>
           )}
-          {queue.map((p) => (
-            <button
-              key={p.id}
-              onClick={() => onSelectPaper(p.id)}
-              style={{
-                appearance: "none", cursor: "pointer", textAlign: "left", width: "100%",
-                padding: "7px 9px", borderRadius: 6, marginBottom: 2,
-                border: `1px solid ${p.id === paper.id ? "color-mix(in oklab, var(--accent) 35%, var(--rule))" : "transparent"}`,
-                background: p.id === paper.id ? "color-mix(in oklab, var(--accent) 8%, var(--paper))" : "transparent",
-                display: "flex", flexDirection: "column", gap: 2,
-              }}
-            >
-              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink)", lineHeight: 1.3 }}>
-                {p.title.length > 60 ? p.title.slice(0, 60) + "…" : p.title}
+        </div>
+        {/* Paper list */}
+        <div style={{ flex: 1, overflow: "auto", padding: "4px 6px" }}>
+          {(() => {
+            const q = queueSearch.toLowerCase();
+            let visible = queue.filter((p) => {
+              if (q && !p.title.toLowerCase().includes(q) && !p.authors.toLowerCase().includes(q)) return false;
+              if (queueFilter === "pinned" && !p.pinned) return false;
+              if (queueFilter === "pdf" && !p.has_pdf) return false;
+              if (advQuartile) {
+                if (advQuartile === "Unranked" && p.sjr_quartile) return false;
+                if (advQuartile !== "Unranked" && p.sjr_quartile !== advQuartile) return false;
+              }
+              if (advMinSjr) { const min = parseFloat(advMinSjr); if (!isNaN(min) && (p.sjr ?? 0) < min) return false; }
+              if (advMinCitations) { const min = parseInt(advMinCitations); if (!isNaN(min) && p.citations < min) return false; }
+              return true;
+            });
+            if (sortBy === "year") visible.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+            else if (sortBy === "citations") visible.sort((a, b) => b.citations - a.citations);
+            else if (sortBy === "sjr") visible.sort((a, b) => (b.sjr ?? 0) - (a.sjr ?? 0));
+            else visible.sort((a, b) => b.score - a.score);
+
+            if (queue.length === 0) return (
+              <div style={{ padding: "20px 10px", textAlign: "center", color: "var(--ink-4)", fontSize: 11 }}>
+                No papers indexed yet. Use Research mode to search and add papers.
               </div>
-              <div style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
-                {p.authors.split(",")[0]} · {p.year}
+            );
+            if (visible.length === 0) return (
+              <div style={{ padding: "16px 10px", textAlign: "center", color: "var(--ink-4)", fontSize: 11 }}>
+                No papers match this filter.
               </div>
-            </button>
-          ))}
+            );
+            return visible.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => onSelectPaper(p.id)}
+                style={{
+                  appearance: "none", cursor: "pointer", textAlign: "left", width: "100%",
+                  padding: "7px 9px", borderRadius: 6, marginBottom: 2,
+                  border: `1px solid ${p.id === paper?.id ? "color-mix(in oklab, var(--accent) 35%, var(--rule))" : "transparent"}`,
+                  background: p.id === paper?.id ? "color-mix(in oklab, var(--accent) 8%, var(--paper))" : "transparent",
+                  display: "flex", flexDirection: "column", gap: 3,
+                }}
+              >
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--ink)", lineHeight: 1.3 }}>
+                  {p.title.length > 55 ? p.title.slice(0, 55) + "…" : p.title}
+                </div>
+                <div style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
+                  {p.authors.split(",")[0]}{p.year ? ` · ${p.year}` : ""}
+                </div>
+                {p.venue && (
+                  <div style={{ fontSize: 9.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {p.venue}{p.sjr_quartile ? ` · ${p.sjr_quartile}` : ""}
+                  </div>
+                )}
+                <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  {p.citations > 0 && (
+                    <span style={{ fontSize: 9.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
+                      cited by {p.citations.toLocaleString()}
+                    </span>
+                  )}
+                  <span style={{ flex: 1 }} />
+                  {p.has_pdf && <FileText size={9} style={{ color: "var(--ok)", flexShrink: 0 }} />}
+                  {p.pinned && <Star size={9} style={{ color: "var(--warn)", flexShrink: 0 }} />}
+                </div>
+              </button>
+            ));
+          })()}
         </div>
       </aside>
       </Panel>

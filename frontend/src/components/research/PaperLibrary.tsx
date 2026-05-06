@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { Search, Library, Upload, Star, AlertTriangle, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { fetchResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
 import PaperRow from "./PaperRow";
@@ -12,16 +12,17 @@ interface Props {
 }
 
 export default function PaperLibrary({ projectId }: Props) {
-  const { researchPapers, setResearchPapers, removeResearchPaper } = useEditorStore();
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("all"); // all | pinned | nopdf | tag:X
-  const [sortBy, setSortBy] = useState("relevance"); // relevance | year | citations
+  const { researchPapers, setResearchPapers, removeResearchPaper, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
+  const { query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations } = researchLibraryFilters;
+  const setQuery = (v: string) => setResearchLibraryFilters({ query: v });
+  const setFilter = (v: string) => setResearchLibraryFilters({ filter: v });
+  const setSortBy = (v: string) => setResearchLibraryFilters({ sortBy: v });
+  const setAdvPublisher = (v: string) => setResearchLibraryFilters({ advPublisher: v });
+  const setAdvQuartile = (v: string) => setResearchLibraryFilters({ advQuartile: v });
+  const setAdvMinSjr = (v: string) => setResearchLibraryFilters({ advMinSjr: v });
+  const setAdvMinCitations = (v: string) => setResearchLibraryFilters({ advMinCitations: v });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [advPublisher, setAdvPublisher] = useState("");
-  const [advQuartile, setAdvQuartile] = useState("");
-  const [advMinSjr, setAdvMinSjr] = useState("");
-  const [advMinCitations, setAdvMinCitations] = useState("");
 
   const loadPapers = useCallback(() => {
     fetchResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
@@ -61,7 +62,7 @@ export default function PaperLibrary({ projectId }: Props) {
     }
     // Category filter
     if (filter === "pinned") xs = xs.filter((p) => p.pinned);
-    else if (filter === "nopdf") xs = xs.filter((p) => !p.has_pdf);
+    else if (filter === "pdf") xs = xs.filter((p) => p.has_pdf);
     else if (filter.startsWith("tag:")) {
       const tag = filter.slice(4);
       xs = xs.filter((p) => (p.tags || []).includes(tag));
@@ -94,7 +95,7 @@ export default function PaperLibrary({ projectId }: Props) {
   };
 
   const pinnedCount = researchPapers.filter((p) => p.pinned).length;
-  const noPdfCount = researchPapers.filter((p) => !p.has_pdf).length;
+  const pdfCount = researchPapers.filter((p) => p.has_pdf).length;
 
   const FilterPill = ({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) => (
     <button
@@ -138,7 +139,7 @@ export default function PaperLibrary({ projectId }: Props) {
       <div style={{ padding: "8px 10px 6px", display: "flex", gap: 4, flexWrap: "wrap", borderBottom: "1px solid var(--rule)" }}>
         <FilterPill on={filter === "all"} onClick={() => setFilter("all")}>All</FilterPill>
         <FilterPill on={filter === "pinned"} onClick={() => setFilter("pinned")}><Star size={10} /> Pinned</FilterPill>
-        <FilterPill on={filter === "nopdf"} onClick={() => setFilter("nopdf")}><AlertTriangle size={10} /> No PDF</FilterPill>
+        <FilterPill on={filter === "pdf"} onClick={() => setFilter("pdf")}><FileText size={10} /> PDF</FilterPill>
         {Object.entries(tagCounts).slice(0, 3).map(([t, n]) => (
           <FilterPill key={t} on={filter === `tag:${t}`} onClick={() => setFilter(filter === `tag:${t}` ? "all" : `tag:${t}`)}>
             {t} <span style={{ opacity: 0.5 }}>{n}</span>
@@ -317,7 +318,7 @@ export default function PaperLibrary({ projectId }: Props) {
 
       {/* Footer */}
       <div style={{ padding: "8px 12px", borderTop: "1px solid var(--rule)", background: "var(--bg-2)", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
-        <span>{pinnedCount} pinned · {noPdfCount} need PDF</span>
+        <span>{pinnedCount} pinned · {pdfCount} with PDF</span>
         <button className="btn ghost sm" onClick={loadPapers}><RefreshCw size={11} /> Refresh</button>
       </div>
     </div>

@@ -145,6 +145,14 @@ interface EditorStore {
 
   // Research mode
   researchPapers: ResearchPaperData[];
+  researchLibraryFilters: {
+    query: string; filter: string; sortBy: string;
+    advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string;
+  };
+  setResearchLibraryFilters: (f: Partial<{
+    query: string; filter: string; sortBy: string;
+    advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string;
+  }>) => void;
   researchChatMode: "plan" | "edit";
   researchChatMessages: ChatMessageData[];
   researchStreaming: string;
@@ -361,6 +369,8 @@ export const useEditorStore = create<EditorStore>((set) => ({
 
   // Research mode
   researchPapers: [],
+  researchLibraryFilters: { query: "", filter: "all", sortBy: "relevance", advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "" },
+  setResearchLibraryFilters: (f) => set((s) => ({ researchLibraryFilters: { ...s.researchLibraryFilters, ...f } })),
   researchChatMode: "plan",
   researchChatMessages: [],
   researchStreaming: "",
