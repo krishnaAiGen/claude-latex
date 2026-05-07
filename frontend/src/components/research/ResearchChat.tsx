@@ -285,6 +285,15 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           </div>
         ))}
 
+        {researchToolSteps.length > 0 && (
+          <div className="fadein" style={{ padding: "10px 12px", borderRadius: 10, background: "var(--paper)", border: "1px solid var(--rule)" }}>
+            <div style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
+              🔍 <span>indexing · {researchToolSteps.length} step{researchToolSteps.length !== 1 ? "s" : ""}</span>
+            </div>
+            <ToolTimeline entries={researchToolSteps} isRunning={isResearchProcessing && !researchStreaming} />
+          </div>
+        )}
+
         {researchStreaming && (
           <div className="fadein" style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
             <div style={{ width: 24, height: 24, borderRadius: 6, flexShrink: 0, display: "grid", placeItems: "center", background: "linear-gradient(135deg, var(--accent), var(--accent-3))", color: "white" }}>
@@ -293,15 +302,6 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
             <div style={{ flex: 1, fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)" }} className="research-md">
               <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{researchStreaming}</ReactMarkdown>
             </div>
-          </div>
-        )}
-
-        {researchToolSteps.length > 0 && (
-          <div className="fadein" style={{ padding: "10px 12px", borderRadius: 10, background: "var(--paper)", border: "1px solid var(--rule)" }}>
-            <div style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
-              🔍 <span>indexing · {researchToolSteps.length} step{researchToolSteps.length !== 1 ? "s" : ""}</span>
-            </div>
-            <ToolTimeline entries={researchToolSteps} isRunning={isResearchProcessing && !researchStreaming} />
           </div>
         )}
 

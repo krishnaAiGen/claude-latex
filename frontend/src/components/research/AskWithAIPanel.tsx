@@ -1,0 +1,158 @@
+"use client";
+
+import { useState, useRef, useEffect, useCallback } from "react";
+import { Sparkles, X, Send, Loader2 } from "lucide-react";
+import { askPaperQuestion } from "@/lib/api";
+import { useEditorStore } from "@/store/editorStore";
+
+interface Props {
+  projectId: string;
+  paperId: string;
+  selectedText: string;
+  page: number;
+  onClose: () => void;
+}
+
+export default function AskWithAIPanel({ projectId, paperId, selectedText, page, onClose }: Props) {
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [indexing, setIndexing] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const { addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps } = useEditorStore();
+
+  useEffect(() => {
+    setTimeout(() => inputRef.current?.focus(), 60);
+  }, []);
+
+  const submit = useCallback(async () => {
+    if (!question.trim() || busy) return;
+
+    const q = question.trim();
+    setQuestion("");
+    setBusy(true);
+
+    // Add user message to the existing research chat
+    addResearchChatMessage({
+      id: crypto.randomUUID(),
+      role: "user",
+      content: `[p.${page}: "${selectedText.length > 120 ? selectedText.slice(0, 120) + "…" : selectedText}"]\n\n${q}`,
+      timestamp: new Date(),
+    });
+
+    clearResearchStreaming();
+    clearResearchToolSteps();
+    setResearchProcessing(true);
+    onClose();
+
+    let fullAnswer = "";
+    try {
+      for await (const event of askPaperQuestion(projectId, paperId, q, selectedText, page)) {
+        if (event.type === "step") {
+          addResearchToolStep({
+            label: event.step ?? "Step",
+            message: event.message ?? "",
+            color: event.color ?? "var(--accent-2)",
+          });
+        } else if (event.type === "indexing") {
+          setIndexing(true);
+        } else if (event.type === "text") {
+          setIndexing(false);
+          fullAnswer += event.text ?? "";
+          appendResearchStreaming(event.text ?? "");
+        } else if (event.type === "error") {
+          fullAnswer = event.text ?? "Something went wrong.";
+          break;
+        } else if (event.type === "done") {
+          break;
+        }
+      }
+    } catch {
+      fullAnswer = "Failed to reach the server. Please try again.";
+    }
+
+    clearResearchStreaming();
+    clearResearchToolSteps();
+    setResearchProcessing(false);
+    addResearchChatMessage({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content: fullAnswer || "No response received.",
+      timestamp: new Date(),
+    });
+
+    setBusy(false);
+    setIndexing(false);
+  }, [question, busy, projectId, paperId, selectedText, page, addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps, onClose]);
+
+  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+    if (e.key === "Escape") onClose();
+  }, [submit, onClose]);
+
+  return (
+    <div style={{
+      position: "absolute", top: 80, left: "50%", transform: "translateX(-50%)",
+      width: "min(480px, 90%)", zIndex: 200,
+      background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 12,
+      boxShadow: "0 12px 32px -8px rgba(26,24,20,0.28), 0 1px 0 rgba(255,255,255,0.5) inset",
+    }}>
+      {/* Header */}
+      <div style={{ padding: "10px 12px 8px", borderBottom: "1px solid var(--rule)", display: "flex", alignItems: "center", gap: 7 }}>
+        <Sparkles size={13} style={{ color: "oklch(65% 0.18 280)", flexShrink: 0 }} />
+        <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--ink)", fontFamily: "var(--font-ui)", flex: 1 }}>Ask with AI</span>
+        <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>answer → chat panel</span>
+        <button onClick={onClose} className="btn ghost sm icon"><X size={12} /></button>
+      </div>
+
+      {/* Quote */}
+      <div style={{ padding: "7px 12px", borderBottom: "1px solid var(--rule)" }}>
+        <div style={{
+          fontSize: 11, color: "var(--ink-3)", fontStyle: "italic", lineHeight: 1.45,
+          borderLeft: "2px solid oklch(65% 0.18 280)", paddingLeft: 7,
+        }}>
+          <span style={{ fontStyle: "normal", fontFamily: "var(--font-mono)", fontSize: 10, color: "oklch(65% 0.18 280)", fontWeight: 600 }}>p.{page} · </span>
+          "{selectedText.length > 160 ? selectedText.slice(0, 160) + "…" : selectedText}"
+        </div>
+      </div>
+
+      {/* Input */}
+      <div style={{ padding: "8px 10px", display: "flex", alignItems: "flex-end", gap: 6 }}>
+        <textarea
+          ref={inputRef}
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="Ask a question about this passage… (Enter to send)"
+          rows={2}
+          style={{
+            flex: 1, background: "transparent", border: "none", outline: "none",
+            resize: "none", fontFamily: "var(--font-ui)", fontSize: 12.5,
+            color: "var(--ink)", lineHeight: 1.5, minHeight: 38,
+          }}
+        />
+        <button
+          onClick={submit}
+          disabled={!question.trim() || busy}
+          style={{
+            appearance: "none", border: "none", borderRadius: 8, padding: "6px 8px",
+            background: question.trim() && !busy ? "oklch(65% 0.18 280)" : "var(--rule)",
+            color: question.trim() && !busy ? "#fff" : "var(--ink-4)",
+            cursor: question.trim() && !busy ? "pointer" : "default",
+            display: "flex", alignItems: "center", flexShrink: 0, transition: "background .15s",
+          }}
+        >
+          {busy
+            ? <Loader2 size={13} style={{ animation: "spin .8s linear infinite" }} />
+            : <Send size={13} />}
+          <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+        </button>
+      </div>
+
+      {indexing && (
+        <div style={{ padding: "0 12px 8px", fontSize: 10.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)", display: "flex", alignItems: "center", gap: 5 }}>
+          <Loader2 size={11} style={{ animation: "spin .8s linear infinite" }} /> Indexing paper sections for the first time…
+        </div>
+      )}
+    </div>
+  );
+}
