@@ -7,6 +7,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
 import PaperPdfViewer from "./PaperPdfViewer";
+import AskWithAIPanel from "./AskWithAIPanel";
 import type { ResearchPaperData } from "@/lib/types";
 
 const HL_COLORS = [
@@ -45,6 +46,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [askAIContext, setAskAIContext] = useState<{ text: string; page: number } | null>(null);
 
   // Load papers if store is empty (e.g. navigated directly to Read mode)
   useEffect(() => {
@@ -123,6 +125,10 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     setNoteText((t) => t || "");
     // Defer focus so the quote preview renders first
     setTimeout(() => noteTextareaRef.current?.focus(), 50);
+  }, []);
+
+  const handleAskWithAI = useCallback((quote: string, page: number) => {
+    setAskAIContext({ text: quote, page });
   }, []);
 
   return (
@@ -311,7 +317,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
 
       <Panel defaultSize={40} minSize={20}>
       {/* Paper viewer */}
-      <main style={{ height: "100%", overflow: "auto", background: "var(--bg)", display: "flex", justifyContent: "center", padding: "30px 20px 60px" }}>
+      <main style={{ height: "100%", overflow: "auto", background: "var(--bg)", display: "flex", justifyContent: "center", padding: "30px 20px 60px", position: "relative" }}>
         {!paper ? (
           /* Empty state — no paper selected */
           <div style={{ width: "min(100%, 720px)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16, color: "var(--ink-4)" }}>
@@ -327,6 +333,15 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
           </div>
         ) : (
         <div style={{ width: "min(100%, 720px)" }}>
+          {askAIContext && paper && (
+            <AskWithAIPanel
+              projectId={projectId}
+              paperId={paper.id}
+              selectedText={askAIContext.text}
+              page={askAIContext.page}
+              onClose={() => setAskAIContext(null)}
+            />
+          )}
           {/* Floating toolbar */}
           <div style={{
             position: "sticky", top: 0, zIndex: 5, marginBottom: 18,
@@ -406,6 +421,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                 title={paper.title}
                 highlightTarget={highlightTarget}
                 onTextSelect={handleTextSelect}
+                onAskWithAI={handleAskWithAI}
               />
             ) : (
               <div style={{ fontSize: 13, color: "var(--ink-4)", fontStyle: "italic", textAlign: "center", padding: "40px 0", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>

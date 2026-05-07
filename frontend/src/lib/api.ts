@@ -631,6 +631,39 @@ export async function saveResearchNotes(projectId: string, notes: Array<{ id: st
   }).catch(() => {});
 }
 
+export async function* askPaperQuestion(
+  projectId: string,
+  paperId: string,
+  question: string,
+  selectedText?: string,
+  page?: number,
+): AsyncGenerator<{ type: string; text?: string; step?: string; message?: string; color?: string }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/ask`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ question, selected_text: selectedText, page }),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Ask failed");
+
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() ?? "";
+    for (const part of parts) {
+      if (part.startsWith("data: ")) {
+        try { yield JSON.parse(part.slice(6)); } catch { /* skip malformed */ }
+      }
+    }
+  }
+}
+
 // ─── Dashboard Stats API ─────────────────────────────────────────────────────
 
 export async function fetchDashboardStats(): Promise<{

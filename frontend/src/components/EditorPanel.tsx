@@ -131,12 +131,15 @@ export default function EditorPanel() {
     if (!currentProjectId) return;
     if (activeFilePath !== prevFileRef.current) {
       prevFileRef.current = activeFilePath;
+      let ignore = false;
       readFile(currentProjectId, activeFilePath)
         .then((content) => {
+          if (ignore) return;
           useEditorStore.getState().setLatexContent(content);
           useEditorStore.getState().setSavedContent(content);
         })
         .catch(console.error);
+      return () => { ignore = true; };
     }
   }, [activeFilePath, currentProjectId]);
 

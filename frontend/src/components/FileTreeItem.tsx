@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { uploadFile, createFile } from "@/lib/api";
+import { flushEditorSave } from "@/hooks/useDocument";
 import type { FileNode } from "@/lib/types";
 
 interface FileTreeItemProps {
@@ -47,6 +48,7 @@ export default function FileTreeItem({ node, depth, onDelete, onRefresh }: FileT
     } else {
       const ext = "." + node.name.split(".").pop()?.toLowerCase();
       if (TEXT_EXTENSIONS.has(ext)) {
+        flushEditorSave();
         setActiveFile(node.path);
       }
     }

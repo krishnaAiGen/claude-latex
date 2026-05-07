@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, Loader2, StickyNote } from "lucide-react";
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, Loader2, StickyNote, Sparkles } from "lucide-react";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
@@ -17,9 +17,10 @@ interface Props {
   title?: string;
   highlightTarget?: HighlightTarget | null;
   onTextSelect?: (quote: string, page: number) => void;
+  onAskWithAI?: (quote: string, page: number) => void;
 }
 
-export default function PaperPdfViewer({ url, token, title, highlightTarget, onTextSelect }: Props) {
+export default function PaperPdfViewer({ url, token, title, highlightTarget, onTextSelect, onAskWithAI }: Props) {
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
   const [scale, setScale] = useState(1.0);
@@ -149,6 +150,14 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
     window.getSelection()?.removeAllRanges();
   }, [selectionPopup, onTextSelect]);
 
+  const handleAskWithAI = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!selectionPopup || !onAskWithAI) return;
+    onAskWithAI(selectionPopup.text, pageRef.current);
+    setSelectionPopup(null);
+    window.getSelection()?.removeAllRanges();
+  }, [selectionPopup, onAskWithAI]);
+
   const scaledWidth = Math.floor(pageWidth * scale);
 
   return (
@@ -157,30 +166,49 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
       {selectionPopup && typeof document !== "undefined" && createPortal(
         <div
           onMouseDown={(e) => e.stopPropagation()}
-          onClick={handleMakeNote}
           style={{
             position: "fixed",
             left: selectionPopup.x,
-            top: selectionPopup.y - 44,
+            top: selectionPopup.y - 48,
             zIndex: 99999,
             background: "var(--ink)",
-            color: "var(--bg)",
             borderRadius: 8,
-            padding: "5px 10px",
-            fontSize: 11.5,
-            fontFamily: "var(--font-ui)",
-            fontWeight: 600,
             display: "flex",
-            alignItems: "center",
-            gap: 6,
+            alignItems: "stretch",
             boxShadow: "var(--shadow-2)",
-            cursor: "pointer",
-            whiteSpace: "nowrap",
+            overflow: "hidden",
             pointerEvents: "all",
           }}
         >
-          <StickyNote size={12} />
-          Make note
+          <button
+            onClick={handleMakeNote}
+            style={{
+              appearance: "none", border: "none", background: "transparent",
+              color: "var(--bg)", padding: "6px 11px", fontSize: 11.5,
+              fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer",
+              display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap",
+            }}
+          >
+            <StickyNote size={12} />
+            Make note
+          </button>
+          {onAskWithAI && (
+            <>
+              <span style={{ width: 1, background: "color-mix(in oklab, var(--bg) 20%, transparent)", flexShrink: 0 }} />
+              <button
+                onClick={handleAskWithAI}
+                style={{
+                  appearance: "none", border: "none", background: "transparent",
+                  color: "oklch(80% 0.15 280)", padding: "6px 11px", fontSize: 11.5,
+                  fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer",
+                  display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap",
+                }}
+              >
+                <Sparkles size={12} />
+                Ask with AI
+              </button>
+            </>
+          )}
         </div>,
         document.body
       )}
@@ -256,7 +284,7 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
 
       {numPages > 0 && (
         <div style={{ marginTop: 8, textAlign: "center", fontSize: 10.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
-          Select text in the PDF to create a linked note · {numPages} pages
+          Select text · right-click to make a note or ask AI · {numPages} pages
         </div>
       )}
     </div>

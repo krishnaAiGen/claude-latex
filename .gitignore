@@ -42,6 +42,7 @@ backend/storage/
 
 # Docs (internal)
 docs/
+security.md
 
 # OS
 .DS_Store
