@@ -11,48 +11,86 @@ import type { EditorView } from "@codemirror/view";
 // This avoids calling doc.toString() on every keystroke.
 export const editorViewRef: { current: EditorView | null } = { current: null };
 
+// Module-level save timer so flushEditorSave can cancel it from outside the hook.
+const saveTimer: { current: ReturnType<typeof setTimeout> | undefined } = { current: undefined };
+
+/**
+ * Immediately save any unsaved editor content to the current file and cancel
+ * the pending debounce timer. Call this before switching files so no edits
+ * are lost and the timer can never fire against the wrong activeFilePath.
+ */
+export function flushEditorSave(): void {
+  clearTimeout(saveTimer.current);
+  const { activeFilePath, currentProjectId, savedContent } = useEditorStore.getState();
+  if (!currentProjectId) return;
+  const content = editorViewRef.current?.state.doc.toString() ?? "";
+  if (!content || content === savedContent) return;
+  const flushedPath = activeFilePath;
+  writeFile(currentProjectId, flushedPath, content)
+    .then(() => {
+      // Only update savedContent if the user is still on the same file;
+      // otherwise a slow network response would corrupt savedContent for the new file.
+      if (useEditorStore.getState().activeFilePath === flushedPath) {
+        useEditorStore.getState().setSavedContent(content);
+      }
+    })
+    .catch(console.error);
+}
+
 export function useDocument() {
-  const saveTimeout = useRef<NodeJS.Timeout>(undefined);
   const { setLatexContent, setSavedContent, activeFilePath, currentProjectId } = useEditorStore();
 
   const cancelPendingSave = useCallback(() => {
-    clearTimeout(saveTimeout.current);
+    clearTimeout(saveTimer.current);
   }, []);
 
-  // Load active file on mount
+  // Load active file on mount and on file switch
   useEffect(() => {
+    let ignore = false;
     const token = getToken();
     if (!token || !currentProjectId) return;
 
     readFile(currentProjectId, activeFilePath)
       .then((content) => {
+        if (ignore) return;
         setLatexContent(content);
         setSavedContent(content);
       })
       .catch(() => {
+        if (ignore) return;
         setLatexContent("");
         setSavedContent("");
       });
 
     getDraft(currentProjectId)
       .then((draft) => {
+        if (ignore) return;
         const store = useEditorStore.getState();
         store.setMainContent(draft.main_content);
         store.setDraftInfo(draft.forked_from_version, draft.main_version, draft.main_ahead);
       })
       .catch(() => {});
+
+    return () => { ignore = true; };
   }, [setLatexContent, setSavedContent, activeFilePath, currentProjectId]);
 
-  // Debounced auto-save — reads content from the CodeMirror view when timer fires
+  // Debounced auto-save — captures the file path at keystroke time so a file
+  // switch before the timer fires can never redirect the save to the wrong file.
   const debouncedSave = useCallback(
     () => {
-      clearTimeout(saveTimeout.current);
-      saveTimeout.current = setTimeout(() => {
-        const { activeFilePath, currentProjectId, savedContent } = useEditorStore.getState();
-        if (!currentProjectId) return;
+      clearTimeout(saveTimer.current);
+      // Capture which file the user is editing RIGHT NOW (not when the timer fires).
+      const { activeFilePath: pathAtKeystroke, currentProjectId: projectAtKeystroke } = useEditorStore.getState();
+      saveTimer.current = setTimeout(() => {
+        if (!projectAtKeystroke) return;
+        const { activeFilePath, savedContent } = useEditorStore.getState();
+        // If the user switched files before the timer fired, bail out — the
+        // editor content no longer belongs to pathAtKeystroke. flushEditorSave()
+        // is called on every file switch, so no edits are actually lost here.
+        if (activeFilePath !== pathAtKeystroke) return;
         const content = editorViewRef.current?.state.doc.toString() ?? "";
         if (!content || content === savedContent) return;
-        writeFile(currentProjectId, activeFilePath, content)
+        writeFile(projectAtKeystroke, pathAtKeystroke, content)
           .then(() => useEditorStore.getState().setSavedContent(content))
           .catch(console.error);
       }, 1000);

@@ -119,7 +119,7 @@ function WritingCard({
               <button
                 className="btn sm"
                 style={{ background: "var(--err)", borderColor: "var(--err)", color: "white", gap: 4, fontSize: 11 }}
-                onClick={e => { e.stopPropagation(); setConfirming(false); onDelete(); }}
+                onClick={e => { e.stopPropagation(); onDelete(); }}
                 disabled={deleting}
               >
                 {deleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
@@ -129,6 +129,7 @@ function WritingCard({
                 className="btn ghost sm"
                 style={{ fontSize: 11 }}
                 onClick={e => { e.stopPropagation(); setConfirming(false); }}
+                disabled={deleting}
               >
                 Cancel
               </button>
@@ -201,13 +202,13 @@ function WritingRow({
             <button
               className="btn sm"
               style={{ background: "var(--err)", borderColor: "var(--err)", color: "white", gap: 4, fontSize: 11 }}
-              onClick={e => { e.stopPropagation(); setConfirming(false); onDelete(); }}
+              onClick={e => { e.stopPropagation(); onDelete(); }}
               disabled={deleting}
             >
               {deleting ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
               {deleting ? "Deleting…" : "Confirm"}
             </button>
-            <button className="btn ghost sm" style={{ fontSize: 11 }} onClick={e => { e.stopPropagation(); setConfirming(false); }}>
+            <button className="btn ghost sm" style={{ fontSize: 11 }} disabled={deleting} onClick={e => { e.stopPropagation(); setConfirming(false); }}>
               Cancel
             </button>
           </>

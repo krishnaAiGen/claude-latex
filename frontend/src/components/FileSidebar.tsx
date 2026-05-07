@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useCallback, useRef, useState } from "react";
-import { FilePlus, FolderPlus, Upload, FolderUp, X, CheckCircle } from "lucide-react";
+import { FilePlus, FolderPlus, Upload, FolderUp, X, CheckCircle, Loader2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import {
   fetchFileTree,
@@ -54,6 +54,7 @@ export default function FileSidebar() {
   const { fileTree, setFileTree, toggleSidebar, currentProjectId, activeFilePath, setLatexContent, setSavedContent } = useEditorStore();
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
   const [newName, setNewName] = useState("");
+  const [creatingFile, setCreatingFile] = useState(false);
   const [upload, setUpload] = useState<UploadProgress | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -89,6 +90,7 @@ export default function FileSidebar() {
       return;
     }
     if (!currentProjectId) return;
+    setCreatingFile(true);
     try {
       if (creating === "folder") {
         await createFolder(currentProjectId, name);
@@ -98,9 +100,11 @@ export default function FileSidebar() {
       loadTree();
     } catch (e) {
       console.error(e);
+    } finally {
+      setCreatingFile(false);
+      setNewName("");
+      setCreating(null);
     }
-    setNewName("");
-    setCreating(null);
   }, [creating, newName, loadTree, currentProjectId]);
 
   const handleDelete = useCallback(
@@ -379,26 +383,44 @@ export default function FileSidebar() {
       {/* New file/folder input */}
       {creating && (
         <div className="px-2 py-1.5 border-b" style={{ borderColor: "var(--rule)" }}>
-          <input
-            ref={inputRef}
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") handleCreate();
-              if (e.key === "Escape") {
-                setCreating(null);
-                setNewName("");
-              }
-            }}
-            onBlur={handleCreate}
-            placeholder={creating === "folder" ? "Folder name..." : "File name..."}
-            className="w-full px-2 py-1 text-xs rounded border outline-none"
-            style={{
-              backgroundColor: "var(--paper)",
-              borderColor: "var(--accent)",
-              color: "var(--ink)",
-            }}
-          />
+          {creatingFile ? (
+            <div
+              className="flex items-center gap-2 px-2 py-1 text-xs rounded border"
+              style={{ backgroundColor: "var(--paper)", borderColor: "var(--accent)", color: "var(--ink-3)" }}
+            >
+              <Loader2 size={11} className="animate-spin" style={{ color: "var(--accent)", flexShrink: 0 }} />
+              Creating…
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={inputRef}
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleCreate();
+                  if (e.key === "Escape") {
+                    setCreating(null);
+                    setNewName("");
+                  }
+                }}
+                placeholder={creating === "folder" ? "Folder name..." : "File name..."}
+                className="flex-1 min-w-0 px-2 py-1 text-xs rounded border outline-none"
+                style={{
+                  backgroundColor: "var(--paper)",
+                  borderColor: "var(--accent)",
+                  color: "var(--ink)",
+                }}
+              />
+              <button
+                onMouseDown={(e) => { e.preventDefault(); handleCreate(); }}
+                className="btn sm"
+                style={{ fontSize: 11, padding: "3px 8px", flexShrink: 0, background: "var(--accent)", borderColor: "var(--accent)", color: "white" }}
+              >
+                Create
+              </button>
+            </div>
+          )}
         </div>
       )}
 

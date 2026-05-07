@@ -19,6 +19,43 @@ function stripLatexBoilerplate(code: string): string {
     .trim();
 }
 
+/** Generic code block with language label and a copy button below, matching research-mode style. */
+function CodeBlock({ className, children }: { className?: string; children?: React.ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const code = String(children).replace(/\n$/, "");
+  const lang = className?.replace("language-", "") || "";
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="my-2">
+      <div style={{ borderRadius: "6px 6px 0 0", borderBottom: "none", overflow: "hidden", border: "1px solid var(--rule)" }}>
+        {lang && (
+          <div style={{ padding: "3px 10px", background: "var(--bg-3)", fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--ink-3)", textTransform: "uppercase", letterSpacing: ".04em", borderBottom: "1px solid var(--rule)" }}>
+            {lang}
+          </div>
+        )}
+        <pre style={{ margin: 0, padding: "10px 12px", overflowX: "auto", fontSize: 12, lineHeight: 1.5, fontFamily: "var(--font-mono)", background: "var(--bg-3)", color: "var(--ink)" }}>
+          <code>{code}</code>
+        </pre>
+      </div>
+      <div style={{ border: "1px solid var(--rule)", borderTop: "none", borderRadius: "0 0 6px 6px", padding: "4px 8px", background: "var(--bg-2)", display: "flex" }}>
+        <button
+          onClick={handleCopy}
+          style={{ appearance: "none", border: "1px solid var(--rule)", borderRadius: 6, background: "var(--paper)", cursor: "pointer", padding: "3px 7px", display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: copied ? "var(--ok)" : "var(--ink-3)", transition: "color .15s" }}
+        >
+          {copied ? <Check size={11} /> : <Copy size={11} />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** Rendered preview of a LaTeX code block with a "Source" toggle and copy button. */
 function LaTeXPreview({ code }: { code: string }) {
   const [showSource, setShowSource] = useState(false);
@@ -279,13 +316,9 @@ export default function ChatMessage({ message }: ChatMessageProps) {
                       </code>
                     );
                   }
-                  return <code className={className as string} {...props}>{children}</code>;
+                  return <CodeBlock className={className as string}>{children}</CodeBlock>;
                 },
-                pre: ({ children }: { children?: React.ReactNode }) => (
-                  <pre className="p-3 rounded my-2 overflow-x-auto text-xs font-mono border" style={{ backgroundColor: "var(--bg-3)", borderColor: "var(--rule)", color: "var(--ink)" }}>
-                    {children}
-                  </pre>
-                ),
+                pre: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
                 blockquote: ({ children }: { children?: React.ReactNode }) => (
                   <blockquote className="pl-3 my-2 border-l-2 italic" style={{ borderColor: "var(--accent)", color: "var(--ink-3)" }}>{children}</blockquote>
                 ),
