@@ -279,7 +279,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                 }}
               >
                 <div style={{ color: "var(--ink-2)" }}>
-                  <span style={{ color: "var(--accent)" }}>✉</span> Subject: You&apos;re invited to &ldquo;{projectName}&rdquo; on ai·latex
+                  <span style={{ color: "var(--accent)" }}>✉</span> Subject: You&apos;re invited to &ldquo;{projectName}&rdquo; on Academic OS
                 </div>
                 <div style={{ opacity: 0.8, marginTop: 2 }}>
                   Invitees get a magic-link email — no password required.

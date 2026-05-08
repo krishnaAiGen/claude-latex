@@ -105,7 +105,7 @@ def search_google_scholar(query: str, num: int = 10, venue: str | None = None) -
 
 async def fetch_abstract(title: str) -> dict | None:
     """Look up a paper by title on Semantic Scholar and return abstract + URL."""
-    headers: dict[str, str] = {"User-Agent": "claude-latex/1.0"}
+    headers: dict[str, str] = {"User-Agent": "academic-os/1.0"}
     if settings.semantic_scholar_api_key:
         headers["x-api-key"] = settings.semantic_scholar_api_key
 
@@ -188,7 +188,7 @@ async def fetch_abstract_openalex(doi: str | None, title: str = "") -> dict | No
             resp = await client.get(
                 f"{_OA_WORKS_URL}/doi:{clean_doi}",
                 params=params,
-                headers={"User-Agent": "claude-latex/1.0 (mailto:support@scholarsk.com)"},
+                headers={"User-Agent": "academic-os/1.0 (mailto:support@scholarsk.com)"},
             )
             if resp.status_code in (404, 403):
                 logger.info("[OA] Not found: '%s'", short_title)

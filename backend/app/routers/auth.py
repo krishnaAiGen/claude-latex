@@ -1,5 +1,7 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -7,10 +9,16 @@ from app.services.auth import (
     authenticate_user,
     create_token,
     create_user,
+    create_unverified_user,
     get_user_by_email,
     get_user_by_google_id,
     create_oauth_user,
     verify_google_token,
+    set_otp,
+    hash_otp,
+    send_otp_email,
+    OTP_MAX_ATTEMPTS,
+    OTP_RESEND_COOLDOWN_SECONDS,
 )
 from app.middleware.auth import get_current_user, get_admin_user
 from app.models.user import User
@@ -30,15 +38,113 @@ def _user_dict(user) -> dict:
 router = APIRouter()
 
 
+# ─── Sign-up with email OTP verification ─────────────────────────────────────
+
+class SignupRequest(BaseModel):
+    email: EmailStr
+    password: str
+    name: str | None = None
+    organization: str | None = None
+    role: str | None = None
+
+
+@router.post("/auth/signup")
+async def signup(body: SignupRequest, db: AsyncSession = Depends(get_db)):
+    if len(body.password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+
+    existing = await get_user_by_email(db, body.email)
+    if existing:
+        if existing.is_verified:
+            raise HTTPException(status_code=409, detail="An account with this email already exists")
+        # Unverified account exists — resend OTP (treat as resend flow)
+        otp = await set_otp(db, existing)
+        send_otp_email(body.email, otp, existing.name)
+        return {"message": "Verification code resent", "email": body.email}
+
+    user = await create_unverified_user(db, body.email, body.password, body.name)
+    if body.organization:
+        user.organization = body.organization
+    if body.role:
+        user.role = body.role
+    otp = await set_otp(db, user)
+    send_otp_email(body.email, otp, body.name)
+    return {"message": "Verification code sent", "email": body.email}
+
+
+class VerifyOtpRequest(BaseModel):
+    email: EmailStr
+    otp: str
+
+
+@router.post("/auth/verify-otp")
+async def verify_otp(body: VerifyOtpRequest, db: AsyncSession = Depends(get_db)):
+    user = await get_user_by_email(db, body.email)
+    if not user:
+        raise HTTPException(status_code=404, detail="No account found for this email")
+    if user.is_verified:
+        raise HTTPException(status_code=400, detail="Email already verified — please sign in")
+
+    now = datetime.now(timezone.utc)
+
+    if not user.otp_code or not user.otp_expires_at:
+        raise HTTPException(status_code=400, detail="No verification code found — request a new one")
+    if now > user.otp_expires_at:
+        raise HTTPException(status_code=400, detail="Code expired — request a new one")
+    if user.otp_attempts >= OTP_MAX_ATTEMPTS:
+        raise HTTPException(status_code=429, detail="Too many incorrect attempts — request a new code")
+
+    if hash_otp(body.otp.strip()) != user.otp_code:
+        user.otp_attempts += 1
+        await db.commit()
+        remaining = OTP_MAX_ATTEMPTS - user.otp_attempts
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incorrect code — {remaining} attempt{'s' if remaining != 1 else ''} remaining",
+        )
+
+    # ✓ Valid — mark verified and clear OTP fields
+    user.is_verified = True
+    user.otp_code = None
+    user.otp_expires_at = None
+    user.otp_attempts = 0
+    user.otp_last_sent_at = None
+    await db.commit()
+    await db.refresh(user)
+
+    token = create_token(str(user.id))
+    return {"token": token, "user": _user_dict(user)}
+
+
+class ResendOtpRequest(BaseModel):
+    email: EmailStr
+
+
+@router.post("/auth/resend-otp")
+async def resend_otp(body: ResendOtpRequest, db: AsyncSession = Depends(get_db)):
+    user = await get_user_by_email(db, body.email)
+    if not user:
+        raise HTTPException(status_code=404, detail="No account found for this email")
+    if user.is_verified:
+        raise HTTPException(status_code=400, detail="Email already verified")
+
+    now = datetime.now(timezone.utc)
+    if user.otp_last_sent_at:
+        elapsed = (now - user.otp_last_sent_at).total_seconds()
+        if elapsed < OTP_RESEND_COOLDOWN_SECONDS:
+            wait = int(OTP_RESEND_COOLDOWN_SECONDS - elapsed)
+            raise HTTPException(status_code=429, detail=f"Please wait {wait}s before requesting a new code")
+
+    otp = await set_otp(db, user)
+    send_otp_email(body.email, otp, user.name)
+    return {"message": "Verification code sent"}
+
+
+# ─── Login ────────────────────────────────────────────────────────────────────
+
 class LoginRequest(BaseModel):
     email: str
     password: str
-
-
-class CreateUserRequest(BaseModel):
-    email: str
-    password: str
-    name: str | None = None
 
 
 @router.post("/auth/login")
@@ -46,10 +152,16 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     user = await authenticate_user(db, body.email, body.password)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid email or password")
-
+    if not user.is_verified:
+        raise HTTPException(
+            status_code=403,
+            detail="Email not verified — check your inbox for the 6-digit code",
+        )
     token = create_token(str(user.id))
     return {"token": token, "user": _user_dict(user)}
 
+
+# ─── Google OAuth ─────────────────────────────────────────────────────────────
 
 class GoogleAuthRequest(BaseModel):
     credential: str
@@ -77,6 +189,7 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
         user = await get_user_by_email(db, email)
         if user:
             user.google_id = google_id
+            user.is_verified = True  # linking confirms the email
             await db.commit()
             await db.refresh(user)
         else:
@@ -86,12 +199,22 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
     return {"token": token, "user": _user_dict(user)}
 
 
+# ─── Session ──────────────────────────────────────────────────────────────────
+
 @router.get("/auth/me")
 async def get_me(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     db_user = await db.get(User, user["id"])
     if not db_user:
         return {"user": user}
     return {"user": _user_dict(db_user)}
+
+
+# ─── Admin ────────────────────────────────────────────────────────────────────
+
+class CreateUserRequest(BaseModel):
+    email: str
+    password: str
+    name: str | None = None
 
 
 @router.post("/auth/create-user")

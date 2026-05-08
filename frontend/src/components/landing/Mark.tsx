@@ -7,10 +7,10 @@ export default function Mark({ size = 28 }: { size?: number }) {
         className="mark-glyph"
         style={{ width: size, height: size, fontSize: Math.round(size * 0.7), borderRadius: Math.round(size * 0.28) }}
       >
-        <span>C</span>
+        <span>A</span>
       </div>
       <div className="mark-name">
-        ai<em>·latex</em>
+        academic<em>·OS</em>
       </div>
     </div>
   );

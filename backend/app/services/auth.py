@@ -1,4 +1,8 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
+import logging
+import random
+import string
 
 import bcrypt
 from jose import jwt, JWTError
@@ -9,6 +13,52 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.user import User
+
+logger = logging.getLogger(__name__)
+
+OTP_EXPIRY_MINUTES = 10
+OTP_MAX_ATTEMPTS = 5
+OTP_RESEND_COOLDOWN_SECONDS = 60
+
+
+def generate_otp() -> str:
+    return "".join(random.choices(string.digits, k=6))
+
+
+def hash_otp(otp: str) -> str:
+    return hashlib.sha256(otp.encode()).hexdigest()
+
+
+def send_otp_email(email: str, otp: str, name: str | None = None) -> None:
+    if not settings.resend_api_key:
+        logger.warning("RESEND_API_KEY not set — OTP email not sent (otp=%s)", otp)
+        return
+    try:
+        import resend
+        resend.api_key = settings.resend_api_key
+        display = name or email.split("@")[0]
+        resend.Emails.send({
+            "from": "noreply@thesailab.com",
+            "to": email,
+            "subject": "Your verification code",
+            "html": f"""<!DOCTYPE html>
+<html>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f8f8f8;margin:0;padding:40px 20px;">
+  <div style="max-width:480px;margin:0 auto;background:#fff;border-radius:12px;padding:40px;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+    <h1 style="font-size:22px;color:#111;margin:0 0 8px;">Hi {display} — verify your email</h1>
+    <p style="color:#666;font-size:14px;margin:0 0 28px;">Use the code below to complete sign-up. It expires in {OTP_EXPIRY_MINUTES} minutes.</p>
+    <div style="background:#f3f0ff;border:2px solid #7c3aed;border-radius:10px;padding:24px;text-align:center;letter-spacing:14px;font-size:40px;font-weight:700;font-family:monospace;color:#5b21b6;">
+      {otp}
+    </div>
+    <p style="color:#aaa;font-size:12px;margin:24px 0 0;text-align:center;">
+      If you didn&rsquo;t create an account, you can ignore this email.
+    </p>
+  </div>
+</body>
+</html>""",
+        })
+    except Exception as exc:
+        logger.error("Failed to send OTP email to %s: %s", email, exc)
 
 
 def hash_password(password: str) -> str:
@@ -47,16 +97,43 @@ async def get_user_by_id(db: AsyncSession, user_id: str) -> User | None:
 
 
 async def create_user(db: AsyncSession, email: str, password: str, name: str | None = None, is_admin: bool = False) -> User:
+    """Create a pre-verified user (admin-created or seed accounts)."""
     user = User(
         email=email,
         password=hash_password(password),
         name=name,
         is_admin=is_admin,
+        is_verified=True,
     )
     db.add(user)
     await db.commit()
     await db.refresh(user)
     return user
+
+
+async def create_unverified_user(db: AsyncSession, email: str, password: str, name: str | None = None) -> User:
+    """Create a user pending email OTP verification."""
+    user = User(
+        email=email,
+        password=hash_password(password),
+        name=name,
+        is_verified=False,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+async def set_otp(db: AsyncSession, user: User) -> str:
+    """Generate a fresh OTP, store its hash, and return the plaintext code."""
+    otp = generate_otp()
+    user.otp_code = hash_otp(otp)
+    user.otp_expires_at = datetime.now(timezone.utc) + timedelta(minutes=OTP_EXPIRY_MINUTES)
+    user.otp_attempts = 0
+    user.otp_last_sent_at = datetime.now(timezone.utc)
+    await db.commit()
+    return otp
 
 
 async def authenticate_user(db: AsyncSession, email: str, password: str) -> User | None:
@@ -74,7 +151,8 @@ async def get_user_by_google_id(db: AsyncSession, google_id: str) -> User | None
 
 
 async def create_oauth_user(db: AsyncSession, email: str, name: str | None, google_id: str) -> User:
-    user = User(email=email, password=None, name=name, google_id=google_id, is_admin=False)
+    # OAuth users are auto-verified — Google already confirmed their email.
+    user = User(email=email, password=None, name=name, google_id=google_id, is_admin=False, is_verified=True)
     db.add(user)
     await db.commit()
     await db.refresh(user)

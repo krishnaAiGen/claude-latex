@@ -57,7 +57,7 @@ export default function ReviewOutput() {
                 const pid = reviewProjectId || currentProjectId;
                 if (pid && reviewId) {
                   const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-                  const authToken = localStorage.getItem("claude_latex_token") || "";
+                  const authToken = localStorage.getItem("academic_os_token") || "";
                   window.open(`${apiBase}/api/projects/${pid}/review/${reviewId}/pdf?token=${encodeURIComponent(authToken)}`, "_blank");
                 }
               }}

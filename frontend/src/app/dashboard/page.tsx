@@ -4,7 +4,7 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { createProject, deleteProject, uploadForReview, fetchUsage, fetchDashboardStats } from "@/lib/api";
@@ -434,10 +434,10 @@ export default function DashboardPage() {
           {/* Brand */}
           <div className="mark" style={{ flexShrink: 0 }}>
             <div className="mark-glyph" style={{ width: 24, height: 24, borderRadius: 7, fontSize: 16 }}>
-              <span>C</span>
+              <span>A</span>
             </div>
             <span style={{ fontFamily: "var(--font-serif)", fontSize: 16, color: "var(--ink-2)" }}>
-              ai<em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>·latex</em>
+              academic<em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>·OS</em>
             </span>
           </div>
           <div className="chip" style={{ background: "transparent", fontSize: 12 }}>Workspace · Personal</div>
@@ -460,6 +460,11 @@ export default function DashboardPage() {
             />
             <span className="kbd" style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", fontSize: 10 }}>⌘K</span>
           </div>
+
+          {/* Docs */}
+          <button className="btn ghost sm" title="Documentation" onClick={() => router.push("/docs")} style={{ gap: 5, fontSize: 12, color: "var(--ink-3)" }}>
+            <FileText size={13} /> Docs
+          </button>
 
           {/* Settings */}
           <button className="btn ghost icon" title="Settings"><Settings size={15} /></button>

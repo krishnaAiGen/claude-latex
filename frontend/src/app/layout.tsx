@@ -24,8 +24,8 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Claude LaTeX Editor",
-  description: "AI-powered LaTeX editor with Claude",
+  title: "Academic OS",
+  description: "The AI-native academic OS — research, write, and review papers in one workspace.",
 };
 
 export default function RootLayout({

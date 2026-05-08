@@ -29,7 +29,7 @@ import { fetchDocument, fetchUsage } from "@/lib/api";
 
 // fetch project metadata including role and name
 async function fetchProjectMeta(projectId: string): Promise<{ role: "owner" | "editor" | "commenter" | "viewer"; name: string }> {
-  const token = typeof window !== "undefined" ? localStorage.getItem("claude_latex_token") : null;
+  const token = typeof window !== "undefined" ? localStorage.getItem("academic_os_token") : null;
   if (!token) return { role: "viewer", name: "" };
   const res = await fetch(
     `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/projects/${projectId}`,

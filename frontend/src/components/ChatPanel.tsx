@@ -97,7 +97,7 @@ export default function ChatPanel() {
                 className="text-sm mb-2"
                 style={{ color: "var(--ink)" }}
               >
-                AI LaTeX Assistant
+                Academic OS Assistant
               </p>
               <p
                 className="text-xs leading-relaxed"

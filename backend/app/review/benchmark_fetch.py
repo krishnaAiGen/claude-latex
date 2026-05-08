@@ -141,7 +141,7 @@ def _search_google_scholar(
 
 async def _fetch_ss_abstract(title: str, rlog: ReviewLogger | None = None) -> dict | None:
     """Look up a paper by title on Semantic Scholar and return abstract + URL."""
-    headers: dict[str, str] = {"User-Agent": "claude-latex-review/1.0"}
+    headers: dict[str, str] = {"User-Agent": "academic-os-review/1.0"}
     if settings.semantic_scholar_api_key:
         headers["x-api-key"] = settings.semantic_scholar_api_key
 

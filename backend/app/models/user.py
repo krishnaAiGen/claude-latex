@@ -26,6 +26,12 @@ class User(Base):
     institution: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Review
     has_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Email verification
+    is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    otp_code: Mapped[str | None] = mapped_column(String(64), nullable=True)        # SHA-256 of the 6-digit code
+    otp_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    otp_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # failed verify attempts
+    otp_last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
