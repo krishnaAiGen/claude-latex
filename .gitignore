@@ -40,8 +40,8 @@ migration/
 # Storage & Cache
 backend/storage/
 
-# Docs (internal)
-docs/
+# Docs (internal — root level only, not app routes)
+/docs/
 security.md
 
 # OS
