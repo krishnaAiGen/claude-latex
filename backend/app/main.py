@@ -15,7 +15,7 @@ import app.models.research  # noqa: F401 — registers research_papers table wit
 from app.services.auth import ensure_admin_exists
 from app.services.venue_index import load_venues
 from app.agent.graph import init_agent
-app = FastAPI(title="Claude LaTeX Backend", version="0.1.0")
+app = FastAPI(title="Academic OS Backend", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,

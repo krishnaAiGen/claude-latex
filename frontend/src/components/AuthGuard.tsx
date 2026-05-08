@@ -12,8 +12,8 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
-    // Skip auth check on public route (landing)
-    if (pathname === "/login") {
+    // Skip auth check on public routes
+    if (pathname === "/login" || pathname === "/docs") {
       const token = getToken();
       const storedUser = getStoredUser();
       if (token && storedUser && !user) setAuth(storedUser, token);

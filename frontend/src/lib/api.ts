@@ -34,6 +34,41 @@ function check401(res: Response): void {
 
 // Auth APIs
 
+export async function signupApi(body: {
+  email: string; password: string; name?: string; organization?: string; role?: string;
+}) {
+  const res = await fetch(`${API_BASE}/api/auth/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({ detail: "Signup failed" }));
+  if (!res.ok) throw new Error(data.detail || "Signup failed");
+  return data;
+}
+
+export async function verifyOtpApi(email: string, otp: string) {
+  const res = await fetch(`${API_BASE}/api/auth/verify-otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, otp }),
+  });
+  const data = await res.json().catch(() => ({ detail: "Verification failed" }));
+  if (!res.ok) throw new Error(data.detail || "Verification failed");
+  return data;
+}
+
+export async function resendOtpApi(email: string) {
+  const res = await fetch(`${API_BASE}/api/auth/resend-otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  const data = await res.json().catch(() => ({ detail: "Failed to resend" }));
+  if (!res.ok) throw new Error(data.detail || "Failed to resend");
+  return data;
+}
+
 export async function loginApi(email: string, password: string) {
   const res = await fetch(`${API_BASE}/api/auth/login`, {
     method: "POST",

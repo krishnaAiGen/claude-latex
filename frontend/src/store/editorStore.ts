@@ -233,20 +233,20 @@ interface EditorStore {
 export const useEditorStore = create<EditorStore>((set) => ({
   // Auth
   user: null,
-  token: typeof window !== "undefined" ? localStorage.getItem("claude_latex_token") : null,
+  token: typeof window !== "undefined" ? localStorage.getItem("academic_os_token") : null,
 
   setAuth: (user, token) => {
     if (typeof window !== "undefined") {
-      localStorage.setItem("claude_latex_token", token);
-      localStorage.setItem("claude_latex_user", JSON.stringify(user));
+      localStorage.setItem("academic_os_token", token);
+      localStorage.setItem("academic_os_user", JSON.stringify(user));
     }
     set({ user, token });
   },
 
   logout: () => {
     if (typeof window !== "undefined") {
-      localStorage.removeItem("claude_latex_token");
-      localStorage.removeItem("claude_latex_user");
+      localStorage.removeItem("academic_os_token");
+      localStorage.removeItem("academic_os_user");
     }
     set({ user: null, token: null, messages: [], latexContent: "", fileTree: [] });
   },

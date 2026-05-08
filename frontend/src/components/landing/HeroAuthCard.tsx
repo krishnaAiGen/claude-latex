@@ -1,13 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { GoogleLogin } from "@react-oauth/google";
-import { loginApi, googleAuthApi } from "@/lib/api";
+import { loginApi, googleAuthApi, signupApi, verifyOtpApi, resendOtpApi } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
 
 type Mode = "signin" | "signup";
-type AuthStep = "credentials" | "org";
+type AuthStep = "credentials" | "org" | "otp";
+
+/** Validate that the string looks like a real email address. */
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+}
 
 function Avatar({ name, email, size = 32 }: { name: string; email: string; size?: number }) {
   const initials = (name || email).split(/[\s.@]+/).filter(Boolean).slice(0, 2).map((s) => s[0]?.toUpperCase()).join("");
@@ -19,6 +24,113 @@ function Avatar({ name, email, size = 32 }: { name: string; email: string; size?
     <div style={{ width: size, height: size, borderRadius: "50%", background: `linear-gradient(135deg, ${bg}, ${bg2})`, color: "#fff", display: "grid", placeItems: "center", fontFamily: "var(--font-ui)", fontWeight: 700, fontSize: size * 0.38, letterSpacing: ".02em", flexShrink: 0 }}>
       {initials || "?"}
     </div>
+  );
+}
+
+/** Six individual digit boxes for OTP entry. */
+function OtpInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const refs = useRef<(HTMLInputElement | null)[]>([]);
+
+  const focus = (i: number) => refs.current[i]?.focus();
+
+  const handleKey = (i: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Backspace") {
+      e.preventDefault();
+      const next = value.split("");
+      if (next[i]) { next[i] = ""; onChange(next.join("")); }
+      else if (i > 0) { next[i - 1] = ""; onChange(next.join("")); focus(i - 1); }
+    } else if (e.key === "ArrowLeft" && i > 0) { focus(i - 1); }
+    else if (e.key === "ArrowRight" && i < 5) { focus(i + 1); }
+  };
+
+  const handleChange = (i: number, e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value.replace(/\D/g, "");
+    if (!raw) return;
+    const next = value.split("").concat(Array(6).fill("")).slice(0, 6);
+    // Handle paste of multiple digits
+    const digits = raw.slice(0, 6 - i);
+    for (let j = 0; j < digits.length; j++) next[i + j] = digits[j];
+    onChange(next.join("").slice(0, 6));
+    const jumpTo = Math.min(i + digits.length, 5);
+    setTimeout(() => focus(jumpTo), 0);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    e.preventDefault();
+    const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+    const next = digits.padEnd(6, "").split("").slice(0, 6);
+    onChange(next.join(""));
+    setTimeout(() => focus(Math.min(digits.length, 5)), 0);
+  };
+
+  return (
+    <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+      {Array.from({ length: 6 }).map((_, i) => (
+        <input
+          key={i}
+          ref={(el) => { refs.current[i] = el; }}
+          type="text"
+          inputMode="numeric"
+          maxLength={1}
+          value={value[i] || ""}
+          onChange={(e) => handleChange(i, e)}
+          onKeyDown={(e) => handleKey(i, e)}
+          onPaste={handlePaste}
+          onFocus={(e) => e.target.select()}
+          style={{
+            width: 44, height: 52, textAlign: "center", fontSize: 22, fontWeight: 700,
+            fontFamily: "var(--font-mono)", borderRadius: 8, border: "2px solid",
+            borderColor: value[i] ? "var(--accent)" : "var(--rule)",
+            background: "var(--paper)", color: "var(--ink)", outline: "none",
+            transition: "border-color .12s",
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Resend button with a 60-second cooldown countdown. */
+function ResendButton({ email, onResent }: { email: string; onResent: (msg: string) => void }) {
+  const [countdown, setCountdown] = useState(60);
+  const [resending, setResending] = useState(false);
+
+  useEffect(() => {
+    if (countdown <= 0) return;
+    const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [countdown]);
+
+  const handleResend = async () => {
+    setResending(true);
+    try {
+      await resendOtpApi(email);
+      setCountdown(60);
+      onResent("New code sent — check your inbox");
+    } catch (e: unknown) {
+      onResent(e instanceof Error ? e.message : "Failed to resend");
+    } finally {
+      setResending(false);
+    }
+  };
+
+  if (countdown > 0) {
+    return (
+      <span style={{ fontSize: 12, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
+        Resend in {countdown}s
+      </span>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleResend}
+      disabled={resending}
+      style={{ background: "none", border: "none", cursor: "pointer", fontSize: 12, color: "var(--accent)", padding: 0, fontFamily: "var(--font-ui)" }}
+    >
+      {resending ? "Sending…" : "Resend code"}
+    </button>
   );
 }
 
@@ -34,11 +146,15 @@ export default function HeroAuthCard() {
   const [name, setName] = useState("");
   const [org, setOrg] = useState("");
   const [orgRole, setOrgRole] = useState("");
+  const [otp, setOtp] = useState("");
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [err, setErr] = useState("");
+  const [info, setInfo] = useState("");
 
-  useEffect(() => { if (mode === "signin") setAuthStep("credentials"); }, [mode]);
+  useEffect(() => {
+    if (mode === "signin") { setAuthStep("credentials"); setErr(""); setInfo(""); }
+  }, [mode]);
 
   const redirectAfterAuth = useCallback((authUser?: { onboarding_completed?: boolean }) => {
     if (authUser && !authUser.onboarding_completed) router.push("/onboarding");
@@ -47,21 +163,60 @@ export default function HeroAuthCard() {
 
   const submit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
-    setErr("");
-    if (!email || !password) { setErr("Fill in all fields"); return; }
-    if (mode === "signup" && authStep === "credentials") { setAuthStep("org"); return; }
-    if (mode === "signup" && authStep === "org" && !org.trim()) { setErr("Tell us your organization to continue"); return; }
-    setLoading(true);
-    try {
-      const data = await loginApi(email, password);
-      setAuth(data.user, data.token);
-      redirectAfterAuth(data.user);
-    } catch (e: unknown) {
-      setErr(e instanceof Error ? e.message : "Sign in failed");
-    } finally {
-      setLoading(false);
+    setErr(""); setInfo("");
+
+    // ── Sign-in ──────────────────────────────────────────────────────────────
+    if (mode === "signin") {
+      if (!email || !password) { setErr("Fill in all fields"); return; }
+      if (!isValidEmail(email)) { setErr("Enter a valid email address"); return; }
+      setLoading(true);
+      try {
+        const data = await loginApi(email, password);
+        setAuth(data.user, data.token);
+        redirectAfterAuth(data.user);
+      } catch (e: unknown) {
+        setErr(e instanceof Error ? e.message : "Sign in failed");
+      } finally { setLoading(false); }
+      return;
     }
-  }, [email, password, mode, authStep, org, setAuth, redirectAfterAuth]);
+
+    // ── Sign-up step 1 → 2 ───────────────────────────────────────────────────
+    if (authStep === "credentials") {
+      if (!email || !password || !name) { setErr("Fill in all fields"); return; }
+      if (!isValidEmail(email)) { setErr("Enter a valid email address — e.g. you@university.edu"); return; }
+      if (password.length < 8) { setErr("Password must be at least 8 characters"); return; }
+      setAuthStep("org");
+      return;
+    }
+
+    // ── Sign-up step 2 → call API → OTP step ────────────────────────────────
+    if (authStep === "org") {
+      if (!org.trim()) { setErr("Tell us your organization to continue"); return; }
+      setLoading(true);
+      try {
+        await signupApi({ email, password, name, organization: org, role: orgRole || undefined });
+        setOtp("");
+        setAuthStep("otp");
+        setInfo(`We sent a 6-digit code to ${email}`);
+      } catch (e: unknown) {
+        setErr(e instanceof Error ? e.message : "Sign up failed");
+      } finally { setLoading(false); }
+      return;
+    }
+
+    // ── OTP verification ─────────────────────────────────────────────────────
+    if (authStep === "otp") {
+      if (otp.length < 6) { setErr("Enter the 6-digit code from your email"); return; }
+      setLoading(true);
+      try {
+        const data = await verifyOtpApi(email, otp);
+        setAuth(data.user, data.token);
+        redirectAfterAuth(data.user);
+      } catch (e: unknown) {
+        setErr(e instanceof Error ? e.message : "Verification failed");
+      } finally { setLoading(false); }
+    }
+  }, [mode, authStep, email, password, name, org, orgRole, otp, setAuth, redirectAfterAuth]);
 
   if (user) {
     return (
@@ -77,12 +232,18 @@ export default function HeroAuthCard() {
     );
   }
 
+  // Step indicator labels — 3 steps for signup
+  const stepDone = (s: AuthStep) => {
+    const order: AuthStep[] = ["credentials", "org", "otp"];
+    return order.indexOf(authStep) > order.indexOf(s);
+  };
+
   return (
     <form onSubmit={submit} className="card rise" style={{ width: "min(420px, 100%)", padding: 28, position: "relative" }}>
       {/* Tabs */}
       <div style={{ display: "flex", gap: 6, padding: 4, background: "var(--bg-2)", borderRadius: 10, marginBottom: 22 }}>
         {(([["signin", "Sign in"], ["signup", "Create account"]] as const)).map(([k, l]) => (
-          <button key={k} type="button" onClick={() => { setMode(k); setAuthStep("credentials"); setErr(""); }}
+          <button key={k} type="button" onClick={() => { setMode(k); setAuthStep("credentials"); setErr(""); setInfo(""); }}
             style={{ flex: 1, padding: "8px 10px", borderRadius: 8, border: "none", cursor: "pointer", background: mode === k ? "var(--paper)" : "transparent", color: mode === k ? "var(--ink)" : "var(--ink-3)", boxShadow: mode === k ? "var(--shadow-1)" : "none", fontWeight: 600, fontSize: 13, transition: "all .18s var(--ease)", fontFamily: "var(--font-ui)" }}>
             {l}
           </button>
@@ -91,22 +252,33 @@ export default function HeroAuthCard() {
 
       {/* Signup step indicator */}
       {mode === "signup" && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-4)", letterSpacing: ".06em", textTransform: "uppercase" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 14, fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-4)", letterSpacing: ".06em", textTransform: "uppercase" }}>
           <span style={{ color: authStep === "credentials" ? "var(--accent)" : "var(--ok)", fontWeight: 700 }}>
-            {authStep === "credentials" ? "01" : "✓"} Account
+            {stepDone("credentials") ? "✓" : "01"} Account
           </span>
-          <span style={{ flex: 1, height: 1, background: authStep === "org" ? "var(--ok)" : "var(--rule)" }} />
-          <span style={{ color: authStep === "org" ? "var(--accent)" : "var(--ink-4)", fontWeight: authStep === "org" ? 700 : 400 }}>
-            02 Organization
+          <span style={{ flex: 1, height: 1, background: stepDone("credentials") ? "var(--ok)" : "var(--rule)" }} />
+          <span style={{ color: authStep === "org" ? "var(--accent)" : stepDone("org") ? "var(--ok)" : "var(--ink-4)", fontWeight: authStep === "org" || stepDone("org") ? 700 : 400 }}>
+            {stepDone("org") ? "✓" : "02"} Organization
+          </span>
+          <span style={{ flex: 1, height: 1, background: stepDone("org") ? "var(--ok)" : "var(--rule)" }} />
+          <span style={{ color: authStep === "otp" ? "var(--accent)" : "var(--ink-4)", fontWeight: authStep === "otp" ? 700 : 400 }}>
+            03 Verify
           </span>
         </div>
       )}
 
+      {/* Heading */}
       <h2 style={{ fontFamily: "var(--font-serif)", fontSize: 30, lineHeight: 1.1, margin: "0 0 4px", letterSpacing: "-0.01em", color: "var(--ink)" }}>
-        {mode === "signin" ? "Welcome back." : authStep === "credentials" ? "Start a draft." : "Where do you write?"}
+        {mode === "signin" ? "Welcome back."
+          : authStep === "credentials" ? "Start a draft."
+          : authStep === "org" ? "Where do you write?"
+          : "Check your inbox."}
       </h2>
       <p style={{ color: "var(--ink-3)", fontSize: 13, marginTop: 0, marginBottom: 20 }}>
-        {mode === "signin" ? "Pick up a paper where you left off." : authStep === "credentials" ? "1000 credits free, every month. No card required. All three modes included." : "Tell us your institution so we can route you to the right venue templates."}
+        {mode === "signin" ? "Pick up a paper where you left off."
+          : authStep === "credentials" ? "1000 credits free, every month. No card required."
+          : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
+          : info || `We emailed a 6-digit code to ${email}.`}
       </p>
 
       {/* Step 1: credentials */}
@@ -120,7 +292,17 @@ export default function HeroAuthCard() {
           )}
           <label style={{ display: "block", marginBottom: 12 }}>
             <div style={{ fontSize: 12, color: "var(--ink-3)", marginBottom: 6 }}>Email</div>
-            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ada@analytic-engine.org" />
+            <input
+              className="input"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="ada@analytic-engine.org"
+              onBlur={() => {
+                if (email && !isValidEmail(email)) setErr("Enter a valid email address");
+                else setErr("");
+              }}
+            />
           </label>
           <label style={{ display: "block", marginBottom: 6 }}>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--ink-3)", marginBottom: 6 }}>
@@ -164,13 +346,27 @@ export default function HeroAuthCard() {
         </div>
       )}
 
-      {err && <div style={{ fontSize: 12, color: "var(--err)", marginTop: 8 }}>{err}</div>}
+      {/* Step 3: OTP */}
+      {mode === "signup" && authStep === "otp" && (
+        <div className="fadein">
+          <OtpInput value={otp} onChange={setOtp} />
+          <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8, marginTop: 16 }}>
+            <span style={{ fontSize: 12, color: "var(--ink-4)" }}>Didn&rsquo;t get it?</span>
+            <ResendButton email={email} onResent={(msg) => { setInfo(msg); setErr(""); }} />
+          </div>
+        </div>
+      )}
+
+      {err && <div style={{ fontSize: 12, color: "var(--err)", marginTop: 10 }}>{err}</div>}
+      {!err && info && authStep !== "otp" && <div style={{ fontSize: 12, color: "var(--ok)", marginTop: 10 }}>{info}</div>}
 
       <button type="submit" className="btn primary" disabled={loading} style={{ width: "100%", justifyContent: "center", padding: "12px", marginTop: 16 }}>
-        {loading ? <><span className="td" /><span className="td" /><span className="td" /></>
+        {loading
+          ? <><span className="td" /><span className="td" /><span className="td" /></>
           : mode === "signin" ? <>Sign in →</>
           : authStep === "credentials" ? <>Continue →</>
-          : <>Finish & enter →</>}
+          : authStep === "org" ? <>Send verification code →</>
+          : <>Verify & enter →</>}
       </button>
 
       {(mode === "signin" || authStep === "credentials") && (

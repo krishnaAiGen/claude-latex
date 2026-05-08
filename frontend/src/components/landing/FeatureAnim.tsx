@@ -6,7 +6,8 @@ export type AnimKind =
   | "codemirror" | "aichat" | "scholar" | "diff" | "collab" | "files"
   | "library" | "queue" | "makenote"
   | "agents" | "findings" | "fixes"
-  | "comments" | "imgmath" | "history" | "models";
+  | "comments" | "imgmath" | "history" | "models"
+  | "researchchat" | "askwithai" | "ragsteps" | "reviewchat";
 
 function useLoop(period = 4000) {
   const [t, setT] = useState(0);
@@ -434,6 +435,118 @@ export default function FeatureAnim({ kind, color }: { kind: AnimKind; color: st
               </React.Fragment>
             );
           })}
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "researchchat") {
+    const p = phase(0, 4);
+    const tableRows = [["FedAvg", "CIFAR-10", "89.2%"], ["FedProx", "FEMNIST", "85.7%"], ["FLAMeST", "HMDB51", "94.1%"]];
+    return (
+      <div style={wrap}>
+        <div style={{ ...inner, gap: 4 }}>
+          {p >= 0 && <div className="fadein" style={{ alignSelf: "flex-end", maxWidth: "90%", padding: "4px 8px", borderRadius: "7px 7px 2px 7px", background: "var(--ink)", color: "var(--bg)", fontSize: 9 }}>
+            Find top papers on federated learning in healthcare
+          </div>}
+          {p === 1 && <div className="fadein" style={{ display: "flex", gap: 3, padding: "4px 8px", alignItems: "center" }}>
+            <span className="td" /><span className="td" /><span className="td" />
+          </div>}
+          {p >= 2 && <div className="fadein" style={{ fontSize: 8.5, color: "var(--ink-2)" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "auto auto auto", gap: "1px 8px", background: `color-mix(in oklab, ${color} 8%, var(--bg-2))`, borderRadius: 4, padding: "4px 6px", border: `1px solid color-mix(in oklab, ${color} 20%, var(--rule))` }}>
+              {["Method", "Dataset", "Acc"].map(h => <span key={h} style={{ fontSize: 7.5, fontWeight: 700, color, fontFamily: "var(--font-mono)", borderBottom: `1px solid color-mix(in oklab, ${color} 25%, var(--rule))`, paddingBottom: 2, marginBottom: 2 }}>{h}</span>)}
+              {tableRows.map(([m, d, a], i) => <React.Fragment key={i}><span style={{ color: "var(--ink)", fontSize: 8 }}>{m}</span><span style={{ color: "var(--ink-3)", fontSize: 8 }}>{d}</span><span style={{ color: i === 2 ? color : "var(--ink-2)", fontSize: 8, fontWeight: i === 2 ? 700 : 400 }}>{a}</span></React.Fragment>)}
+            </div>
+          </div>}
+          {p >= 3 && <div className="fadein" style={{ display: "flex", gap: 4, marginTop: "auto" }}>
+            <span style={{ padding: "2px 6px", borderRadius: 3, background: dim(15), color, border: `1px solid ${dim(30)}`, fontSize: 8, fontWeight: 600, cursor: "default" }}>Copy to editor ↗</span>
+            <span style={{ padding: "2px 6px", borderRadius: 3, background: "var(--paper)", border: "1px solid var(--rule)", fontSize: 8, color: "var(--ink-4)", cursor: "default" }}>Copy</span>
+          </div>}
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "askwithai") {
+    const p = phase(0, 4);
+    return (
+      <div style={wrap}>
+        <div style={{ ...inner, padding: 0, flexDirection: "row" }}>
+          <div style={{ flex: 1.2, padding: 8, background: "#fafaf6", position: "relative", borderRight: "1px solid var(--rule)", overflow: "hidden" }}>
+            <div style={{ fontFamily: "Georgia,serif", fontSize: 8.5, lineHeight: 1.4, color: "#2a2a26" }}>
+              <div style={{ fontWeight: 700, marginBottom: 2, fontSize: 8 }}>Experimental Setup · p.4</div>
+              <div>The proximal term uses</div>
+              <div style={{ background: p >= 0 ? `color-mix(in oklab, ${color} 45%, transparent)` : "transparent", padding: "0 1px", transition: "background .4s", borderRadius: 1 }}>β = 0.6 for Non-IID splits.</div>
+              <div>Theorem 4 proves convergence.</div>
+            </div>
+            {p >= 1 && <div className="fadein" style={{ position: "absolute", left: "15%", top: "46%", background: "var(--ink)", borderRadius: 6, display: "flex", alignItems: "stretch", fontSize: 8, boxShadow: "0 4px 12px rgba(0,0,0,.35)", overflow: "hidden" }}>
+              <span style={{ padding: "3px 7px", color: "var(--bg)", display: "flex", alignItems: "center", gap: 3 }}>📝 Make note</span>
+              <span style={{ width: 1, background: "rgba(255,255,255,.15)" }} />
+              <span style={{ padding: "3px 7px", color: "oklch(80% 0.15 280)", display: "flex", alignItems: "center", gap: 3, fontWeight: 600 }}>✦ Ask AI</span>
+            </div>}
+          </div>
+          <div style={{ flex: 1, padding: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+            {p >= 2 && <div className="fadein" style={{ padding: "4px 6px", background: `color-mix(in oklab, ${color} 7%, var(--paper))`, border: `1px solid ${dim(20)}`, borderRadius: 5, fontSize: 8, color: "var(--ink-3)", fontStyle: "italic", lineHeight: 1.4 }}>
+              <span style={{ color, fontWeight: 700, fontStyle: "normal", fontSize: 7.5 }}>p.4 · </span>"β = 0.6 for Non-IID…"
+            </div>}
+            {p >= 2 && <div className="fadein" style={{ padding: "3px 5px", background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 4, fontSize: 8.5, color: "var(--ink-3)", display: "flex", alignItems: "center", gap: 4 }}>
+              What does β control?<span className="caret" style={{ background: color }} />
+            </div>}
+            {p >= 3 && <div className="fadein" style={{ fontSize: 8, color: "var(--ink-2)", lineHeight: 1.4 }}>
+              β is the Dirichlet param<span className="td" style={{ display: "inline-block", width: 3, height: 3 }} />
+            </div>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "ragsteps") {
+    const steps = [
+      { label: "Embedding", msg: "Computing semantic vector…", c: "var(--accent-2)" },
+      { label: "Retrieving", msg: "Hybrid cosine + BM25 search…", c: "var(--accent-2)" },
+      { label: "Context ready", msg: "abstract, experimental setup, ablation", c: "var(--ok)" },
+    ];
+    const visibleSteps = Math.min(3, Math.floor(t * 5));
+    const streaming = t > 0.72;
+    return (
+      <div style={wrap}>
+        <div style={{ ...inner, gap: 4, padding: 8 }}>
+          <div style={{ fontSize: 8, color: "var(--ink-4)", fontFamily: "var(--font-mono)", display: "flex", alignItems: "center", gap: 4 }}>
+            🔍 <span>indexing · {visibleSteps} step{visibleSteps !== 1 ? "s" : ""}</span>
+          </div>
+          {steps.slice(0, visibleSteps).map((s, i) => (
+            <div key={i} className="fadein" style={{ display: "flex", gap: 5, alignItems: "flex-start" }}>
+              <span style={{ width: 5, height: 5, borderRadius: "50%", background: s.c, flexShrink: 0, marginTop: 3 }} />
+              <div>
+                <div style={{ fontSize: 8, fontWeight: 700, color: s.c, fontFamily: "var(--font-mono)" }}>{s.label}</div>
+                <div style={{ fontSize: 7.5, color: "var(--ink-3)" }}>{s.msg}</div>
+              </div>
+            </div>
+          ))}
+          {streaming && <div className="fadein" style={{ marginTop: 2, fontSize: 8.5, color: "var(--ink-2)", lineHeight: 1.4, borderTop: "1px solid var(--rule)", paddingTop: 4 }}>
+            β is the Dirichlet distribution parameter<span className="caret" style={{ background: color }} />
+          </div>}
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "reviewchat") {
+    const p = phase(0, 4);
+    return (
+      <div style={wrap}>
+        <div style={{ ...inner, gap: 4 }}>
+          {p >= 0 && <div className="fadein" style={{ alignSelf: "flex-end", maxWidth: "90%", padding: "4px 8px", borderRadius: "7px 7px 2px 7px", background: "var(--ink)", color: "var(--bg)", fontSize: 9 }}>
+            <span style={{ color: "oklch(80% 0.15 280)", fontWeight: 700 }}>@F1</span> how critical is this finding?
+          </div>}
+          {p >= 1 && <div className="fadein" style={{ padding: "4px 6px", borderRadius: 4, background: "color-mix(in oklab, var(--err) 9%, var(--paper))", border: "1px solid color-mix(in oklab, var(--err) 25%, var(--rule))", fontSize: 8 }}>
+            <span style={{ padding: "1px 4px", borderRadius: 2, background: "color-mix(in oklab, var(--err) 18%, transparent)", color: "var(--err)", fontWeight: 700, fontSize: 7.5, textTransform: "uppercase", marginRight: 4 }}>critical</span>
+            <span style={{ color: "var(--ink-2)" }}>Asm. A3 contradicts §4.1 non-IID setup</span>
+          </div>}
+          {p >= 2 && <div className="fadein" style={{ fontSize: 8.5, color: "var(--ink-2)", lineHeight: 1.45 }}>
+            {p === 2 ? <><span className="td" /><span className="td" /><span className="td" /></> : "This is the most critical finding — FedProx assumes A3 holds but §4.1 explicitly drops it for Non-IID."}
+          </div>}
         </div>
       </div>
     );

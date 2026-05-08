@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI to manage users for Claude LaTeX Editor.
+"""CLI to manage users for Academic OS.
 
 Usage:
   python manage_users.py create user@example.com          # auto-generate password

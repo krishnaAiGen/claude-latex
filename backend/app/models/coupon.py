@@ -15,6 +15,7 @@ class Coupon(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)  # who/what this coupon was issued for
     credits: Mapped[int] = mapped_column(Integer, nullable=False, default=1000)
     is_unlimited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     max_redemptions: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

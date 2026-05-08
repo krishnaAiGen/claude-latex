@@ -40,7 +40,7 @@ export default function LandingFooter() {
           <div>
             <Mark size={26} />
             <p style={{ fontSize: 13, color: "var(--ink-3)", lineHeight: 1.55, margin: "16px 0 0", maxWidth: 320 }}>
-              The AI-native LaTeX workspace for researchers. Built in San Francisco for the academic community.
+              The AI-native academic OS for researchers. Read, write, and review — all in one workspace.
             </p>
           </div>
           {COLUMNS.map((col) => (
@@ -98,7 +98,7 @@ export default function LandingFooter() {
               letterSpacing: ".06em",
             }}
           >
-            © 2026 ai·latex, Inc. All rights reserved. · v1.0.0
+            © 2026 Academic OS, Inc. All rights reserved. · v1.0.0
           </div>
           <div
             style={{
