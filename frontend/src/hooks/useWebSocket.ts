@@ -273,15 +273,16 @@ export function useWebSocket() {
   }, [connect]);
 
   const sendResearchMessage = useCallback(
-    (content: string, model?: string) => {
+    (content: string, model?: string, editorContent?: string, paperId?: string) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-      wsRef.current.send(
-        JSON.stringify({
-          type: "research_chat_message",
-          content,
-          model: model || useEditorStore.getState().selectedModel,
-        })
-      );
+      const payload: Record<string, string> = {
+        type: "research_chat_message",
+        content,
+        model: model || useEditorStore.getState().selectedModel,
+      };
+      if (editorContent) payload.editor_content = editorContent;
+      if (paperId) payload.paper_id = paperId;
+      wsRef.current.send(JSON.stringify(payload));
     },
     []
   );

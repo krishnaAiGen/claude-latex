@@ -87,19 +87,73 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
     new_papers = await enrich_with_abstracts(new_papers)
 
     # Upsert — ON CONFLICT DO NOTHING handles any remaining races atomically
+    from app.review.venue_lookup import (
+        lookup_venue_by_issn, lookup_venue_fuzzy,
+        get_fuzzy_candidates, crossref_lookup, llm_disambiguate_venue, lookup_core,
+    )
+
+    _CONF_KEYWORDS = {"conference", "symposium", "workshop", "proceedings", "congress", "meeting"}
+
     indexed = 0
     async with AsyncSessionLocal() as db:
         for p in new_papers:
             venue_name = p.get("venue", "")
-            sjr_val = h_idx = quartile = pub = None
-            if venue_name:
-                from app.services.venue_index import lookup_venue
-                match = lookup_venue(venue_name)
-                if match:
-                    sjr_val = match.get("sjr")
-                    h_idx = match.get("h_index")
-                    quartile = match.get("sjr_quartile")
-                    pub = match.get("publisher")
+            doi = p.get("doi")
+            sjr_val = h_idx = quartile = pub = paper_type = core_rank = None
+            cr: dict = {}
+
+            # ── Layer 1: DOI → CrossRef → publisher/type/ISSN ────────────────
+            if doi:
+                cr = await crossref_lookup(doi)
+                paper_type = cr.get("type") or None
+                pub = cr.get("publisher") or None
+                for issn in cr.get("issns", []):
+                    info = lookup_venue_by_issn(issn)
+                    if info:
+                        sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
+                        h_idx = int(info["h_index"]) if info.get("h_index") else None
+                        quartile = info.get("quartile") or None
+                        pub = pub or info.get("publisher") or None
+                        break
+                if not quartile and cr.get("container_title"):
+                    info = lookup_venue_fuzzy(cr["container_title"])
+                    if info:
+                        sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
+                        h_idx = int(info["h_index"]) if info.get("h_index") else None
+                        quartile = info.get("quartile") or None
+
+            # ── CORE CS lookup (conferences only, before SJR fallback) ────────
+            is_conference = (
+                paper_type == "proceedings-article"
+                or any(w in venue_name.lower() for w in _CONF_KEYWORDS)
+            )
+            if is_conference:
+                core_entry = None
+                if cr.get("container_title"):
+                    core_entry = lookup_core(cr["container_title"])
+                if not core_entry and venue_name:
+                    core_entry = lookup_core(venue_name)
+                if core_entry:
+                    core_rank = core_entry["rank"]
+
+            # ── Layer 2: Fuzzy SJR on raw venue string ────────────────────────
+            if not quartile and venue_name:
+                info = lookup_venue_fuzzy(venue_name)
+                if info:
+                    sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
+                    h_idx = int(info["h_index"]) if info.get("h_index") else None
+                    quartile = info.get("quartile") or None
+                    pub = pub or info.get("publisher") or None
+                else:
+                    # ── Layer 3: LLM disambiguation ──────────────────────────
+                    candidates = get_fuzzy_candidates(venue_name)
+                    if candidates:
+                        info = await llm_disambiguate_venue(venue_name, candidates)
+                        if info:
+                            sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
+                            h_idx = int(info["h_index"]) if info.get("h_index") else None
+                            quartile = info.get("quartile") or None
+                            pub = pub or info.get("publisher") or None
 
             stmt = pg_insert(ResearchPaper).values(
                 id=uuid4(),
@@ -108,6 +162,7 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
                 authors=p.get("authors", ""),
                 year=p.get("year"),
                 venue=venue_name,
+                doi=doi,
                 abstract=p.get("abstract") or p.get("snippet", ""),
                 abstract_source="full" if p.get("abstract") else ("snippet" if p.get("snippet") else "none"),
                 link=p.get("link", ""),
@@ -116,6 +171,8 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
                 h_index=h_idx,
                 sjr_quartile=quartile,
                 publisher=pub,
+                paper_type=paper_type,
+                core_rank=core_rank,
                 added_by="ai",
             ).on_conflict_do_nothing(index_elements=["project_id", "title"])
             result = await db.execute(stmt)
