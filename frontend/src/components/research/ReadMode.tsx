@@ -26,7 +26,7 @@ interface Props {
 
 export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: Props) {
   const { researchPapers, setResearchPapers, token, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
-  const { query: queueSearch, filter: queueFilter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations } = researchLibraryFilters;
+  const { query: queueSearch, filter: queueFilter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType } = researchLibraryFilters;
   const setQueueSearch = (v: string) => setResearchLibraryFilters({ query: v });
   const setQueueFilter = (v: string) => setResearchLibraryFilters({ filter: v });
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -190,9 +190,9 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             style={{
               appearance: "none", width: "100%", cursor: "pointer", padding: "3px 6px",
               borderRadius: 5, fontSize: 10, fontWeight: 500,
-              border: `1px solid ${(advPublisher || advQuartile || advMinSjr || advMinCitations) ? "color-mix(in oklab, var(--accent) 40%, var(--rule))" : "var(--rule)"}`,
-              background: (advPublisher || advQuartile || advMinSjr || advMinCitations) ? "color-mix(in oklab, var(--accent) 8%, transparent)" : "transparent",
-              color: (advPublisher || advQuartile || advMinSjr || advMinCitations) ? "var(--accent)" : "var(--ink-3)",
+              border: `1px solid ${(advPublisher || advQuartile || advMinSjr || advMinCitations || advPaperType) ? "color-mix(in oklab, var(--accent) 40%, var(--rule))" : "var(--rule)"}`,
+              background: (advPublisher || advQuartile || advMinSjr || advMinCitations || advPaperType) ? "color-mix(in oklab, var(--accent) 8%, transparent)" : "transparent",
+              color: (advPublisher || advQuartile || advMinSjr || advMinCitations || advPaperType) ? "var(--accent)" : "var(--ink-3)",
               display: "flex", alignItems: "center", justifyContent: "space-between",
             }}
           >
@@ -225,6 +225,17 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                     }}>{q}</button>
                 ))}
               </div>
+              {/* Type */}
+              <div style={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
+                {[["", "All types"], ["journal-article", "Journal"], ["proceedings-article", "Conference"]].map(([val, label]) => (
+                  <button key={val} onClick={() => setResearchLibraryFilters({ advPaperType: advPaperType === val ? "" : val })}
+                    style={{ appearance: "none", cursor: "pointer", padding: "2px 5px", borderRadius: 4, fontSize: 9.5, fontWeight: 600,
+                      border: `1px solid ${advPaperType === val && val !== "" ? "var(--accent)" : "var(--rule)"}`,
+                      background: advPaperType === val && val !== "" ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "transparent",
+                      color: advPaperType === val && val !== "" ? "var(--accent)" : "var(--ink-3)", fontFamily: "var(--font-mono)",
+                    }}>{label}</button>
+                ))}
+              </div>
               {/* Min citations */}
               <input className="input" type="number" min="0" value={advMinCitations}
                 onChange={(e) => setResearchLibraryFilters({ advMinCitations: e.target.value })}
@@ -233,8 +244,8 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               <input className="input" type="number" step="0.1" min="0" value={advMinSjr}
                 onChange={(e) => setResearchLibraryFilters({ advMinSjr: e.target.value })}
                 placeholder="Min SJR score" style={{ fontSize: 10, padding: "3px 6px" }} />
-              {(advPublisher || advQuartile || advMinSjr || advMinCitations || sortBy !== "relevance") && (
-                <button onClick={() => setResearchLibraryFilters({ advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "", sortBy: "relevance" })}
+              {(advPublisher || advQuartile || advMinSjr || advMinCitations || advPaperType || sortBy !== "relevance") && (
+                <button onClick={() => setResearchLibraryFilters({ advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "", advPaperType: "", sortBy: "relevance" })}
                   style={{ appearance: "none", border: "none", background: "transparent", color: "var(--err)", fontSize: 9.5, cursor: "pointer", padding: 0, textAlign: "left" }}>
                   Clear all
                 </button>
@@ -256,6 +267,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               }
               if (advMinSjr) { const min = parseFloat(advMinSjr); if (!isNaN(min) && (p.sjr ?? 0) < min) return false; }
               if (advMinCitations) { const min = parseInt(advMinCitations); if (!isNaN(min) && p.citations < min) return false; }
+              if (advPaperType && advQuartile !== "Unranked") { if (p.paper_type !== advPaperType) return false; }
               return true;
             });
             if (sortBy === "year") visible.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));

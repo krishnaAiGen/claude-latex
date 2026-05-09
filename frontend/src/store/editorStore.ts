@@ -147,11 +147,11 @@ interface EditorStore {
   researchPapers: ResearchPaperData[];
   researchLibraryFilters: {
     query: string; filter: string; sortBy: string;
-    advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string;
+    advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string; advPaperType: string; advCoreRank: string;
   };
   setResearchLibraryFilters: (f: Partial<{
     query: string; filter: string; sortBy: string;
-    advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string;
+    advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string; advPaperType: string; advCoreRank: string;
   }>) => void;
   researchChatMode: "plan" | "edit";
   researchChatMessages: ChatMessageData[];
@@ -372,7 +372,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
 
   // Research mode
   researchPapers: [],
-  researchLibraryFilters: { query: "", filter: "all", sortBy: "relevance", advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "" },
+  researchLibraryFilters: { query: "", filter: "all", sortBy: "relevance", advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "", advPaperType: "", advCoreRank: "" },
   setResearchLibraryFilters: (f) => set((s) => ({ researchLibraryFilters: { ...s.researchLibraryFilters, ...f } })),
   researchChatMode: "plan",
   researchChatMessages: [],

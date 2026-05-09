@@ -36,6 +36,8 @@ class ResearchPaper(Base):
     h_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sjr_quartile: Mapped[str | None] = mapped_column(String(5), nullable=True)  # Q1, Q2, Q3, Q4
     publisher: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    paper_type: Mapped[str | None] = mapped_column(String(50), nullable=True)  # "journal-article", "proceedings-article", etc.
+    core_rank: Mapped[str | None] = mapped_column(String(5), nullable=True)   # "A+", "A", "B", "C" (CORE CS)
     user_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     sections_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     added_by: Mapped[str] = mapped_column(String(20), nullable=False, default="ai")  # "ai" | "manual"

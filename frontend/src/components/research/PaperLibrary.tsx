@@ -14,12 +14,14 @@ interface Props {
 
 export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   const { researchPapers, setResearchPapers, removeResearchPaper, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
-  const { query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations } = researchLibraryFilters;
+  const { query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType, advCoreRank } = researchLibraryFilters;
   const setQuery = (v: string) => setResearchLibraryFilters({ query: v });
   const setFilter = (v: string) => setResearchLibraryFilters({ filter: v });
   const setSortBy = (v: string) => setResearchLibraryFilters({ sortBy: v });
   const setAdvPublisher = (v: string) => setResearchLibraryFilters({ advPublisher: v });
   const setAdvQuartile = (v: string) => setResearchLibraryFilters({ advQuartile: v });
+  const setAdvPaperType = (v: string) => setResearchLibraryFilters({ advPaperType: v });
+  const setAdvCoreRank = (v: string) => setResearchLibraryFilters({ advCoreRank: v });
   const setAdvMinSjr = (v: string) => setResearchLibraryFilters({ advMinSjr: v });
   const setAdvMinCitations = (v: string) => setResearchLibraryFilters({ advMinCitations: v });
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -63,7 +65,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
     return [...set].sort();
   }, [researchPapers]);
 
-  const activeAdvFilterCount = [advPublisher, advQuartile, advMinSjr, advMinCitations].filter(Boolean).length;
+  const activeAdvFilterCount = [advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType /*, advCoreRank*/].filter(Boolean).length;
 
   // Filter + sort
   const visible = useMemo(() => {
@@ -88,13 +90,15 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
     }
     if (advMinSjr) { const min = parseFloat(advMinSjr); if (!isNaN(min)) xs = xs.filter((p) => (p.sjr || 0) >= min); }
     if (advMinCitations) { const min = parseInt(advMinCitations); if (!isNaN(min)) xs = xs.filter((p) => p.citations >= min); }
+    if (advPaperType && advQuartile !== "Unranked") xs = xs.filter((p) => p.paper_type === advPaperType);
+    // if (advCoreRank) xs = xs.filter((p) => p.core_rank === advCoreRank); // disabled — logic needs refinement
     // Sort
     if (sortBy === "year") xs.sort((a, b) => (b.year || 0) - (a.year || 0));
     else if (sortBy === "citations") xs.sort((a, b) => b.citations - a.citations);
     else if (sortBy === "sjr") xs.sort((a, b) => (b.sjr || 0) - (a.sjr || 0));
     else xs.sort((a, b) => b.score - a.score);
     return xs;
-  }, [researchPapers, query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations]);
+  }, [researchPapers, query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType, advCoreRank]);
 
   const handleDelete = async (id: string) => {
     try { await deleteResearchPaper(projectId, id); removeResearchPaper(id); } catch { /* */ }
@@ -222,6 +226,41 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
               </div>
             </div>
 
+            {/* Type */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Type</label>
+              <div style={{ display: "flex", gap: 3 }}>
+                {[["journal-article", "Journal"], ["proceedings-article", "Conference"]].map(([val, label]) => (
+                  <button key={val} onClick={() => setAdvPaperType(advPaperType === val ? "" : val)}
+                    style={{
+                      appearance: "none", border: `1px solid ${advPaperType === val ? "var(--accent)" : "var(--rule)"}`,
+                      background: advPaperType === val ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "var(--paper)",
+                      color: advPaperType === val ? "var(--accent)" : "var(--ink-3)",
+                      padding: "2px 7px", borderRadius: 4, fontSize: 10, fontWeight: 600, cursor: "pointer",
+                      fontFamily: "var(--font-mono)",
+                    }}>{label}</button>
+                ))}
+              </div>
+            </div>
+
+            {/* CS Rank (CORE) */}
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>CS Rank</label>
+              <div style={{ display: "flex", gap: 3, flexWrap: "wrap", alignItems: "center" }}>
+                {(["A+", "A", "B", "C"] as const).map((r) => (
+                  <button key={r} disabled
+                    style={{
+                      appearance: "none", cursor: "not-allowed", padding: "2px 7px", borderRadius: 4, fontSize: 10, fontWeight: 700,
+                      border: "1px solid var(--rule)", background: "var(--paper)", color: "var(--ink-4)",
+                      fontFamily: "var(--font-mono)", opacity: 0.45,
+                    }}>{r} (CS)</button>
+                ))}
+                <span style={{ fontSize: 9, fontFamily: "var(--font-mono)", color: "var(--accent-2)", letterSpacing: ".04em", padding: "1px 5px", borderRadius: 3, border: "1px solid color-mix(in oklab, var(--accent-2) 30%, transparent)", background: "color-mix(in oklab, var(--accent-2) 8%, transparent)" }}>
+                  coming soon
+                </span>
+              </div>
+            </div>
+
             {/* Min SJR */}
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <label style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", minWidth: 55 }}>Min SJR</label>
@@ -276,7 +315,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
             {/* Clear */}
             {(activeAdvFilterCount > 0 || sortBy !== "relevance") && (
               <button
-                onClick={() => { setAdvPublisher(""); setAdvQuartile(""); setAdvMinSjr(""); setAdvMinCitations(""); setSortBy("relevance"); }}
+                onClick={() => { setAdvPublisher(""); setAdvQuartile(""); setAdvPaperType(""); setAdvCoreRank(""); setAdvMinSjr(""); setAdvMinCitations(""); setSortBy("relevance"); }}
                 style={{ appearance: "none", border: "none", background: "transparent", color: "var(--err)", fontSize: 10, cursor: "pointer", padding: 0, textAlign: "left" }}
               >
                 Clear all filters

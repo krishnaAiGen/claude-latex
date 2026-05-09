@@ -147,6 +147,7 @@ async def fetch_abstract(title: str) -> dict | None:
 
         ext_ids = paper.get("externalIds") or {}
         if ext_ids.get("DOI"):
+            result["doi"] = ext_ids["DOI"]
             result["doi_link"] = f"https://doi.org/{ext_ids['DOI']}"
 
         return result
@@ -251,6 +252,8 @@ async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
                 paper["abstract"] = result["abstract"]
             else:
                 enrich_reason = " [SS: abstract NULL]"
+            if result.get("doi"):
+                paper["doi"] = result["doi"]
             if result.get("doi_link"):
                 paper["link"] = result["doi_link"]
             elif result.get("url"):
