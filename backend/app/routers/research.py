@@ -60,6 +60,7 @@ async def list_papers(
                 "tags": p.tags or [],
                 "pinned": p.pinned,
                 "has_pdf": p.has_pdf,
+                "sections_json": p.sections_json,
                 "score": p.score,
                 "sjr": p.sjr,
                 "h_index": p.h_index,

@@ -168,6 +168,7 @@ export interface ResearchPaperData {
   tags: string[];
   pinned: boolean;
   has_pdf: boolean;
+  sections_json: string | null;
   score: number;
   sjr: number | null;
   h_index: number | null;

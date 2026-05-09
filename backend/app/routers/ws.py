@@ -453,6 +453,91 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
 
 # ── Research Chat Handler ────────────────────────────────────────────────────
 
+async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str) -> None:
+    """Answer a question about a specific paper using abstract or RAG."""
+    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
+    from app.models.research import ResearchPaper
+    from app.services.s3_store import get_s3
+    from app.config import settings
+    from openai import AsyncOpenAI
+
+    question = data.get("content", "").strip()
+    model = data.get("model") or settings.meta_model
+
+    async with AsyncSessionLocal() as db:
+        paper = await db.get(ResearchPaper, paper_id)
+        if not paper or str(paper.project_id) != project_id:
+            await ws.send_text(json.dumps({"type": "error", "message": "Paper not found"}))
+            return
+
+        async def step(label: str, message: str, color: str = "var(--accent-2)") -> None:
+            await ws.send_text(json.dumps({"type": "tool_status", "step": label, "message": message, "color": color}))
+
+        async def stream_answer(messages: list) -> str:
+            client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
+            full = ""
+            stream = await client.chat.completions.create(
+                model=model, messages=messages, stream=True, max_tokens=1024
+            )
+            async for chunk in stream:
+                delta = chunk.choices[0].delta.content if chunk.choices else None
+                if delta:
+                    full += delta
+                    await ws.send_text(json.dumps({"type": "agent_message_delta", "content": delta}))
+            return full
+
+        await step("Paper context", f"Loading: {paper.title[:60]}", "var(--accent-2)")
+
+        if not paper.has_pdf:
+            # ── No PDF: answer from abstract ─────────────────────────────────
+            await step("Abstract only", "No PDF — answering from abstract", "var(--warn)")
+            context = f"[ABSTRACT]\n{paper.abstract}" if paper.abstract else "No abstract available for this paper."
+            messages = [
+                {"role": "system", "content": (
+                    "You are a research assistant. Answer using the provided paper abstract. "
+                    "If the abstract lacks enough detail, say so clearly."
+                )},
+                {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
+            ]
+            full = await stream_answer(messages)
+
+        else:
+            # ── PDF available: RAG ────────────────────────────────────────────
+            needs_index = not paper.sections_json
+            if needs_index:
+                await step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
+
+            s3 = get_s3()
+            pdf_bytes = s3.get_object(
+                Bucket=settings.s3_bucket, Key=f"research/pdfs/{paper_id}.pdf"
+            )["Body"].read()
+            payload = await get_or_build_sections(paper, pdf_bytes, db)
+
+            if needs_index:
+                await step("Indexed", f"{payload.get('chunk_count', 0)} sections extracted", "var(--ok)")
+
+            await step("Embedding question", "Computing semantic vector…", "var(--accent-2)")
+            q_vec = (await _embed_texts([question]))[0]
+
+            await step("Retrieving context", "Hybrid cosine + BM25 search…", "var(--accent-2)")
+            sections = retrieve_sections(payload, q_vec, question, None)
+            names = ", ".join(s["name"] for s in sections) or "none"
+            await step("Context ready", f"Using: {names}", "var(--ok)")
+
+            context = "\n\n---\n\n".join(f"[{s['name'].upper()}]\n{s['text']}" for s in sections)
+            messages = [
+                {"role": "system", "content": (
+                    "You are a research assistant. Answer using ONLY the provided paper context. "
+                    "Cite section names when drawing from different parts. "
+                    "If the answer isn't in the context, say so."
+                )},
+                {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
+            ]
+            full = await stream_answer(messages)
+
+        await ws.send_text(json.dumps({"type": "research_chat_response", "message": full}))
+
+
 async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str) -> None:
     """Handle a research_chat_message WebSocket event."""
     from app.agent.nodes.research_agent import run_research_agent
@@ -461,6 +546,12 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     content = data.get("content", "")
     model = data.get("model")
     editor_content = data.get("editor_content")
+
+    # Route to paper-specific handler if paper_id is present
+    paper_id = data.get("paper_id")
+    if paper_id:
+        await _handle_paper_chat(ws, data, project_id, paper_id)
+        return
 
     if not content:
         return

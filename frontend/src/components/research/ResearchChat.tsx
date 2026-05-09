@@ -113,10 +113,46 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
 
   const { sendResearchMessage } = useWebSocket();
   const [input, setInput] = useState("");
+  const [slashPicker, setSlashPicker] = useState<{ query: string } | null>(null);
+  const [slashIdx, setSlashIdx] = useState(0);
+  const [activePaper, setActivePaper] = useState<ResearchPaperData | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const saveTimerRef = useRef<NodeJS.Timeout>(undefined);
   const loadedProjectRef = useRef<string | null>(null);
+
+  const paperOptions = useMemo(() => {
+    if (!slashPicker) return [];
+    const q = slashPicker.query.toLowerCase();
+    return researchPapers.filter((p) =>
+      !q || p.title.toLowerCase().includes(q) || p.authors.toLowerCase().includes(q)
+    ).slice(0, 7);
+  }, [slashPicker, researchPapers]);
+
+  const insertPaperMention = useCallback((paper: ResearchPaperData) => {
+    setInput((prev) => prev.replace(/\/[^\s]*$/, `📄 ${paper.title} — `));
+    setActivePaper(paper);
+    setSlashPicker(null);
+    setSlashIdx(0);
+    setTimeout(() => inputRef.current?.focus(), 0);
+  }, []);
+
+  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInput(val);
+    const cursorPos = e.target.selectionStart ?? val.length;
+    const slashMatch = /(?:^|\s)\/([^\s]*)$/.exec(val.slice(0, cursorPos));
+    if (slashMatch) {
+      setSlashPicker({ query: slashMatch[1] });
+      setSlashIdx(0);
+    } else {
+      setSlashPicker(null);
+      // clear activePaper if user edits away the paper mention
+      if (activePaper && !val.includes(`📄 ${activePaper.title}`)) {
+        setActivePaper(null);
+      }
+    }
+  }, [activePaper]);
 
   // Load history whenever projectId changes — clears old messages first
   useEffect(() => {
@@ -167,6 +203,11 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     const trimmed = input.trim();
     if (!trimmed || isResearchProcessing) return;
 
+    // Extract the actual question if a paper mention prefix is present
+    const question = activePaper
+      ? trimmed.replace(/^📄 .+? — /, "").trim() || trimmed
+      : trimmed;
+
     const userMsg: ChatMessageData = {
       id: crypto.randomUUID(),
       role: "user",
@@ -177,9 +218,11 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     setResearchProcessing(true);
     clearResearchStreaming();
 
-    sendResearchMessage(trimmed);
+    sendResearchMessage(question, undefined, undefined, activePaper?.id);
     setInput("");
-  }, [input, isResearchProcessing, addResearchChatMessage, setResearchProcessing, clearResearchStreaming, sendResearchMessage]);
+    setActivePaper(null);
+    setSlashPicker(null);
+  }, [input, activePaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, clearResearchStreaming, sendResearchMessage]);
 
   const userInitial = (user?.name || user?.email || "U")[0].toUpperCase();
 
@@ -337,6 +380,65 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           </div>
         )}
 
+        <div style={{ position: "relative" }}>
+          {/* Paper slash picker dropdown */}
+          {slashPicker && paperOptions.length > 0 && (
+            <div style={{
+              position: "absolute", bottom: "calc(100% + 6px)", left: 0, right: 0,
+              background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 10,
+              boxShadow: "var(--shadow-2)", zIndex: 50, overflow: "hidden",
+            }}>
+              <div style={{ padding: "6px 10px 4px", fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--ink-4)", textTransform: "uppercase", letterSpacing: ".07em" }}>
+                Papers · type to filter
+              </div>
+              {paperOptions.map((p, i) => (
+                <button
+                  key={p.id}
+                  onMouseDown={(e) => { e.preventDefault(); insertPaperMention(p); }}
+                  style={{
+                    appearance: "none", border: "none", width: "100%", textAlign: "left",
+                    padding: "7px 10px", cursor: "pointer", display: "flex", alignItems: "center", gap: 8,
+                    background: i === slashIdx ? "color-mix(in oklab, var(--accent) 8%, transparent)" : "transparent",
+                    borderLeft: i === slashIdx ? "2px solid var(--accent)" : "2px solid transparent",
+                  }}
+                >
+                  <span style={{ flex: 1, fontSize: 12.5, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {p.title}
+                  </span>
+                  <span style={{
+                    fontSize: 9.5, fontFamily: "var(--font-mono)", fontWeight: 600, padding: "1px 5px", borderRadius: 4, flexShrink: 0,
+                    ...(p.sections_json
+                      ? { background: "color-mix(in oklab, var(--ok) 12%, transparent)", color: "var(--ok)" }
+                      : p.has_pdf
+                      ? { background: "color-mix(in oklab, var(--warn) 12%, transparent)", color: "var(--warn)" }
+                      : { background: "color-mix(in oklab, var(--ink) 8%, transparent)", color: "var(--ink-3)" }
+                    ),
+                  }}>
+                    {p.sections_json ? "PDF + indexed" : p.has_pdf ? "PDF" : "abstract only"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Active paper pill */}
+          {activePaper && (
+            <div style={{ padding: "4px 8px 0" }}>
+              <span style={{
+                display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 8px",
+                borderRadius: 6, background: "color-mix(in oklab, var(--accent) 10%, transparent)",
+                border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))",
+                fontSize: 11, color: "var(--accent)", fontWeight: 600,
+              }}>
+                📄 {activePaper.title.length > 40 ? activePaper.title.slice(0, 40) + "…" : activePaper.title}
+                <button
+                  onClick={() => { setActivePaper(null); setInput((v) => v.replace(/^📄 .+? — /, "")); }}
+                  style={{ appearance: "none", border: "none", background: "transparent", cursor: "pointer", color: "var(--accent)", fontSize: 13, lineHeight: 1, padding: 0 }}
+                >×</button>
+              </span>
+            </div>
+          )}
+
         <div style={{
           background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 12,
           transition: "border-color .15s, box-shadow .15s",
@@ -344,9 +446,17 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           <textarea
             ref={inputRef}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
-            placeholder="Ask about papers, brainstorm, draft sections…"
+            onChange={handleInputChange}
+            onKeyDown={(e) => {
+              if (slashPicker && paperOptions.length > 0) {
+                if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, paperOptions.length - 1)); return; }
+                if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => Math.max(i - 1, 0)); return; }
+                if (e.key === "Tab" || (e.key === "Enter" && slashPicker)) { e.preventDefault(); insertPaperMention(paperOptions[slashIdx]); return; }
+                if (e.key === "Escape") { e.preventDefault(); setSlashPicker(null); return; }
+              }
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
+            }}
+            placeholder={activePaper ? "Ask a question about this paper…" : "Ask about papers, brainstorm, draft sections… (/ to select a paper)"}
             disabled={isResearchProcessing}
             rows={2}
             style={{
@@ -358,7 +468,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           />
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 8px 8px" }}>
             <div style={{ display: "flex", gap: 2 }}>
-              <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>/papername to ask with AI</span>
+              <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>/ paper · Enter send · Shift+Enter newline</span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               {isResearchProcessing ? (
@@ -381,6 +491,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
               )}
             </div>
           </div>
+        </div>
         </div>
       </div>
 
