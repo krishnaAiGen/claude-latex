@@ -369,6 +369,7 @@ class AskPaperRequest(BaseModel):
     question: str
     selected_text: str | None = None
     page: int | None = None
+    abstract: str | None = None  # used when no PDF — answer from abstract only
 
 
 def _step(step: str, message: str, color: str = "var(--accent-2)") -> str:
@@ -390,59 +391,78 @@ async def ask_paper(
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
-    if not paper.has_pdf:
-        raise HTTPException(status_code=400, detail="No PDF uploaded for this paper")
+    if not paper.has_pdf and not body.abstract:
+        raise HTTPException(status_code=400, detail="No PDF and no abstract — cannot answer")
 
     async def stream_sse():
         try:
-            # Step 1 — load / index PDF
-            needs_index = not paper.sections_json
-            if needs_index:
-                yield _step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
+            if not paper.has_pdf:
+                # ── Abstract-only path ──────────────────────────────────────
+                yield _step("Using abstract", "No PDF available — answering from abstract only…", "var(--accent-2)")
+                messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a research assistant helping a user understand a scientific paper. "
+                            "You only have the abstract available. Answer based on it. "
+                            "If the answer isn't covered by the abstract, say so clearly."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Abstract:\n\n{body.abstract}\n\n"
+                            + (f"Selected passage:\n\"{body.selected_text}\"\n\n" if body.selected_text else "")
+                            + f"Question: {body.question}"
+                        ),
+                    },
+                ]
+            else:
+                # ── Full RAG path ───────────────────────────────────────────
+                needs_index = not paper.sections_json
+                if needs_index:
+                    yield _step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
 
-            s3 = get_s3()
-            obj = s3.get_object(Bucket=settings.s3_bucket, Key=_pdf_key(paper_id))
-            pdf_bytes = obj["Body"].read()
-            payload = await get_or_build_sections(paper, pdf_bytes, db)
-            sections = payload.get("sections", [])
+                s3 = get_s3()
+                obj = s3.get_object(Bucket=settings.s3_bucket, Key=_pdf_key(paper_id))
+                pdf_bytes = obj["Body"].read()
+                payload = await get_or_build_sections(paper, pdf_bytes, db)
+                sections = payload.get("sections", [])
 
-            if needs_index:
-                yield _step("Indexed", f"{len(sections)} sections extracted and embedded", "var(--ok)")
+                if needs_index:
+                    yield _step("Indexed", f"{len(sections)} sections extracted and embedded", "var(--ok)")
 
-            # Step 2 — embed question
-            yield _step("Embedding question", "Computing semantic vector for your query…", "var(--accent-2)")
-            query_text = f"{body.question} {body.selected_text or ''}"
-            question_vectors = await _embed_texts([body.question])
-            question_vector = question_vectors[0] if question_vectors else []
+                yield _step("Embedding question", "Computing semantic vector for your query…", "var(--accent-2)")
+                query_text = f"{body.question} {body.selected_text or ''}"
+                question_vectors = await _embed_texts([body.question])
+                question_vector = question_vectors[0] if question_vectors else []
 
-            # Step 3 — retrieve relevant sections
-            yield _step("Retrieving context", "Scoring sections with hybrid search (cosine + BM25)…", "var(--accent-2)")
-            context_sections = retrieve_sections(payload, question_vector, query_text, body.page)
-            section_names = ", ".join(s["name"] for s in context_sections) or "none"
-            yield _step("Context ready", f"Using: {section_names}", "var(--ok)")
+                yield _step("Retrieving context", "Scoring sections with hybrid search (cosine + BM25)…", "var(--accent-2)")
+                context_sections = retrieve_sections(payload, question_vector, query_text, body.page)
+                section_names = ", ".join(s["name"] for s in context_sections) or "none"
+                yield _step("Context ready", f"Using: {section_names}", "var(--ok)")
 
-            # Step 4 — build prompt and stream answer
-            context_parts = [f"[{s['name'].upper()}]\n{s['text']}" for s in context_sections]
-            context_text = "\n\n---\n\n".join(context_parts)
-            messages = [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a research assistant helping a user understand a scientific paper. "
-                        "Answer using ONLY the provided paper context. "
-                        "Cite section names (e.g. 'In the Methodology section…') when drawing from different parts. "
-                        "If the answer isn't in the context, say so rather than guessing."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Paper context:\n\n{context_text}\n\n"
-                        + (f"Selected passage (p.{body.page}):\n\"{body.selected_text}\"\n\n" if body.selected_text else "")
-                        + f"Question: {body.question}"
-                    ),
-                },
-            ]
+                context_parts = [f"[{s['name'].upper()}]\n{s['text']}" for s in context_sections]
+                context_text = "\n\n---\n\n".join(context_parts)
+                messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a research assistant helping a user understand a scientific paper. "
+                            "Answer using ONLY the provided paper context. "
+                            "Cite section names (e.g. 'In the Methodology section…') when drawing from different parts. "
+                            "If the answer isn't in the context, say so rather than guessing."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Paper context:\n\n{context_text}\n\n"
+                            + (f"Selected passage (p.{body.page}):\n\"{body.selected_text}\"\n\n" if body.selected_text else "")
+                            + f"Question: {body.question}"
+                        ),
+                    },
+                ]
 
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
             stream = await client.chat.completions.create(

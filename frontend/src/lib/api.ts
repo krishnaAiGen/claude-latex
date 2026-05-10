@@ -149,6 +149,20 @@ export async function updateDocument(projectId: string, latex_content: string): 
   });
 }
 
+export async function compileVersionPdf(projectId: string, latexContent: string): Promise<Blob> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/compile-version`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ latex_content: latexContent }),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Compilation failed" }));
+    throw new Error(err.detail || "Compilation failed");
+  }
+  return res.blob();
+}
+
 export async function compileDocument(projectId: string, latex_content: string) {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/compile`, {
     method: "POST",
@@ -672,11 +686,12 @@ export async function* askPaperQuestion(
   question: string,
   selectedText?: string,
   page?: number,
+  abstract?: string,
 ): AsyncGenerator<{ type: string; text?: string; step?: string; message?: string; color?: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/ask`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ question, selected_text: selectedText, page }),
+    body: JSON.stringify({ question, selected_text: selectedText, page, abstract }),
   });
   check401(res);
   if (!res.ok) throw new Error("Ask failed");

@@ -10,10 +10,11 @@ interface Props {
   paperId: string;
   selectedText: string;
   page: number;
+  abstract?: string;
   onClose: () => void;
 }
 
-export default function AskWithAIPanel({ projectId, paperId, selectedText, page, onClose }: Props) {
+export default function AskWithAIPanel({ projectId, paperId, selectedText, page, abstract, onClose }: Props) {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [indexing, setIndexing] = useState(false);
@@ -46,7 +47,7 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
 
     let fullAnswer = "";
     try {
-      for await (const event of askPaperQuestion(projectId, paperId, q, selectedText, page)) {
+      for await (const event of askPaperQuestion(projectId, paperId, q, selectedText, page, abstract)) {
         if (event.type === "step") {
           addResearchToolStep({
             label: event.step ?? "Step",
@@ -110,7 +111,7 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
           fontSize: 11, color: "var(--ink-3)", fontStyle: "italic", lineHeight: 1.45,
           borderLeft: "2px solid oklch(65% 0.18 280)", paddingLeft: 7,
         }}>
-          <span style={{ fontStyle: "normal", fontFamily: "var(--font-mono)", fontSize: 10, color: "oklch(65% 0.18 280)", fontWeight: 600 }}>p.{page} · </span>
+          <span style={{ fontStyle: "normal", fontFamily: "var(--font-mono)", fontSize: 10, color: "oklch(65% 0.18 280)", fontWeight: 600 }}>{page === 0 ? "Abstract" : `p.${page}`} · </span>
           "{selectedText.length > 160 ? selectedText.slice(0, 160) + "…" : selectedText}"
         </div>
       </div>

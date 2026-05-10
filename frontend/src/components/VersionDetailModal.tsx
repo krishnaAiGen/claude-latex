@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { X, RotateCcw, Loader2 } from "lucide-react";
-import { getVersion, restoreVersion } from "@/lib/api";
+import { X, RotateCcw, Loader2, FileDown } from "lucide-react";
+import { getVersion, restoreVersion, compileVersionPdf } from "@/lib/api";
 import { computeDiff, type DiffLine } from "@/lib/diff";
 import type { DocumentVersion } from "@/lib/types";
 
@@ -18,16 +18,39 @@ export default function VersionDetailModal({ projectId, version, onClose, onRest
   const [diffResult, setDiffResult] = useState<DiffLine[]>([]);
   const [loading, setLoading] = useState(true);
   const [restoring, setRestoring] = useState(false);
+  const [versionContent, setVersionContent] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadErr, setDownloadErr] = useState("");
 
   useEffect(() => {
     getVersion(projectId, version.id)
       .then((data) => {
+        setVersionContent(data.content);
         const diff = computeDiff(data.previous_content, data.content);
         setDiffResult(diff);
       })
       .catch(console.error)
       .finally(() => setLoading(false));
   }, [projectId, version.id]);
+
+  const handleDownloadPdf = async () => {
+    if (!versionContent) return;
+    setDownloading(true);
+    setDownloadErr("");
+    try {
+      const blob = await compileVersionPdf(projectId, versionContent);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `v${version.version_number}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e: unknown) {
+      setDownloadErr(e instanceof Error ? e.message : "Compile failed — check the LaTeX source");
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const handleRestore = async () => {
     setRestoring(true);
@@ -337,8 +360,20 @@ export default function VersionDetailModal({ projectId, version, onClose, onRest
         >
           <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
             v{version.version_number} · {pusherName}
+            {downloadErr && (
+              <span style={{ color: "var(--err)", marginLeft: 10 }}>{downloadErr}</span>
+            )}
           </div>
           <div style={{ display: "flex", gap: 8 }}>
+            <button
+              className="btn"
+              onClick={handleDownloadPdf}
+              disabled={downloading || !versionContent}
+            >
+              {downloading
+                ? <><Loader2 size={13} className="animate-spin" /> Compiling…</>
+                : <><FileDown size={13} /> Download PDF</>}
+            </button>
             <button className="btn" onClick={onClose}>Close</button>
             {canRestore && (
               <button
