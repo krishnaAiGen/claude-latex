@@ -2,6 +2,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 from dataclasses import asdict
 
 logger = logging.getLogger(__name__)
@@ -15,7 +16,7 @@ from app.db import get_db
 from app.models.document import DocumentContent
 from app.models.user import Project
 from app.models.collaboration import ProjectMember
-from app.services.compiler import compile_latex, get_cache_dir, _find_main_tex
+from app.services.compiler import compile_latex, get_cache_dir, _find_main_tex, _run_pdflatex
 from app.services.s3_store import write_file_text as s3_write, upload_from_dir as s3_upload
 from app.services.auth import decode_token
 from app.middleware.auth import get_current_user
@@ -78,6 +79,41 @@ async def compile_document(
         "errors": [asdict(e) for e in result.errors],
         "warnings": result.warnings,
     }
+
+
+@router.post("/projects/{project_id}/compile-version")
+async def compile_version(
+    project_id: str,
+    body: DocumentContent,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Compile arbitrary LaTeX content and stream the PDF back directly.
+    Uses a throwaway temp directory — never touches the project cache or S3."""
+    from fastapi.responses import Response
+
+    await _get_owner_id(db, project_id, user["id"])  # auth check only
+
+    tmp = tempfile.mkdtemp()
+    try:
+        tex_path = os.path.join(tmp, "main.tex")
+        with open(tex_path, "w", encoding="utf-8") as f:
+            f.write(body.latex_content)
+
+        returncode, log = await _run_pdflatex(tmp, tex_path)
+        pdf_path = os.path.join(tmp, "main.pdf")
+
+        if returncode != 0 or not os.path.exists(pdf_path):
+            raise HTTPException(status_code=422, detail=f"Compilation failed:\n{log[-2000:]}")
+
+        pdf_bytes = open(pdf_path, "rb").read()
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="version.pdf"'},
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @router.get("/projects/{project_id}/synctex")

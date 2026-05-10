@@ -102,6 +102,32 @@ export default function ResearchEditor({ projectId }: Props) {
     navigator.clipboard.writeText(editor.getText()).catch(() => {});
   }, [editor]);
 
+  const downloadPdf = useCallback(() => {
+    if (!editor) return;
+    const html = editor.getHTML();
+    const iframe = document.createElement("iframe");
+    iframe.style.display = "none";
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    doc.open();
+    doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+      body{font-family:Georgia,serif;font-size:12pt;line-height:1.65;margin:40px;color:#111;}
+      h1{font-size:22pt;margin:0 0 12px;}h2{font-size:17pt;margin:16px 0 8px;}h3{font-size:14pt;margin:14px 0 6px;}
+      p{margin:0 0 10px;}ul,ol{margin:0 0 10px;padding-left:24px;}
+      blockquote{border-left:3px solid #ccc;margin:0 0 10px;padding-left:12px;color:#555;}
+      code{font-family:monospace;background:#f4f4f4;padding:1px 4px;border-radius:3px;}
+      table{border-collapse:collapse;width:100%;margin:0 0 10px;}
+      td,th{border:1px solid #ccc;padding:6px 10px;}
+      @media print{body{margin:0;}}
+    </style></head><body>${html}</body></html>`);
+    doc.close();
+    iframe.onload = () => {
+      iframe.contentWindow!.focus();
+      iframe.contentWindow!.print();
+      setTimeout(() => document.body.removeChild(iframe), 1000);
+    };
+  }, [editor]);
+
   if (!editor || contentLoading) return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--ink-4)" }}>
       <div style={{ width: 20, height: 20, border: "2px solid var(--accent)", borderTopColor: "transparent", borderRadius: "50%", animation: "spin .8s linear infinite" }} />
@@ -198,7 +224,7 @@ export default function ResearchEditor({ projectId }: Props) {
         <div style={{ flex: 1 }} />
 
         <button className="btn ghost sm" onClick={copyMarkdown}><Copy size={12} /> Copy markdown</button>
-        <button className="btn sm"><Download size={12} /> Export</button>
+        <button className="btn sm" onClick={downloadPdf}><Download size={12} /> Download PDF</button>
       </div>
 
       {/* Document area — paper-like surface */}

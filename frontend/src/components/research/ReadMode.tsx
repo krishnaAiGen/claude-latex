@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
@@ -47,6 +48,8 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [askAIContext, setAskAIContext] = useState<{ text: string; page: number } | null>(null);
+  const [abstractPopup, setAbstractPopup] = useState<{ x: number; y: number; text: string } | null>(null);
+  const lastAbstractSelRef = useRef<string | null>(null);
 
   // Load papers if store is empty (e.g. navigated directly to Read mode)
   useEffect(() => {
@@ -131,6 +134,18 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     setAskAIContext({ text: quote, page });
   }, []);
 
+  const handleAbstractMouseUp = useCallback(() => {
+    const text = window.getSelection()?.toString().trim() ?? "";
+    lastAbstractSelRef.current = text.length >= 4 ? text : null;
+  }, []);
+
+  const handleAbstractContextMenu = useCallback((e: React.MouseEvent) => {
+    const text = lastAbstractSelRef.current;
+    if (!text) return;
+    e.preventDefault();
+    setAbstractPopup({ x: e.clientX, y: e.clientY, text });
+  }, []);
+
   return (
     <div style={{ width: "100%", height: "100%", overflow: "hidden" }}>
       <input
@@ -140,6 +155,40 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
         style={{ display: "none" }}
         onChange={handleFileChange}
       />
+      {/* Abstract selection popup */}
+      {abstractPopup && typeof document !== "undefined" && createPortal(
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={() => setAbstractPopup(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 99998 }}
+        >
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed", left: abstractPopup.x, top: abstractPopup.y - 48, zIndex: 99999,
+              background: "var(--ink)", borderRadius: 8, display: "flex", alignItems: "stretch",
+              boxShadow: "var(--shadow-2)", overflow: "hidden",
+            }}
+          >
+            <button
+              onClick={() => { handleTextSelect(abstractPopup.text, 0); setAbstractPopup(null); window.getSelection()?.removeAllRanges(); }}
+              style={{ appearance: "none", border: "none", background: "transparent", color: "var(--bg)", padding: "6px 11px", fontSize: 11.5, fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}
+            >
+              <StickyNote size={12} /> Make note
+            </button>
+            <span style={{ width: 1, background: "color-mix(in oklab, var(--bg) 20%, transparent)", flexShrink: 0 }} />
+            <button
+              onClick={() => { handleAskWithAI(abstractPopup.text, 0); setAbstractPopup(null); window.getSelection()?.removeAllRanges(); }}
+              style={{ appearance: "none", border: "none", background: "transparent", color: "oklch(80% 0.15 280)", padding: "6px 11px", fontSize: 11.5, fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}
+            >
+              <Sparkles size={12} /> Ask with AI
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
+
       <Group orientation="horizontal">
       <Panel defaultSize={20} minSize={12}>
       {/* Reading queue sidebar */}
@@ -351,6 +400,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               paperId={paper.id}
               selectedText={askAIContext.text}
               page={askAIContext.page}
+              abstract={!paper.has_pdf ? (paper.abstract ?? undefined) : undefined}
               onClose={() => setAskAIContext(null)}
             />
           )}
@@ -412,7 +462,11 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             </div>
 
             {paper.abstract && (
-              <div style={{ padding: "12px 16px", background: "color-mix(in oklab, var(--ink) 4%, transparent)", borderRadius: 8, marginBottom: 22, fontSize: 13.5, lineHeight: 1.6 }}>
+              <div
+                onMouseUp={handleAbstractMouseUp}
+                onContextMenu={handleAbstractContextMenu}
+                style={{ padding: "12px 16px", background: "color-mix(in oklab, var(--ink) 4%, transparent)", borderRadius: 8, marginBottom: 22, fontSize: 13.5, lineHeight: 1.6, userSelect: "text", cursor: "text" }}
+              >
                 <strong style={{ fontFamily: "var(--font-ui)", fontSize: 11, color: "var(--ink-3)", letterSpacing: ".06em", textTransform: "uppercase", display: "block", marginBottom: 5 }}>
                   Abstract
                 </strong>
