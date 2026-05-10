@@ -42,6 +42,31 @@ async def _get_owner_id(db: AsyncSession, project_id: str, user_id: str) -> str:
     return str(project.user_id)
 
 
+async def _assert_can_compile(db: AsyncSession, project_id: str, user_id: str) -> str:
+    """Return owner_id; raise 403 if the user is a commenter or viewer."""
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # Owner always has compile access
+    if str(project.user_id) == user_id:
+        return str(project.user_id)
+
+    member_result = await db.execute(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user_id,
+        )
+    )
+    member = member_result.scalar_one_or_none()
+    if not member:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if member.role in ("commenter", "viewer"):
+        raise HTTPException(status_code=403, detail="Commenters and viewers cannot compile")
+    return str(project.user_id)
+
+
 def _bg_sync_to_s3(owner_id: str, project_id: str, cache_dir: str, latex_content: str | None):
     """Background task: sync tex and pdf to S3."""
     try:
@@ -63,7 +88,7 @@ async def compile_document(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    owner_id = await _get_owner_id(db, project_id, user["id"])
+    owner_id = await _assert_can_compile(db, project_id, user["id"])
     latex_content = body.latex_content if body else None
 
     result = await compile_latex(owner_id, project_id, latex_content)
@@ -172,7 +197,9 @@ async def synctex_lookup(
 
 @router.get("/projects/{project_id}/pdf")
 async def get_pdf(project_id: str, token: str = Query(default=""), db: AsyncSession = Depends(get_db)):
-    """Serve PDF from local cache. No S3 round-trip."""
+    """Serve PDF from local cache, falling back to S3 on cache miss (e.g. after server restart)."""
+    from app.services.s3_store import read_file as s3_read_file
+
     payload = decode_token(token) if token else None
     if not payload or "sub" not in payload:
         raise HTTPException(status_code=401, detail="Unauthorized")
@@ -180,12 +207,16 @@ async def get_pdf(project_id: str, token: str = Query(default=""), db: AsyncSess
     user_id = payload["sub"]
     owner_id = await _get_owner_id(db, project_id, user_id)
     cache_dir = get_cache_dir(owner_id, project_id)
-    tex_path = _find_main_tex(cache_dir)
-    stem = os.path.splitext(os.path.basename(tex_path))[0]
-    pdf_path = os.path.join(cache_dir, f"{stem}.pdf")
+    pdf_path = os.path.join(cache_dir, "main.pdf")
 
     if not os.path.exists(pdf_path):
-        raise HTTPException(status_code=404, detail="PDF not found. Compile first.")
+        # Cache miss — try S3 (covers server restarts, new replicas, etc.)
+        try:
+            pdf_bytes = s3_read_file(owner_id, project_id, "main.pdf")
+            with open(pdf_path, "wb") as f:
+                f.write(pdf_bytes)
+        except Exception:
+            raise HTTPException(status_code=404, detail="PDF not found. Compile first.")
 
     return FileResponse(
         pdf_path,

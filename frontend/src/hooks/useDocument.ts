@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useCallback } from "react";
-import { readFile, writeFile, getDraft } from "@/lib/api";
+import { readFile, writeFile, getDraft, getPdfUrl } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
 import type { EditorView } from "@codemirror/view";
@@ -73,6 +73,13 @@ export function useDocument() {
 
     return () => { ignore = true; };
   }, [setLatexContent, setSavedContent, activeFilePath, currentProjectId]);
+
+  // Set pdfUrl on project open so all users (incl. commenters) see the last compiled PDF.
+  // PdfPreviewPanel's onLoadError clears it back to null if no PDF exists yet.
+  useEffect(() => {
+    if (!currentProjectId) return;
+    useEditorStore.getState().setPdfUrl(getPdfUrl(currentProjectId));
+  }, [currentProjectId]);
 
   // Debounced auto-save — captures the file path at keystroke time so a file
   // switch before the timer fires can never redirect the save to the wrong file.
