@@ -51,6 +51,18 @@ export default function Toolbar() {
   const isCompiling = compilationStatus === "compiling";
   const isActive = isCompiling || isAgentProcessing;
 
+  // Cmd+S / Ctrl+S → compile
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+        e.preventDefault();
+        if (appMode === "writing" && !isCompiling) compile();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [compile, isCompiling, appMode]);
+
   // Apply theme on mount and change
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme === "light" ? "" : theme);
