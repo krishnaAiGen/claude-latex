@@ -1,3 +1,4 @@
+import asyncio
 import contextvars
 import json
 import time
@@ -23,6 +24,9 @@ router = APIRouter()
 
 # In-memory room registry: project_id → set of WebSocket connections
 _project_rooms: dict[str, set[WebSocket]] = defaultdict(set)
+
+# Active research agent tasks — keyed by project_id for cancellation via stop_research
+_active_research_tasks: dict[str, asyncio.Task] = {}
 
 
 async def broadcast_to_project(project_id: str, payload: dict) -> None:
@@ -94,6 +98,15 @@ async def websocket_endpoint(
             # ── Research chat message ─────────────────────────────────────
             if msg_type == "research_chat_message":
                 await _handle_research_chat(ws, data, user_id, project_id)
+                continue
+
+            # ── Stop research agent ───────────────────────────────────────
+            if msg_type == "stop_research":
+                from app.agent.nodes.research_agent import set_cancel_flag
+                set_cancel_flag(project_id)  # cooperative: tools check this flag and stop themselves
+                task = _active_research_tasks.get(project_id)
+                if task and not task.done():
+                    task.cancel()            # also cancel outer task
                 continue
 
             if msg_type != "chat_message":
@@ -546,6 +559,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     content = data.get("content", "")
     model = data.get("model")
     editor_content = data.get("editor_content")
+    chat_history_raw = data.get("chat_history")
+    chat_history = json.loads(chat_history_raw) if chat_history_raw else None
 
     # Route to paper-specific handler if paper_id is present
     paper_id = data.get("paper_id")
@@ -574,13 +589,26 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
         usage_project_id_ctx.set(project_id)
         ws_ctx.set(ws)
 
-        result = await run_research_agent(
+        # Wrap in a cancellable Task so stop_research can cancel it
+        task = asyncio.create_task(run_research_agent(
             project_id=project_id,
             user_instruction=content,
             model=model,
             editor_content=editor_content,
-        )
+            chat_history=chat_history,
+        ))
+        _active_research_tasks[project_id] = task
+        try:
+            result = await task
+        except asyncio.CancelledError:
+            await ws.send_text(json.dumps({"type": "research_stopped", "message": "Research stopped."}))
+            return
+        finally:
+            _active_research_tasks.pop(project_id, None)
+            from app.agent.nodes.research_agent import clear_cancel_flag
+            clear_cancel_flag(project_id)  # reset so next request isn't blocked
 
+        # research_paused is handled inside run_research_agent — just forward the response
         await ws.send_text(json.dumps({
             "type": "research_chat_response",
             "message": result.get("response_message", ""),

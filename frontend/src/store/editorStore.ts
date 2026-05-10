@@ -254,7 +254,23 @@ export const useEditorStore = create<EditorStore>((set) => ({
   // Project
   currentProjectId: null,
   currentProjectName: null,
-  setCurrentProjectId: (id) => set({ currentProjectId: id, messages: [], latexContent: "", fileTree: [], pdfUrl: null, compilationStatus: "idle", mainContent: "", mainContentLoaded: false }),
+  setCurrentProjectId: (id) => set({
+    currentProjectId: id,
+    messages: [], latexContent: "", fileTree: [],
+    pdfUrl: null, compilationStatus: "idle",
+    mainContent: "", mainContentLoaded: false,
+    // Clear in-flight streaming/processing so a previous project's response
+    // can't bleed into the new project's display
+    streamingContent: "",
+    researchStreaming: "",
+    isAgentProcessing: false,
+    isResearchProcessing: false,
+    researchToolSteps: [],
+    toolSteps: [],
+    reviewMode: false,
+    pendingLatex: null,
+    originalLatex: null,
+  }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
 
   // Document

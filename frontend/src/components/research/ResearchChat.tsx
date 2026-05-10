@@ -111,7 +111,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     [onCitationClick]
   );
 
-  const { sendResearchMessage } = useWebSocket();
+  const { sendResearchMessage, sendStopResearch } = useWebSocket();
   const [input, setInput] = useState("");
   const [slashPicker, setSlashPicker] = useState<{ query: string } | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -473,7 +473,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               {isResearchProcessing ? (
                 <button
-                  onClick={() => setResearchProcessing(false)}
+                  onClick={() => { sendStopResearch(); setResearchProcessing(false); }}
                   className="btn sm"
                   style={{ background: "var(--err)", color: "white", borderColor: "var(--err)", padding: "5px 10px" }}
                 >

@@ -282,10 +282,20 @@ export function useWebSocket() {
       };
       if (editorContent) payload.editor_content = editorContent;
       if (paperId) payload.paper_id = paperId;
+      // Send last 6 messages (3 turns) so the agent knows what was previously discussed
+      const history = useEditorStore.getState().researchChatMessages
+        .slice(-6)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }));
+      if (history.length > 0) payload.chat_history = JSON.stringify(history);
       wsRef.current.send(JSON.stringify(payload));
     },
     []
   );
 
-  return { sendMessage, sendResearchMessage, stopStream };
+  const sendStopResearch = useCallback(() => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "stop_research" }));
+  }, []);
+
+  return { sendMessage, sendResearchMessage, sendStopResearch, stopStream };
 }
