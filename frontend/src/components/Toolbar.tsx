@@ -51,17 +51,19 @@ export default function Toolbar() {
   const isCompiling = compilationStatus === "compiling";
   const isActive = isCompiling || isAgentProcessing;
 
-  // Cmd+S / Ctrl+S → compile
+  const canCompile = myRole === "owner" || myRole === "editor";
+
+  // Cmd+S / Ctrl+S → compile (owners and editors only)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "s") {
         e.preventDefault();
-        if (appMode === "writing" && !isCompiling) compile();
+        if (appMode === "writing" && !isCompiling && canCompile) compile();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [compile, isCompiling, appMode]);
+  }, [compile, isCompiling, appMode, canCompile]);
 
   // Apply theme on mount and change
   useEffect(() => {
@@ -276,8 +278,8 @@ export default function Toolbar() {
           );
         })}
 
-        {/* Compile / Stop (writing mode only) */}
-        {appMode === "writing" && (isCompiling ? (
+        {/* Compile / Stop (owners and editors only) */}
+        {appMode === "writing" && canCompile && (isCompiling ? (
           <button onClick={stopCompile} className="btn sm" style={{ background: "var(--err)", color: "white", borderColor: "var(--err)" }}>
             <Loader2 size={13} className="animate-spin" />
             Stop

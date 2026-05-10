@@ -126,7 +126,7 @@ function findSourceLine(selectedText: string, sentence: string, source: string):
 }
 
 export default function PdfPreviewPanel() {
-  const { pdfUrl, pdfTimestamp, compilationStatus } = useEditorStore();
+  const { pdfUrl, pdfTimestamp, compilationStatus, myRole, setPdfUrl } = useEditorStore();
   const [numPages, setNumPages] = useState(0);
   const [zoom, setZoom] = useState(1.0);
   const [renderZoom, setRenderZoom] = useState(1.0);
@@ -295,7 +295,9 @@ export default function PdfPreviewPanel() {
         {!fileUrl && compilationStatus !== "compiling" && (
           <div className="flex items-center justify-center h-full">
             <p className="text-sm text-center" style={{ color: "var(--ink-3)" }}>
-              Click &quot;Compile&quot; to generate PDF
+              {myRole === "commenter" || myRole === "viewer"
+                ? "No compiled PDF yet — waiting for the owner to compile."
+                : "Click “Compile” to generate PDF"}
             </p>
           </div>
         )}
@@ -304,6 +306,7 @@ export default function PdfPreviewPanel() {
           <Document
             file={fileUrl}
             onLoadSuccess={({ numPages: n }) => setNumPages(n)}
+            onLoadError={() => setPdfUrl(null)}
             className="flex flex-col items-center py-4 gap-4"
           >
             {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNumber) => (
