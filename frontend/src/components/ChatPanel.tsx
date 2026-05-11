@@ -114,37 +114,41 @@ export default function ChatPanel() {
           <ChatMessage key={msg.id} message={msg} />
         ))}
 
-        {/* Tool progress timeline (shows FIRST — search happens before LLM response) */}
+        {/* Tool progress timeline — left-aligned card, sits inside the assistant column */}
         {isAgentProcessing && toolSteps.length > 0 && (
-          <div
-            className="px-4 py-3 border-b animate-fadeIn"
-            style={{ backgroundColor: "var(--bg-2)", borderColor: "var(--rule)" }}
-          >
-            <div style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase", marginBottom: 6 }}>
-              🔍 tool activity · {toolSteps.length} steps
+          <div className="px-4 py-3 animate-fadeIn" style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+            <div
+              className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0 mt-0.5"
+              style={{ background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))" }}
+            >
+              <Bot size={14} color="white" />
             </div>
-            <ToolTimeline entries={toolSteps} isRunning={isAgentProcessing && !streamingContent} />
+            <div style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)" }}>
+              <div style={{ padding: "10px 12px", borderRadius: 10, background: "var(--paper)", border: "1px solid var(--rule)" }}>
+                <div style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
+                  🔍 <span>tool activity · {toolSteps.length} step{toolSteps.length !== 1 ? "s" : ""}</span>
+                </div>
+                <ToolTimeline entries={toolSteps} isRunning={isAgentProcessing && !streamingContent} />
+              </div>
+            </div>
           </div>
         )}
 
-        {/* Streaming response (shows AFTER tool timeline — LLM generates response with found papers) */}
+        {/* Streaming response — left-aligned, no bubble, matches the AI-message layout */}
         {isAgentProcessing && streamingContent && (
-          <div
-            className="px-4 py-3 border-b"
-            style={{
-              backgroundColor: "var(--bg-2)",
-              borderColor: "var(--rule)",
-            }}
-          >
-            <div className="flex items-start gap-3">
-              <div
-                className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0"
-                style={{ background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))" }}
-              >
-                <Bot size={14} color="white" />
-              </div>
-              <p className="text-sm whitespace-pre-wrap flex-1">{streamingContent}</p>
+          <div className="px-4 py-3 animate-fadeIn" style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+            <div
+              className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0 mt-0.5"
+              style={{ background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))" }}
+            >
+              <Bot size={14} color="white" />
             </div>
+            <p
+              className="text-sm whitespace-pre-wrap"
+              style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)", color: "var(--ink)", lineHeight: 1.5 }}
+            >
+              {streamingContent}
+            </p>
           </div>
         )}
 

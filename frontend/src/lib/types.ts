@@ -309,4 +309,6 @@ export type WSMessage =
   | { type: "comment_added"; comment: Comment }
   | { type: "comment_resolved"; comment_id: string; resolved: boolean }
   | { type: "tool_status"; tool?: string; step?: string; message: string; color?: string; is_sub_item?: boolean; paper_count?: number }
-  | { type: "research_chat_response"; message: string };
+  | { type: "research_chat_response"; message: string }
+  | { type: "research_stopped"; message: string }
+  | { type: "research_paused"; message: string };

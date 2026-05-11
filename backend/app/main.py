@@ -14,7 +14,7 @@ import app.models.user_review  # noqa: F401 — registers user_reviews table wit
 import app.models.research  # noqa: F401 — registers research_papers table with Base.metadata
 from app.services.auth import ensure_admin_exists
 from app.services.venue_index import load_venues
-from app.agent.graph import init_agent
+from app.agent.graph import init_agent, shutdown_agent
 app = FastAPI(title="Academic OS Backend", version="0.1.0")
 
 app.add_middleware(
@@ -58,6 +58,13 @@ async def startup():
 
     # Initialize agent with PostgreSQL checkpointer
     await init_agent()
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    # Close the checkpointer connection pool so the DB doesn't see stale connections
+    # on the next deploy / restart cycle.
+    await shutdown_agent()
 
 
 @app.get("/health")
