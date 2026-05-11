@@ -560,7 +560,10 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     model = data.get("model")
     editor_content = data.get("editor_content")
     chat_history_raw = data.get("chat_history")
-    chat_history = json.loads(chat_history_raw) if chat_history_raw else None
+    try:
+        chat_history = json.loads(chat_history_raw) if chat_history_raw else None
+    except json.JSONDecodeError:
+        chat_history = None
 
     # Route to paper-specific handler if paper_id is present
     paper_id = data.get("paper_id")
@@ -581,45 +584,49 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     print(f"\n[research-chat] User: {user_id[:8]}... | Project: {project_id[:8]}...")
     print(f"[research-chat] Query: {content[:100]}")
 
-    try:
-        await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Researching..."}))
+    await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Researching..."}))
 
-        # Set context vars for usage tracking
-        usage_user_id_ctx.set(user_id)
-        usage_project_id_ctx.set(project_id)
-        ws_ctx.set(ws)
+    # Set context vars for usage tracking. Python's Context inheritance copies these
+    # into any task created with asyncio.create_task below, so the agent sees them.
+    usage_user_id_ctx.set(user_id)
+    usage_project_id_ctx.set(project_id)
+    ws_ctx.set(ws)
 
-        # Wrap in a cancellable Task so stop_research can cancel it
-        task = asyncio.create_task(run_research_agent(
-            project_id=project_id,
-            user_instruction=content,
-            model=model,
-            editor_content=editor_content,
-            chat_history=chat_history,
-        ))
-        _active_research_tasks[project_id] = task
+    # Fire-and-forget: run the agent in a background task and return immediately.
+    # If we awaited here, the WebSocket main loop would be blocked for the entire
+    # duration of the agent run (often 30-90s) — meaning a stop_research message
+    # from the client could not be read until the agent finished. The task itself
+    # owns sending the final response over the same socket.
+    async def _run_and_respond():
+        from app.agent.nodes.research_agent import clear_cancel_flag
         try:
-            result = await task
+            result = await run_research_agent(
+                project_id=project_id,
+                user_instruction=content,
+                model=model,
+                editor_content=editor_content,
+                chat_history=chat_history,
+            )
+            await ws.send_text(json.dumps({
+                "type": "research_chat_response",
+                "message": result.get("response_message", ""),
+            }))
+            print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
         except asyncio.CancelledError:
-            await ws.send_text(json.dumps({"type": "research_stopped", "message": "Research stopped."}))
-            return
+            try:
+                await ws.send_text(json.dumps({"type": "research_stopped", "message": "Research stopped."}))
+            except Exception:
+                pass
+        except Exception as e:
+            print(f"[research-chat] Error: {e}")
+            traceback.print_exc()
+            try:
+                await ws.send_text(json.dumps({"type": "error", "message": f"Research error: {str(e)}"}))
+            except Exception:
+                pass
         finally:
             _active_research_tasks.pop(project_id, None)
-            from app.agent.nodes.research_agent import clear_cancel_flag
-            clear_cancel_flag(project_id)  # reset so next request isn't blocked
+            clear_cancel_flag(project_id)
 
-        # research_paused is handled inside run_research_agent — just forward the response
-        await ws.send_text(json.dumps({
-            "type": "research_chat_response",
-            "message": result.get("response_message", ""),
-        }))
-
-        print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
-
-    except Exception as e:
-        print(f"[research-chat] Error: {e}")
-        traceback.print_exc()
-        try:
-            await ws.send_text(json.dumps({"type": "error", "message": f"Research error: {str(e)}"}))
-        except Exception:
-            pass
+    task = asyncio.create_task(_run_and_respond())
+    _active_research_tasks[project_id] = task

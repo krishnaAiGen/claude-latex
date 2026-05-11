@@ -93,11 +93,14 @@ export default function EditorPage() {
     });
   }, [projectId, setMyRole, setCurrentProjectName]);
 
-  // Auto-switch mode from URL ?mode=review or ?mode=research
+  // Sync appMode with URL ?mode= param on every project navigation.
+  // The Zustand store persists across SPA navigation, so without an explicit reset to
+  // "writing" the previous research/review mode bleeds into the next opened project.
   useEffect(() => {
     const mode = searchParams.get("mode");
     if (mode === "review") setAppMode("review");
     else if (mode === "research") setAppMode("research");
+    else setAppMode("writing");
   }, [searchParams, setAppMode]);
 
   // Show loader until store is synced with URL param

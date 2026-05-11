@@ -30,15 +30,16 @@ export default function ToolTimeline({ entries, isRunning }: Props) {
 
   return (
     <div style={{ position: "relative", paddingLeft: 24 }}>
-      {/* Vertical timeline line */}
+      {/* Vertical timeline line — centered with the 10px dots (dot center at x=5, line at left:4 width:2 → center at x=5) */}
       <div style={{
-        position: "absolute", left: 7, top: 8, bottom: 8, width: 2,
+        position: "absolute", left: 4, top: 8, bottom: 8, width: 2,
         background: "var(--rule)", borderRadius: 1,
       }} />
 
       {entries.map((e, i) => {
         const isFirst = i === 0;
         const isSubItem = e.isSubItem;
+        const isCurrent = isRunning && i === entries.length - 1 && !isSubItem;
 
         return (
           <div
@@ -52,18 +53,21 @@ export default function ToolTimeline({ entries, isRunning }: Props) {
             }}
           >
             {/* Timeline dot */}
-            <div style={{
-              position: "absolute",
-              left: isSubItem ? -40 : -24,
-              top: 8,
-              width: isSubItem ? 6 : 10,
-              height: isSubItem ? 6 : 10,
-              borderRadius: "50%",
-              background: isFirst ? e.color : isSubItem ? "var(--bg-2)" : e.color,
-              border: isSubItem ? `2px solid ${e.color}` : isFirst ? `2px solid ${e.color}` : "none",
-              boxShadow: isFirst ? `0 0 0 3px color-mix(in oklab, ${e.color} 15%, transparent)` : "none",
-              zIndex: 1,
-            }} />
+            <div
+              className={isCurrent ? "timeline-current-dot" : ""}
+              style={{
+                position: "absolute",
+                left: isSubItem ? -40 : -24,
+                top: 8,
+                width: isSubItem ? 6 : 10,
+                height: isSubItem ? 6 : 10,
+                borderRadius: "50%",
+                background: isFirst ? e.color : isSubItem ? "var(--bg-2)" : e.color,
+                border: isSubItem ? `2px solid ${e.color}` : isFirst ? `2px solid ${e.color}` : "none",
+                boxShadow: isFirst && !isCurrent ? `0 0 0 3px color-mix(in oklab, ${e.color} 15%, transparent)` : undefined,
+                color: e.color, // drives currentColor in the pulse keyframe
+                zIndex: 1,
+              }} />
 
             {/* Content */}
             <div style={{
@@ -93,22 +97,7 @@ export default function ToolTimeline({ entries, isRunning }: Props) {
         );
       })}
 
-      {/* Animated thinking dots at the end when running */}
-      {isRunning && (
-        <div className="fadein" style={{ position: "relative", paddingTop: 4, paddingBottom: 4 }}>
-          <div style={{
-            position: "absolute", left: -24, top: 10,
-            display: "flex", gap: 2,
-          }}>
-            {[0, 1, 2].map(i => (
-              <span key={i} className="thinking-dot" style={{
-                background: "var(--accent)", width: 3, height: 3, borderRadius: "50%",
-                animationDelay: `${i * 0.15}s`,
-              }} />
-            ))}
-          </div>
-        </div>
-      )}
+      {/* The current dot itself pulses (timeline-current-dot class) — no separate bottom indicator needed. */}
     </div>
   );
 }

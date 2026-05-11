@@ -101,7 +101,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     researchChatMessages, addResearchChatMessage, setResearchChatMessages,
     researchStreaming, clearResearchStreaming,
     isResearchProcessing, setResearchProcessing,
-    researchToolSteps, researchPapers,
+    researchToolSteps, clearResearchToolSteps, researchPapers,
     researchEditorInstance,
     user,
   } = useEditorStore();
@@ -112,6 +112,31 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
   );
 
   const { sendResearchMessage, sendStopResearch } = useWebSocket();
+
+  const handleStop = useCallback(() => {
+    // Freeze whatever was in progress (tool steps + partial tokens) into one assistant message
+    // so the user keeps full visual context of what happened before stop.
+    const state = useEditorStore.getState();
+    const partial = state.researchStreaming;
+    const steps = state.researchToolSteps;
+
+    sendStopResearch();
+    setResearchProcessing(false);   // gate: any further deltas/tool_status from the backend will be dropped
+    clearResearchStreaming();
+    clearResearchToolSteps();
+
+    const content = partial
+      ? partial.trimEnd() + "\n\n*Research stopped.*"
+      : "*Research stopped.*";
+
+    addResearchChatMessage({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content,
+      timestamp: new Date(),
+      toolSteps: steps.length > 0 ? [...steps] : undefined,
+    });
+  }, [sendStopResearch, setResearchProcessing, clearResearchStreaming, clearResearchToolSteps, addResearchChatMessage]);
   const [input, setInput] = useState("");
   const [slashPicker, setSlashPicker] = useState<{ query: string } | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -166,6 +191,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           role: m.role as "user" | "assistant",
           content: m.content,
           timestamp: new Date(m.timestamp),
+          toolSteps: m.toolSteps,   // restore frozen timeline from stopped/paused messages
         })));
       }
     }).catch(() => {});
@@ -181,6 +207,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
         role: m.role,
         content: m.content,
         timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
+        ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
       })));
     }, 1000);
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
@@ -301,6 +328,21 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                 </div>
               ) : (
                 <>
+                  {msg.toolSteps && msg.toolSteps.length > 0 && (
+                    <div style={{
+                      padding: "10px 12px", borderRadius: 10,
+                      background: "var(--paper)", border: "1px solid var(--rule)",
+                      width: "100%",
+                    }}>
+                      <div style={{
+                        fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)",
+                        marginBottom: 6, display: "flex", alignItems: "center", gap: 5,
+                      }}>
+                        🔍 <span>search progress · {msg.toolSteps.length} step{msg.toolSteps.length !== 1 ? "s" : ""}</span>
+                      </div>
+                      <ToolTimeline entries={msg.toolSteps} isRunning={false} />
+                    </div>
+                  )}
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
                     <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(msg.content, researchPapers)}</ReactMarkdown>
                   </div>
@@ -333,7 +375,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
             <div style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
               🔍 <span>indexing · {researchToolSteps.length} step{researchToolSteps.length !== 1 ? "s" : ""}</span>
             </div>
-            <ToolTimeline entries={researchToolSteps} isRunning={isResearchProcessing && !researchStreaming} />
+            <ToolTimeline entries={researchToolSteps} isRunning={isResearchProcessing} />
           </div>
         )}
 
@@ -473,7 +515,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               {isResearchProcessing ? (
                 <button
-                  onClick={() => { sendStopResearch(); setResearchProcessing(false); }}
+                  onClick={handleStop}
                   className="btn sm"
                   style={{ background: "var(--err)", color: "white", borderColor: "var(--err)", padding: "5px 10px" }}
                 >

@@ -139,6 +139,8 @@ export interface ChatMessageData {
   content: string;
   timestamp: Date;
   context?: SelectionContext;
+  // Snapshot of tool-step timeline frozen into a stopped/paused assistant message.
+  toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
 }
 
 export interface AgentResponse {
