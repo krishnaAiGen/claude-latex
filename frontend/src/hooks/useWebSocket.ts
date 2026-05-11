@@ -108,10 +108,8 @@ export function useWebSocket() {
           store.setCompilationStatus(
             data.status === "compile_pdf" ? "compiling" : "idle"
           );
-          // Show tool_agent status in streaming content
-          if (data.status === "tool_agent") {
-            store.appendStreamingContent("\n🔍 *Searching for papers...*\n");
-          }
+          // tool_agent activity is conveyed by the live tool_status timeline
+          // (Searching / Found / Paper events) — no markdown placeholder needed.
           break;
         }
 

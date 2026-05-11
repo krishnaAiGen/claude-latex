@@ -16,9 +16,9 @@ interface AttachmentData {
 // Available tools that can be triggered with @ mention
 const AVAILABLE_TOOLS = [
   {
-    id: "google_scholar",
-    label: "Google Scholar",
-    description: "Search for academic papers to cite",
+    id: "scholar",
+    label: "Scholar Search",
+    description: "Search academic papers (Semantic Scholar) to cite",
     icon: "🔍",
     placeholder: "search query...",
   },

@@ -180,7 +180,7 @@ export default function ResearchDemo() {
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 14px", borderTop: "1px solid var(--rule)", background: "var(--bg-2)", fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--ink-3)" }}>
         <span>indexed library · 47 papers</span>
-        <span className="prism-text" style={{ fontWeight: 600 }}>◆ Sonnet 4.5 · @google_scholar</span>
+        <span className="prism-text" style={{ fontWeight: 600 }}>◆ Sonnet 4.5 · @scholar</span>
       </div>
 
       {(phase === "searching" || phase === "summarizing") && <div className="prism-bar" style={{ position: "absolute", top: 0, left: 0, right: 0 }} />}

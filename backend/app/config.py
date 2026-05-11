@@ -43,7 +43,7 @@ class Settings(BaseSettings):
 
     # Review pipeline — model assignments per role
     agent_model: str = "deepseek/deepseek-v3.2"          # 4 specialist agents (novelty, soundness, rigor, clarity)
-    dedup_model: str = "deepseek/deepseek-v3.2"           # Deduplication of findings across agents
+    dedup_model: str = "anthropic/claude-sonnet-4-6"      # Deduplication of findings across agents (reliable JSON, ~30-45s)
     meta_model: str = "anthropic/claude-sonnet-4-6"        # Meta-reviewer synthesis + score calibrator
     light_model: str = "google/gemini-3-flash-preview"     # Benchmark filtering, keywords, digest (cheap calls)
     fallback_model: str = "anthropic/claude-sonnet-4-6"    # Retry on any model failure

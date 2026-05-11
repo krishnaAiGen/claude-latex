@@ -116,11 +116,13 @@ async def websocket_endpoint(
             context = data.get("context", {})
             model = data.get("model")
 
-            # Detect @tool shortcuts — anywhere in the message
+            # Detect @tool shortcuts — anywhere in the message.
+            # @scholar is the current label; @google_scholar kept as alias for
+            # backward compatibility with already-saved chat history and external links.
             tool_shortcut = None
-            if "@google_scholar" in content:
-                tool_shortcut = "google_scholar"
-                content = content.replace("@google_scholar", "").strip()
+            if "@scholar" in content or "@google_scholar" in content:
+                tool_shortcut = "scholar"
+                content = content.replace("@google_scholar", "").replace("@scholar", "").strip()
 
             print(f"\n{'='*60}")
             print(f"[CHAT] User: {user_id[:8]}... | Project: {project_id[:8]}...")
@@ -211,6 +213,14 @@ async def websocket_endpoint(
                     kind = event.get("event")
 
                     if kind == "on_chat_model_stream":
+                        # Only stream tokens from user-facing nodes. Internal nodes like
+                        # parse_instruction emit JSON classifier output that must not leak
+                        # into the chat UI.
+                        node_name = event.get("metadata", {}).get("langgraph_node", "")
+                        USER_FACING_NODES = {"modify_latex", "tool_agent", "analyze_latex", "answer_question", "respond_to_user"}
+                        if node_name and node_name not in USER_FACING_NODES:
+                            continue
+
                         chunk = event.get("data", {}).get("chunk")
                         if chunk:
                             # Stream reasoning tokens (DeepSeek V4 Pro)
@@ -262,7 +272,7 @@ async def websocket_endpoint(
                             try:
                                 await ws.send_text(json.dumps({
                                     "type": "tool_status",
-                                    "tool": "google_scholar",
+                                    "tool": "scholar",
                                     "message": f"Found {len(papers)} relevant papers",
                                     "paper_count": len(papers),
                                 }))

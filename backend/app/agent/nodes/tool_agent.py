@@ -16,10 +16,16 @@ from app.agent.utils import extract_chunk_text
 
 from app.agent.state import AgentState
 from app.config import settings
-from app.services.paper_search import search_google_scholar, enrich_with_abstracts, set_tool_logger
+from app.services.paper_search import search_semantic_scholar_bulk, set_tool_logger
 from app.agent.tool_logger import ToolLogger
 
 logger = logging.getLogger("agent.tool_agent")
+
+# Pause context keyed by project_id. Populated when the ReAct loop hits
+# recursion_limit; injected & cleared on the next tool_agent invocation
+# so the agent resumes with full prior-session awareness instead of
+# silently re-running on a fallback model and double-billing.
+_writing_pause_context: dict[str, str] = {}
 
 
 async def _send_tool_status(step: str, message: str, color: str = "var(--accent-2)", is_sub_item: bool = False):
@@ -42,60 +48,86 @@ async def _send_tool_status(step: str, message: str, color: str = "var(--accent-
 # ─── Tool Definitions ────────────────────────────────────────────────────────
 
 @tool
-async def google_scholar_search(query: str, venue: str | None = None, num_results: int = 8) -> str:
-    """Search Google Scholar for academic papers relevant to a topic or claim.
+async def paper_search(
+    query: str,
+    venue: str | None = None,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    min_citations: int | None = None,
+    sort: str = "relevance",
+    num_results: int = 10,
+) -> str:
+    """Search academic papers via Semantic Scholar (300M+ papers, free, abstracts inline).
 
-    Use this tool when the user asks to:
-    - Find papers to cite
-    - Add citations to a claim or paragraph
-    - Write a section with references
-    - Find related work
-    - Look up a specific paper by title
+    USE THIS TOOL when the user asks to:
+    - Find papers to cite for a claim or paragraph
+    - Add citations to a section
+    - Look up a paper by exact title
+    - Find related work / foundational papers
+
+    FILTER selection rules — pick based on what the user said:
+    - Venue (NeurIPS, ICML, ICLR, AAAI, CCS, CVPR, USENIX, NDSS, "IEEE S&P"):
+        pass via `venue=` if user names a venue or says "from X conference".
+        Do NOT put venue names in the query string itself.
+    - Year range: if user says "last N years" or "after YYYY",
+        compute min_year (e.g. for 2026 and "last 3 years" → min_year=2023).
+        Use max_year for "before YYYY" or "in YYYY".
+    - Citation threshold: if user says "highly cited", "influential", "foundational",
+        or "100+ citations", set min_citations (100+ for influential, 500+ for foundational).
+    - Sort: use sort="citations" for foundational / most-cited;
+        sort="relevance" (default) otherwise.
+    - num_results: default 10 is good for citation-finding. Use up to 50 for survey-style requests.
 
     Args:
-        query: The search query — a paper title (for exact lookup) or keywords (for topic search).
-        venue: Optional venue/conference name to filter results (e.g., "NeurIPS", "ICML").
-        num_results: Number of results to fetch (default 8).
-
-    Returns:
-        JSON string with list of papers including title, authors, year, venue, abstract, and link.
+        query: Keyword search query, or exact paper title for lookup. Do NOT include venue names here.
+        venue: Optional Semantic Scholar venue name (exact, e.g. "NeurIPS").
+        min_year: Optional minimum publication year (inclusive).
+        max_year: Optional maximum publication year (inclusive).
+        min_citations: Optional minimum citation count (post-filter).
+        sort: "relevance" (default) or "citations".
+        num_results: Max papers to return (default 10, max 100).
     """
     print(f"\n{'─'*50}")
-    print(f"[TOOL] 🔍 google_scholar_search")
+    print(f"[TOOL] 🔍 paper_search")
     print(f"[TOOL]   Query: {query}")
-    print(f"[TOOL]   Venue: {venue or '(any)'}")
+    print(f"[TOOL]   Venue: {venue or '(any)'} | Years: {min_year or '?'}-{max_year or '?'} | min_cites: {min_citations or 0} | sort: {sort}")
     print(f"[TOOL]   Max results: {num_results}")
     print(f"{'─'*50}")
 
-    await _send_tool_status("Search", f"Searching: \"{query[:50]}{'…' if len(query)>50 else ''}\"", "var(--accent-2)")
+    status = f'Searching: "{query[:50]}{"…" if len(query)>50 else ""}"'
+    if venue:
+        status += f" in {venue}"
+    await _send_tool_status("Search", status, "var(--accent-2)")
 
-    papers = search_google_scholar(query, num=num_results, venue=venue)
+    papers = await search_semantic_scholar_bulk(
+        query,
+        venue=venue,
+        min_year=min_year,
+        max_year=max_year,
+        sort=sort,
+        limit=min(num_results, 100),
+    )
+
+    # Post-filter by citations (Semantic Scholar has no native min-citations param)
+    if min_citations:
+        papers = [p for p in papers if (p.get("citations") or 0) >= min_citations]
+
     if not papers:
         print(f"[TOOL] ✗ No papers found")
-        await _send_tool_status("Search", "No papers found — try different terms", "var(--err)")
-        return json.dumps({"papers": [], "message": "No papers found. Try a different query."})
-    print(f"[TOOL] ✓ Found {len(papers)} papers from Google Scholar")
-    await _send_tool_status("Found", f"Found {len(papers)} papers from Google Scholar", "var(--ok)")
+        await _send_tool_status("Search", "No papers found — try different terms or relax filters", "var(--err)")
+        return json.dumps({"papers": [], "message": "No papers found. Try a different query or relax filters."})
+
+    print(f"[TOOL] ✓ Found {len(papers)} papers from Semantic Scholar")
+    await _send_tool_status("Found", f"Found {len(papers)} papers from Semantic Scholar", "var(--ok)")
     for i, p in enumerate(papers[:3], 1):
         await _send_tool_status("Paper", f"{p.get('title', '?')[:60]} ({p.get('year', '?')})", "var(--ink-3)", is_sub_item=True)
         print(f"[TOOL]   {i}. {p.get('title', '?')[:70]} ({p.get('year', '?')})")
     if len(papers) > 3:
         print(f"[TOOL]   ... and {len(papers) - 3} more")
 
-    print(f"[TOOL] → Enriching with abstracts from Semantic Scholar...")
-    await _send_tool_status("Enrich", f"Fetching abstracts for {len(papers)} papers from Semantic Scholar…", "var(--accent)")
-    papers = await enrich_with_abstracts(papers)
-    enriched = sum(1 for p in papers if p.get("abstract"))
-    print(f"[TOOL] ✓ Enriched {enriched}/{len(papers)} papers with abstracts")
-    await _send_tool_status("Enrich", f"Enriched {enriched}/{len(papers)} papers with abstracts", "var(--ok)")
-
     formatted = []
     for i, p in enumerate(papers, 1):
-        has_full_abstract = bool(p.get("abstract"))
-        has_snippet = bool(p.get("snippet"))
-        abstract_source = "full" if has_full_abstract else ("snippet" if has_snippet else "none")
-        abstract_text = p.get("abstract") or p.get("snippet", "")
-
+        abstract = p.get("abstract") or ""
         formatted.append({
             "id": f"P{i}",
             "title": p.get("title", ""),
@@ -103,28 +135,27 @@ async def google_scholar_search(query: str, venue: str | None = None, num_result
             "year": p.get("year", 0),
             "venue": p.get("venue", ""),
             "citations": p.get("citations", 0),
-            "abstract": abstract_text,
-            "abstract_source": abstract_source,
+            "abstract": abstract,
+            "abstract_source": "full" if abstract else "none",
             "link": p.get("link", ""),
         })
 
     return json.dumps({"papers": formatted})
 
 
-TOOLS = [google_scholar_search]
+TOOLS = [paper_search]
 
 
 # ─── System Prompt ────────────────────────────────────────────────────────────
 
-TOOL_AGENT_SYSTEM = """You are a LaTeX document editing assistant with access to academic paper search tools.
+TOOL_AGENT_SYSTEM = """You are a LaTeX document editing assistant with access to academic paper search via Semantic Scholar (300M+ papers).
 
 You decide the search strategy based on the user's request:
-- If the user provides specific paper titles → search each title exactly as given (one search per paper)
-- If the user asks to find papers on a topic → formulate targeted keyword queries
-- If the user wants both → search given titles first, then search for more by topic
-- If the user asks about a paper's abstract/details → search the title and report what you find
+- Specific paper titles → call paper_search with each title exactly (one call per title)
+- Topic search → formulate targeted keyword queries; pass venue / min_year / max_year / min_citations / sort args when the user's intent suggests them
+- Survey-style request → broader query with higher num_results (up to 50)
 
-You decide when you have enough results. Keep searching until you've found what the user needs.
+You decide when you have enough results. Keep searching only until you've found what's needed.
 
 After collecting papers, generate LaTeX modifications using SEARCH/REPLACE blocks:
 <<<SEARCH
@@ -136,18 +167,17 @@ replacement lines with \\cite{} added
 Rules:
 - Use \\cite{key} where key is authorYear format (e.g., \\cite{smith2023})
 - Include BibTeX entries so the user can add them to their .bib file
+- NEVER generate citations from memory — ALWAYS use paper_search first
 - If no relevant papers are found, say so honestly
-- NEVER generate citations from memory — ALWAYS use the search tool first
 
 CRITICAL — Anti-hallucination rules:
-- Every claim you write about a paper MUST be traceable to the abstract text returned by the tool. Do NOT use your training knowledge to add details.
+- Every claim you write about a paper MUST come from the abstract text returned by the tool. Do NOT use training knowledge to add details.
 - Each paper in the results has an "abstract_source" field:
-  - "full": Full abstract available — extract and include the key contributions, specific methods/techniques, datasets, and quantitative results mentioned in the abstract. Be specific, not vague. For example, instead of "proposed a novel approach", write "proposed a lexical-feature-based approach using 9 URL features to detect phishing in real-time across IoT and cloud devices".
-  - "snippet": Only a short Google Scholar snippet available (often incomplete sentences). ONLY state what the snippet explicitly says. Add "(full paper: <link>)" so the user can verify.
-  - "none": No abstract or snippet available. ONLY mention the paper's title, authors, year, and venue. Do NOT describe its content at all.
-- NEVER fabricate specific numbers (accuracy percentages, dataset sizes, speedups) unless they appear verbatim in the abstract text.
-- When in doubt, write less. A correct 1-sentence summary is better than a hallucinated 3-sentence description.
-- If any papers have abstract_source "snippet" or "none", add a note at the end: "⚠️ Note: Full deatils were not available for [paper titles]. The descriptions above are based on limited information. Please verify details from the original papers."
+  - "full": Use the abstract content. Be specific about methods, datasets, and quantitative results explicitly stated. Instead of "proposed a novel approach", write "proposed a lexical-feature-based approach using 9 URL features to detect phishing in IoT and cloud devices".
+  - "none": No abstract available. ONLY mention the paper's title, authors, year, and venue. Do NOT describe its content.
+- NEVER fabricate specific numbers (accuracy percentages, dataset sizes, speedups) unless they appear verbatim in the abstract.
+- When in doubt, write less. A correct 1-sentence summary beats a hallucinated 3-sentence one.
+- If any paper has abstract_source "none", end your response with: "⚠️ Note: Full details unavailable for [paper titles]. Please verify from the original papers."
 """
 
 
@@ -194,6 +224,17 @@ async def tool_agent(state: AgentState) -> dict:
     venue_pref = state.get("venue_preference")
     if venue_pref:
         user_content += f"\n\nPreferred venue: {venue_pref}"
+
+    # Inject prior-session pause context if we're resuming after a recursion-limit pause.
+    # This survives across the user's "continue" reply so the agent doesn't re-search what
+    # it already found.
+    stored_pause = _writing_pause_context.pop(state.get("project_id", ""), None)
+    if stored_pause:
+        user_content = (
+            f"PREVIOUS SESSION CONTEXT (paused at step limit):\n{stored_pause}\n\n"
+            f"---\n{user_content}"
+        )
+        print(f"[TOOL_AGENT] Resuming from paused session — injected prior context")
 
     print(f"\n{'='*60}")
     print(f"[TOOL_AGENT] Starting ReAct agent")
@@ -266,12 +307,90 @@ async def tool_agent(state: AgentState) -> dict:
 
         return collected_messages
 
-    # Run with streaming — fallback on error
+    # Run with streaming. Two distinct failure paths:
+    #   1. Recursion limit → graceful pause, preserve partial work, prompt user to continue
+    #   2. Other exceptions (network 5xx, auth, JSON parse) → swap to fallback model
+    messages = []
     try:
         messages = await _run_react(react_agent, [HumanMessage(content=user_content)])
-    except Exception as e:
-        print(f"[FALLBACK] {model} failed in ReAct loop: {e}")
-        tlog.log_fallback(model, settings.fallback_model, str(e))
+    except Exception as exc:
+        # ── Recursion-limit pause ──────────────────────────────────────────
+        if type(exc).__name__ == "GraphRecursionError":
+            # Try to recover any messages that ran before the limit fired
+            messages_so_far = []
+            try:
+                state_snap = await react_agent.aget_state({"configurable": {"thread_id": state.get("project_id", "")}})
+                if state_snap and state_snap.values.get("messages"):
+                    messages_so_far = state_snap.values["messages"]
+            except Exception:
+                pass
+
+            # Extract partial papers and queries from the truncated session
+            partial_papers: list[dict] = []
+            partial_queries: list[str] = []
+            for m in messages_so_far:
+                if hasattr(m, "type") and m.type == "tool" and m.content:
+                    try:
+                        parsed = json.loads(m.content)
+                        if "papers" in parsed:
+                            partial_papers.extend(parsed["papers"])
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                if hasattr(m, "type") and m.type == "ai":
+                    for tc in (getattr(m, "tool_calls", None) or []):
+                        if tc.get("name") == "paper_search":
+                            q = tc.get("args", {}).get("query", "")
+                            if q and q not in partial_queries:
+                                partial_queries.append(q)
+
+            top_papers = sorted(partial_papers, key=lambda p: p.get("citations", 0) or 0, reverse=True)[:5]
+            paper_lines = "\n".join(
+                f"- {p.get('title','?')} ({p.get('venue','?')}, {p.get('year','?')}) — {p.get('citations', 0)} cites"
+                for p in top_papers
+            ) or "*(no papers collected before pause)*"
+            query_lines = "\n".join(f"- `{q}`" for q in partial_queries) or "*(no queries logged)*"
+
+            # User-facing pause card (rendered as a normal markdown assistant message)
+            pause_text = (
+                f"⏸ **Paused at step limit** — collected {len(partial_papers)} paper(s) so far.\n\n"
+                f"**Searches run:**\n{query_lines}\n\n"
+                f"**Top papers:**\n{paper_lines}\n\n"
+                f"Reply with **\"continue\"** to keep searching, or tell me what to do with the papers I already have."
+            )
+
+            # Server-side summary for next-turn injection
+            pause_summary = (
+                f"Original instruction: {instruction}\n"
+                f"Queries already run: {', '.join(partial_queries) or '(none)'}\n"
+                f"Papers already collected: {len(partial_papers)}\n"
+                f"Top papers:\n{paper_lines}"
+            )
+            _writing_pause_context[state.get("project_id", "")] = pause_summary
+
+            # Record partial-run usage so the user is billed for what actually consumed
+            from app.services.usage_tracker import track_llm_response
+            for m in messages_so_far:
+                if hasattr(m, "type") and m.type == "ai":
+                    await track_llm_response("research", "tool_agent", model, m)
+
+            print(f"[TOOL_AGENT] ⏸ Recursion limit hit — pausing with {len(partial_papers)} papers, {len(partial_queries)} queries")
+            tlog.log_final_output(len(partial_papers), False, len(pause_text))
+            tlog.close()
+
+            # Return a normal-shaped result. modified_latex=None tells the graph to skip
+            # validate_latex/compile_pdf; respond_to_user forwards pause_text to the user.
+            return {
+                "response_message": pause_text,
+                "modified_latex": None,
+                "raw_patches": None,
+                "diff": None,
+                "search_papers": partial_papers or None,
+                "messages": [AIMessage(content=pause_text)],
+            }
+
+        # ── Other failures → model fallback (existing behavior) ────────────
+        print(f"[FALLBACK] {model} failed in ReAct loop: {exc}")
+        tlog.log_fallback(model, settings.fallback_model, str(exc))
         fallback_llm = ChatOpenAI(
             model=settings.fallback_model,
             api_key=settings.openrouter_api_key,

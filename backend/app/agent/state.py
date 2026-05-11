@@ -30,7 +30,7 @@ class AgentState(TypedDict):
     search_papers: list[dict] | None     # Papers found by citation search
     search_queries: list[str] | None     # Queries used for search
     venue_preference: str | None         # User's preferred venue/field
-    tool_shortcut: str | None            # "@google_scholar" etc — skip classification
+    tool_shortcut: str | None            # "@scholar" etc — skip classification
 
     # Rolling memory
     conversation_summary: str | None  # Compressed summary of past turns (updated every 5 turns)
