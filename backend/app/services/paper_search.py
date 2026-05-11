@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 import logging
+from contextvars import ContextVar
 
 import httpx
 
@@ -14,21 +15,113 @@ from app.config import settings
 
 logger = logging.getLogger("paper_search")
 
-# Optional ToolLogger instance — set by tool_agent before calling search functions
-_tool_logger = None
+# ContextVar — each async task gets its own logger (safe for concurrent users)
+_tool_logger_ctx: ContextVar = ContextVar("paper_search_tool_logger", default=None)
 
 
 def set_tool_logger(tlog):
-    global _tool_logger
-    _tool_logger = tlog
+    _tool_logger_ctx.set(tlog)
+
+
+async def search_semantic_scholar_bulk(
+    query: str,
+    venue: str | None = None,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    sort: str = "relevance",
+    open_access_only: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    """Search Semantic Scholar for papers. Returns up to 100 results with abstracts included.
+
+    Args:
+        query: Keyword search query.
+        venue: Conference/journal filter — exact SS name e.g. "NeurIPS", "ICML", "ICLR", "AAAI", "CCS", "CVPR".
+        min_year: Only papers published this year or later.
+        max_year: Only papers published this year or earlier.
+        sort: "relevance" (default) or "citations" (most-cited first).
+        open_access_only: If True, only return papers with a freely available PDF.
+        limit: Number of results (max 100).
+        offset: Pagination offset (0 = first batch, 50 = second batch).
+    """
+    params: dict = {
+        "query": query,
+        "fields": _SS_SEARCH_FIELDS,
+        "limit": min(limit, 100),
+        "offset": offset,
+        "fieldsOfStudy": "Computer Science",
+    }
+    if venue:
+        params["venue"] = venue
+    if min_year or max_year:
+        lo = str(min_year) if min_year else ""
+        hi = str(max_year) if max_year else ""
+        params["year"] = f"{lo}-{hi}"
+    if sort == "citations":
+        params["sort"] = "citationCount"
+    if open_access_only:
+        params["openAccessPdf"] = ""
+
+    headers: dict[str, str] = {"User-Agent": "academic-os/1.0"}
+    if settings.semantic_scholar_api_key:
+        headers["x-api-key"] = settings.semantic_scholar_api_key
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.get(_SS_SEARCH_URL, params=params, headers=headers)
+            if resp.status_code == 429:
+                logger.warning("[SS-search] Rate limited, retrying in 2s")
+                await asyncio.sleep(2)
+                resp = await client.get(_SS_SEARCH_URL, params=params, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as e:
+        logger.error("[SS-search] Request failed: %s", e)
+        return []
+
+    papers = []
+    for item in data.get("data", []):
+        authors = ", ".join(
+            a.get("name", "") for a in (item.get("authors") or [])[:6]
+        )
+        ext = item.get("externalIds") or {}
+        doi = ext.get("DOI") or ext.get("doi") or ""
+        pdf_info = item.get("openAccessPdf") or {}
+        pdf_url = pdf_info.get("url") or ""
+        link = pdf_url or (f"https://doi.org/{doi}" if doi else "")
+        papers.append({
+            "title": item.get("title") or "",
+            "authors": authors,
+            "year": item.get("year") or 0,
+            "venue": item.get("venue") or "",
+            "citations": item.get("citationCount") or 0,
+            "abstract": item.get("abstract") or "",
+            "doi": doi,
+            "link": link,
+            "snippet": "",
+        })
+
+    logger.info("[SS-search] '%s' (venue=%s) → %d results", query[:60], venue, len(papers))
+    return papers
+
 
 _SERP_URL = "https://serpapi.com/search.json"
+_SS_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 _SS_MATCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search/match"
 _SS_FIELDS = "abstract,url,externalIds,title,venue"
+_SS_SEARCH_FIELDS = "title,authors,year,venue,citationCount,abstract,externalIds,openAccessPdf"
 _OA_WORKS_URL = "https://api.openalex.org/works"
 
 
-def search_google_scholar(query: str, num: int = 10, venue: str | None = None) -> list[dict]:
+def search_google_scholar(
+    query: str,
+    num: int = 10,
+    venue: str | None = None,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    start: int = 0,
+) -> list[dict]:
     """Search Google Scholar via SerpAPI. Returns list of paper dicts."""
     if not settings.scholar_serp_api_key:
         logger.warning("No SCHOLAR_SERP_API_KEY set — skipping Google Scholar")
@@ -38,18 +131,26 @@ def search_google_scholar(query: str, num: int = 10, venue: str | None = None) -
         query = f'{query} source:"{venue}"'
 
     logger.info("Google Scholar search: '%s' (max %d)", query[:80], num)
-    if _tool_logger:
-        _tool_logger.log_search_start(query, venue, num)
+    if (_tl := _tool_logger_ctx.get()):
+        _tl.log_search_start(query, venue, num)
     t0 = time.monotonic()
 
+    params: dict = {
+        "engine": "google_scholar",
+        "q": query,
+        "hl": "en",
+        "num": min(num, 20),
+        "api_key": settings.scholar_serp_api_key,
+    }
+    if min_year:
+        params["as_ylo"] = min_year
+    if max_year:
+        params["as_yhi"] = max_year
+    if start:
+        params["start"] = start
+
     try:
-        resp = httpx.get(_SERP_URL, params={
-            "engine": "google_scholar",
-            "q": query,
-            "hl": "en",
-            "num": min(num, 20),
-            "api_key": settings.scholar_serp_api_key,
-        }, timeout=30.0)
+        resp = httpx.get(_SERP_URL, params=params, timeout=30.0)
         resp.raise_for_status()
         data = resp.json()
     except (httpx.TimeoutException, httpx.HTTPStatusError) as e:
@@ -97,8 +198,8 @@ def search_google_scholar(query: str, num: int = 10, venue: str | None = None) -
             "link": link,
         })
 
-    if _tool_logger:
-        _tool_logger.log_search_results(papers)
+    if (_tl := _tool_logger_ctx.get()):
+        _tl.log_search_results(papers)
 
     return papers
 
@@ -213,14 +314,12 @@ async def fetch_abstract_openalex(doi: str | None, title: str = "") -> dict | No
         return None
 
 
-# Semaphore: enforce at most 1 concurrent Semantic Scholar request with a gap between each
-_ss_semaphore = asyncio.Semaphore(1)
 _SS_REQUEST_GAP = 1.1  # seconds between SS requests — stays safely under the free-tier 1 req/s limit
 
 
-async def _fetch_abstract_rate_limited(title: str) -> dict | None:
-    """Wrapper that serialises Semantic Scholar requests to avoid 429s."""
-    async with _ss_semaphore:
+async def _fetch_abstract_rate_limited(title: str, semaphore: asyncio.Semaphore) -> dict | None:
+    """Wrapper that serialises Semantic Scholar requests within a single enrichment batch."""
+    async with semaphore:
         result = await fetch_abstract(title)
         await asyncio.sleep(_SS_REQUEST_GAP)
         return result
@@ -236,11 +335,12 @@ async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
         return papers
 
     logger.info("Enriching %d papers with abstracts (sequential SS requests)", len(papers))
-    if _tool_logger:
-        _tool_logger.log_enrich_start(len(papers))
+    if (_tl := _tool_logger_ctx.get()):
+        _tl.log_enrich_start(len(papers))
 
-    # Fire all requests "concurrently" — the semaphore makes them sequential
-    tasks = [_fetch_abstract_rate_limited(p["title"]) for p in papers]
+    # Per-call semaphore — isolates rate limiting to this batch only, not blocking other users
+    semaphore = asyncio.Semaphore(1)
+    tasks = [_fetch_abstract_rate_limited(p["title"], semaphore) for p in papers]
     results = await asyncio.gather(*tasks)
 
     for paper, result in zip(papers, results):
@@ -271,8 +371,8 @@ async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
             elif doi:
                 enrich_reason += " → [OpenAlex also NULL]"
 
-        if _tool_logger:
-            _tool_logger.log_enrich_result(
+        if (_tl := _tool_logger_ctx.get()):
+            _tl.log_enrich_result(
                 paper.get("title", "?") + enrich_reason,
                 paper.get("abstract"),
                 paper.get("link"),
@@ -280,6 +380,6 @@ async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
 
     enriched = sum(1 for p in papers if p.get("abstract"))
     logger.info("Enriched %d/%d papers with abstracts", enriched, len(papers))
-    if _tool_logger:
-        _tool_logger.log_enrich_summary(enriched, len(papers))
+    if (_tl := _tool_logger_ctx.get()):
+        _tl.log_enrich_summary(enriched, len(papers))
     return papers

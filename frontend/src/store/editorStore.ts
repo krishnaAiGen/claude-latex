@@ -254,7 +254,23 @@ export const useEditorStore = create<EditorStore>((set) => ({
   // Project
   currentProjectId: null,
   currentProjectName: null,
-  setCurrentProjectId: (id) => set({ currentProjectId: id, messages: [], latexContent: "", fileTree: [], pdfUrl: null, compilationStatus: "idle", mainContent: "", mainContentLoaded: false }),
+  setCurrentProjectId: (id) => set({
+    currentProjectId: id,
+    messages: [], latexContent: "", fileTree: [],
+    pdfUrl: null, compilationStatus: "idle",
+    mainContent: "", mainContentLoaded: false,
+    // Clear in-flight streaming/processing so a previous project's response
+    // can't bleed into the new project's display
+    streamingContent: "",
+    researchStreaming: "",
+    isAgentProcessing: false,
+    isResearchProcessing: false,
+    researchToolSteps: [],
+    toolSteps: [],
+    reviewMode: false,
+    pendingLatex: null,
+    originalLatex: null,
+  }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
 
   // Document
@@ -324,6 +340,9 @@ export const useEditorStore = create<EditorStore>((set) => ({
   appMode: "writing",
   setAppMode: (mode) => set((state) => ({
     appMode: mode,
+    // Default model per mode: research → Kimi K2 (cheaper, faster for paper search & synthesis),
+    // writing / review → Claude Sonnet 4.6 (better at LaTeX edits and structured review output).
+    selectedModel: mode === "research" ? "moonshotai/kimi-k2" : "anthropic/claude-sonnet-4.6",
     // Switch to appropriate sidebar tab when entering review mode
     leftTab: mode === "review" ? "review-agents" : state.leftTab === "review-agents" || state.leftTab === "review-findings" || state.leftTab === "review-benchmarks" ? "files" : state.leftTab,
     reviewPhase: mode === "review" ? state.reviewPhase : "history",

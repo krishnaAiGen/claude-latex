@@ -656,13 +656,20 @@ export function getPaperStreamUrl(projectId: string, paperId: string): string {
   return `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`;
 }
 
-export async function fetchResearchChatHistory(projectId: string): Promise<{ messages: Array<{ role: string; content: string; timestamp: string }> }> {
+type SavedChatMessage = {
+  role: string;
+  content: string;
+  timestamp: string;
+  toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
+};
+
+export async function fetchResearchChatHistory(projectId: string): Promise<{ messages: SavedChatMessage[] }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, { headers: authHeaders() });
   check401(res); if (!res.ok) return { messages: [] };
   return res.json();
 }
 
-export async function saveResearchChatHistory(projectId: string, messages: Array<{ role: string; content: string; timestamp: string }>): Promise<void> {
+export async function saveResearchChatHistory(projectId: string, messages: SavedChatMessage[]): Promise<void> {
   await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, {
     method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ messages }),
   }).catch(() => {});

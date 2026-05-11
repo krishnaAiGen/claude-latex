@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextvars import ContextVar
 from uuid import uuid4
 
 from langchain_openai import ChatOpenAI
@@ -18,19 +19,41 @@ from langgraph.prebuilt import create_react_agent
 from app.config import settings
 from app.db import AsyncSessionLocal
 from app.models.research import ResearchPaper
-from app.services.paper_search import search_google_scholar, enrich_with_abstracts
+from app.services.paper_search import search_semantic_scholar_bulk
 from app.agent.research_logger import ResearchLogger
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.agent.utils import extract_chunk_text
 
 logger = logging.getLogger("agent.research")
 
-# Module-level reference for the current invocation's logger (set in run_research_agent)
-_rlog: ResearchLogger | None = None
+# ContextVars — each async task gets its own isolated copy (safe for concurrent users)
+_current_project_id_ctx: ContextVar[str] = ContextVar("research_project_id", default="")
+_rlog_ctx: ContextVar[ResearchLogger | None] = ContextVar("research_rlog", default=None)
 
-# Context vars to pass project_id into tools
-_current_project_id: str = ""
+import asyncio as _asyncio
+
+# Per-project cancellation flags. Tools check this cooperatively so backend work stops
+# immediately even though LangGraph's internal tool tasks aren't children of the outer task.
+_cancel_flags: dict[str, _asyncio.Event] = {}
+
+# Rich pause summaries stored when GraphRecursionError is caught. Injected into the
+# next agent call so the agent resumes with full context instead of re-searching from scratch.
+_pause_context: dict[str, str] = {}
+
+
+def set_cancel_flag(project_id: str) -> None:
+    _cancel_flags.setdefault(project_id, _asyncio.Event()).set()
+
+
+def clear_cancel_flag(project_id: str) -> None:
+    if project_id in _cancel_flags:
+        _cancel_flags[project_id].clear()
+
+
+def _is_cancelled(project_id: str) -> bool:
+    flag = _cancel_flags.get(project_id)
+    return flag is not None and flag.is_set()
 
 
 async def _send_status(step: str, message: str, color: str = "var(--accent-2)"):
@@ -48,23 +71,55 @@ async def _send_status(step: str, message: str, color: str = "var(--accent-2)"):
 # ─── Tools ───────────────────────────────────────────────────────────────────
 
 @tool
-async def search_and_index(query: str, num_results: int = 10) -> str:
-    """Search Google Scholar for papers and add them to the research collection.
+async def search_and_index(
+    query: str,
+    num_results: int = 50,
+    venue: str | None = None,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    min_citations: int | None = None,
+    sort: str = "relevance",
+    open_access_only: bool = False,
+    offset: int = 0,
+) -> str:
+    """Search Semantic Scholar for papers and add them to the research collection.
+    Abstracts, citation counts and PDF links are returned directly — no separate enrichment step.
 
     Args:
         query: Search query — topic keywords or specific paper title.
-        num_results: Number of results to fetch (default 10, max 20).
+        num_results: Number of results to fetch (default 50, max 100).
+        venue: Venue filter using SS native names — e.g. "NeurIPS", "ICML", "ICLR", "AAAI", "CCS", "CVPR", "USENIX", "NDSS". Do NOT put venue names in the query string.
+        min_year: Only index papers published this year or later (e.g. 2022).
+        max_year: Only index papers published this year or earlier (e.g. 2024).
+        min_citations: Only index papers with at least this many citations (post-filter).
+        sort: "relevance" (default) or "citations" (most-cited first).
+        open_access_only: True = only return papers with a freely available PDF.
+        offset: Pagination offset (0 = first batch, 50 = second batch).
     """
-    global _current_project_id
-    pid = _current_project_id
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(pid):
+        raise _asyncio.CancelledError("Stopped by user")
 
-    await _send_status("Search", f'Searching: "{query[:50]}"', "var(--accent-2)")
-    papers = search_google_scholar(query, num=min(num_results, 20))
+    status = f'Searching: "{query[:50]}"'
+    if venue: status += f" in {venue}"
+    if offset: status += f" (offset {offset})"
+    await _send_status("Search", status, "var(--accent-2)")
+
+    papers = await search_semantic_scholar_bulk(
+        query,
+        venue=venue,
+        min_year=min_year,
+        max_year=max_year,
+        sort=sort,
+        open_access_only=open_access_only,
+        limit=min(num_results, 100),
+        offset=offset,
+    )
     if not papers:
         await _send_status("Search", "No papers found", "var(--err)")
         return json.dumps({"indexed": 0, "message": "No papers found. Try different keywords."})
 
-    # Pre-filter: only enrich papers not already in the collection (saves SS API calls)
+    # Deduplicate against existing collection
     async with AsyncSessionLocal() as db:
         existing_rows = await db.execute(
             select(ResearchPaper.title).where(ResearchPaper.project_id == pid)
@@ -72,6 +127,11 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
         existing_titles = {row[0] for row in existing_rows.all()}
 
     new_papers = [p for p in papers if p.get("title", "") not in existing_titles]
+
+    # Citation post-filter (SS has no minCitationCount param)
+    if min_citations:
+        new_papers = [p for p in new_papers if (p.get("citations") or 0) >= min_citations]
+
     already_have = len(papers) - len(new_papers)
 
     if not new_papers:
@@ -79,12 +139,8 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
         return json.dumps({"indexed": 0, "total_found": len(papers), "already_indexed": already_have,
                            "message": "All found papers are already in your collection.", "papers": []})
 
-    if already_have:
-        await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, enriching {len(new_papers)} new)...", "var(--ok)")
-    else:
-        await _send_status("Found", f"Found {len(papers)} papers, fetching abstracts...", "var(--ok)")
-
-    new_papers = await enrich_with_abstracts(new_papers)
+    await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
+    # Abstracts already included in SS response — no separate enrichment needed
 
     # Upsert — ON CONFLICT DO NOTHING handles any remaining races atomically
     from app.review.venue_lookup import (
@@ -181,9 +237,9 @@ async def search_and_index(query: str, num_results: int = 10) -> str:
         await db.commit()
 
     await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
-    if _rlog:
-        _rlog.log_search(query, len(papers))
-        _rlog.log_index(indexed, len(papers) - indexed)
+    if (rlog := _rlog_ctx.get()):
+        rlog.log_search(query, len(papers))
+        rlog.log_index(indexed, len(papers) - indexed)
 
     # Return summary for the LLM
     summaries = []
@@ -205,8 +261,9 @@ async def get_collection_summary() -> str:
     """Get a summary of all papers currently in the research collection.
     Call this to see what papers are already indexed before searching for more.
     """
-    global _current_project_id
-    pid = _current_project_id
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(pid):
+        raise _asyncio.CancelledError("Stopped by user")
 
     async with AsyncSessionLocal() as db:
         result = await db.execute(
@@ -242,8 +299,9 @@ async def remove_paper_from_collection(paper_title: str) -> str:
     Args:
         paper_title: The title of the paper to remove (exact or partial match).
     """
-    global _current_project_id
-    pid = _current_project_id
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(pid):
+        raise _asyncio.CancelledError("Stopped by user")
 
     async with AsyncSessionLocal() as db:
         result = await db.execute(
@@ -262,7 +320,37 @@ async def remove_paper_from_collection(paper_title: str) -> str:
     return json.dumps({"removed": True, "title": title})
 
 
-TOOLS = [search_and_index, get_collection_summary, remove_paper_from_collection]
+@tool
+async def remove_papers_from_collection(paper_titles: list[str]) -> str:
+    """Remove multiple papers from the collection in one call.
+    Use this instead of calling remove_paper_from_collection repeatedly.
+
+    Args:
+        paper_titles: List of paper titles to remove (exact or partial match).
+    """
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(pid):
+        raise _asyncio.CancelledError("Stopped by user")
+
+    removed = []
+    async with AsyncSessionLocal() as db:
+        for title in paper_titles:
+            result = await db.execute(
+                select(ResearchPaper).where(
+                    ResearchPaper.project_id == pid,
+                    ResearchPaper.title.ilike(f"%{title}%"),
+                ).limit(1)
+            )
+            paper = result.scalars().first()
+            if paper:
+                removed.append(paper.title)
+                await db.delete(paper)
+        await db.commit()
+    await _send_status("Removed", f"Removed {len(removed)} papers", "var(--ok)")
+    return json.dumps({"removed": len(removed), "titles": removed})
+
+
+TOOLS = [search_and_index, get_collection_summary, remove_paper_from_collection, remove_papers_from_collection]
 
 
 # ─── System Prompt ───────────────────────────────────────────────────────────
@@ -292,7 +380,21 @@ General rules:
 - Use specific, targeted search queries — not generic ones
 - After indexing new papers, briefly summarize what you found
 - When brainstorming, reference specific papers by title
-- Be honest about gaps in the collection"""
+- Be honest about gaps in the collection
+
+Respecting user constraints:
+- PAPER COUNT: If the user specifies a count (e.g. "10-20 papers", "around 15"), stop searching once approximately that many papers are indexed. Don't over-collect.
+- YEAR RANGE: If the user says "last N years" or "after YYYY", compute min_year (e.g. "last 3 years" from 2026 → min_year=2023) and pass it to search_and_index. SerpAPI will filter server-side.
+- CITATION THRESHOLD: If the user asks for "highly cited", "influential", or "100+ citations", pass an appropriate min_citations to search_and_index.
+- PAPER TYPE: If the user says "only surveys", include "survey review" in queries. If "no surveys / only original research", add "experimental results" to queries and avoid survey keywords.
+- TOPIC EXCLUSION: If the user says "not about X" or "avoid X", craft queries that don't surface X and skip papers whose title/abstract clearly belongs to the excluded topic.
+- COLLECTION RESET: If the user says "start fresh", "clear collection", or "switch topics", use remove_papers_from_collection (bulk) to remove irrelevant papers before searching. If >20 papers exist, confirm first.
+- VENUE FILTER: Use venue= with exact Semantic Scholar venue names — NeurIPS, ICML, ICLR, AAAI, CCS, CVPR, USENIX, NDSS, "IEEE S&P". This is a native SS API filter. Do NOT put venue names in the query string.
+- SORTING: Use sort="citations" for influential/foundational/highly-cited papers. Use sort="relevance" (default) otherwise.
+- PDF FILTER: Use open_access_only=True when user asks for papers they can read or papers with available PDFs.
+- PAGINATION: Use offset=50 to fetch the next batch from the same query. Maximum 2 pages per query (offset=0 then offset=50).
+- DEFAULT SIZE: Use num_results=50 per call. One broad query often returns enough — don't over-search.
+- BULK REMOVE: When removing multiple papers, always use remove_papers_from_collection with a list of titles in one call."""
 
 
 # ─── Agent Runner ────────────────────────────────────────────────────────────
@@ -302,13 +404,13 @@ async def run_research_agent(
     user_instruction: str,
     model: str | None = None,
     editor_content: str | None = None,
+    chat_history: list | None = None,
 ) -> dict:
     """Run the unified research agent and return response."""
-    global _current_project_id, _rlog
-    _current_project_id = project_id
-
+    clear_cancel_flag(project_id)
+    _current_project_id_ctx.set(project_id)
     rlog = ResearchLogger(project_id, user_instruction)
-    _rlog = rlog
+    _rlog_ctx.set(rlog)
 
     model_name = model or settings.heavy_model
     llm = ChatOpenAI(
@@ -327,15 +429,24 @@ async def run_research_agent(
         )
         existing_papers = existing_rows.all()
 
+    # Check if we're resuming from a previous pause — inject the stored rich summary
+    stored_pause = _pause_context.pop(project_id, None)
+
     if existing_papers:
         lines = [f"- {r[0]} ({r[2].split(',')[0] if r[2] else '?'}, {r[1] or '?'})"
                  for r in existing_papers[:60]]
-        collection_ctx = (
-            f"Already indexed in this collection ({len(existing_papers)} papers):\n"
-            + "\n".join(lines)
-            + "\n\nSearch for papers NOT already in this list. "
-              "If the user asks about the current collection, use get_collection_summary."
-        )
+        if stored_pause:
+            # Resuming after pause: give the agent full session context and let it decide.
+            # Do NOT append "Search for papers NOT already in this list" — the agent already
+            # knows what was searched and should respond to the user's follow-up intelligently.
+            collection_ctx = stored_pause
+        else:
+            collection_ctx = (
+                f"Already indexed in this collection ({len(existing_papers)} papers):\n"
+                + "\n".join(lines)
+                + "\n\nSearch for papers NOT already in this list. "
+                  "If the user asks about the current collection, use get_collection_summary."
+            )
         user_content = collection_ctx + "\n\n---\nUser instruction: " + user_instruction
     else:
         user_content = f"Instruction: {user_instruction}"
@@ -343,9 +454,19 @@ async def run_research_agent(
     if editor_content:
         user_content += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
 
+    # Prepend conversation history so agent understands follow-up messages
+    if chat_history:
+        history_lines = []
+        for m in chat_history:
+            role = "User" if m.get("role") == "user" else "Assistant"
+            history_lines.append(f"{role}: {m.get('content', '')[:400]}")
+        history_ctx = "Previous conversation:\n" + "\n".join(history_lines)
+        user_content = history_ctx + "\n\n---\n" + user_content
+
     rlog.log_setup(model_name, user_content)
 
     react_agent = create_react_agent(llm, tools=TOOLS, prompt=SystemMessage(content=SYSTEM_PROMPT))
+    agent_config = {"recursion_limit": 20}
 
     # Get WebSocket for streaming
     ws = None
@@ -356,25 +477,113 @@ async def run_research_agent(
         pass
 
     messages = []
-    async for event in react_agent.astream_events(
-        {"messages": [HumanMessage(content=user_content)]},
-        config={"recursion_limit": 20},
-        version="v2",
-    ):
-        kind = event.get("event")
-        if kind == "on_chat_model_stream":
-            chunk = event.get("data", {}).get("chunk")
-            if chunk and hasattr(chunk, "content") and ws:
-                text = extract_chunk_text(chunk.content)
-                if text:
-                    try:
-                        await ws.send_text(json.dumps({"type": "agent_message_delta", "content": text}))
-                    except Exception:
-                        pass
-        elif kind == "on_chain_end":
-            output = event.get("data", {}).get("output")
-            if isinstance(output, dict) and "messages" in output:
-                messages = output["messages"]
+    try:
+        async for event in react_agent.astream_events(
+            {"messages": [HumanMessage(content=user_content)]},
+            config=agent_config,
+            version="v2",
+        ):
+            kind = event.get("event")
+            if kind == "on_chat_model_stream":
+                chunk = event.get("data", {}).get("chunk")
+                if chunk and hasattr(chunk, "content") and ws:
+                    text = extract_chunk_text(chunk.content)
+                    if text:
+                        try:
+                            await ws.send_text(json.dumps({"type": "agent_message_delta", "content": text}))
+                        except Exception:
+                            pass
+            elif kind == "on_chain_end":
+                output = event.get("data", {}).get("output")
+                if isinstance(output, dict) and "messages" in output:
+                    messages = output["messages"]
+    except Exception as exc:
+        # GraphRecursionError (type name check avoids version-specific import)
+        if type(exc).__name__ == "GraphRecursionError":
+            # Query DB for rich collection stats
+            try:
+                async with AsyncSessionLocal() as db:
+                    total_row = await db.execute(
+                        select(func.count()).where(ResearchPaper.project_id == project_id)
+                    )
+                    total = total_row.scalar() or 0
+                    venue_rows = await db.execute(
+                        select(ResearchPaper.venue, func.count(ResearchPaper.id))
+                        .where(ResearchPaper.project_id == project_id)
+                        .group_by(ResearchPaper.venue)
+                        .order_by(func.count(ResearchPaper.id).desc())
+                        .limit(5)
+                    )
+                    top_venues = ", ".join(
+                        f"{v or 'other'}({n})" for v, n in venue_rows.all()
+                    ) or "none yet"
+                    # Top papers by citations for the summary
+                    top_paper_rows = await db.execute(
+                        select(ResearchPaper.title, ResearchPaper.venue, ResearchPaper.year, ResearchPaper.citations)
+                        .where(ResearchPaper.project_id == project_id)
+                        .order_by(ResearchPaper.citations.desc().nullslast())
+                        .limit(8)
+                    )
+                    top_papers = top_paper_rows.all()
+            except Exception:
+                total, top_venues, top_papers = 0, "unknown", []
+
+            # Extract queries that were run from the message log
+            queries_run: list[str] = []
+            for m in messages:
+                if hasattr(m, "type") and m.type == "ai":
+                    for tc in (getattr(m, "tool_calls", None) or []):
+                        if tc.get("name") == "search_and_index":
+                            q = tc.get("args", {}).get("query", "")
+                            if q and q not in queries_run:
+                                queries_run.append(q)
+
+            # Extract original user query from chat history
+            original_query = user_instruction
+            if chat_history:
+                for m in chat_history:
+                    if m.get("role") == "user":
+                        original_query = m.get("content", user_instruction)
+                        break
+
+            # Build rich pause summary — stored server-side and injected into next call
+            paper_lines = "\n".join(
+                f"  - {t} ({v or '?'}, {y or '?'}) — {c or 0} citations"
+                for t, v, y, c in top_papers
+            ) or "  (none yet)"
+            query_lines = "\n".join(f"  - {q}" for q in queries_run) or "  (none recorded)"
+
+            pause_summary = (
+                f"RESEARCH SESSION SUMMARY (paused at step limit):\n"
+                f"- Original request: {original_query}\n"
+                f"- Searches run:\n{query_lines}\n"
+                f"- Papers indexed: {total} (top venues: {top_venues})\n"
+                f"- Top papers by citations:\n{paper_lines}\n\n"
+                f"Already indexed paper list:\n"
+                + "\n".join(
+                    f"- {r[0]} ({r[2].split(',')[0] if r[2] else '?'}, {r[1] or '?'})"
+                    for r in existing_papers[:60]
+                )
+            )
+            _pause_context[project_id] = pause_summary
+
+            pause_msg = (
+                f"⏸ **Paused — collected {total} papers so far.**\n\n"
+                f"**Venues:** {top_venues}\n\n"
+                f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
+                f"**Top papers:**\n{paper_lines}\n\n"
+                f"Would you like me to:\n"
+                f"**A)** Write the analysis / insights from what I have now\n"
+                f"**B)** Continue searching for more papers"
+            )
+            if ws:
+                try:
+                    await ws.send_text(json.dumps({"type": "research_paused", "message": pause_msg}))
+                except Exception:
+                    pass
+            rlog.close()
+            return {"response_message": pause_msg, "messages": [AIMessage(content=pause_msg)]}
+        raise
 
     # Log all messages from the ReAct loop
     tool_call_count = 0
@@ -410,7 +619,6 @@ async def run_research_agent(
             await track_llm_response("research", "research_agent", model_name, m)
 
     rlog.close()
-    _rlog = None
 
     return {
         "response_message": final_content,

@@ -23,6 +23,7 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "anthropic/claude-opus-4.6": (6.0, 30.0),
     "anthropic/claude-opus-4-6": (6.0, 30.0),  # alias
     "google/gemini-3-flash-preview": (0.10, 0.40),
+    "moonshotai/kimi-k2": (0.75, 3.50),
 }
 
 CREDITS_PER_DOLLAR = 1000
@@ -113,6 +114,15 @@ async def track_llm_response(
         token_usage = meta.get("token_usage") or meta.get("usage") or {}
         input_tokens = token_usage.get("prompt_tokens", 0)
         output_tokens = token_usage.get("completion_tokens", 0)
+    else:
+        # For reasoning models (e.g. Kimi K2), usage_metadata.output_tokens only
+        # covers completion tokens. Reasoning tokens are billed separately and sit
+        # in response_metadata under completion_tokens_details.reasoning_tokens.
+        meta = getattr(response, "response_metadata", {}) or {}
+        token_usage = meta.get("token_usage") or meta.get("usage") or {}
+        details = token_usage.get("completion_tokens_details") or {}
+        reasoning_tokens = details.get("reasoning_tokens", 0)
+        output_tokens += reasoning_tokens
 
     return await record_usage(uid, pid, category, source, model, input_tokens, output_tokens)
 

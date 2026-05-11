@@ -63,6 +63,10 @@ export function useWebSocket() {
 
         case "agent_message_delta":
           if (store.appMode === "research") {
+            // Drop late deltas that arrive after the user has stopped the research.
+            // Without this guard, queued chunks from the backend keep filling the
+            // streaming buffer even after the user pressed Stop.
+            if (!store.isResearchProcessing) break;
             store.appendResearchStreaming(data.content);
           } else {
             store.appendStreamingContent(data.content);
@@ -113,6 +117,8 @@ export function useWebSocket() {
 
         case "tool_status":
           if (store.appMode === "research") {
+            // Same guard as agent_message_delta — ignore late tool_status events after stop.
+            if (!store.isResearchProcessing) break;
             store.addResearchToolStep({
               label: data.step || "Tool",
               message: data.message,
@@ -207,6 +213,30 @@ export function useWebSocket() {
           store.setResearchProcessing(false);
           break;
         }
+
+        case "research_stopped": {
+          // Backend confirms the agent task has been cancelled. The stop button click
+          // already finalized the partial response locally (see ResearchChat.tsx),
+          // but we may arrive here without that path on edge cases — ensure clean state.
+          store.clearResearchToolSteps();
+          store.clearResearchStreaming();
+          store.setResearchProcessing(false);
+          break;
+        }
+
+        case "research_paused": {
+          // GraphRecursionError fallback: backend sends a rich summary with A/B choice.
+          store.clearResearchToolSteps();
+          store.clearResearchStreaming();
+          store.addResearchChatMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            content: data.message,
+            timestamp: new Date(),
+          });
+          store.setResearchProcessing(false);
+          break;
+        }
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -282,10 +312,20 @@ export function useWebSocket() {
       };
       if (editorContent) payload.editor_content = editorContent;
       if (paperId) payload.paper_id = paperId;
+      // Send last 6 messages (3 turns) so the agent knows what was previously discussed
+      const history = useEditorStore.getState().researchChatMessages
+        .slice(-6)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }));
+      if (history.length > 0) payload.chat_history = JSON.stringify(history);
       wsRef.current.send(JSON.stringify(payload));
     },
     []
   );
 
-  return { sendMessage, sendResearchMessage, stopStream };
+  const sendStopResearch = useCallback(() => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "stop_research" }));
+  }, []);
+
+  return { sendMessage, sendResearchMessage, sendStopResearch, stopStream };
 }
