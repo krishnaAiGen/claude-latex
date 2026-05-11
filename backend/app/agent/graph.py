@@ -283,24 +283,64 @@ def build_graph() -> StateGraph:
 
 
 # Graph compiled at module level, checkpointer attached at startup
+import psycopg
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg_pool import AsyncConnectionPool
+from psycopg.rows import dict_row
 from app.config import settings
 
 _graph = build_graph()
 agent_graph = None  # set in init_agent()
 
 
-_checkpointer_cm = None
-_checkpointer = None
+_pool: AsyncConnectionPool | None = None
+_checkpointer: AsyncPostgresSaver | None = None
+
+
+async def _check_alive(conn: psycopg.AsyncConnection) -> None:
+    """Lightweight liveness probe — run before handing a pooled connection to the agent.
+    Replaces stale TCP sockets that the DB has already silently closed (idle-timeout,
+    failover, network blip). Raises if the connection cannot service SELECT 1.
+    """
+    await conn.execute("SELECT 1")
 
 
 async def init_agent():
-    """Initialize the agent graph with PostgreSQL-backed checkpointer. Call at app startup."""
-    global agent_graph, _checkpointer_cm, _checkpointer
+    """Initialize the agent graph with PostgreSQL-backed checkpointer. Call at app startup.
+
+    Uses a managed connection pool with pre-ping validation + max_idle to survive:
+    - DB-side idle timeouts (Neon/Supabase/RDS Proxy close idle conns after 5–10 min)
+    - DB maintenance failovers
+    - Load balancer TCP-idle terminations
+    - Laptop sleep/wake on dev boxes
+    """
+    global agent_graph, _pool, _checkpointer
     # psycopg needs raw postgresql:// not SQLAlchemy's postgresql+psycopg://
     raw_url = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
-    _checkpointer_cm = AsyncPostgresSaver.from_conn_string(raw_url)
-    _checkpointer = await _checkpointer_cm.__aenter__()
+
+    _pool = AsyncConnectionPool(
+        conninfo=raw_url,
+        min_size=5,           # keep 5 warm — initial requests don't pay connect latency
+        max_size=30,          # ~30 concurrent writing-mode agents per worker
+        timeout=30,           # max seconds a checkout request can wait for a conn
+        max_idle=180,         # pre-emptively close any conn idle >3 min (before DB does)
+        check=_check_alive,   # validate every checkout with SELECT 1
+        # langgraph PostgresSaver requires these connection-level settings
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        open=False,
+    )
+    await _pool.open(wait=True)
+
+    _checkpointer = AsyncPostgresSaver(_pool)
     await _checkpointer.setup()  # creates checkpoint tables if needed
     agent_graph = _graph.compile(checkpointer=_checkpointer)
-    print("[AGENT] Graph compiled with PostgresSaver checkpointer")
+    print("[AGENT] Graph compiled with pooled PostgresSaver checkpointer (pre-ping + max_idle=180s)")
+
+
+async def shutdown_agent():
+    """Cleanly close the checkpointer pool on app shutdown."""
+    global _pool
+    if _pool is not None:
+        await _pool.close()
+        _pool = None
+        print("[AGENT] Checkpointer pool closed")

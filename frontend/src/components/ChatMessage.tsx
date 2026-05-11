@@ -222,150 +222,174 @@ interface ChatMessageProps {
   message: ChatMessageData;
 }
 
+// Markdown component map for assistant messages — extracted so we don't recompute on each render.
+const ASSISTANT_MD_COMPONENTS = {
+  h1: ({ children }: { children?: React.ReactNode }) => (
+    <h1 className="text-base font-bold mt-3 mb-2 pb-1 border-b" style={{ borderColor: "var(--rule)", color: "var(--ink)" }}>{children}</h1>
+  ),
+  h2: ({ children }: { children?: React.ReactNode }) => (
+    <h2 className="text-sm font-bold mt-3 mb-1.5" style={{ color: "var(--ink)" }}>{children}</h2>
+  ),
+  h3: ({ children }: { children?: React.ReactNode }) => (
+    <h3 className="text-sm font-semibold mt-2 mb-1" style={{ color: "var(--accent)" }}>{children}</h3>
+  ),
+  p: ({ children }: { children?: React.ReactNode }) => (
+    <p className="mb-2 leading-relaxed" style={{ color: "var(--ink)" }}>{children}</p>
+  ),
+  ul: ({ children }: { children?: React.ReactNode }) => <ul className="list-disc ml-5 mb-2 space-y-0.5">{children}</ul>,
+  ol: ({ children }: { children?: React.ReactNode }) => <ol className="list-decimal ml-5 mb-2 space-y-0.5">{children}</ol>,
+  li: ({ children }: { children?: React.ReactNode }) => (
+    <li className="leading-relaxed" style={{ color: "var(--ink)" }}>{children}</li>
+  ),
+  strong: ({ children }: { children?: React.ReactNode }) => (
+    <strong className="font-semibold" style={{ color: "var(--ink)" }}>{children}</strong>
+  ),
+  em: ({ children }: { children?: React.ReactNode }) => (
+    <em className="italic" style={{ color: "var(--ink-3)" }}>{children}</em>
+  ),
+  code: ({ className, children, ...props }: React.HTMLAttributes<HTMLElement>) => {
+    const isInline = !className;
+    const lang = (className as string | undefined)?.replace("language-", "") ?? "";
+    if (!isInline && (lang === "latex" || lang === "tex")) {
+      return <LaTeXPreview code={String(children).trimEnd()} />;
+    }
+    if (isInline) {
+      return (
+        <code className="px-1 py-0.5 rounded text-xs font-mono" style={{ backgroundColor: "var(--bg-3)", color: "var(--accent)", border: "1px solid var(--rule)" }} {...props}>
+          {children}
+        </code>
+      );
+    }
+    return <CodeBlock className={className as string}>{children}</CodeBlock>;
+  },
+  pre: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+  blockquote: ({ children }: { children?: React.ReactNode }) => (
+    <blockquote className="pl-3 my-2 border-l-2 italic" style={{ borderColor: "var(--accent)", color: "var(--ink-3)" }}>{children}</blockquote>
+  ),
+  a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="underline hover:opacity-80" style={{ color: "var(--accent)" }}>{children}</a>
+  ),
+  hr: () => <hr className="my-3" style={{ borderColor: "var(--rule)" }} />,
+  table: ({ children }: { children?: React.ReactNode }) => (
+    <div className="my-3 overflow-x-auto">
+      <table className="w-full text-xs border-collapse rounded overflow-hidden" style={{ border: "1px solid var(--rule)" }}>{children}</table>
+    </div>
+  ),
+  thead: ({ children }: { children?: React.ReactNode }) => <thead style={{ backgroundColor: "var(--bg-3)" }}>{children}</thead>,
+  th: ({ children }: { children?: React.ReactNode }) => (
+    <th className="px-3 py-2 text-left font-semibold" style={{ color: "var(--ink)", borderBottom: "1px solid var(--rule)", borderRight: "1px solid var(--rule)" }}>{children}</th>
+  ),
+  td: ({ children }: { children?: React.ReactNode }) => (
+    <td className="px-3 py-1.5" style={{ color: "var(--ink)", borderBottom: "1px solid var(--rule)", borderRight: "1px solid var(--rule)" }}>{children}</td>
+  ),
+  tr: ({ children }: { children?: React.ReactNode }) => (
+    <tr className="hover:bg-[var(--bg-3)]/50 transition-colors">{children}</tr>
+  ),
+};
+
 export default function ChatMessage({ message }: ChatMessageProps) {
   const isUser = message.role === "user";
 
   return (
     <div
-      className="px-4 py-3 border-b animate-fadeIn"
+      className="px-4 py-3 animate-fadeIn"
       style={{
-        backgroundColor: isUser ? "transparent" : "color-mix(in oklab, var(--accent) 5%, transparent)",
-        borderColor: "var(--rule)",
+        display: "flex",
+        gap: 10,
+        alignItems: "flex-start",
+        flexDirection: isUser ? "row-reverse" : "row",
       }}
     >
-      <div className="flex items-start gap-3">
-        <div
-          className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0 mt-0.5"
-          style={{
-            background: isUser
+      {/* Avatar — flips side automatically via flex direction */}
+      <div
+        className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0 mt-0.5"
+        style={{
+          background: isUser
             ? "var(--accent)"
             : "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))",
-          }}
-        >
-          {isUser ? (
-            <User size={14} color="white" />
-          ) : (
-            <Bot size={14} color="white" />
-          )}
-        </div>
+        }}
+      >
+        {isUser ? <User size={14} color="white" /> : <Bot size={14} color="white" />}
+      </div>
 
-        <div className="flex-1 min-w-0">
-          {/* Show selection context for user messages */}
-          {isUser && message.context?.selected_text && (
-            <div
-              className="mb-2 p-2 rounded text-xs font-mono border"
-              style={{
-                backgroundColor: "var(--bg-3)",
-                borderColor: "var(--rule)",
-              }}
-            >
-              <div
-                className="flex items-center gap-1 mb-1"
-                style={{ color: "var(--ink-3)" }}
-              >
-                <Code size={10} />
-                <span>
-                  Selected (lines{" "}
-                  {message.context.selection_range.start_line}-
-                  {message.context.selection_range.end_line})
-                </span>
-              </div>
-              <pre className="whitespace-pre-wrap overflow-x-auto">
-                {message.context.selected_text.slice(0, 300)}
-                {message.context.selected_text.length > 300 ? "..." : ""}
-              </pre>
+      {/* Content column */}
+      <div
+        style={{
+          flex: 1,
+          minWidth: 0,
+          maxWidth: "calc(100% - 36px)",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: isUser ? "flex-end" : "flex-start",
+          gap: 4,
+        }}
+      >
+        {/* Selection-context strip — only on user messages, sits above the bubble */}
+        {isUser && message.context?.selected_text && (
+          <div
+            className="text-xs font-mono"
+            style={{
+              background: "var(--bg-3)",
+              border: "1px solid var(--rule)",
+              borderRadius: 8,
+              padding: 8,
+              color: "var(--ink-3)",
+              maxWidth: "min(360px, 90%)",
+              width: "100%",
+            }}
+          >
+            <div className="flex items-center gap-1 mb-1">
+              <Code size={10} />
+              <span>
+                Selected (lines {message.context.selection_range.start_line}-{message.context.selection_range.end_line})
+              </span>
             </div>
-          )}
+            <pre className="whitespace-pre-wrap overflow-x-auto" style={{ margin: 0 }}>
+              {message.context.selected_text.slice(0, 300)}
+              {message.context.selected_text.length > 300 ? "..." : ""}
+            </pre>
+          </div>
+        )}
 
-          <div className="text-sm chat-markdown">
+        {/* Message body — bubble for user, plain markdown for assistant */}
+        {isUser ? (
+          <div
+            style={{
+              padding: "8px 12px",
+              borderRadius: "12px 12px 2px 12px",
+              background: "var(--ink)",
+              color: "var(--bg)",
+              fontSize: 13,
+              lineHeight: 1.45,
+              maxWidth: "90%",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+            }}
+          >
+            {message.content}
+          </div>
+        ) : (
+          <div className="text-sm chat-markdown" style={{ width: "100%" }}>
             {(() => {
-              const mdComponents = {
-                h1: ({ children }: { children?: React.ReactNode }) => (
-                  <h1 className="text-base font-bold mt-3 mb-2 pb-1 border-b" style={{ borderColor: "var(--rule)", color: "var(--ink)" }}>{children}</h1>
-                ),
-                h2: ({ children }: { children?: React.ReactNode }) => (
-                  <h2 className="text-sm font-bold mt-3 mb-1.5" style={{ color: "var(--ink)" }}>{children}</h2>
-                ),
-                h3: ({ children }: { children?: React.ReactNode }) => (
-                  <h3 className="text-sm font-semibold mt-2 mb-1" style={{ color: "var(--accent)" }}>{children}</h3>
-                ),
-                p: ({ children }: { children?: React.ReactNode }) => (
-                  <p className="mb-2 leading-relaxed" style={{ color: "var(--ink)" }}>{children}</p>
-                ),
-                ul: ({ children }: { children?: React.ReactNode }) => <ul className="list-disc ml-5 mb-2 space-y-0.5">{children}</ul>,
-                ol: ({ children }: { children?: React.ReactNode }) => <ol className="list-decimal ml-5 mb-2 space-y-0.5">{children}</ol>,
-                li: ({ children }: { children?: React.ReactNode }) => (
-                  <li className="leading-relaxed" style={{ color: "var(--ink)" }}>{children}</li>
-                ),
-                strong: ({ children }: { children?: React.ReactNode }) => (
-                  <strong className="font-semibold" style={{ color: "var(--ink)" }}>{children}</strong>
-                ),
-                em: ({ children }: { children?: React.ReactNode }) => (
-                  <em className="italic" style={{ color: "var(--ink-3)" }}>{children}</em>
-                ),
-                code: ({ className, children, ...props }: React.HTMLAttributes<HTMLElement>) => {
-                  const isInline = !className;
-                  const lang = (className as string | undefined)?.replace("language-", "") ?? "";
-                  if (!isInline && (lang === "latex" || lang === "tex")) {
-                    return <LaTeXPreview code={String(children).trimEnd()} />;
-                  }
-                  if (isInline) {
-                    return (
-                      <code className="px-1 py-0.5 rounded text-xs font-mono" style={{ backgroundColor: "var(--bg-3)", color: "var(--accent)", border: "1px solid var(--rule)" }} {...props}>
-                        {children}
-                      </code>
-                    );
-                  }
-                  return <CodeBlock className={className as string}>{children}</CodeBlock>;
-                },
-                pre: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
-                blockquote: ({ children }: { children?: React.ReactNode }) => (
-                  <blockquote className="pl-3 my-2 border-l-2 italic" style={{ borderColor: "var(--accent)", color: "var(--ink-3)" }}>{children}</blockquote>
-                ),
-                a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-                  <a href={href} target="_blank" rel="noopener noreferrer" className="underline hover:opacity-80" style={{ color: "var(--accent)" }}>{children}</a>
-                ),
-                hr: () => <hr className="my-3" style={{ borderColor: "var(--rule)" }} />,
-                table: ({ children }: { children?: React.ReactNode }) => (
-                  <div className="my-3 overflow-x-auto">
-                    <table className="w-full text-xs border-collapse rounded overflow-hidden" style={{ border: "1px solid var(--rule)" }}>{children}</table>
-                  </div>
-                ),
-                thead: ({ children }: { children?: React.ReactNode }) => <thead style={{ backgroundColor: "var(--bg-3)" }}>{children}</thead>,
-                th: ({ children }: { children?: React.ReactNode }) => (
-                  <th className="px-3 py-2 text-left font-semibold" style={{ color: "var(--ink)", borderBottom: "1px solid var(--rule)", borderRight: "1px solid var(--rule)" }}>{children}</th>
-                ),
-                td: ({ children }: { children?: React.ReactNode }) => (
-                  <td className="px-3 py-1.5" style={{ color: "var(--ink)", borderBottom: "1px solid var(--rule)", borderRight: "1px solid var(--rule)" }}>{children}</td>
-                ),
-                tr: ({ children }: { children?: React.ReactNode }) => (
-                  <tr className="hover:bg-[var(--bg-3)]/50 transition-colors">{children}</tr>
-                ),
-              };
-
               const { text, patches } = extractPatches(message.content);
               const parts = text.split(/%%PATCH_(\d+)%%/);
-
               return parts.map((part, i) => {
                 if (i % 2 === 1) {
                   return <DiffCard key={i} patch={patches[Number(part)]} />;
                 }
                 if (!part.trim()) return null;
                 return (
-                  <ReactMarkdown key={i} remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={mdComponents}>
+                  <ReactMarkdown key={i} remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={ASSISTANT_MD_COMPONENTS}>
                     {preprocessLatex(part)}
                   </ReactMarkdown>
                 );
               });
             })()}
           </div>
+        )}
 
-          <div
-            className="mt-1 text-xs"
-            style={{ color: "var(--ink-3)" }}
-          >
-            {message.timestamp.toLocaleTimeString()}
-          </div>
+        <div style={{ fontSize: 11, color: "var(--ink-3)" }}>
+          {message.timestamp.toLocaleTimeString()}
         </div>
       </div>
     </div>
