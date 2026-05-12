@@ -3,7 +3,19 @@ from sqlalchemy.orm import DeclarativeBase
 
 from app.config import settings
 
-engine = create_async_engine(settings.database_url, echo=False)
+# Pool configured for long-running operations (review pipeline can hold a
+# session for 5+ minutes). pool_pre_ping validates each checkout with a cheap
+# SELECT 1; pool_recycle pre-emptively closes connections older than 3 min
+# so the DB never times them out from under us.
+engine = create_async_engine(
+    settings.database_url,
+    echo=False,
+    pool_size=10,
+    max_overflow=20,
+    pool_timeout=30,
+    pool_pre_ping=True,
+    pool_recycle=180,
+)
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 

@@ -6,7 +6,7 @@ import type { AnimKind } from "./FeatureAnim";
 const FEATURES: Array<{ mode: Mode; icon: string; kind: AnimKind; title: string; text: string }> = [
   { mode: "writing",  icon: "⌥", kind: "codemirror", title: "CodeMirror LaTeX editor",    text: "Syntax highlighting, code folding, bracket matching, multi-file support — built for long manuscripts." },
   { mode: "writing",  icon: "◆", kind: "aichat",     title: "AI chat that edits",          text: "Natural-language instructions edit your document, compile the PDF, and stream results back in place." },
-  { mode: "writing",  icon: "@", kind: "scholar",    title: "@google_scholar",             text: "Type @ in chat to trigger a paper search. The agent finds papers and cites them automatically." },
+  { mode: "writing",  icon: "@", kind: "scholar",    title: "@scholar",                    text: "Type @ in chat to trigger a paper search via Semantic Scholar. The agent finds papers and cites them automatically." },
   { mode: "writing",  icon: "↹", kind: "diff",       title: "Review diff view",            text: "AI suggestions land as a side-by-side green/red diff. Navigate chunks and accept or reject each one." },
   { mode: "writing",  icon: "◐", kind: "collab",     title: "Live collaboration",          text: "Presence stack, threaded comments on any line, draft → push workflow." },
   { mode: "writing",  icon: "⎘", kind: "files",      title: "File manager",               text: "Project tree with create / rename / delete, drag-to-reorder, ZIP upload for entire codebases." },

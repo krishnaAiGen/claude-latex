@@ -3,7 +3,7 @@
 import TriModeHero from "./TriModeHero";
 import HeroAuthCard from "./HeroAuthCard";
 
-const CHIPS = ["CodeMirror LaTeX", "@google_scholar", "Tiptap notes", "PDF → Make note", "4 review agents", "Top-20 prior art"];
+const CHIPS = ["CodeMirror LaTeX", "@scholar", "Tiptap notes", "PDF → Make note", "4 review agents", "Top-20 prior art"];
 
 export default function LandingHero() {
   return (

@@ -95,7 +95,7 @@ export default function FeatureAnim({ kind, color }: { kind: AnimKind; color: st
       <div style={wrap}>
         <div style={{ ...inner, gap: 4 }}>
           <div style={{ padding: "4px 8px", background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 5, color: "var(--ink-2)" }}>
-            <span style={{ color, fontWeight: 700 }}>@google_scholar</span> attention transformer<span className="caret" style={{ background: color }} />
+            <span style={{ color, fontWeight: 700 }}>@scholar</span> attention transformer<span className="caret" style={{ background: color }} />
           </div>
           {items.map((it, i) => (
             <div key={i} style={{ padding: "3px 8px", borderRadius: 4, background: i === sel ? dim(15) : "transparent", color: i === sel ? "var(--ink)" : "var(--ink-3)", fontSize: 9.5, transition: "all .2s" }}>

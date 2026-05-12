@@ -30,7 +30,7 @@ const PLANS: Plan[] = [
       "Full AI access while credits last (Speed + Deep Review)",
       "CodeMirror editor + Tiptap notes + PDF viewer",
       "Live compile + diff view",
-      "Sonnet 4.6 · @google_scholar",
+      "Sonnet 4.6 · @scholar",
       "2 projects · 1 collaborator",
     ],
   },

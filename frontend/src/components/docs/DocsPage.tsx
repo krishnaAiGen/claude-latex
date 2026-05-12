@@ -58,7 +58,7 @@ const SIDEBAR_GROUPS: { mode: Mode; items: { id: string; label: string }[] }[] =
       { id: "file-manager",    label: "File Manager" },
       { id: "version-history", label: "Version History" },
       { id: "ai-chat",         label: "AI Chat that Edits" },
-      { id: "scholar",         label: "@google_scholar" },
+      { id: "scholar",         label: "@scholar" },
       { id: "image-to-eq",     label: "Image → Equation" },
       { id: "models",          label: "Multiple Models" },
       { id: "diff-view",       label: "Diff View" },
@@ -236,8 +236,8 @@ const SECTIONS: DocSection[] = [
   },
   {
     id: "scholar", mode: "writing", icon: "@", animKind: "scholar",
-    title: "@google_scholar Citations",
-    description: "Type @ in the AI chat to trigger a Google Scholar search. The agent finds papers and inserts \\cite{} commands and .bib entries automatically.",
+    title: "@scholar Citations",
+    description: "Type @ in the AI chat to trigger a Semantic Scholar paper search. The agent finds papers and inserts \\cite{} commands and .bib entries automatically.",
     steps: [
       { text: "In the AI chat panel, type @ followed by your search query.", example: "@federated learning privacy 2023" },
       { text: "A dropdown shows matching papers ranked by relevance and citation count.", example: "@attention transformer self-supervised learning" },
