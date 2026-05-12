@@ -2,18 +2,36 @@
 
 import Mark from "./Mark";
 
-const COLUMNS: Array<{ title: string; links: string[] }> = [
+type FooterLink = { label: string; target?: string };
+
+const COLUMNS: Array<{ title: string; links: FooterLink[] }> = [
   {
     title: "Product",
-    links: ["Research mode", "Writing mode", "Review mode", "Pricing", "Changelog"],
+    links: [
+      { label: "Research mode", target: "research" },
+      { label: "Writing mode", target: "writing" },
+      { label: "Review mode", target: "review" },
+      { label: "Pricing", target: "pricing" },
+      { label: "Changelog" },
+    ],
   },
   {
     title: "Company",
-    links: ["About", "Blog", "Careers", "Contact"],
+    links: [
+      { label: "About" },
+      { label: "Blog" },
+      { label: "Careers" },
+      { label: "Contact" },
+    ],
   },
   {
     title: "Legal",
-    links: ["Terms of Service", "Privacy Policy", "Acceptable Use", "Data & Security"],
+    links: [
+      { label: "Terms of Service" },
+      { label: "Privacy Policy" },
+      { label: "Acceptable Use" },
+      { label: "Data & Security" },
+    ],
   },
 ];
 
@@ -58,23 +76,34 @@ export default function LandingFooter() {
                 {col.title}
               </div>
               <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 8 }}>
-                {col.links.map((link) => (
-                  <li key={link}>
-                    <a
-                      href="#"
-                      style={{
-                        fontSize: 13,
-                        color: "var(--ink-2)",
-                        textDecoration: "none",
-                        transition: "color .15s var(--ease)",
-                      }}
-                      onMouseEnter={(e) => (e.currentTarget.style.color = "var(--accent)")}
-                      onMouseLeave={(e) => (e.currentTarget.style.color = "var(--ink-2)")}
-                    >
-                      {link}
-                    </a>
-                  </li>
-                ))}
+                {col.links.map((link) => {
+                  const hasTarget = Boolean(link.target);
+                  return (
+                    <li key={link.label}>
+                      <a
+                        href={hasTarget ? `#${link.target}` : "#"}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          if (link.target) {
+                            document.getElementById(link.target)?.scrollIntoView({ behavior: "smooth", block: "start" });
+                          }
+                        }}
+                        style={{
+                          fontSize: 13,
+                          color: "var(--ink-2)",
+                          textDecoration: "none",
+                          cursor: hasTarget ? "pointer" : "default",
+                          opacity: hasTarget ? 1 : 0.6,
+                          transition: "color .15s var(--ease)",
+                        }}
+                        onMouseEnter={(e) => { if (hasTarget) e.currentTarget.style.color = "var(--accent)"; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.color = "var(--ink-2)"; }}
+                      >
+                        {link.label}
+                      </a>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           ))}

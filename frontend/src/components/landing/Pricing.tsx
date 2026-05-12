@@ -78,7 +78,11 @@ export default function Pricing() {
   const user = useEditorStore((s) => s.user);
 
   const handleClick = () => {
-    router.push("/login");
+    if (user) {
+      router.push("/dashboard");
+      return;
+    }
+    document.getElementById("auth-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   return (

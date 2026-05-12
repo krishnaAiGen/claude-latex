@@ -7,7 +7,9 @@ import { useEditorStore } from "@/store/editorStore";
 import Mark from "./Mark";
 
 const NAV_LINKS = [
-  { label: "Features", id: "features" },
+  { label: "Research", id: "research" },
+  { label: "Writing", id: "writing" },
+  { label: "Review", id: "review" },
   { label: "Pricing", id: "pricing" },
 ] as const;
 
@@ -57,10 +59,12 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
       backdropFilter: "blur(10px)", WebkitBackdropFilter: "blur(10px)",
       borderBottom: "1px solid var(--rule)",
     }}>
-      <div style={{ maxWidth: 1240, margin: "0 auto", padding: "14px 32px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <Mark />
+      <div style={{ padding: "14px 48px", display: "grid", gridTemplateColumns: "1fr auto 1fr", alignItems: "center" }}>
+        <div style={{ display: "flex", alignItems: "center" }}>
+          <Mark />
+        </div>
 
-        <nav className="landing-nav-links" style={{ display: "flex", gap: 24, fontSize: 13 }}>
+        <nav className="landing-nav-links" style={{ display: "flex", gap: 24, fontSize: 13, justifySelf: "center" }}>
           {NAV_LINKS.map(({ label, id }) => {
             const active = activeId === id;
             return (
@@ -77,7 +81,7 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
           ))}
         </nav>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, justifySelf: "end" }}>
           <button onClick={toggleTheme} className="btn ghost icon" title="Toggle theme">
             {isDark
               ? <Sun size={14} style={{ color: "var(--warn)" }} />

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { GoogleLogin } from "@react-oauth/google";
 import { loginApi, googleAuthApi, signupApi, verifyOtpApi, resendOtpApi } from "@/lib/api";
@@ -9,7 +9,6 @@ import { useEditorStore } from "@/store/editorStore";
 type Mode = "signin" | "signup";
 type AuthStep = "credentials" | "org" | "otp";
 
-/** Validate that the string looks like a real email address. */
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
 }
@@ -27,10 +26,8 @@ function Avatar({ name, email, size = 32 }: { name: string; email: string; size?
   );
 }
 
-/** Six individual digit boxes for OTP entry. */
 function OtpInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const refs = useRef<(HTMLInputElement | null)[]>([]);
-
   const focus = (i: number) => refs.current[i]?.focus();
 
   const handleKey = (i: number, e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -47,7 +44,6 @@ function OtpInput({ value, onChange }: { value: string; onChange: (v: string) =>
     const raw = e.target.value.replace(/\D/g, "");
     if (!raw) return;
     const next = value.split("").concat(Array(6).fill("")).slice(0, 6);
-    // Handle paste of multiple digits
     const digits = raw.slice(0, 6 - i);
     for (let j = 0; j < digits.length; j++) next[i + j] = digits[j];
     onChange(next.join("").slice(0, 6));
@@ -64,7 +60,7 @@ function OtpInput({ value, onChange }: { value: string; onChange: (v: string) =>
   };
 
   return (
-    <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+    <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
       {Array.from({ length: 6 }).map((_, i) => (
         <input
           key={i}
@@ -78,11 +74,12 @@ function OtpInput({ value, onChange }: { value: string; onChange: (v: string) =>
           onPaste={handlePaste}
           onFocus={(e) => e.target.select()}
           style={{
-            width: 44, height: 52, textAlign: "center", fontSize: 22, fontWeight: 700,
-            fontFamily: "var(--font-mono)", borderRadius: 8, border: "2px solid",
+            width: 46, height: 54, textAlign: "center", fontSize: 22, fontWeight: 600,
+            fontFamily: "var(--font-mono)", borderRadius: 10, border: "1.5px solid",
             borderColor: value[i] ? "var(--accent)" : "var(--rule)",
             background: "var(--paper)", color: "var(--ink)", outline: "none",
-            transition: "border-color .12s",
+            transition: "border-color .12s, box-shadow .12s",
+            boxShadow: value[i] ? "0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent)" : "none",
           }}
         />
       ))}
@@ -90,7 +87,6 @@ function OtpInput({ value, onChange }: { value: string; onChange: (v: string) =>
   );
 }
 
-/** Resend button with a 60-second cooldown countdown. */
 function ResendButton({ email, onResent }: { email: string; onResent: (msg: string) => void }) {
   const [countdown, setCountdown] = useState(60);
   const [resending, setResending] = useState(false);
@@ -134,6 +130,28 @@ function ResendButton({ email, onResent }: { email: string; onResent: (msg: stri
   );
 }
 
+const fieldLabelStyle: React.CSSProperties = {
+  fontSize: 11,
+  fontFamily: "var(--font-mono)",
+  letterSpacing: ".08em",
+  textTransform: "uppercase",
+  color: "var(--ink-3)",
+  marginBottom: 7,
+};
+
+const fieldInputStyle: React.CSSProperties = {
+  width: "100%",
+  height: 46,
+  padding: "0 14px",
+  background: "var(--paper)",
+  border: "1px solid var(--rule)",
+  borderRadius: 10,
+  color: "var(--ink)",
+  font: "400 14px/1 var(--font-ui)",
+  outline: "none",
+  transition: "border-color .15s, box-shadow .15s",
+};
+
 export default function HeroAuthCard() {
   const router = useRouter();
   const user = useEditorStore((s) => s.user);
@@ -165,7 +183,6 @@ export default function HeroAuthCard() {
     e.preventDefault();
     setErr(""); setInfo("");
 
-    // ── Sign-in ──────────────────────────────────────────────────────────────
     if (mode === "signin") {
       if (!email || !password) { setErr("Fill in all fields"); return; }
       if (!isValidEmail(email)) { setErr("Enter a valid email address"); return; }
@@ -180,7 +197,6 @@ export default function HeroAuthCard() {
       return;
     }
 
-    // ── Sign-up step 1 → 2 ───────────────────────────────────────────────────
     if (authStep === "credentials") {
       if (!email || !password || !name) { setErr("Fill in all fields"); return; }
       if (!isValidEmail(email)) { setErr("Enter a valid email address — e.g. you@university.edu"); return; }
@@ -189,7 +205,6 @@ export default function HeroAuthCard() {
       return;
     }
 
-    // ── Sign-up step 2 → call API → OTP step ────────────────────────────────
     if (authStep === "org") {
       if (!org.trim()) { setErr("Tell us your organization to continue"); return; }
       setLoading(true);
@@ -204,7 +219,6 @@ export default function HeroAuthCard() {
       return;
     }
 
-    // ── OTP verification ─────────────────────────────────────────────────────
     if (authStep === "otp") {
       if (otp.length < 6) { setErr("Enter the 6-digit code from your email"); return; }
       setLoading(true);
@@ -220,80 +234,183 @@ export default function HeroAuthCard() {
 
   if (user) {
     return (
-      <div className="card rise" style={{ width: "min(420px, 100%)", padding: 28, position: "relative" }}>
-        <h2 style={{ fontFamily: "var(--font-serif)", fontSize: 30, lineHeight: 1.1, margin: "0 0 6px", letterSpacing: "-0.01em", color: "var(--ink)" }}>
+      <div
+        className="rise"
+        style={{
+          width: "min(440px, 100%)",
+          padding: 30,
+          background: "var(--paper)",
+          border: "1px solid var(--rule)",
+          borderRadius: 18,
+          boxShadow: "var(--shadow-2)",
+          position: "relative",
+        }}
+      >
+        <h2 style={{ fontFamily: "var(--font-serif)", fontSize: 28, lineHeight: 1.1, margin: "0 0 8px", letterSpacing: "-0.01em", color: "var(--ink)", fontWeight: 500 }}>
           Welcome back, <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>{user.name?.split(" ")[0] || "you"}</em>.
         </h2>
-        <p style={{ color: "var(--ink-3)", fontSize: 13, margin: "0 0 20px" }}>Pick up where you left off.</p>
-        <button className="btn primary" onClick={() => router.push("/dashboard")} style={{ width: "100%", justifyContent: "center", padding: "12px" }}>
+        <p style={{ color: "var(--ink-3)", fontSize: 14, margin: "0 0 22px", lineHeight: 1.5 }}>Pick up where you left off.</p>
+        <button
+          className="btn primary"
+          onClick={() => router.push("/dashboard")}
+          style={{ width: "100%", justifyContent: "center", height: 48, fontSize: 14 }}
+        >
           Open dashboard →
         </button>
       </div>
     );
   }
 
-  // Step indicator labels — 3 steps for signup
-  const stepDone = (s: AuthStep) => {
-    const order: AuthStep[] = ["credentials", "org", "otp"];
-    return order.indexOf(authStep) > order.indexOf(s);
-  };
+  const steps: AuthStep[] = ["credentials", "org", "otp"];
+  const currentStepIndex = steps.indexOf(authStep);
 
   return (
-    <form onSubmit={submit} className="card rise" style={{ width: "min(420px, 100%)", padding: 28, position: "relative" }}>
-      {/* Tabs */}
-      <div style={{ display: "flex", gap: 6, padding: 4, background: "var(--bg-2)", borderRadius: 10, marginBottom: 22 }}>
-        {(([["signin", "Sign in"], ["signup", "Create account"]] as const)).map(([k, l]) => (
-          <button key={k} type="button" onClick={() => { setMode(k); setAuthStep("credentials"); setErr(""); setInfo(""); }}
-            style={{ flex: 1, padding: "8px 10px", borderRadius: 8, border: "none", cursor: "pointer", background: mode === k ? "var(--paper)" : "transparent", color: mode === k ? "var(--ink)" : "var(--ink-3)", boxShadow: mode === k ? "var(--shadow-1)" : "none", fontWeight: 600, fontSize: 13, transition: "all .18s var(--ease)", fontFamily: "var(--font-ui)" }}>
-            {l}
-          </button>
-        ))}
-      </div>
-
-      {/* Signup step indicator */}
+    <form
+      onSubmit={submit}
+      className="rise"
+      style={{
+        width: "min(440px, 100%)",
+        padding: 30,
+        background: "var(--paper)",
+        border: "1px solid var(--rule)",
+        borderRadius: 18,
+        boxShadow: "var(--shadow-2)",
+        position: "relative",
+      }}
+    >
+      {/* Signup step indicator — numbered labels with connectors */}
       {mode === "signup" && (
-        <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 14, fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-4)", letterSpacing: ".06em", textTransform: "uppercase" }}>
-          <span style={{ color: authStep === "credentials" ? "var(--accent)" : "var(--ok)", fontWeight: 700 }}>
-            {stepDone("credentials") ? "✓" : "01"} Account
-          </span>
-          <span style={{ flex: 1, height: 1, background: stepDone("credentials") ? "var(--ok)" : "var(--rule)" }} />
-          <span style={{ color: authStep === "org" ? "var(--accent)" : stepDone("org") ? "var(--ok)" : "var(--ink-4)", fontWeight: authStep === "org" || stepDone("org") ? 700 : 400 }}>
-            {stepDone("org") ? "✓" : "02"} Organization
-          </span>
-          <span style={{ flex: 1, height: 1, background: stepDone("org") ? "var(--ok)" : "var(--rule)" }} />
-          <span style={{ color: authStep === "otp" ? "var(--accent)" : "var(--ink-4)", fontWeight: authStep === "otp" ? 700 : 400 }}>
-            03 Verify
-          </span>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            marginBottom: 22,
+            fontSize: 11,
+            fontFamily: "var(--font-mono)",
+            letterSpacing: ".06em",
+            textTransform: "uppercase",
+          }}
+        >
+          {([
+            { key: "credentials", num: "01", label: "Account" },
+            { key: "org", num: "02", label: "Organization" },
+            { key: "otp", num: "03", label: "Verify" },
+          ] as const).map((s, i) => {
+            const done = i < currentStepIndex;
+            const active = i === currentStepIndex;
+            const color = active ? "var(--accent)" : done ? "var(--ok)" : "var(--ink-4)";
+            return (
+              <Fragment key={s.key}>
+                <span
+                  style={{
+                    color,
+                    fontWeight: active || done ? 700 : 500,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {done ? "✓" : s.num} {s.label}
+                </span>
+                {i < 2 && (
+                  <span
+                    style={{
+                      flex: 1,
+                      height: 1,
+                      background: done ? "var(--ok)" : "var(--rule)",
+                      transition: "background .25s var(--ease)",
+                    }}
+                  />
+                )}
+              </Fragment>
+            );
+          })}
         </div>
       )}
 
+      {/* Segmented control — Sign in / Create account */}
+      <div
+        role="tablist"
+        style={{
+          display: "flex",
+          gap: 4,
+          padding: 4,
+          background: "color-mix(in oklab, var(--ink) 5%, transparent)",
+          borderRadius: 12,
+          marginBottom: 24,
+        }}
+      >
+        {(([["signin", "Sign in"], ["signup", "Create account"]] as const)).map(([k, l]) => {
+          const active = mode === k;
+          return (
+            <button
+              key={k}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => { setMode(k); setAuthStep("credentials"); setErr(""); setInfo(""); }}
+              style={{
+                flex: 1,
+                padding: "10px 12px",
+                borderRadius: 9,
+                border: "none",
+                cursor: "pointer",
+                background: active ? "var(--paper)" : "transparent",
+                color: active ? "var(--ink)" : "var(--ink-3)",
+                boxShadow: active ? "var(--shadow-1)" : "none",
+                fontWeight: active ? 600 : 500,
+                fontSize: 13,
+                transition: "all .18s var(--ease)",
+                fontFamily: "var(--font-ui)",
+              }}
+            >
+              {l}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Heading */}
-      <h2 style={{ fontFamily: "var(--font-serif)", fontSize: 30, lineHeight: 1.1, margin: "0 0 4px", letterSpacing: "-0.01em", color: "var(--ink)" }}>
-        {mode === "signin" ? "Welcome back."
-          : authStep === "credentials" ? "Start a draft."
-          : authStep === "org" ? "Where do you write?"
-          : "Check your inbox."}
+      <h2
+        style={{
+          fontFamily: "var(--font-serif)",
+          fontSize: 26,
+          lineHeight: 1.15,
+          margin: "0 0 6px",
+          letterSpacing: "-0.01em",
+          color: "var(--ink)",
+          fontWeight: 500,
+        }}
+      >
+        {mode === "signin" ? <>Sign in to your <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>workspace</em>.</>
+          : authStep === "credentials" ? <>Start a <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>draft</em>.</>
+            : authStep === "org" ? "Where do you write?"
+              : "Check your inbox."}
       </h2>
-      <p style={{ color: "var(--ink-3)", fontSize: 13, marginTop: 0, marginBottom: 20 }}>
+      <p style={{ color: "var(--ink-3)", fontSize: 13, lineHeight: 1.5, margin: "0 0 22px" }}>
         {mode === "signin" ? "Pick up a paper where you left off."
-          : authStep === "credentials" ? "1000 credits free, every month. No card required."
-          : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
-          : info || `We emailed a 6-digit code to ${email}.`}
+          : authStep === "credentials" ? "2,000 credits free on first sign-up. No card required."
+            : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
+              : info || `We emailed a 6-digit code to ${email}.`}
       </p>
 
       {/* Step 1: credentials */}
       {(mode === "signin" || authStep === "credentials") && (
         <>
           {mode === "signup" && (
-            <label className="fadein" style={{ display: "block", marginBottom: 12 }}>
-              <div style={{ fontSize: 12, color: "var(--ink-3)", marginBottom: 6 }}>Name</div>
-              <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ada Lovelace" />
+            <label className="fadein" style={{ display: "block", marginBottom: 14 }}>
+              <div style={fieldLabelStyle}>Name</div>
+              <input
+                style={fieldInputStyle}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ada Lovelace"
+              />
             </label>
           )}
-          <label style={{ display: "block", marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: "var(--ink-3)", marginBottom: 6 }}>Email</div>
+          <label style={{ display: "block", marginBottom: 14 }}>
+            <div style={fieldLabelStyle}>Email</div>
             <input
-              className="input"
+              style={fieldInputStyle}
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -305,11 +422,25 @@ export default function HeroAuthCard() {
             />
           </label>
           <label style={{ display: "block", marginBottom: 6 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--ink-3)", marginBottom: 6 }}>
-              <span>Password</span>
-              {mode === "signin" && <a href="#" onClick={(e) => e.preventDefault()} style={{ color: "var(--accent)", textDecoration: "none" }}>Forgot?</a>}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 7 }}>
+              <span style={fieldLabelStyle}>Password</span>
+              {mode === "signin" && (
+                <a
+                  href="#"
+                  onClick={(e) => e.preventDefault()}
+                  style={{ color: "var(--accent)", textDecoration: "none", fontSize: 11, fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: ".06em" }}
+                >
+                  Forgot?
+                </a>
+              )}
             </div>
-            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
+            <input
+              style={fieldInputStyle}
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+            />
           </label>
         </>
       )}
@@ -317,21 +448,36 @@ export default function HeroAuthCard() {
       {/* Step 2: org */}
       {mode === "signup" && authStep === "org" && (
         <div className="fadein">
-          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 8, background: "color-mix(in oklab, var(--ok) 8%, transparent)", border: "1px solid color-mix(in oklab, var(--ok) 25%, var(--rule))", marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, background: "color-mix(in oklab, var(--ok) 8%, transparent)", border: "1px solid color-mix(in oklab, var(--ok) 25%, var(--rule))", marginBottom: 16 }}>
             <Avatar email={email} name={name} size={32} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 13, color: "var(--ink)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name || "New researcher"}</div>
               <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{email}</div>
             </div>
-            <button type="button" onClick={() => setAuthStep("credentials")} style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink-3)", fontSize: 11, fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: ".06em" }}>edit</button>
+            <button
+              type="button"
+              onClick={() => setAuthStep("credentials")}
+              style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink-3)", fontSize: 11, fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: ".06em" }}
+            >
+              edit
+            </button>
           </div>
-          <label style={{ display: "block", marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: "var(--ink-3)", marginBottom: 6 }}>Organization or University <span style={{ color: "var(--err)" }}>*</span></div>
-            <input className="input" value={org} onChange={(e) => setOrg(e.target.value)} placeholder="e.g. Stanford University, DeepMind, MIT CSAIL" />
+          <label style={{ display: "block", marginBottom: 14 }}>
+            <div style={fieldLabelStyle}>Organization or University <span style={{ color: "var(--err)" }}>*</span></div>
+            <input
+              style={fieldInputStyle}
+              value={org}
+              onChange={(e) => setOrg(e.target.value)}
+              placeholder="e.g. Stanford University, DeepMind, MIT CSAIL"
+            />
           </label>
-          <label style={{ display: "block", marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: "var(--ink-3)", marginBottom: 6 }}>Your role</div>
-            <select className="input" value={orgRole} onChange={(e) => setOrgRole(e.target.value)} style={{ appearance: "none" }}>
+          <label style={{ display: "block", marginBottom: 14 }}>
+            <div style={fieldLabelStyle}>Your role</div>
+            <select
+              style={{ ...fieldInputStyle, appearance: "none", cursor: "pointer" }}
+              value={orgRole}
+              onChange={(e) => setOrgRole(e.target.value)}
+            >
               <option value="">Select your role…</option>
               <option value="phd">PhD Student</option>
               <option value="postdoc">Postdoc</option>
@@ -350,7 +496,7 @@ export default function HeroAuthCard() {
       {mode === "signup" && authStep === "otp" && (
         <div className="fadein">
           <OtpInput value={otp} onChange={setOtp} />
-          <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8, marginTop: 16 }}>
+          <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8, marginTop: 18 }}>
             <span style={{ fontSize: 12, color: "var(--ink-4)" }}>Didn&rsquo;t get it?</span>
             <ResendButton email={email} onResent={(msg) => { setInfo(msg); setErr(""); }} />
           </div>
@@ -360,37 +506,50 @@ export default function HeroAuthCard() {
       {err && <div style={{ fontSize: 12, color: "var(--err)", marginTop: 10 }}>{err}</div>}
       {!err && info && authStep !== "otp" && <div style={{ fontSize: 12, color: "var(--ok)", marginTop: 10 }}>{info}</div>}
 
-      <button type="submit" className="btn primary" disabled={loading} style={{ width: "100%", justifyContent: "center", padding: "12px", marginTop: 16 }}>
+      <button
+        type="submit"
+        className="btn primary"
+        disabled={loading}
+        style={{ width: "100%", justifyContent: "center", height: 48, fontSize: 14, marginTop: 18, borderRadius: 10 }}
+      >
         {loading
           ? <><span className="td" /><span className="td" /><span className="td" /></>
           : mode === "signin" ? <>Sign in →</>
-          : authStep === "credentials" ? <>Continue →</>
-          : authStep === "org" ? <>Send verification code →</>
-          : <>Verify & enter →</>}
+            : authStep === "credentials" ? <>Continue →</>
+              : authStep === "org" ? <>Send verification code →</>
+                : <>Verify & enter →</>}
       </button>
 
+      {/* OAuth — shown only on credentials step */}
       {(mode === "signin" || authStep === "credentials") && (
         <>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "20px 0", color: "var(--ink-4)", fontSize: 11, fontFamily: "var(--font-mono)" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "22px 0 16px", color: "var(--ink-4)", fontSize: 10, fontFamily: "var(--font-mono)", letterSpacing: ".12em" }}>
             <div style={{ flex: 1, height: 1, background: "var(--rule)" }} />
             OR CONTINUE WITH
             <div style={{ flex: 1, height: 1, background: "var(--rule)" }} />
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <div style={{ position: "relative" }}>
-              <button type="button" disabled={googleLoading} className="btn" style={{ justifyContent: "center", width: "100%", gap: 8 }}>
-                {googleLoading ? <><span className="td" /><span className="td" /><span className="td" /></> : <>
-                  <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden>
-                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                  </svg>
-                  Google
-                </>}
-              </button>
-              <div style={{ position: "absolute", inset: 0, opacity: 0, overflow: "hidden", pointerEvents: googleLoading ? "none" : "auto" }}>
-                <GoogleLogin onSuccess={async (resp) => {
+
+          {/* Google — full width, primary visual weight */}
+          <div style={{ position: "relative", marginBottom: 10 }}>
+            <button
+              type="button"
+              disabled={googleLoading}
+              className="btn"
+              style={{ justifyContent: "center", width: "100%", height: 46, gap: 10, fontSize: 14, borderRadius: 10, fontWeight: 500 }}
+            >
+              {googleLoading ? <><span className="td" /><span className="td" /><span className="td" /></> : <>
+                <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden>
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                </svg>
+                Continue with Google
+              </>}
+            </button>
+            <div style={{ position: "absolute", inset: 0, opacity: 0, overflow: "hidden", pointerEvents: googleLoading ? "none" : "auto" }}>
+              <GoogleLogin
+                onSuccess={async (resp) => {
                   if (!resp.credential) return;
                   setGoogleLoading(true); setErr("");
                   try {
@@ -400,25 +559,36 @@ export default function HeroAuthCard() {
                   } catch (e: unknown) {
                     setErr(e instanceof Error ? e.message : "Google sign-in failed");
                   } finally { setGoogleLoading(false); }
-                }} onError={() => { setErr("Google sign-in failed"); setGoogleLoading(false); }} useOneTap={false} width="220" />
-              </div>
+                }}
+                onError={() => { setErr("Google sign-in failed"); setGoogleLoading(false); }}
+                useOneTap={false}
+                width="380"
+              />
             </div>
-            <button type="button" className="btn" style={{ justifyContent: "center", gap: 8 }}>
-              <svg width="16" height="16" viewBox="0 0 256 256" aria-hidden>
-                <circle cx="128" cy="128" r="128" fill="#A6CE39" />
-                <g fill="#fff">
-                  <path d="M86.3 186.2H70.9V79.1h15.4v107.1zM108.9 79.1h41.6c39.6 0 57 28.3 57 53.6 0 27.5-21.5 53.6-56.8 53.6h-41.8V79.1zm15.4 93.3h24.5c34.9 0 42.9-26.5 42.9-39.7 0-21.5-13.7-39.7-43.7-39.7h-23.7v79.4z" />
-                  <circle cx="78.6" cy="56.8" r="10.1" />
-                </g>
-              </svg>
-              ORCID
-            </button>
           </div>
+
+          {/* ORCID — secondary, muted */}
+          <button
+            type="button"
+            className="btn ghost"
+            style={{ justifyContent: "center", width: "100%", height: 42, gap: 8, fontSize: 13, borderRadius: 10, color: "var(--ink-3)" }}
+          >
+            <svg width="14" height="14" viewBox="0 0 256 256" aria-hidden>
+              <circle cx="128" cy="128" r="128" fill="#A6CE39" />
+              <g fill="#fff">
+                <path d="M86.3 186.2H70.9V79.1h15.4v107.1zM108.9 79.1h41.6c39.6 0 57 28.3 57 53.6 0 27.5-21.5 53.6-56.8 53.6h-41.8V79.1zm15.4 93.3h24.5c34.9 0 42.9-26.5 42.9-39.7 0-21.5-13.7-39.7-43.7-39.7h-23.7v79.4z" />
+                <circle cx="78.6" cy="56.8" r="10.1" />
+              </g>
+            </svg>
+            Continue with ORCID
+          </button>
         </>
       )}
 
-      <p style={{ color: "var(--ink-4)", fontSize: 11, marginTop: 18, textAlign: "center" }}>
-        By continuing you agree to our <a style={{ color: "var(--ink-2)" }} href="#" onClick={(e) => e.preventDefault()}>terms</a> and <a style={{ color: "var(--ink-2)" }} href="#" onClick={(e) => e.preventDefault()}>privacy</a>.
+      <p style={{ color: "var(--ink-4)", fontSize: 11, marginTop: 20, textAlign: "center", lineHeight: 1.5 }}>
+        By continuing you agree to our{" "}
+        <a style={{ color: "var(--ink-2)" }} href="#" onClick={(e) => e.preventDefault()}>terms</a> and{" "}
+        <a style={{ color: "var(--ink-2)" }} href="#" onClick={(e) => e.preventDefault()}>privacy</a>.
       </p>
     </form>
   );
