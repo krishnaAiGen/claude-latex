@@ -3,9 +3,12 @@
 import { useRef } from "react";
 import LandingNav from "./LandingNav";
 import LandingHero from "./LandingHero";
-import TrustedBy from "./TrustedBy";
-import FeatureGrid from "./FeatureGrid";
-// import Testimonials from "./Testimonials";
+import OldWay from "./OldWay";
+import ThreeModesIntro from "./ThreeModesIntro";
+import ModeSections from "./ModeSections";
+import KnowledgeLayer from "./KnowledgeLayer";
+import SocialProof from "./SocialProof";
+import FinalCTA from "./FinalCTA";
 import Pricing from "./Pricing";
 import LandingFooter from "./LandingFooter";
 
@@ -23,29 +26,19 @@ export default function LandingPage() {
         color: "var(--ink)",
       }}
     >
-      <div className="paper-bg" style={{ position: "relative" }}>
-        <div
-          className="grid-lines"
-          style={{
-            position: "absolute",
-            inset: 0,
-            opacity: 0.45,
-            maskImage: "radial-gradient(ellipse at 50% 0%, black, transparent 70%)",
-            WebkitMaskImage: "radial-gradient(ellipse at 50% 0%, black, transparent 70%)",
-            pointerEvents: "none",
-          }}
-        />
-        <div style={{ position: "relative", zIndex: 1 }}>
-          <LandingNav scrollRef={scrollRef} />
-          <main>
-            <LandingHero />
-            <TrustedBy />
-            <FeatureGrid />
-            {/* <Testimonials /> */}
-            <Pricing />
-          </main>
-        </div>
+      <div className="login-hero-scope" style={{ position: "relative" }}>
+        <LandingNav scrollRef={scrollRef} />
+        <main>
+          <LandingHero />
+          <OldWay />
+          <ThreeModesIntro />
+          <ModeSections />
+          <KnowledgeLayer />
+          <SocialProof />
+          <FinalCTA />
+        </main>
       </div>
+      <Pricing />
       <LandingFooter />
     </div>
   );

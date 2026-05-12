@@ -434,10 +434,10 @@ export default function DashboardPage() {
           {/* Brand */}
           <div className="mark" style={{ flexShrink: 0 }}>
             <div className="mark-glyph" style={{ width: 24, height: 24, borderRadius: 7, fontSize: 16 }}>
-              <span>A</span>
+              <span>S</span>
             </div>
             <span style={{ fontFamily: "var(--font-serif)", fontSize: 16, color: "var(--ink-2)" }}>
-              academic<em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>·OS</em>
+              Scholar<em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>SK</em>
             </span>
           </div>
           <div className="chip" style={{ background: "transparent", fontSize: 12 }}>Workspace · Personal</div>
