@@ -5,6 +5,7 @@ import time
 import traceback
 from collections import defaultdict
 
+import sentry_sdk
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from langchain_core.messages import HumanMessage
 from sqlalchemy import select
@@ -136,9 +137,16 @@ async def websocket_endpoint(
                 print(f"[CHAT] Attachments: {len(context['attachments'])} ({', '.join(a.get('file_type', '?') for a in context['attachments'])})")
             print(f"{'='*60}")
 
-            # Check quota before running agent
-            from app.services.usage_tracker import check_quota, usage_user_id_ctx, usage_project_id_ctx
-            allowed, remaining, reason = await check_quota(user_id)
+            # Check quota before running agent. Returns a pending reservation
+            # that gates concurrent same-user requests via an advisory lock;
+            # the finally below voids it once the real usage rows have landed.
+            from app.services.usage_tracker import (
+                check_quota,
+                void_reservation,
+                usage_user_id_ctx,
+                usage_project_id_ctx,
+            )
+            allowed, remaining, reason, reservation_id = await check_quota(user_id)
             if not allowed:
                 msg = (
                     "Please redeem a coupon in Account Settings to start using AI tools."
@@ -324,17 +332,26 @@ async def websocket_endpoint(
 
             except WebSocketDisconnect:
                 print(f"[WS] Client disconnected during processing")
+                # Partial usage for any LLM call mid-flight has already been
+                # written by node-level finally blocks (graph.py, modify_latex.py).
+                # Void the placeholder reservation so the user isn't held against it.
+                await void_reservation(reservation_id)
                 return
             except Exception as e:
+                sentry_sdk.capture_exception(e)
                 traceback.print_exc()
                 print(f"[ERROR] {e}")
                 try:
                     await ws.send_text(json.dumps({
                         "type": "error",
-                        "message": "Something went wrong. Please try again.",
+                        "message": "Something went wrong. Please try again later.",
                     }))
                 except Exception:
-                    return
+                    pass
+                await void_reservation(reservation_id)
+                continue
+            else:
+                await void_reservation(reservation_id)
 
     except (WebSocketDisconnect, RuntimeError):
         pass
@@ -463,12 +480,13 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
         print(f"[review-chat] Response: {len(full_response)} chars")
 
     except Exception as e:
+        sentry_sdk.capture_exception(e)
         print(f"[review-chat] Error: {e}")
         traceback.print_exc()
         try:
             await ws.send_text(json.dumps({
                 "type": "error",
-                "message": f"Review chat error: {str(e)}",
+                "message": "Something went wrong. Please try again later.",
             }))
         except Exception:
             pass
@@ -564,7 +582,12 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
 async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str) -> None:
     """Handle a research_chat_message WebSocket event."""
     from app.agent.nodes.research_agent import run_research_agent
-    from app.services.usage_tracker import check_quota, usage_user_id_ctx, usage_project_id_ctx
+    from app.services.usage_tracker import (
+        check_quota,
+        void_reservation,
+        usage_user_id_ctx,
+        usage_project_id_ctx,
+    )
 
     content = data.get("content", "")
     model = data.get("model")
@@ -584,8 +607,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     if not content:
         return
 
-    # Quota check
-    allowed, _, reason = await check_quota(user_id)
+    # Quota check — holds a worst-case reservation while the agent runs.
+    allowed, _, reason, reservation_id = await check_quota(user_id)
     if not allowed:
         msg = "Please redeem a coupon to use research tools." if reason == "no_coupon" else "No credits remaining."
         await ws.send_text(json.dumps({"type": "error", "message": msg}))
@@ -628,15 +651,20 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             except Exception:
                 pass
         except Exception as e:
+            sentry_sdk.capture_exception(e)
             print(f"[research-chat] Error: {e}")
             traceback.print_exc()
             try:
-                await ws.send_text(json.dumps({"type": "error", "message": f"Research error: {str(e)}"}))
+                await ws.send_text(json.dumps({"type": "error", "message": "Something went wrong. Please try again later."}))
             except Exception:
                 pass
         finally:
             _active_research_tasks.pop(project_id, None)
             clear_cancel_flag(project_id)
+            # Release the reservation. Real usage rows (including partial bills
+            # from the run_research_agent CancelledError handler) are already
+            # written by the agent itself.
+            await void_reservation(reservation_id)
 
     task = asyncio.create_task(_run_and_respond())
     _active_research_tasks[project_id] = task

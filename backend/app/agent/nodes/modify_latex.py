@@ -145,14 +145,15 @@ async def modify_latex(state: AgentState) -> dict:
             HumanMessage(content=user_msg),
         ]
 
-    from app.services.usage_tracker import track_llm_response
+    # See graph.py answer_question — stream_with_tracking ensures partial usage
+    # is billed on cancel/disconnect via a finally-block insert.
+    from app.services.usage_tracker import stream_with_tracking
 
     try:
-        response = await llm.ainvoke(msgs)
-        response_text = (response.content or "").strip()
+        response = await stream_with_tracking(llm, msgs, "writing", "modify_latex", model_name)
+        response_text = (getattr(response, "content", "") or "").strip()
         if not response_text:
             raise ValueError("Empty response")
-        await track_llm_response("writing", "modify_latex", model_name, response)
     except Exception as e:
         print(f"[FALLBACK] {model_name} failed in modify_latex: {e}")
         print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
@@ -162,10 +163,11 @@ async def modify_latex(state: AgentState) -> dict:
             base_url=settings.openrouter_base_url,
             max_tokens=4096,
         )
-        response = await fallback_llm.ainvoke(msgs)
-        response_text = (response.content or "").strip()
-        await track_llm_response("writing", "modify_latex", settings.fallback_model, response)
-    usage = response.usage_metadata or {}
+        response = await stream_with_tracking(
+            fallback_llm, msgs, "writing", "modify_latex", settings.fallback_model
+        )
+        response_text = (getattr(response, "content", "") or "").strip()
+    usage = getattr(response, "usage_metadata", None) or {}
     print(f"[MODIFY] Tokens: input={usage.get('input_tokens', '?')} output={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
 
     # Apply patches to the FULL document (not the extracted section)

@@ -209,8 +209,8 @@ async def start_review(
     db: AsyncSession = Depends(get_db),
 ):
     # Check quota before starting review
-    from app.services.usage_tracker import check_quota
-    allowed, remaining, reason = await check_quota(user["id"])
+    from app.services.usage_tracker import check_quota, void_reservation
+    allowed, remaining, reason, reservation_id = await check_quota(user["id"])
     if not allowed:
         msg = "Please redeem a coupon in Account Settings first." if reason == "no_coupon" else "No credits remaining. Please add a coupon."
         raise HTTPException(status_code=403, detail=msg)
@@ -241,7 +241,15 @@ async def start_review(
         mode=body.mode,
     ))
     _running_tasks[review.id] = task
-    task.add_done_callback(lambda _: _running_tasks.pop(review.id, None))
+
+    def _on_review_done(_t, rid=reservation_id, review_id=review.id):
+        _running_tasks.pop(review_id, None)
+        # Void the reservation once the pipeline (which writes its own committed
+        # usage rows in its finally) has settled. Scheduled, not awaited, so the
+        # callback stays sync — the sweeper is the safety net if this dies.
+        asyncio.create_task(void_reservation(rid))
+
+    task.add_done_callback(_on_review_done)
 
     return {"review_id": review.id}
 

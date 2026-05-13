@@ -207,9 +207,10 @@ export default function HeroAuthCard() {
 
     if (authStep === "org") {
       if (!org.trim()) { setErr("Tell us your organization to continue"); return; }
+      if (!orgRole) { setErr("Select your role to continue"); return; }
       setLoading(true);
       try {
-        await signupApi({ email, password, name, organization: org, role: orgRole || undefined });
+        await signupApi({ email, password, name, organization: org, role: orgRole });
         setOtp("");
         setAuthStep("otp");
         setInfo(`We sent a 6-digit code to ${email}`);
@@ -472,13 +473,15 @@ export default function HeroAuthCard() {
             />
           </label>
           <label style={{ display: "block", marginBottom: 14 }}>
-            <div style={fieldLabelStyle}>Your role</div>
+            <div style={fieldLabelStyle}>
+              Your role <span style={{ color: "var(--err)" }}>*</span>
+            </div>
             <select
               style={{ ...fieldInputStyle, appearance: "none", cursor: "pointer" }}
               value={orgRole}
               onChange={(e) => setOrgRole(e.target.value)}
             >
-              <option value="">Select your role…</option>
+              <option value="" disabled>Select your role…</option>
               <option value="phd">PhD Student</option>
               <option value="postdoc">Postdoc</option>
               <option value="faculty">Faculty / PI</option>

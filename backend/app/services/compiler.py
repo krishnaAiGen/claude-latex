@@ -1,11 +1,16 @@
 import asyncio
+import logging
 import os
 import re
 import shutil
 from dataclasses import dataclass, field
 
+import sentry_sdk
+
 from app.config import settings
 from app.services.s3_store import sync_to_cache
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -226,10 +231,12 @@ async def compile_latex(user_id: str, project_id: str, latex_content: str | None
             )],
         )
     except Exception as e:
+        sentry_sdk.capture_exception(e)
+        logger.exception("Unexpected compiler failure")
         return CompilationResult(
             success=False,
-            log=str(e),
-            errors=[CompilationError(line=None, message=str(e))],
+            log="Internal compiler error",
+            errors=[CompilationError(line=None, message="Something went wrong. Please try again later.")],
         )
 
 

@@ -117,7 +117,7 @@ export function useReviewChat() {
             store.addReviewChatMessage({
               id: `err-${Date.now()}`,
               role: "assistant",
-              content: `Error: ${data.message || "Something went wrong"}`,
+              content: "Something went wrong. Please try again later.",
               timestamp: new Date(),
             });
             break;

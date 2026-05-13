@@ -3,6 +3,7 @@
 import { useRef } from "react";
 import LandingNav from "./LandingNav";
 import LandingHero from "./LandingHero";
+import WaitlistSection from "./WaitlistSection";
 import OldWay from "./OldWay";
 import ThreeModesIntro from "./ThreeModesIntro";
 import ModeSections from "./ModeSections";
@@ -30,6 +31,7 @@ export default function LandingPage() {
         <LandingNav scrollRef={scrollRef} />
         <main>
           <LandingHero />
+          <WaitlistSection />
           <OldWay />
           <ThreeModesIntro />
           <ModeSections />

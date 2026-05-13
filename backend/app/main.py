@@ -1,10 +1,25 @@
-from fastapi import FastAPI
+from dotenv import load_dotenv
+load_dotenv()
+
+import sentry_sdk
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.config import settings
-from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats
+
+if settings.sentry_dsn:
+    sentry_sdk.init(
+        dsn=settings.sentry_dsn,
+        environment=settings.sentry_environment,
+        release=settings.sentry_release or None,
+        traces_sample_rate=settings.sentry_traces_sample_rate,
+        send_default_pii=True,
+    )
+
+from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
@@ -12,10 +27,25 @@ import app.models.usage  # noqa: F401 — registers token_usage table with Base.
 import app.models.coupon  # noqa: F401 — registers coupon tables with Base.metadata
 import app.models.user_review  # noqa: F401 — registers user_reviews table with Base.metadata
 import app.models.research  # noqa: F401 — registers research_papers table with Base.metadata
+import app.models.waitlist  # noqa: F401 — registers waitlist_signups table with Base.metadata
 from app.services.auth import ensure_admin_exists
 from app.services.venue_index import load_venues
+from app.services.usage_tracker import run_reservation_sweeper
 from app.agent.graph import init_agent, shutdown_agent
 app = FastAPI(title="Academic OS Backend", version="0.1.0")
+
+_reservation_sweeper_task = None
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    sentry_sdk.capture_exception(exc)
+    print(f"[ERROR] Unhandled exception on {request.method} {request.url.path}: {exc!r}")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Something went wrong. Please try again later."},
+    )
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -38,6 +68,7 @@ app.include_router(chat_attachments.router, prefix="/api")
 app.include_router(usage.router, prefix="/api")
 app.include_router(research.router, prefix="/api")
 app.include_router(stats.router, prefix="/api")
+app.include_router(waitlist.router, prefix="/api")
 app.include_router(ws.router)
 
 
@@ -59,12 +90,27 @@ async def startup():
     # Initialize agent with PostgreSQL checkpointer
     await init_agent()
 
+    # Background sweeper that commits stale credit reservations so a worker crash
+    # mid-call doesn't leak free quota.
+    import asyncio
+    global _reservation_sweeper_task
+    _reservation_sweeper_task = asyncio.create_task(run_reservation_sweeper())
+
 
 @app.on_event("shutdown")
 async def shutdown():
     # Close the checkpointer connection pool so the DB doesn't see stale connections
     # on the next deploy / restart cycle.
     await shutdown_agent()
+
+    global _reservation_sweeper_task
+    if _reservation_sweeper_task is not None:
+        _reservation_sweeper_task.cancel()
+        try:
+            await _reservation_sweeper_task
+        except BaseException:
+            pass
+        _reservation_sweeper_task = None
 
 
 @app.get("/health")
@@ -74,4 +120,6 @@ async def health():
             await db.execute(text("SELECT 1"))
         return {"status": "ok", "database": "connected"}
     except Exception as e:
-        return JSONResponse(status_code=503, content={"status": "error", "database": str(e)})
+        sentry_sdk.capture_exception(e)
+        print(f"[ERROR] /health database check failed: {e!r}")
+        return JSONResponse(status_code=503, content={"status": "error", "database": "unavailable"})

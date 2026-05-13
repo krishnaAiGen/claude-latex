@@ -1,3 +1,4 @@
+import sentry_sdk
 from fastapi import Depends, HTTPException, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,12 @@ async def get_current_user(
     user = await get_user_by_id(db, payload["sub"])
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+
+    sentry_sdk.set_user({
+        "id": str(user.id),
+        "email": user.email,
+        "is_admin": user.is_admin,
+    })
 
     return {
         "id": str(user.id),
@@ -60,6 +67,8 @@ def require_project_role(min_role: str):
         try:
             return await require_role(db, project_id, user["id"], min_role)
         except PermissionError as e:
-            raise HTTPException(status_code=403, detail=str(e))
+            sentry_sdk.capture_exception(e)
+            print(f"[middleware.auth] PermissionError on project {project_id} for user {user.get('id')}: {e!r}")
+            raise HTTPException(status_code=403, detail="You don't have permission to access this resource")
 
     return _check

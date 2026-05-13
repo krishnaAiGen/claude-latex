@@ -497,6 +497,19 @@ async def run_research_agent(
                 output = event.get("data", {}).get("output")
                 if isinstance(output, dict) and "messages" in output:
                     messages = output["messages"]
+    except _asyncio.CancelledError:
+        # User pressed Stop. Bill every AI message that already ran before
+        # propagating the cancel — we have already been charged by OpenRouter
+        # for any tokens those messages generated.
+        from app.services.usage_tracker import track_llm_response
+        for m in messages:
+            if hasattr(m, "type") and m.type == "ai":
+                try:
+                    await track_llm_response("research", "research_agent", model_name, m)
+                except Exception:
+                    logger.warning("partial track_llm_response on cancel failed", exc_info=True)
+        rlog.close()
+        raise
     except Exception as exc:
         # GraphRecursionError (type name check avoids version-specific import)
         if type(exc).__name__ == "GraphRecursionError":

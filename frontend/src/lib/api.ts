@@ -35,7 +35,7 @@ function check401(res: Response): void {
 // Auth APIs
 
 export async function signupApi(body: {
-  email: string; password: string; name?: string; organization?: string; role?: string;
+  email: string; password: string; name?: string; organization?: string; role: string;
 }) {
   const res = await fetch(`${API_BASE}/api/auth/signup`, {
     method: "POST",
@@ -99,6 +99,30 @@ export async function fetchMe() {
   const res = await fetch(`${API_BASE}/api/auth/me`, { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Not authenticated");
   return res.json();
+}
+
+// Waitlist APIs
+
+export async function waitlistApi(body: {
+  name: string;
+  email: string;
+  institution: string;
+  referrer: string;
+  position: string;
+  other_info?: string;
+}) {
+  const res = await fetch(`${API_BASE}/api/waitlist`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({ detail: "Submission failed" }));
+  if (!res.ok) {
+    const err = new Error(data.detail || "Submission failed") as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return data;
 }
 
 // Project APIs
@@ -578,14 +602,9 @@ export async function uploadChatAttachment(projectId: string, file: File): Promi
 
 // ─── Onboarding API ─────────────────────────────────────────────────────────
 
-export async function submitOnboarding(data: { role?: string; organization?: string; institution?: string }) {
+export async function submitOnboarding(data: { role: string; organization: string; institution?: string }) {
   const res = await fetch(`${API_BASE}/api/auth/onboarding`, { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify(data) });
   check401(res); if (!res.ok) throw new Error("Failed to save onboarding"); return res.json();
-}
-
-export async function skipOnboarding() {
-  const res = await fetch(`${API_BASE}/api/auth/skip-onboarding`, { method: "POST", headers: jsonAuthHeaders() });
-  check401(res); if (!res.ok) throw new Error("Failed to skip onboarding"); return res.json();
 }
 
 // ─── User Review API ────────────────────────────────────────────────────────

@@ -1,8 +1,10 @@
 """Research mode endpoints — paper collection CRUD + content storage."""
 
 import json
+import logging
 from uuid import uuid4
 
+import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel
 from sqlalchemy import select, func
@@ -14,6 +16,7 @@ from app.models.research import ResearchPaper
 from app.services.s3_store import get_s3
 from app.config import settings
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -388,13 +391,31 @@ async def ask_paper(
     from openai import AsyncOpenAI
     from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
 
+    # Check quota before answering paper questions (RAG + LLM call below)
+    from app.services.usage_tracker import (
+        check_quota,
+        void_reservation,
+        record_usage,
+    )
+    allowed, _, reason, reservation_id = await check_quota(user["id"])
+    if not allowed:
+        msg = "Please redeem a coupon in Account Settings first." if reason == "no_coupon" else "No credits remaining. Please add a coupon."
+        raise HTTPException(status_code=403, detail=msg)
+
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
+        await void_reservation(reservation_id)
         raise HTTPException(status_code=404, detail="Paper not found")
     if not paper.has_pdf and not body.abstract:
+        await void_reservation(reservation_id)
         raise HTTPException(status_code=400, detail="No PDF and no abstract — cannot answer")
 
     async def stream_sse():
+        # Estimation accumulators for partial billing when the SSE stream is
+        # cancelled (browser tab closed) before OpenRouter emits final usage.
+        prompt_chars = 0
+        output_chars = 0
+        model_used = settings.meta_model
         try:
             if not paper.has_pdf:
                 # ── Abstract-only path ──────────────────────────────────────
@@ -464,20 +485,62 @@ async def ask_paper(
                     },
                 ]
 
+            # Record prompt size for the estimation fallback if the client
+            # disconnects before OpenRouter sends the final usage event.
+            for m in messages:
+                c = m.get("content", "") if isinstance(m, dict) else ""
+                if isinstance(c, str):
+                    prompt_chars += len(c)
+
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
             stream = await client.chat.completions.create(
-                model=settings.meta_model,
+                model=model_used,
                 messages=messages,
                 stream=True,
                 max_tokens=1024,
+                stream_options={"include_usage": True},
             )
+            usage_obj = None
             async for chunk in stream:
+                # OpenRouter emits a final chunk whose choices=[] and usage is set.
+                if getattr(chunk, "usage", None) is not None:
+                    usage_obj = chunk.usage
                 delta = chunk.choices[0].delta.content if chunk.choices else None
                 if delta:
+                    output_chars += len(delta)
                     yield f"data: {json.dumps({'type': 'text', 'text': delta})}\n\n"
 
+            if usage_obj is not None:
+                input_tokens = getattr(usage_obj, "prompt_tokens", 0) or 0
+                output_tokens = getattr(usage_obj, "completion_tokens", 0) or 0
+                await record_usage(
+                    user["id"], project_id, "research", "ask_paper",
+                    model_used, input_tokens, output_tokens,
+                )
+                # Clear the accumulators so the finally block doesn't double-bill.
+                prompt_chars = 0
+                output_chars = 0
+
         except Exception as e:
-            yield f"data: {json.dumps({'type': 'error', 'text': str(e)})}\n\n"
+            sentry_sdk.capture_exception(e)
+            logger.exception("Meta-review SSE stream failed")
+            yield f"data: {json.dumps({'type': 'error', 'text': 'Something went wrong. Please try again later.'})}\n\n"
+        finally:
+            # If the client cancelled mid-stream OR we never got the final usage event,
+            # bill the partial work with a chars/4 estimate so the provider charge is
+            # not absorbed silently.
+            if prompt_chars > 0 or output_chars > 0:
+                try:
+                    est_input = max(1, prompt_chars // 4) if prompt_chars else 0
+                    est_output = max(1, output_chars // 4) if output_chars else 0
+                    if est_input or est_output:
+                        await record_usage(
+                            user["id"], project_id, "research", "ask_paper",
+                            model_used, est_input, est_output,
+                        )
+                except Exception:
+                    logger.warning("ask_paper SSE partial-bill failed", exc_info=True)
+            await void_reservation(reservation_id)
 
         yield 'data: {"type":"done"}\n\n'
 

@@ -67,6 +67,12 @@ class Settings(BaseSettings):
     # Review caching
     use_existing_cache: bool = True      # Reuse cached review results for same paper+venue
 
+    # Observability — Sentry (errors) + LangSmith (LLM traces)
+    sentry_dsn: str = ""
+    sentry_environment: str = "development"
+    sentry_traces_sample_rate: float = 0.2
+    sentry_release: str = ""
+
     # Email / invite
     resend_api_key: str = ""
     app_url: str = "http://localhost:3000"
@@ -78,7 +84,7 @@ class Settings(BaseSettings):
         "https://claude-latex.vercel.app",
     ]
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
 
 settings = Settings()

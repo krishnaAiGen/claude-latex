@@ -20,6 +20,7 @@ backend/data/
 *.csv
 *.json
 features.md
+secuity&pentest_audit.md
 
 # Environment & Secrets
 .env
