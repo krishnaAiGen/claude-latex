@@ -87,6 +87,7 @@ const SECTIONS: DocSection[] = [
     description: "Your AI research partner. Ask it to find papers, generate comparison tables, explore open problems, and send any output directly into your Writing mode document.",
     steps: [
       { text: "Switch to Research mode from the top navigation bar." },
+      { text: "Pick a model for speed vs depth. Gemini 3 Flash (the default) is fast — best for quick paper lookups, structured tables, and brainstorming. Click the Deep Research toggle next to the send button to switch to DeepSeek V4 Pro — slower but more grounded — for multi-paper synthesis, nuanced trade-off analyses, and in-depth literature reviews. The toggle resets to off (Gemini) on every reload, so opt in each session you need it.", example: "Use Gemini for \"Find 10 highly-cited papers on diffusion models from NeurIPS 2024.\" Use Deep Research for \"Compare the assumptions, datasets, and failure modes across these 10 papers and identify open questions.\"" },
       { text: "Ask the AI to find papers on your topic.", example: "Find the top 10 papers on federated learning in mental health" },
       { text: "Request structured output like comparison tables.", example: "Make a table of these papers comparing method, dataset, and F1 score" },
       { text: "Explore open problems or research directions.", example: "What are the main unsolved challenges in non-IID federated learning?" },

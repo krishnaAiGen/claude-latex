@@ -36,7 +36,7 @@ EXPECTED_CASES: list[tuple[str, int, int, float]] = [
     ("deepseek/deepseek-v4-pro", 1_000_000, 1_000_000, (2.0 + 8.0) * 1000),
     ("anthropic/claude-sonnet-4-6", 1_000_000, 1_000_000, (3.0 + 15.0) * 1000),
     ("anthropic/claude-opus-4-6", 1_000_000, 1_000_000, (6.0 + 30.0) * 1000),
-    ("google/gemini-3-flash-preview", 1_000_000, 1_000_000, (0.10 + 0.40) * 1000),
+    ("google/gemini-3-flash-preview", 1_000_000, 1_000_000, (0.50 + 3.00) * 1000),
     ("moonshotai/kimi-k2", 1_000_000, 1_000_000, (0.75 + 3.50) * 1000),
     # Realistic small-call sizes to confirm precision at low end
     ("anthropic/claude-sonnet-4-6", 5_000, 1_500, (5_000 * 3.0 + 1_500 * 15.0) / 1e6 * 1000),

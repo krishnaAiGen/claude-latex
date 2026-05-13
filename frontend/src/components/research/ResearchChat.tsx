@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check } from "lucide-react";
+import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -103,7 +103,13 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     researchEditorInstance,
     user,
     selectedModel,
+    setSelectedModel,
   } = useEditorStore();
+
+  const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
+  const toggleDeepResearch = useCallback(() => {
+    setSelectedModel(isDeepResearch ? "google/gemini-3-flash-preview" : "deepseek/deepseek-v4-pro");
+  }, [isDeepResearch, setSelectedModel]);
 
   const mdComponents = useMemo(
     () => makeMdComponents(onCitationClick),
@@ -531,6 +537,22 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                 <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>/ paper · Enter send · Shift+Enter newline</span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button
+                  onClick={toggleDeepResearch}
+                  disabled={isResearchProcessing}
+                  title={isDeepResearch
+                    ? "Deep Research on — DeepSeek V4 Pro (slower, more grounded). Click to switch back to Gemini Flash."
+                    : "Deep Research off — Gemini Flash (fast default). Click to switch to DeepSeek V4 Pro for more grounded answers."}
+                  className={`btn sm ${isDeepResearch ? "accent" : ""}`}
+                  style={{
+                    padding: "5px 10px",
+                    ...(isDeepResearch
+                      ? {}
+                      : { background: "transparent", color: "var(--ink-3)" }),
+                  }}
+                >
+                  <Telescope size={11} /> Deep Research
+                </button>
                 {isResearchProcessing ? (
                   <>
                     <button

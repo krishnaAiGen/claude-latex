@@ -41,7 +41,7 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "anthropic/claude-sonnet-4.6": (3.0, 15.0),  # alias
     "anthropic/claude-opus-4.6": (6.0, 30.0),
     "anthropic/claude-opus-4-6": (6.0, 30.0),  # alias
-    "google/gemini-3-flash-preview": (0.10, 0.40),
+    "google/gemini-3-flash-preview": (0.50, 3.00),
     "moonshotai/kimi-k2": (0.75, 3.50),
     "moonshotai/kimi-k2.6": (0.75, 3.50),  # placeholder — confirm at OpenRouter before relying on cost telemetry
 }
