@@ -5,7 +5,7 @@ import { Plus, Clock, CheckCircle, AlertCircle, Loader2, FileText } from "lucide
 import { getReview } from "@/lib/api";
 import { useProjectReviews } from "@/lib/hooks/useApi";
 import { useEditorStore } from "@/store/editorStore";
-import type { ReviewSummary } from "@/lib/types";
+import type { ReviewSummary, ReviewConfig } from "@/lib/types";
 
 const VERDICT_COLORS: Record<string, string> = {
   strong_accept: "var(--ok)",
@@ -56,18 +56,31 @@ export default function ReviewHistory({ projectId }: Props) {
   const [loadingReviewId, setLoadingReviewId] = useState<string | null>(null);
 
   const handleLoadReview = async (review: ReviewSummary) => {
-    if (review.status !== "done") return;
+    if (review.status === "error") return;
     setLoadingReviewId(review.id);
+    const store = useEditorStore.getState();
     try {
-      const result = await getReview(effectiveProjectId, review.id);
-      useEditorStore.getState().setReviewId(review.id);
-      setReviewResults(
-        result.findings,
-        result.strengths || [],
-        result.dimension_scores,
-        result.meta,
-        result.benchmarks,
-      );
+      store.setReviewId(review.id);
+      store.setReviewProjectId(review.project_id);
+      store.setReviewConfig({
+        venue: review.venue,
+        topic: review.topic,
+        mode: review.mode as ReviewConfig["mode"],
+      });
+
+      const result = await getReview(review.project_id, review.id);
+
+      if (result.status === "done") {
+        setReviewResults(
+          result.findings,
+          result.strengths || [],
+          result.dimension_scores,
+          result.meta,
+          result.benchmarks,
+        );
+      } else if (result.status === "running" || result.status === "pending") {
+        setReviewPhase("running");
+      }
     } catch (err) {
       console.error("Failed to load review:", err);
     } finally {
@@ -128,13 +141,13 @@ export default function ReviewHistory({ projectId }: Props) {
                 className="card"
                 style={{
                   padding: 16,
-                  cursor: isDone ? "pointer" : "default",
+                  cursor: isError ? "default" : "pointer",
                   opacity: isError ? 0.6 : 1,
                   borderColor: isLoading ? "var(--accent-3)" : "var(--rule)",
                   transition: "all .15s",
                 }}
-                onMouseEnter={e => { if (isDone) e.currentTarget.style.borderColor = "var(--accent-3)"; }}
-                onMouseLeave={e => { if (isDone && !isLoading) e.currentTarget.style.borderColor = "var(--rule)"; }}
+                onMouseEnter={e => { if (!isError) e.currentTarget.style.borderColor = "var(--accent-3)"; }}
+                onMouseLeave={e => { if (!isError && !isLoading) e.currentTarget.style.borderColor = "var(--rule)"; }}
               >
                 <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
                   {/* Left: venue + meta info */}
