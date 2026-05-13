@@ -500,6 +500,8 @@ export async function clearChatMessages(projectId: string) {
 
 export interface ReviewResult {
   review_id: string;
+  status: "pending" | "running" | "done" | "error";
+  progress_pct: number;
   findings: ReviewFinding[];
   strengths: ReviewStrength[];
   dimension_scores: Record<string, DimensionScore>;
