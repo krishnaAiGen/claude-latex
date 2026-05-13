@@ -325,5 +325,10 @@ export function useWebSocket() {
     wsRef.current.send(JSON.stringify({ type: "stop_research" }));
   }, []);
 
-  return { sendMessage, sendResearchMessage, sendStopResearch, stopStream };
+  const sendAnswerNow = useCallback(() => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "answer_now" }));
+  }, []);
+
+  return { sendMessage, sendResearchMessage, sendStopResearch, sendAnswerNow, stopStream };
 }

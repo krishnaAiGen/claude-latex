@@ -1,12 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useCallback } from "react";
-import { Bot } from "lucide-react";
+import { Bot, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useChat } from "@/hooks/useChat";
 import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
 import ToolTimeline from "./ToolTimeline";
+
+const SUGGESTIONS = [
+  "Write introduction section on federated learning with citations @scholar",
+  "Write mathematical derivation of federated inference",
+  "Change author name to David and affiliation to Stanford University",
+  "Change the paper to IEEE format",
+];
 
 export default function ChatPanel() {
   const { messages, isAgentProcessing, streamingContent, toolSteps, selectedModel, currentProjectId } = useEditorStore();
@@ -175,6 +182,22 @@ export default function ChatPanel() {
 
         <div ref={messagesEndRef} />
       </div>
+
+      {/* Starter prompt chips — only when chat is empty */}
+      {messages.length === 0 && !isAgentProcessing && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 5, padding: "0 10px 8px" }}>
+          {SUGGESTIONS.map((s) => (
+            <button
+              key={s}
+              className="btn ghost sm"
+              style={{ border: "1px solid var(--rule)", fontSize: 11, padding: "4px 9px" }}
+              onClick={() => window.dispatchEvent(new CustomEvent("chat-prefill", { detail: { text: s } }))}
+            >
+              <Sparkles size={10} style={{ color: "var(--accent)" }} /> {s}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Input with stop button */}
       <ChatInput

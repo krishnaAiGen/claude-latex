@@ -110,6 +110,13 @@ async def websocket_endpoint(
                     task.cancel()            # also cancel outer task
                 continue
 
+            # ── Answer Now: stop tool loop, synthesise from current state ─
+            if msg_type == "answer_now":
+                from app.agent.nodes.research_agent import set_answer_now_flag
+                set_answer_now_flag(project_id)
+                # Don't cancel the outer task — the synthesis handler runs inside it.
+                continue
+
             if msg_type != "chat_message":
                 continue
 
