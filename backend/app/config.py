@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     heavy_model: str = "anthropic/claude-sonnet-4-6"       # Chat agent (LaTeX editing, AI assistant) — was Opus 4.6
     medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
     synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
-    research_tool_model: str = "deepseek/deepseek-v4-pro"  # research_agent ReAct loop default — V4 Pro after benchmark (Sonnet stays one-click swap in UI)
+    research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
 
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")

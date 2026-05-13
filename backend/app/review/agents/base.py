@@ -556,7 +556,7 @@ class TokenTracker:
     MODEL_PRICING: dict[str, tuple[float, float]] = {
         "deepseek/deepseek-v3.2": (0.25, 0.38),
         "anthropic/claude-sonnet-4-6": (3.0, 15.0),
-        "google/gemini-3-flash-preview": (0.10, 0.40),
+        "google/gemini-3-flash-preview": (0.50, 3.00),
     }
 
     def __init__(self) -> None:
