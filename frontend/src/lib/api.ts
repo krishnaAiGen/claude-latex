@@ -607,6 +607,29 @@ export async function submitOnboarding(data: { role: string; organization: strin
   check401(res); if (!res.ok) throw new Error("Failed to save onboarding"); return res.json();
 }
 
+// ─── Message Feedback API ───────────────────────────────────────────────────
+
+export interface FeedbackPayload {
+  message_id: string;
+  mode: "writing" | "research" | "review";
+  model?: string | null;
+  rating: "up" | "down";
+  comment?: string | null;
+  conversation_snapshot: { role: "user" | "assistant"; content: string }[];
+  project_id?: string | null;
+}
+
+export async function submitMessageFeedback(payload: FeedbackPayload) {
+  const res = await fetch(`${API_BASE}/api/feedback`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(payload),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to submit feedback");
+  return res.json() as Promise<{ saved: true }>;
+}
+
 // ─── User Review API ────────────────────────────────────────────────────────
 
 export async function submitUserReview(rating: number, text?: string) {

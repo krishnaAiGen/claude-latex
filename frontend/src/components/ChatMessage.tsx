@@ -8,6 +8,7 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp } from "lucide-react";
 import type { ChatMessageData } from "@/lib/types";
+import FeedbackButtons from "./FeedbackButtons";
 
 /** Strip LaTeX document boilerplate, returning only the body content. */
 function stripLatexBoilerplate(code: string): string {
@@ -220,6 +221,12 @@ function DiffCard({ patch }: { patch: Patch }) {
 
 interface ChatMessageProps {
   message: ChatMessageData;
+  /** Previous messages in the conversation — used to snapshot context with feedback. */
+  priorMessages?: ChatMessageData[];
+  /** Model id active when this message was produced. Optional; used for feedback metadata. */
+  model?: string | null;
+  /** Current project id — attached to feedback rows for admin filtering. */
+  projectId?: string | null;
 }
 
 // Markdown component map for assistant messages — extracted so we don't recompute on each render.
@@ -287,8 +294,15 @@ const ASSISTANT_MD_COMPONENTS = {
   ),
 };
 
-export default function ChatMessage({ message }: ChatMessageProps) {
+export default function ChatMessage({ message, priorMessages, model, projectId }: ChatMessageProps) {
   const isUser = message.role === "user";
+
+  const conversationSnapshot = !isUser
+    ? [...(priorMessages ?? []).slice(-9), message].map((m) => ({
+        role: m.role,
+        content: m.content,
+      }))
+    : [];
 
   return (
     <div
@@ -391,6 +405,16 @@ export default function ChatMessage({ message }: ChatMessageProps) {
         <div style={{ fontSize: 11, color: "var(--ink-3)" }}>
           {message.timestamp.toLocaleTimeString()}
         </div>
+
+        {!isUser && message.content?.trim() && (
+          <FeedbackButtons
+            messageId={message.id}
+            mode="writing"
+            model={model ?? null}
+            projectId={projectId ?? null}
+            conversationSnapshot={conversationSnapshot}
+          />
+        )}
       </div>
     </div>
   );

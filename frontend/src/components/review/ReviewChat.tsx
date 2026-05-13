@@ -10,9 +10,12 @@ import { useEditorStore } from "@/store/editorStore";
 import { useReviewChat } from "@/hooks/useReviewChat";
 import { REVIEW_AGENTS, PAPER_SECTIONS } from "@/lib/reviewConstants";
 import { preprocessLatex } from "@/lib/preprocessLatex";
+import FeedbackButtons from "@/components/FeedbackButtons";
 
 interface ChatMsg {
   id: number;
+  /** Stable UUID from the store, preserved through the display-mapping. Undefined for the welcome message. */
+  messageId?: string;
   who: "me" | "ai";
   body: string;
   contextChips?: { label: string; sub: string }[];
@@ -115,10 +118,15 @@ const mdComponents = {
   },
 };
 
-function ReviewChatMessage({ m, findings, benchmarks }: {
+function ReviewChatMessage({ m, findings, benchmarks, feedbackContext }: {
   m: ChatMsg;
   findings: { id: string; title: string; agent: string }[];
   benchmarks: { id: string; title: string }[];
+  feedbackContext?: {
+    model: string | null;
+    projectId: string | null;
+    snapshot: { role: "user" | "assistant"; content: string }[];
+  };
 }) {
   const parts = (m.body || "").split(/(@F\d+|@B\d+|@(?:abstract|introduction|related|method|experiments|ablations|conclusion))/gi).filter(Boolean);
   return (
@@ -200,6 +208,15 @@ function ReviewChatMessage({ m, findings, benchmarks }: {
               ))}
             </div>
           )}
+          {m.who === "ai" && m.messageId && feedbackContext && m.body?.trim() && (
+            <FeedbackButtons
+              messageId={m.messageId}
+              mode="review"
+              model={feedbackContext.model}
+              projectId={feedbackContext.projectId}
+              conversationSnapshot={feedbackContext.snapshot}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -218,6 +235,8 @@ export default function ReviewChat() {
   const {
     reviewFindings,
     reviewBenchmarkPapers,
+    selectedModel,
+    currentProjectId,
   } = useEditorStore();
   const { messages: chatMessages, streamingContent, isProcessing, sendMessage: sendReviewMessage, stopStreaming } = useReviewChat();
   const [panelWidth, setPanelWidth] = useState(380);
@@ -235,8 +254,9 @@ export default function ReviewChat() {
       body: "I have full context on your review — findings, benchmark papers, and your draft. Ask about a finding, a benchmark paper, or a paper section.\n\nTip: Use **@F1** to reference a finding, **@B3** to reference a benchmark paper, or **@section** to reference a paper section.",
       contextChips: [{ label: "Review assistant", sub: `${reviewFindings.length || 0} findings · ${reviewBenchmarkPapers.length || 0} benchmarks` }],
     };
-    const mapped = chatMessages.map((m, i) => ({
+    const mapped: ChatMsg[] = chatMessages.map((m, i) => ({
       id: i + 1,
+      messageId: m.id,
       who: (m.role === "user" ? "me" : "ai") as "me" | "ai",
       body: m.content,
     }));
@@ -346,7 +366,22 @@ export default function ReviewChat() {
 
       {/* Messages */}
       <div style={{ flex: 1, overflow: "auto", padding: "8px 0" }}>
-        {messages.map(m => <ReviewChatMessage key={m.id} m={m} findings={reviewFindings} benchmarks={reviewBenchmarkPapers} />)}
+        {messages.map((m, i) => (
+          <ReviewChatMessage
+            key={m.id}
+            m={m}
+            findings={reviewFindings}
+            benchmarks={reviewBenchmarkPapers}
+            feedbackContext={m.who === "ai" && m.messageId ? {
+              model: selectedModel,
+              projectId: currentProjectId,
+              snapshot: messages
+                .slice(Math.max(0, i - 8), i + 1)
+                .filter(x => x.body?.trim())
+                .map(x => ({ role: (x.who === "me" ? "user" : "assistant") as "user" | "assistant", content: x.body })),
+            } : undefined}
+          />
+        ))}
         {isAgentProcessing && (
           <div className="fadein" style={{ padding: "12px 14px", borderBottom: "1px solid var(--rule)" }}>
             <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>

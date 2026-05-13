@@ -1,12 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
 import HeroAuthCard from "./HeroAuthCard";
-import DemoVideoModal from "./DemoVideoModal";
 
 export default function LandingHero() {
-  const [demoOpen, setDemoOpen] = useState(false);
-
   return (
     <section
       className="hero-grid"
@@ -87,13 +84,13 @@ export default function LandingHero() {
             >
               Try ScholarSK free <span className="arr">→</span>
             </a>
-            <a
+            <Link
               className="lhs-btn-teal"
-              href="#demo-video"
-              onClick={(e) => { e.preventDefault(); setDemoOpen(true); }}
+              href="/demo"
+              scroll={false}
             >
               Watch 90-sec demo
-            </a>
+            </Link>
             <a
               className="lhs-btn-amber"
               href="https://calendly.com/research-ykrishna/30min"
@@ -138,7 +135,6 @@ export default function LandingHero() {
         <HeroAuthCard />
       </div>
 
-      {demoOpen && <DemoVideoModal onClose={() => setDemoOpen(false)} />}
     </section>
   );
 }

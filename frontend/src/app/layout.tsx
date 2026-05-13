@@ -30,14 +30,19 @@ export const metadata: Metadata = {
 
 export default function RootLayout({
   children,
+  modal,
 }: Readonly<{
   children: React.ReactNode;
+  modal: React.ReactNode;
 }>) {
   return (
     <html lang="en" className={`${instrumentSerif.variable} ${inter.variable} ${jetbrainsMono.variable} h-full`}>
       <body className="h-full overflow-hidden">
         <GoogleAuthProvider>
-          <AuthGuard>{children}</AuthGuard>
+          <AuthGuard>
+            {children}
+            {modal}
+          </AuthGuard>
         </GoogleAuthProvider>
       </body>
     </html>
