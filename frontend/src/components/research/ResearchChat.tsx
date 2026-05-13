@@ -10,6 +10,7 @@ import "katex/dist/katex.min.css";
 import { useEditorStore } from "@/store/editorStore";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import ToolTimeline from "@/components/ToolTimeline";
+import FeedbackButtons from "@/components/FeedbackButtons";
 import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
 import { marked } from "marked";
 import type { ChatMessageData } from "@/lib/types";
@@ -104,6 +105,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     researchToolSteps, clearResearchToolSteps, researchPapers,
     researchEditorInstance,
     user,
+    selectedModel,
   } = useEditorStore();
 
   const mdComponents = useMemo(
@@ -305,7 +307,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           </div>
         )}
 
-        {researchChatMessages.map((msg) => (
+        {researchChatMessages.map((msg, msgIdx) => (
           <div
             key={msg.id}
             className="fadein"
@@ -364,6 +366,15 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                       {copiedEditorId === msg.id ? "Added" : "Copy to editor"}
                     </button>
                   </div>
+                  {msg.content?.trim() && (
+                    <FeedbackButtons
+                      messageId={msg.id}
+                      mode="research"
+                      model={selectedModel}
+                      projectId={projectId}
+                      conversationSnapshot={[...researchChatMessages.slice(Math.max(0, msgIdx - 8), msgIdx), msg].map((m) => ({ role: m.role, content: m.content }))}
+                    />
+                  )}
                 </>
               )}
             </div>

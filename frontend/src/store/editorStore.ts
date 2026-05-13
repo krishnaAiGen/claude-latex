@@ -343,9 +343,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   appMode: "writing",
   setAppMode: (mode) => set((state) => ({
     appMode: mode,
-    // Default model per mode: research → Kimi K2 (cheaper, faster for paper search & synthesis),
-    // writing / review → Claude Sonnet 4.6 (better at LaTeX edits and structured review output).
-    selectedModel: mode === "research" ? "moonshotai/kimi-k2" : "anthropic/claude-sonnet-4.6",
+    selectedModel: "anthropic/claude-sonnet-4.6",
     // Switch to appropriate sidebar tab when entering review mode
     leftTab: mode === "review" ? "review-agents" : state.leftTab === "review-agents" || state.leftTab === "review-findings" || state.leftTab === "review-benchmarks" ? "files" : state.leftTab,
     reviewPhase: mode === "review" ? state.reviewPhase : "history",

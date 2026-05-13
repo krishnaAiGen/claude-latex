@@ -9,7 +9,7 @@ import ChatInput from "./ChatInput";
 import ToolTimeline from "./ToolTimeline";
 
 export default function ChatPanel() {
-  const { messages, isAgentProcessing, streamingContent, toolSteps } = useEditorStore();
+  const { messages, isAgentProcessing, streamingContent, toolSteps, selectedModel, currentProjectId } = useEditorStore();
   const { sendMessage, stopStream } = useChat();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -110,8 +110,14 @@ export default function ChatPanel() {
           </div>
         )}
 
-        {messages.map((msg) => (
-          <ChatMessage key={msg.id} message={msg} />
+        {messages.map((msg, i) => (
+          <ChatMessage
+            key={msg.id}
+            message={msg}
+            priorMessages={messages.slice(0, i)}
+            model={selectedModel}
+            projectId={currentProjectId}
+          />
         ))}
 
         {/* Tool progress timeline — left-aligned card, sits inside the assistant column */}

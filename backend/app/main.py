@@ -19,7 +19,7 @@ if settings.sentry_dsn:
         send_default_pii=True,
     )
 
-from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist
+from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
@@ -28,6 +28,7 @@ import app.models.coupon  # noqa: F401 — registers coupon tables with Base.met
 import app.models.user_review  # noqa: F401 — registers user_reviews table with Base.metadata
 import app.models.research  # noqa: F401 — registers research_papers table with Base.metadata
 import app.models.waitlist  # noqa: F401 — registers waitlist_signups table with Base.metadata
+import app.models.feedback  # noqa: F401 — registers message_feedback table with Base.metadata
 from app.services.auth import ensure_admin_exists
 from app.services.venue_index import load_venues
 from app.services.usage_tracker import run_reservation_sweeper
@@ -69,6 +70,7 @@ app.include_router(usage.router, prefix="/api")
 app.include_router(research.router, prefix="/api")
 app.include_router(stats.router, prefix="/api")
 app.include_router(waitlist.router, prefix="/api")
+app.include_router(feedback.router, prefix="/api")
 app.include_router(ws.router)
 
 
