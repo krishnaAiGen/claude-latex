@@ -35,14 +35,15 @@ logger = logging.getLogger(__name__)
 # Per-million-token pricing (OpenRouter) — shared with review TokenTracker
 MODEL_PRICING: dict[str, tuple[float, float]] = {
     "deepseek/deepseek-v3.2": (0.25, 0.38),
-    "deepseek/deepseek-v4-pro": (2.0, 8.0),
-    "deepseek/deepseek-v4.0-pro": (2.0, 8.0),  # alias
+    "deepseek/deepseek-v4-pro": (1.521, 3.042),
+    "deepseek/deepseek-v4.0-pro": (1.521, 3.042),  # alias
     "anthropic/claude-sonnet-4-6": (3.0, 15.0),
     "anthropic/claude-sonnet-4.6": (3.0, 15.0),  # alias
     "anthropic/claude-opus-4.6": (6.0, 30.0),
     "anthropic/claude-opus-4-6": (6.0, 30.0),  # alias
     "google/gemini-3-flash-preview": (0.10, 0.40),
     "moonshotai/kimi-k2": (0.75, 3.50),
+    "moonshotai/kimi-k2.6": (0.75, 3.50),  # placeholder — confirm at OpenRouter before relying on cost telemetry
 }
 
 CREDITS_PER_DOLLAR = 1000

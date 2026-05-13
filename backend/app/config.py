@@ -6,7 +6,11 @@ class Settings(BaseSettings):
     # LLM — OpenRouter
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    heavy_model: str = "anthropic/claude-opus-4.6"         # Chat agent (LaTeX editing, AI assistant)
+    # Model tiers — light (router/keywords) < medium (review, chat) < heavy (LaTeX edits, research_agent fallback)
+    heavy_model: str = "anthropic/claude-sonnet-4-6"       # Chat agent (LaTeX editing, AI assistant) — was Opus 4.6
+    medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
+    synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
+    research_tool_model: str = "deepseek/deepseek-v4-pro"  # research_agent ReAct loop default — V4 Pro after benchmark (Sonnet stays one-click swap in UI)
 
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
@@ -42,7 +46,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # Review pipeline — model assignments per role
-    agent_model: str = "deepseek/deepseek-v3.2"          # 4 specialist agents (novelty, soundness, rigor, clarity)
+    agent_model: str = "deepseek/deepseek-v4-pro"        # 4 specialist agents (novelty, soundness, rigor, clarity) — was V3.2
     dedup_model: str = "anthropic/claude-sonnet-4-6"      # Deduplication of findings across agents (reliable JSON, ~30-45s)
     meta_model: str = "anthropic/claude-sonnet-4-6"        # Meta-reviewer synthesis + score calibrator
     light_model: str = "google/gemini-3-flash-preview"     # Benchmark filtering, keywords, digest (cheap calls)
@@ -50,11 +54,15 @@ class Settings(BaseSettings):
 
     # Review chatbot — model assignments
     chat_router_model: str = "google/gemini-3-flash-preview"   # Query classifier (general vs review) — cheap, fast
-    chat_answer_model: str = "deepseek/deepseek-v3.2"           # Chat response generation — cost efficient
+    chat_answer_model: str = "deepseek/deepseek-v4-pro"        # Chat response generation — was V3.2
     review_log: bool = False  # Set REVIEW_LOG=true in .env to enable per-review log files
     tool_log: bool = False    # Set TOOL_LOG=true in .env to enable per-tool-invocation log files
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
     openalex_api_key: str = ""         # Optional: get free key from openalex.org
+
+    # Research mode — per-session paper cap. Hard limit enforced in code after each
+    # search_and_index batch; triggers the pause card so the user can extend or write.
+    research_paper_budget: int = 50
 
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar

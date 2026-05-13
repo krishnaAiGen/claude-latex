@@ -16,13 +16,10 @@ import { marked } from "marked";
 import type { ChatMessageData } from "@/lib/types";
 
 const SUGGESTIONS = [
-  "Find a research gap in the indexed set",
-  "Cluster papers by topic",
-  "What are the most cited papers?",
-  "Propose 3 thesis directions",
-  "Draft the introduction",
-  "Add a section on privacy",
-  "Make a comparison table",
+  "LLM advancements last 2 years major algorithms.",
+  "Find me a paper on distributed training of LLMs published in A* conferences only",
+  "Make a table with paper name, methodology, result and gap.",
+  "Propose 3 thesis directions.",
 ];
 
 import type { ResearchPaperData } from "@/lib/types";
@@ -100,7 +97,7 @@ function makeMdComponents(onCitationClick?: (id: string) => void) {
 export default function ResearchChat({ projectId, onCitationClick }: Props) {
   const {
     researchChatMessages, addResearchChatMessage, setResearchChatMessages,
-    researchStreaming, clearResearchStreaming,
+    researchStreaming, clearResearchStreaming, appendResearchStreaming,
     isResearchProcessing, setResearchProcessing,
     researchToolSteps, clearResearchToolSteps, researchPapers,
     researchEditorInstance,
@@ -113,7 +110,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     [onCitationClick]
   );
 
-  const { sendResearchMessage, sendStopResearch } = useWebSocket();
+  const { sendResearchMessage, sendStopResearch, sendAnswerNow } = useWebSocket();
 
   const handleStop = useCallback(() => {
     // Freeze whatever was in progress (tool steps + partial tokens) into one assistant message
@@ -139,6 +136,16 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
       toolSteps: steps.length > 0 ? [...steps] : undefined,
     });
   }, [sendStopResearch, setResearchProcessing, clearResearchStreaming, clearResearchToolSteps, addResearchChatMessage]);
+
+  // Answer Now: signal the backend to stop tool-calling and synthesise from the
+  // currently-indexed papers. Unlike Stop, we keep isResearchProcessing=true so the
+  // synthesis stream continues to render into the same message.
+  const handleAnswerNow = useCallback(() => {
+    sendAnswerNow();
+    // Visual marker so the user knows the transition happened — the next chunks
+    // they see will be the synthesis pass, not more ReAct reasoning.
+    appendResearchStreaming("\n\n---\n*Answering from current collection…*\n\n");
+  }, [sendAnswerNow, appendResearchStreaming]);
   const [input, setInput] = useState("");
   const [slashPicker, setSlashPicker] = useState<{ query: string } | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -196,7 +203,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           toolSteps: m.toolSteps,   // restore frozen timeline from stopped/paused messages
         })));
       }
-    }).catch(() => {});
+    }).catch(() => { });
   }, [projectId, setResearchChatMessages]);
 
   // Persist chat history whenever messages change (debounced)
@@ -262,7 +269,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     navigator.clipboard.writeText(content).then(() => {
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 1500);
-    }).catch(() => {});
+    }).catch(() => { });
   }, []);
 
   const handleCopyToEditor = useCallback((id: string, content: string) => {
@@ -463,8 +470,8 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                     ...(p.sections_json
                       ? { background: "color-mix(in oklab, var(--ok) 12%, transparent)", color: "var(--ok)" }
                       : p.has_pdf
-                      ? { background: "color-mix(in oklab, var(--warn) 12%, transparent)", color: "var(--warn)" }
-                      : { background: "color-mix(in oklab, var(--ink) 8%, transparent)", color: "var(--ink-3)" }
+                        ? { background: "color-mix(in oklab, var(--warn) 12%, transparent)", color: "var(--warn)" }
+                        : { background: "color-mix(in oklab, var(--ink) 8%, transparent)", color: "var(--ink-3)" }
                     ),
                   }}>
                     {p.sections_json ? "PDF + indexed" : p.has_pdf ? "PDF" : "abstract only"}
@@ -492,59 +499,69 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
             </div>
           )}
 
-        <div style={{
-          background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 12,
-          transition: "border-color .15s, box-shadow .15s",
-        }}>
-          <textarea
-            ref={inputRef}
-            value={input}
-            onChange={handleInputChange}
-            onKeyDown={(e) => {
-              if (slashPicker && paperOptions.length > 0) {
-                if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, paperOptions.length - 1)); return; }
-                if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => Math.max(i - 1, 0)); return; }
-                if (e.key === "Tab" || (e.key === "Enter" && slashPicker)) { e.preventDefault(); insertPaperMention(paperOptions[slashIdx]); return; }
-                if (e.key === "Escape") { e.preventDefault(); setSlashPicker(null); return; }
-              }
-              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
-            }}
-            placeholder={activePaper ? "Ask a question about this paper…" : "Ask about papers, brainstorm, draft sections… (/ to select a paper)"}
-            disabled={isResearchProcessing}
-            rows={2}
-            style={{
-              width: "100%", padding: "10px 12px 6px", background: "transparent",
-              border: "none", outline: "none", resize: "none",
-              fontFamily: "var(--font-ui)", fontSize: 13, color: "var(--ink)",
-              minHeight: 50, maxHeight: 180,
-            }}
-          />
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 8px 8px" }}>
-            <div style={{ display: "flex", gap: 2 }}>
-              <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>/ paper · Enter send · Shift+Enter newline</span>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              {isResearchProcessing ? (
-                <button
-                  onClick={handleStop}
-                  className="btn sm"
-                  style={{ background: "var(--err)", color: "white", borderColor: "var(--err)", padding: "5px 10px" }}
-                >
-                  <Square size={11} fill="white" /> Stop
-                </button>
-              ) : (
-                <button
-                  onClick={handleSend}
-                  disabled={!input.trim()}
-                  className={`btn sm ${input.trim() ? "accent" : ""}`}
-                  style={{ padding: "5px 10px" }}
-                >
-                  <Send size={11} /> Send
-                </button>
-              )}
+          <div style={{
+            background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 12,
+            transition: "border-color .15s, box-shadow .15s",
+          }}>
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={handleInputChange}
+              onKeyDown={(e) => {
+                if (slashPicker && paperOptions.length > 0) {
+                  if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, paperOptions.length - 1)); return; }
+                  if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => Math.max(i - 1, 0)); return; }
+                  if (e.key === "Tab" || (e.key === "Enter" && slashPicker)) { e.preventDefault(); insertPaperMention(paperOptions[slashIdx]); return; }
+                  if (e.key === "Escape") { e.preventDefault(); setSlashPicker(null); return; }
+                }
+                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
+              }}
+              placeholder={activePaper ? "Ask a question about this paper…" : "Ask about papers, brainstorm, draft sections… (/ to select a paper)"}
+              disabled={isResearchProcessing}
+              rows={2}
+              style={{
+                width: "100%", padding: "10px 12px 6px", background: "transparent",
+                border: "none", outline: "none", resize: "none",
+                fontFamily: "var(--font-ui)", fontSize: 13, color: "var(--ink)",
+                minHeight: 50, maxHeight: 180,
+              }}
+            />
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 8px 8px" }}>
+              <div style={{ display: "flex", gap: 2 }}>
+                <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>/ paper · Enter send · Shift+Enter newline</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                {isResearchProcessing ? (
+                  <>
+                    <button
+                      onClick={handleAnswerNow}
+                      className="btn sm"
+                      title="Stop searching and answer from the papers already indexed"
+                      style={{ padding: "5px 10px" }}
+                    >
+                      <Sparkles size={11} /> Answer Now
+                    </button>
+                    <button
+                      onClick={handleStop}
+                      className="btn sm"
+                      style={{ background: "var(--err)", color: "white", borderColor: "var(--err)", padding: "5px 10px" }}
+                    >
+                      <Square size={11} fill="white" /> Stop
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={handleSend}
+                    disabled={!input.trim()}
+                    className={`btn sm ${input.trim() ? "accent" : ""}`}
+                    style={{ padding: "5px 10px" }}
+                  >
+                    <Send size={11} /> Send
+                  </button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
         </div>
       </div>
 

@@ -33,13 +33,32 @@ _rlog_ctx: ContextVar[ResearchLogger | None] = ContextVar("research_rlog", defau
 
 import asyncio as _asyncio
 
+
+
 # Per-project cancellation flags. Tools check this cooperatively so backend work stops
 # immediately even though LangGraph's internal tool tasks aren't children of the outer task.
 _cancel_flags: dict[str, _asyncio.Event] = {}
 
+# Per-project "answer now" flags. Same cooperative-check pattern as cancel, but the
+# resulting exception triggers a synthesis pass over the existing collection instead of
+# aborting the run with no answer.
+_answer_now_flags: dict[str, _asyncio.Event] = {}
+
 # Rich pause summaries stored when GraphRecursionError is caught. Injected into the
 # next agent call so the agent resumes with full context instead of re-searching from scratch.
 _pause_context: dict[str, str] = {}
+
+# Per-session counter of papers indexed in the current run_research_agent invocation.
+# Reset at the top of each run; checked inside search_and_index against settings.research_paper_budget.
+_session_indexed_count: dict[str, int] = {}
+
+
+class _BudgetExceeded(Exception):
+    """Raised inside search_and_index when the per-session paper cap is hit."""
+
+
+class _AnswerNowRequested(Exception):
+    """Raised inside any tool when the user clicks 'Answer Now' — handler synthesises from current state."""
 
 
 def set_cancel_flag(project_id: str) -> None:
@@ -53,6 +72,20 @@ def clear_cancel_flag(project_id: str) -> None:
 
 def _is_cancelled(project_id: str) -> bool:
     flag = _cancel_flags.get(project_id)
+    return flag is not None and flag.is_set()
+
+
+def set_answer_now_flag(project_id: str) -> None:
+    _answer_now_flags.setdefault(project_id, _asyncio.Event()).set()
+
+
+def clear_answer_now_flag(project_id: str) -> None:
+    if project_id in _answer_now_flags:
+        _answer_now_flags[project_id].clear()
+
+
+def _is_answer_now_requested(project_id: str) -> bool:
+    flag = _answer_now_flags.get(project_id)
     return flag is not None and flag.is_set()
 
 
@@ -99,6 +132,8 @@ async def search_and_index(
     pid = _current_project_id_ctx.get()
     if _is_cancelled(pid):
         raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(pid):
+        raise _AnswerNowRequested()
 
     status = f'Searching: "{query[:50]}"'
     if venue: status += f" in {venue}"
@@ -241,6 +276,13 @@ async def search_and_index(
         rlog.log_search(query, len(papers))
         rlog.log_index(indexed, len(papers) - indexed)
 
+    _session_indexed_count[pid] = _session_indexed_count.get(pid, 0) + indexed
+    if _session_indexed_count[pid] >= settings.research_paper_budget:
+        raise _BudgetExceeded(
+            f"Budget of {settings.research_paper_budget} papers reached "
+            f"(session total: {_session_indexed_count[pid]})"
+        )
+
     # Return summary for the LLM
     summaries = []
     for p in papers:
@@ -264,6 +306,8 @@ async def get_collection_summary() -> str:
     pid = _current_project_id_ctx.get()
     if _is_cancelled(pid):
         raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(pid):
+        raise _AnswerNowRequested()
 
     async with AsyncSessionLocal() as db:
         result = await db.execute(
@@ -302,6 +346,8 @@ async def remove_paper_from_collection(paper_title: str) -> str:
     pid = _current_project_id_ctx.get()
     if _is_cancelled(pid):
         raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(pid):
+        raise _AnswerNowRequested()
 
     async with AsyncSessionLocal() as db:
         result = await db.execute(
@@ -331,6 +377,8 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
     pid = _current_project_id_ctx.get()
     if _is_cancelled(pid):
         raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(pid):
+        raise _AnswerNowRequested()
 
     removed = []
     async with AsyncSessionLocal() as db:
@@ -377,6 +425,7 @@ Writing rules:
 - Write in well-formatted markdown
 
 General rules:
+- PAPER BUDGET: You have a session cap of 50 papers. Stop searching as soon as you have enough to answer the user's request well — don't max out the cap. If the user explicitly asks for more (e.g. "find 100 papers"), index up to the cap; the user will be prompted to continue for more.
 - Use specific, targeted search queries — not generic ones
 - After indexing new papers, briefly summarize what you found
 - When brainstorming, reference specific papers by title
@@ -408,11 +457,13 @@ async def run_research_agent(
 ) -> dict:
     """Run the unified research agent and return response."""
     clear_cancel_flag(project_id)
+    clear_answer_now_flag(project_id)
+    _session_indexed_count[project_id] = 0
     _current_project_id_ctx.set(project_id)
     rlog = ResearchLogger(project_id, user_instruction)
     _rlog_ctx.set(rlog)
 
-    model_name = model or settings.heavy_model
+    model_name = model or settings.research_tool_model
     llm = ChatOpenAI(
         model=model_name,
         api_key=settings.openrouter_api_key,
@@ -511,8 +562,12 @@ async def run_research_agent(
         rlog.close()
         raise
     except Exception as exc:
-        # GraphRecursionError (type name check avoids version-specific import)
-        if type(exc).__name__ == "GraphRecursionError":
+        # Three exits share the session-summary build, then diverge:
+        #   _BudgetExceeded / GraphRecursionError → pause card (A/B follow-up)
+        #   _AnswerNowRequested → synthesise directly and stream the answer
+        is_budget_exceeded = isinstance(exc, _BudgetExceeded)
+        is_answer_now = isinstance(exc, _AnswerNowRequested)
+        if is_answer_now or type(exc).__name__ == "GraphRecursionError" or is_budget_exceeded:
             # Query DB for rich collection stats
             try:
                 async with AsyncSessionLocal() as db:
@@ -566,8 +621,89 @@ async def run_research_agent(
             ) or "  (none yet)"
             query_lines = "\n".join(f"  - {q}" for q in queries_run) or "  (none recorded)"
 
+            # ─── Answer Now branch ─────────────────────────────────────────
+            # User clicked the "Answer Now" button — stream a synthesis from
+            # the indexed papers using the same model the run was using.
+            # No pause card, no follow-up turn needed.
+            if is_answer_now:
+                synth_system = (
+                    "You are a research assistant. The user has clicked 'Answer Now' "
+                    "to get an analysis from the papers currently indexed in their collection. "
+                    "Do not propose further searches. Be honest about what's missing if the "
+                    "indexed set is insufficient."
+                )
+                synth_human = (
+                    f"User's original request: {original_query}\n\n"
+                    f"Searches you ran so far: {', '.join(queries_run) or '(none recorded)'}\n\n"
+                    f"Papers currently indexed ({total}, top by citation):\n{paper_lines}\n\n"
+                    f"Write a clear, structured answer to the original request using only the "
+                    f"papers above. If the request can't be fully answered from what's indexed, "
+                    f"say so explicitly and explain what's missing."
+                )
+
+                final_text = ""
+                final_msg = None
+                accumulated_chunk = None  # fallback usage source if on_chat_model_end is skipped
+                # try/finally — guarantees billing even on CancelledError (Stop pressed
+                # mid-synthesis). The provider already charged for streamed tokens;
+                # we record them against the user's quota regardless of how we exit.
+                try:
+                    async for event in llm.astream_events(
+                        [SystemMessage(content=synth_system), HumanMessage(content=synth_human)],
+                        version="v2",
+                    ):
+                        kind = event.get("event")
+                        if kind == "on_chat_model_stream":
+                            chunk = event.get("data", {}).get("chunk")
+                            if chunk and hasattr(chunk, "content"):
+                                # Accumulate chunks as a fallback in case on_chat_model_end
+                                # is never delivered (CancelledError mid-stream).
+                                accumulated_chunk = (
+                                    chunk if accumulated_chunk is None else accumulated_chunk + chunk
+                                )
+                                text = extract_chunk_text(chunk.content)
+                                if text:
+                                    final_text += text
+                                    if ws:
+                                        try:
+                                            await ws.send_text(json.dumps(
+                                                {"type": "agent_message_delta", "content": text}
+                                            ))
+                                        except Exception:
+                                            pass
+                        elif kind == "on_chat_model_end":
+                            output = event.get("data", {}).get("output")
+                            if output is not None:
+                                final_msg = output
+                finally:
+                    # Always bill — propagates CancelledError after recording usage.
+                    from app.services.usage_tracker import track_llm_response
+                    for m in messages:
+                        if hasattr(m, "type") and m.type == "ai":
+                            try:
+                                await track_llm_response("research", "research_agent", model_name, m)
+                            except Exception:
+                                logger.warning("track_llm_response failed for in-loop msg on answer_now", exc_info=True)
+                    # Prefer the final on_chat_model_end output; fall back to accumulated
+                    # chunks (still carries usage_metadata in most provider SDKs).
+                    bill_target = final_msg or accumulated_chunk
+                    if bill_target is not None:
+                        try:
+                            await track_llm_response("research", "research_agent_answer_now", model_name, bill_target)
+                        except Exception:
+                            logger.warning("track_llm_response failed for answer_now synthesis", exc_info=True)
+                    rlog.log_final(len(final_text), len(messages), 0, len(messages) + 1)
+                    rlog.close()
+                    clear_answer_now_flag(project_id)
+
+                return {
+                    "response_message": final_text or "(no answer produced)",
+                    "messages": [AIMessage(content=final_text)],
+                }
+
+            pause_reason = "paper budget" if is_budget_exceeded else "step limit"
             pause_summary = (
-                f"RESEARCH SESSION SUMMARY (paused at step limit):\n"
+                f"RESEARCH SESSION SUMMARY (paused at {pause_reason}):\n"
                 f"- Original request: {original_query}\n"
                 f"- Searches run:\n{query_lines}\n"
                 f"- Papers indexed: {total} (top venues: {top_venues})\n"
@@ -580,8 +716,16 @@ async def run_research_agent(
             )
             _pause_context[project_id] = pause_summary
 
+            if is_budget_exceeded:
+                header = (
+                    f"⏸ **Paused — reached {settings.research_paper_budget}-paper budget. "
+                    f"Collected {total} papers.**"
+                )
+            else:
+                header = f"⏸ **Paused — collected {total} papers so far.**"
+
             pause_msg = (
-                f"⏸ **Paused — collected {total} papers so far.**\n\n"
+                f"{header}\n\n"
                 f"**Venues:** {top_venues}\n\n"
                 f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
                 f"**Top papers:**\n{paper_lines}\n\n"

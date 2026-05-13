@@ -61,6 +61,17 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
     return () => window.removeEventListener("focus-chat", handler);
   }, []);
 
+  // Listen for "chat-prefill" events (starter-prompt chips in ChatPanel)
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { text } = (e as CustomEvent).detail as { text: string };
+      setInput(text);
+      textareaRef.current?.focus();
+    };
+    window.addEventListener("chat-prefill", handler);
+    return () => window.removeEventListener("chat-prefill", handler);
+  }, []);
+
   // Filter tools based on what user typed after @
   const filteredTools = useMemo(() => {
     if (!showTools) return [];
