@@ -310,9 +310,31 @@ async def tool_agent(state: AgentState) -> dict:
     # Run with streaming. Two distinct failure paths:
     #   1. Recursion limit → graceful pause, preserve partial work, prompt user to continue
     #   2. Other exceptions (network 5xx, auth, JSON parse) → swap to fallback model
+    # CancelledError gets its own branch so we bill the partial run before propagating.
+    import asyncio as _asyncio
     messages = []
     try:
         messages = await _run_react(react_agent, [HumanMessage(content=user_content)])
+    except _asyncio.CancelledError:
+        # The user (or an upstream cancel) stopped the run. Walk whatever
+        # collected_messages we already have, billing each AI message — those
+        # tokens are charged to us by OpenRouter regardless of the stop.
+        from app.services.usage_tracker import track_llm_response
+        try:
+            state_snap = await react_agent.aget_state(
+                {"configurable": {"thread_id": state.get("project_id", "")}}
+            )
+            if state_snap and state_snap.values.get("messages"):
+                messages = state_snap.values["messages"]
+        except Exception:
+            pass
+        for m in messages:
+            if hasattr(m, "type") and m.type == "ai":
+                try:
+                    await track_llm_response("research", "tool_agent", model, m)
+                except Exception:
+                    logger.warning("partial track_llm_response on cancel failed", exc_info=True)
+        raise
     except Exception as exc:
         # ── Recursion-limit pause ──────────────────────────────────────────
         if type(exc).__name__ == "GraphRecursionError":

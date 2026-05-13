@@ -139,7 +139,7 @@ export function useWebSocket() {
             store.addResearchChatMessage({
               id: crypto.randomUUID(),
               role: "assistant",
-              content: `Error: ${data.message}`,
+              content: "Something went wrong. Please try again later.",
               timestamp: new Date(),
             });
             store.setResearchProcessing(false);
@@ -148,7 +148,7 @@ export function useWebSocket() {
             const errorMsg: ChatMessageData = {
               id: crypto.randomUUID(),
               role: "assistant",
-              content: `Error: ${data.message}`,
+              content: "Something went wrong. Please try again later.",
               timestamp: new Date(),
             };
             store.addMessage(errorMsg);

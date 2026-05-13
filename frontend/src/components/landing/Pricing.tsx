@@ -86,13 +86,13 @@ export default function Pricing() {
   };
 
   return (
-    <section id="pricing" style={{ padding: "88px 32px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
+    <section id="pricing" style={{ padding: "88px 32px", maxWidth: 1480, margin: "0 auto", width: "100%" }}>
       <div
         className="pricing-grid"
         style={{
           display: "grid",
-          gridTemplateColumns: "1fr 1.4fr",
-          gap: 56,
+          gridTemplateColumns: "minmax(280px, 0.85fr) 2.15fr",
+          gap: 64,
           alignItems: "center",
         }}
       >
@@ -129,7 +129,7 @@ export default function Pricing() {
 
         <div
           className="plans-grid"
-          style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 16 }}
+          style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 20 }}
         >
           {PLANS.map((p) => {
             const isPro = p.tier === "pro";
@@ -211,7 +211,7 @@ export default function Pricing() {
       </div>
 
       <style jsx>{`
-        @media (max-width: 1100px) {
+        @media (max-width: 1200px) {
           :global(.pricing-grid) {
             grid-template-columns: 1fr !important;
             gap: 40px !important;

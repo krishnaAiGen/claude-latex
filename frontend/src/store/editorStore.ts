@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import * as Sentry from "@sentry/nextjs";
 import { startReview as startReviewApi } from "@/lib/api";
 import type { Editor } from "@tiptap/react";
 import type {
@@ -240,6 +241,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
       localStorage.setItem("academic_os_token", token);
       localStorage.setItem("academic_os_user", JSON.stringify(user));
     }
+    Sentry.setUser({ id: user.id, email: user.email });
     set({ user, token });
   },
 
@@ -248,6 +250,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
       localStorage.removeItem("academic_os_token");
       localStorage.removeItem("academic_os_user");
     }
+    Sentry.setUser(null);
     set({ user: null, token: null, messages: [], latexContent: "", fileTree: [] });
   },
 

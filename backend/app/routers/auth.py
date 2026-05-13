@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
 
+import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -45,7 +46,7 @@ class SignupRequest(BaseModel):
     password: str
     name: str | None = None
     organization: str | None = None
-    role: str | None = None
+    role: str = Field(min_length=1, max_length=50)
 
 
 @router.post("/auth/signup")
@@ -65,8 +66,7 @@ async def signup(body: SignupRequest, db: AsyncSession = Depends(get_db)):
     user = await create_unverified_user(db, body.email, body.password, body.name)
     if body.organization:
         user.organization = body.organization
-    if body.role:
-        user.role = body.role
+    user.role = body.role
     otp = await set_otp(db, user)
     send_otp_email(body.email, otp, body.name)
     return {"message": "Verification code sent", "email": body.email}
@@ -174,7 +174,9 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
     try:
         claims = verify_google_token(body.credential)
     except ValueError as e:
-        raise HTTPException(status_code=401, detail=f"Invalid Google token: {e}")
+        sentry_sdk.capture_exception(e)
+        print(f"[auth.google] Invalid Google token: {e!r}")
+        raise HTTPException(status_code=401, detail="Invalid Google token")
 
     google_id: str = claims["sub"]
     email: str = claims.get("email", "")
@@ -230,8 +232,8 @@ async def admin_create_user(
 # ─── Onboarding ──────────────────────────────────────────────────────────────
 
 class OnboardingRequest(BaseModel):
-    role: str | None = None
-    organization: str | None = None
+    role: str = Field(min_length=1, max_length=50)
+    organization: str = Field(min_length=1, max_length=255)
     institution: str | None = None
 
 
@@ -251,16 +253,3 @@ async def complete_onboarding(
     await db.commit()
     await db.refresh(db_user)
     return {"user": _user_dict(db_user)}
-
-
-@router.post("/auth/skip-onboarding")
-async def skip_onboarding(
-    user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    db_user = await db.get(User, user["id"])
-    if not db_user:
-        raise HTTPException(status_code=404, detail="User not found")
-    db_user.onboarding_completed = True
-    await db.commit()
-    return {"success": True}

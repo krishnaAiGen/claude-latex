@@ -1,8 +1,10 @@
 import io
+import logging
 import os
 import shutil
 import zipfile
 
+import sentry_sdk
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends
 from fastapi.responses import Response
 from sqlalchemy import select
@@ -16,7 +18,14 @@ from app.services import file_store
 from app.services.compiler import get_cache_dir
 from app.middleware.auth import get_current_user
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _invalid_file_op(e: Exception, op: str) -> HTTPException:
+    sentry_sdk.capture_exception(e)
+    logger.warning("file_store %s failed: %r", op, e)
+    return HTTPException(status_code=400, detail="Invalid file operation")
 
 
 async def _get_owner_id(db: AsyncSession, project_id: str, user_id: str) -> str:
@@ -73,7 +82,7 @@ async def create_file_or_folder(project_id: str, body: CreateFileRequest, user: 
             _sync_to_cache(owner_id, project_id, path, b"")
         return {"path": path}
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise _invalid_file_op(e, "create")
 
 
 @router.get("/projects/{project_id}/files/{file_path:path}")
@@ -93,7 +102,7 @@ async def read_file(project_id: str, file_path: str, user: dict = Depends(get_cu
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="File not found")
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise _invalid_file_op(e, "read")
 
 
 @router.put("/projects/{project_id}/files/{file_path:path}")
@@ -104,7 +113,7 @@ async def update_file(project_id: str, file_path: str, body: FileContentUpdate, 
         _sync_to_cache(owner_id, project_id, file_path, body.content.encode("utf-8"))
         return {"path": file_path}
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise _invalid_file_op(e, "update")
 
 
 @router.delete("/projects/{project_id}/files/{file_path:path}")
@@ -117,7 +126,7 @@ async def delete_file(project_id: str, file_path: str, user: dict = Depends(get_
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="File not found")
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise _invalid_file_op(e, "delete")
 
 
 @router.post("/projects/{project_id}/files/upload")
@@ -177,7 +186,7 @@ async def upload_files(
     except zipfile.BadZipFile:
         raise HTTPException(status_code=400, detail="Invalid or corrupted ZIP file")
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise _invalid_file_op(e, "upload")
 
 
 @router.post("/projects/{project_id}/files/rename")
@@ -196,4 +205,4 @@ async def rename_file(project_id: str, body: RenameRequest, user: dict = Depends
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="File not found")
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise _invalid_file_op(e, "rename")

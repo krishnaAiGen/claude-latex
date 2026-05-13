@@ -92,13 +92,15 @@ async def answer_question(state: AgentState) -> dict:
         human_msg,
     ]
 
-    from app.services.usage_tracker import track_llm_response
+    # stream_with_tracking accumulates chunks and writes a TokenUsage row in
+    # finally — so a CancelledError (client clicked Stop / disconnected) still
+    # bills for the input + tokens already generated, instead of leaking provider cost.
+    from app.services.usage_tracker import stream_with_tracking
 
     try:
-        response = await llm.ainvoke(msgs)
-        if not (response.content or "").strip():
+        response = await stream_with_tracking(llm, msgs, "writing", "answer_question", model)
+        if response is None or not (getattr(response, "content", "") or "").strip():
             raise ValueError("Empty response")
-        await track_llm_response("writing", "answer_question", model, response)
     except Exception as e:
         print(f"[FALLBACK] {model} failed in answer_question: {e}")
         print(f"[FALLBACK] Retrying with {settings.fallback_model}...")
@@ -108,10 +110,11 @@ async def answer_question(state: AgentState) -> dict:
             base_url=settings.openrouter_base_url,
             max_tokens=1024,
         )
-        response = await fallback_llm.ainvoke(msgs)
-        await track_llm_response("writing", "answer_question", settings.fallback_model, response)
+        response = await stream_with_tracking(
+            fallback_llm, msgs, "writing", "answer_question", settings.fallback_model
+        )
 
-    usage = response.usage_metadata or {}
+    usage = getattr(response, "usage_metadata", None) or {}
     print(f"[ANSWER] Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
     return {
         "response_message": response.content,

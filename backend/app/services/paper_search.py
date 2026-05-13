@@ -23,6 +23,25 @@ def set_tool_logger(tlog):
     _tool_logger_ctx.set(tlog)
 
 
+# Process-wide Semantic Scholar rate gate. SS allows 1 req/sec per API key,
+# cumulative across every endpoint. Every coroutine that hits api.semanticscholar.org
+# must `await _ss_throttle()` before its GET — that serialises all SS traffic in
+# this process. Multi-worker / multi-replica deploys still need a Redis token
+# bucket to be strictly under the account-wide 1 RPS.
+_SS_MIN_GAP = 1.1
+_ss_last_request_time = 0.0
+_ss_throttle_lock = asyncio.Lock()
+
+
+async def _ss_throttle() -> None:
+    global _ss_last_request_time
+    async with _ss_throttle_lock:
+        wait = _ss_last_request_time + _SS_MIN_GAP - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _ss_last_request_time = time.monotonic()
+
+
 async def search_semantic_scholar_bulk(
     query: str,
     venue: str | None = None,
@@ -69,10 +88,12 @@ async def search_semantic_scholar_bulk(
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
+            await _ss_throttle()
             resp = await client.get(_SS_SEARCH_URL, params=params, headers=headers)
             if resp.status_code == 429:
                 logger.warning("[SS-search] Rate limited, retrying in 2s")
                 await asyncio.sleep(2)
+                await _ss_throttle()
                 resp = await client.get(_SS_SEARCH_URL, params=params, headers=headers)
             resp.raise_for_status()
             data = resp.json()
@@ -213,6 +234,7 @@ async def fetch_abstract(title: str) -> dict | None:
     short_title = title[:50]
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
+            await _ss_throttle()
             resp = await client.get(
                 _SS_MATCH_URL,
                 params={"query": title, "fields": _SS_FIELDS},
@@ -314,22 +336,11 @@ async def fetch_abstract_openalex(doi: str | None, title: str = "") -> dict | No
         return None
 
 
-_SS_REQUEST_GAP = 1.1  # seconds between SS requests — stays safely under the free-tier 1 req/s limit
-
-
-async def _fetch_abstract_rate_limited(title: str, semaphore: asyncio.Semaphore) -> dict | None:
-    """Wrapper that serialises Semantic Scholar requests within a single enrichment batch."""
-    async with semaphore:
-        result = await fetch_abstract(title)
-        await asyncio.sleep(_SS_REQUEST_GAP)
-        return result
-
-
 async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
     """Enrich papers with abstracts. Cascade: Semantic Scholar → OpenAlex → Google Scholar snippet.
 
-    Semantic Scholar requests are serialised (one at a time, 1.1s gap) to respect the
-    free-tier rate limit and avoid 429 blocks.
+    Serialisation is handled by `_ss_throttle()` inside `fetch_abstract`, so concurrent
+    tasks here transparently queue at the SS gate.
     """
     if not papers:
         return papers
@@ -338,9 +349,7 @@ async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
     if (_tl := _tool_logger_ctx.get()):
         _tl.log_enrich_start(len(papers))
 
-    # Per-call semaphore — isolates rate limiting to this batch only, not blocking other users
-    semaphore = asyncio.Semaphore(1)
-    tasks = [_fetch_abstract_rate_limited(p["title"], semaphore) for p in papers]
+    tasks = [fetch_abstract(p["title"]) for p in papers]
     results = await asyncio.gather(*tasks)
 
     for paper, result in zip(papers, results):

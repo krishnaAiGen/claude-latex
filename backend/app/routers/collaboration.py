@@ -4,6 +4,7 @@ Collaboration router — drafts, push-to-main, version history, members, invitat
 import logging
 from datetime import datetime, timezone
 
+import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select
@@ -39,7 +40,9 @@ async def _require_role(db: AsyncSession, project_id: str, user_id: str, min_rol
     try:
         return await svc.require_role(db, project_id, user_id, min_role)
     except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        sentry_sdk.capture_exception(e)
+        logger.warning("PermissionError on project %s for user %s: %r", project_id, user_id, e)
+        raise HTTPException(status_code=403, detail="You don't have permission to access this resource")
 
 
 # ---------------------------------------------------------------------------
@@ -130,11 +133,30 @@ async def generate_summary(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_role(db, project_id, user["id"], "owner")
-    diff_stats = compute_diff_stats(body.main_content, body.draft_content)
-    summary = await generate_diff_summary(
-        body.main_content, body.draft_content, body.model
+
+    # Check quota before generating AI summary
+    from app.services.usage_tracker import (
+        check_quota,
+        void_reservation,
+        usage_user_id_ctx,
+        usage_project_id_ctx,
     )
-    return {"summary": summary, "diff_stats": diff_stats}
+    allowed, _, reason, reservation_id = await check_quota(user["id"])
+    if not allowed:
+        msg = "Please redeem a coupon in Account Settings first." if reason == "no_coupon" else "No credits remaining. Please add a coupon."
+        raise HTTPException(status_code=403, detail=msg)
+
+    usage_user_id_ctx.set(user["id"])
+    usage_project_id_ctx.set(project_id)
+
+    try:
+        diff_stats = compute_diff_stats(body.main_content, body.draft_content)
+        summary = await generate_diff_summary(
+            body.main_content, body.draft_content, body.model
+        )
+        return {"summary": summary, "diff_stats": diff_stats}
+    finally:
+        await void_reservation(reservation_id)
 
 
 # ---------------------------------------------------------------------------
@@ -460,7 +482,9 @@ async def accept_invitation(
     try:
         member = await svc.accept_invitation(db, token, user["id"])
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        sentry_sdk.capture_exception(e)
+        logger.warning("accept_invitation failed for user %s: %r", user.get("id"), e)
+        raise HTTPException(status_code=400, detail="This invitation link is invalid or has expired")
     return {
         "project_id": str(member.project_id),
         "role": member.role,
@@ -543,7 +567,9 @@ async def update_comment(
     try:
         comment = await svc.resolve_comment(db, comment_id, body.resolved)
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        sentry_sdk.capture_exception(e)
+        logger.warning("resolve_comment failed for comment %s: %r", comment_id, e)
+        raise HTTPException(status_code=404, detail="Comment not found")
 
     from app.routers.ws import broadcast_to_project
     await broadcast_to_project(project_id, {
