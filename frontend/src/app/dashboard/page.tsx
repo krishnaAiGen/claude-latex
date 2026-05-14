@@ -4,12 +4,14 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { createProject, deleteProject, uploadForReview, fetchUsage, fetchDashboardStats } from "@/lib/api";
 import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
+import Tour from "@/components/tour/Tour";
+import TutorialVideoModal from "@/components/TutorialVideoModal";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -249,6 +251,19 @@ export default function DashboardPage() {
     }).catch(() => {});
   }, [token, router]);
 
+  // First-run product tour: server flag is the source of truth; localStorage is
+  // a same-browser suppressor so we don't flash the tour while the post-dismiss
+  // /auth/tour-seen response is in flight.
+  const [tourDismissed, setTourDismissed] = useState(false);
+  // Tutorial video modal — toggled from the header button and the tour's last step.
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const showTour =
+    !!user &&
+    user.onboarding_completed === true &&
+    user.has_seen_tour === false &&
+    !tourDismissed &&
+    (typeof window === "undefined" || localStorage.getItem("tour_seen_v1") !== "1");
+
   const [activeMode, setActiveMode] = useState<DashMode>(() => {
     if (typeof window !== "undefined") {
       const saved = sessionStorage.getItem("dash_tab");
@@ -462,8 +477,25 @@ export default function DashboardPage() {
             <span className="kbd" style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", fontSize: 10 }}>⌘K</span>
           </div>
 
+          {/* Tutorial video */}
+          <button
+            className="btn ghost sm"
+            title="Watch the tutorial video"
+            data-tour-id="tutorial-button"
+            onClick={() => setTutorialOpen(true)}
+            style={{ gap: 5, fontSize: 12, color: "var(--ink-3)" }}
+          >
+            <PlayCircle size={13} /> Tutorial
+          </button>
+
           {/* Docs */}
-          <button className="btn ghost sm" title="Documentation" onClick={() => router.push("/docs")} style={{ gap: 5, fontSize: 12, color: "var(--ink-3)" }}>
+          <button
+            className="btn ghost sm"
+            title="Documentation"
+            data-tour-id="docs-button"
+            onClick={() => router.push("/docs")}
+            style={{ gap: 5, fontSize: 12, color: "var(--ink-3)" }}
+          >
             <FileText size={13} /> Docs
           </button>
 
@@ -560,6 +592,7 @@ export default function DashboardPage() {
             return (
               <button
                 key={id}
+                data-tour-id={`${id}-tab`}
                 onClick={() => { setActiveMode(id); sessionStorage.setItem("dash_tab", id); setCreating(false); setNewName(""); }}
                 style={{
                   border: "none", background: "transparent", cursor: "pointer",
@@ -665,6 +698,7 @@ export default function DashboardPage() {
             </div>
             <button
               className="btn sm"
+              data-tour-id="new-project-cta"
               onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
               style={{ background: meta.accent, borderColor: meta.accent, color: "white", gap: 5 }}
             >
@@ -1077,6 +1111,12 @@ export default function DashboardPage() {
 
       {/* ── Toast ── */}
       {toast && <div className="toast animate-fadeIn">{toast}</div>}
+
+      {/* First-run product tour — auto-shows once for new users */}
+      {showTour && <Tour onClose={() => setTourDismissed(true)} />}
+
+      {/* Tutorial video modal */}
+      {tutorialOpen && <TutorialVideoModal onClose={() => setTutorialOpen(false)} />}
     </div>
   );
 }

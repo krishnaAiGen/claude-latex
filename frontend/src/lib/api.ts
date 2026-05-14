@@ -604,6 +604,12 @@ export async function uploadChatAttachment(projectId: string, file: File): Promi
 
 // ─── Onboarding API ─────────────────────────────────────────────────────────
 
+export async function markTourSeen() {
+  const res = await fetch(`${API_BASE}/api/auth/tour-seen`, { method: "POST", headers: jsonAuthHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to mark tour seen");
+  return res.json();
+}
+
 export async function submitOnboarding(data: { role: string; organization: string; institution?: string }) {
   const res = await fetch(`${API_BASE}/api/auth/onboarding`, { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify(data) });
   check401(res); if (!res.ok) throw new Error("Failed to save onboarding"); return res.json();

@@ -26,6 +26,8 @@ class User(Base):
     institution: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Review
     has_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # First-run product tour (set true once the user dismisses or completes it)
+    has_seen_tour: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # Email verification
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     otp_code: Mapped[str | None] = mapped_column(String(64), nullable=True)        # SHA-256 of the 6-digit code

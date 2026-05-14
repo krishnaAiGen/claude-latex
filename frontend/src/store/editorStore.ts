@@ -28,6 +28,7 @@ interface AuthUser {
   name: string | null;
   onboarding_completed?: boolean;
   has_reviewed?: boolean;
+  has_seen_tour?: boolean;
 }
 
 interface EditorStore {

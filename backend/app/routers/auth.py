@@ -34,6 +34,7 @@ def _user_dict(user) -> dict:
         "is_admin": user.is_admin,
         "onboarding_completed": user.onboarding_completed,
         "has_reviewed": user.has_reviewed,
+        "has_seen_tour": user.has_seen_tour,
         "role": user.role,
         "organization": user.organization,
         "institution": user.institution,
@@ -261,6 +262,27 @@ async def complete_onboarding(
     db_user.organization = body.organization
     db_user.institution = body.institution
     db_user.onboarding_completed = True
+    await db.commit()
+    await db.refresh(db_user)
+    return {"user": _user_dict(db_user)}
+
+
+# ─── First-run product tour ──────────────────────────────────────────────────
+
+@router.post("/auth/tour-seen")
+async def mark_tour_seen(
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mark the first-run dashboard tour as seen for the current user.
+
+    Called once when the user dismisses or completes the tour. Same pattern as
+    the has_reviewed flag toggle in usage.py.
+    """
+    db_user = await db.get(User, user["id"])
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    db_user.has_seen_tour = True
     await db.commit()
     await db.refresh(db_user)
     return {"user": _user_dict(db_user)}
