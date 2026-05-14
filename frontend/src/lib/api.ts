@@ -656,6 +656,19 @@ export async function fetchResearchPapers(projectId: string, q?: string): Promis
   return res.json();
 }
 
+export interface ResearchProjectSummary {
+  id: string;
+  name: string;
+  slug: string;
+  paper_count: number;
+}
+
+export async function fetchResearchProjects(): Promise<{ projects: ResearchProjectSummary[] }> {
+  const res = await fetch(`${API_BASE}/api/projects/research-list`, { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch research projects");
+  return res.json();
+}
+
 export async function deleteResearchPaper(projectId: string, paperId: string): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}`, { method: "DELETE", headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to delete paper");

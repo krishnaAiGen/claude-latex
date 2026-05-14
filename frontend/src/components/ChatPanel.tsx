@@ -201,8 +201,11 @@ export default function ChatPanel() {
 
       {/* Input with stop button */}
       <ChatInput
-        onSend={(content, attachments) => {
-          sendMessage(content, attachments ? { attachments } : undefined);
+        onSend={(content, attachments, mentions) => {
+          const ctx = (attachments || mentions)
+            ? { attachments, collection_refs: mentions }
+            : undefined;
+          sendMessage(content, ctx);
         }}
         onStop={stopStream}
       />

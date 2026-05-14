@@ -5,8 +5,10 @@ Uses create_react_agent from langgraph.prebuilt.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
+import re
 
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
@@ -26,6 +28,14 @@ logger = logging.getLogger("agent.tool_agent")
 # so the agent resumes with full prior-session awareness instead of
 # silently re-running on a fallback model and double-billing.
 _writing_pause_context: dict[str, str] = {}
+
+# Active /research/... corpus for the current tool_agent invocation. Set at the top
+# of tool_agent() before the ReAct loop runs and cleared in finally; collection_search
+# reads from it. Using a ContextVar (not a module global) so concurrent agent runs
+# under asyncio don't trample each other.
+_active_collection_ctx: contextvars.ContextVar[list[dict]] = contextvars.ContextVar(
+    "_active_collection_ctx", default=[]
+)
 
 
 async def _send_tool_status(step: str, message: str, color: str = "var(--accent-2)", is_sub_item: bool = False):
@@ -143,10 +153,110 @@ async def paper_search(
     return json.dumps({"papers": formatted})
 
 
+@tool
+async def collection_search(query: str, num_results: int = 5) -> str:
+    """Search WITHIN the user's referenced research collection(s) — NOT the public web.
+
+    USE THIS TOOL (instead of paper_search) when the user has typed a /research/<project>
+    mention. It scores papers in the active collection by query-term hits — title
+    matches weighted 3x over abstract matches — and returns the top N. Cheap,
+    deterministic, no network.
+
+    If you find nothing relevant here, do NOT silently fall back to paper_search.
+    Stop and ask the user whether to widen the search (the system prompt has the
+    exact phrasing to use).
+
+    Args:
+        query: Keyword query (title words, concepts from a claim, etc.).
+        num_results: Max papers to return (default 5).
+    """
+    papers = _active_collection_ctx.get()
+    print(f"\n[TOOL] 📚 collection_search  query={query!r}  pool={len(papers)}")
+    await _send_tool_status("Collection", f'Searching collection: "{query[:50]}"', "var(--accent-2)")
+
+    if not papers:
+        return json.dumps({"papers": [], "message": "No collection attached to this turn."})
+
+    terms = [t for t in re.findall(r"[a-z0-9]+", query.lower()) if len(t) > 1]
+    if not terms:
+        return json.dumps({"papers": [], "message": "Query had no usable terms."})
+
+    scored: list[tuple[int, dict]] = []
+    for p in papers:
+        title = (p.get("title") or "").lower()
+        abstract = (p.get("abstract") or "").lower()
+        score = 0
+        for t in terms:
+            score += title.count(t) * 3 + abstract.count(t)
+        if score > 0:
+            scored.append((score, p))
+
+    scored.sort(key=lambda s: s[0], reverse=True)
+    top = scored[: max(1, num_results)]
+
+    if not top:
+        await _send_tool_status("Collection", "No matches in the referenced collection", "var(--err)")
+        return json.dumps({
+            "papers": [],
+            "message": (
+                "No matches in the referenced collection. "
+                "Tell the user and ask whether to widen to Semantic Scholar — do not call paper_search yourself."
+            ),
+        })
+
+    await _send_tool_status("Collection", f"Matched {len(top)} paper(s) in collection", "var(--ok)")
+
+    formatted = []
+    for i, (score, p) in enumerate(top, 1):
+        abstract = p.get("abstract") or ""
+        formatted.append({
+            "id": f"C{i}",
+            "paper_id": p.get("id"),
+            "title": p.get("title", ""),
+            "authors": p.get("authors", ""),
+            "year": p.get("year", 0),
+            "venue": p.get("venue", ""),
+            "doi": p.get("doi", ""),
+            "citations": p.get("citations", 0),
+            "abstract": abstract,
+            "abstract_source": "full" if abstract else "none",
+            "match_score": score,
+        })
+    return json.dumps({"papers": formatted})
+
+
 TOOLS = [paper_search]
+TOOLS_WITH_COLLECTION = [paper_search, collection_search]
 
 
 # ─── System Prompt ────────────────────────────────────────────────────────────
+
+TOOL_AGENT_SYSTEM_COLLECTION = """You are a LaTeX document editing assistant. The user has referenced papers from their curated research collection(s) using /research/<project> or /research/<project>/<paper>. Those papers are the ONLY corpus you may cite from this turn.
+
+You will see one of two blocks below the user's instruction:
+
+PINNED REFERENCES — a small, specific set of papers the user named directly. Use these for \\cite{} without further search; their metadata + abstract is everything you need.
+
+AVAILABLE REFERENCES — the full content of a referenced collection. Pick the relevant ones for the user's claim. If the listing is title-only (the collection is large), call `collection_search` to retrieve the most relevant papers + their abstracts before writing.
+
+Rules:
+- NEVER call `paper_search` (the global Semantic Scholar tool) on this turn. It is available only as a last resort and only if the user explicitly authorizes widening.
+- If nothing in the referenced collection fits the user's request, reply with EXACTLY this sentence and stop — do NOT emit \\cite{} or SEARCH/REPLACE blocks:
+  "I couldn't find a fit in your referenced collection. Should I widen the search to Semantic Scholar?"
+- Multiple referenced collections are one combined pool. Dedupe by paper title.
+- Generate LaTeX modifications with SEARCH/REPLACE blocks (same format as normal):
+  <<<SEARCH
+  exact lines from document
+  >>>REPLACE
+  replacement lines with \\cite{} added
+  <<<END
+- Use \\cite{key} with authorYear keys (e.g., \\cite{smith2023}). Generate BibTeX entries directly from the metadata in the references block — do NOT re-search for them.
+
+CRITICAL — Anti-hallucination:
+- Every paper claim MUST come verbatim from the abstract you see in the references block. Do NOT add details from training memory.
+- If a paper has no abstract, you may state its title/authors/year/venue but not describe its content.
+- Never fabricate numbers, datasets, or results.
+"""
 
 TOOL_AGENT_SYSTEM = """You are a LaTeX document editing assistant with access to academic paper search via Semantic Scholar (300M+ papers).
 
@@ -182,6 +292,99 @@ CRITICAL — Anti-hallucination rules:
 
 
 # ─── Tool Agent Node ──────────────────────────────────────────────────────────
+
+# Threshold for switching the full-collection format from "include abstracts" to
+# "titles only + collection_search". Keeps the prompt under the model's effective
+# attention window for big libraries.
+_FULL_COLLECTION_FULL_DETAIL_MAX = 40
+
+
+def _format_paper_entry(p: dict, include_abstract: bool) -> str:
+    parts = [f"- title: {p.get('title','')}"]
+    authors = p.get("authors")
+    if authors:
+        parts.append(f"  authors: {authors}")
+    year = p.get("year")
+    if year:
+        parts.append(f"  year: {year}")
+    venue = p.get("venue")
+    if venue:
+        parts.append(f"  venue: {venue}")
+    doi = p.get("doi")
+    if doi:
+        parts.append(f"  doi: {doi}")
+    cites = p.get("citations")
+    if cites:
+        parts.append(f"  citations: {cites}")
+    if include_abstract:
+        abstract = p.get("abstract") or ""
+        if abstract:
+            parts.append(f"  abstract: {abstract}")
+        else:
+            parts.append("  abstract: (none — do not describe content)")
+    return "\n".join(parts)
+
+
+def _build_references_block(refs: list[dict]) -> tuple[str, list[dict]]:
+    """Render PINNED/AVAILABLE REFERENCES text and return the pool collection_search uses.
+
+    Returns (block_text, pool). `pool` is the deduped list of papers
+    collection_search can score against — only includes whole-collection refs;
+    pinned refs don't need a separate search since they're already in the prompt.
+    """
+    pinned_papers: list[dict] = []
+    full_groups: list[dict] = []
+    for r in refs:
+        if r.get("is_full_collection"):
+            full_groups.append(r)
+        else:
+            pinned_papers.extend(r.get("papers") or [])
+
+    blocks: list[str] = []
+
+    if pinned_papers:
+        # Dedupe pinned by paper id
+        seen: set[str] = set()
+        unique_pinned: list[dict] = []
+        for p in pinned_papers:
+            pid = p.get("id")
+            if pid and pid in seen:
+                continue
+            if pid:
+                seen.add(pid)
+            unique_pinned.append(p)
+        body = "\n\n".join(_format_paper_entry(p, include_abstract=True) for p in unique_pinned)
+        blocks.append(f"PINNED REFERENCES (cite these directly — no further search):\n{body}")
+
+    pool: list[dict] = []
+    pool_seen: set[str] = set()
+    for r in full_groups:
+        papers = r.get("papers") or []
+        # Build pool for collection_search (dedup across multiple collections)
+        for p in papers:
+            pid = p.get("id")
+            if pid and pid in pool_seen:
+                continue
+            if pid:
+                pool_seen.add(pid)
+            pool.append(p)
+        name = r.get("project_name") or "(unnamed)"
+        if len(papers) <= _FULL_COLLECTION_FULL_DETAIL_MAX:
+            body = "\n\n".join(_format_paper_entry(p, include_abstract=True) for p in papers)
+            blocks.append(
+                f'AVAILABLE REFERENCES (from collection "{name}", {len(papers)} papers — '
+                f"full metadata + abstracts below):\n{body}"
+            )
+        else:
+            body = "\n\n".join(_format_paper_entry(p, include_abstract=False) for p in papers)
+            blocks.append(
+                f'AVAILABLE REFERENCES (from collection "{name}", {len(papers)} papers — '
+                "title-only listing; call `collection_search` to retrieve abstracts before citing):\n"
+                f"{body}"
+            )
+
+    return "\n\n".join(blocks), pool
+
 
 async def tool_agent(state: AgentState) -> dict:
     """Run the tool agent using LangGraph's built-in ReAct loop."""
@@ -225,6 +428,22 @@ async def tool_agent(state: AgentState) -> dict:
     if venue_pref:
         user_content += f"\n\nPreferred venue: {venue_pref}"
 
+    # /research/... mentions: prepend the curated corpus, swap to the collection-restricted
+    # system prompt, register collection_search. paper_search stays bound but the prompt
+    # restricts it to explicit user authorization (last-resort escape hatch).
+    refs = state.get("collection_refs") or []
+    if refs:
+        block, collection_pool = _build_references_block(refs)
+        user_content = f"{block}\n\n---\n{user_content}"
+        active_system = TOOL_AGENT_SYSTEM_COLLECTION
+        active_tools = TOOLS_WITH_COLLECTION
+        names = ", ".join(f'"{r.get("project_name","?")}"' for r in refs)
+        print(f"[TOOL_AGENT] Collection mode — refs={len(refs)} ({names}) pool={len(collection_pool)}")
+    else:
+        collection_pool = []
+        active_system = TOOL_AGENT_SYSTEM
+        active_tools = TOOLS
+
     # Inject prior-session pause context if we're resuming after a recursion-limit pause.
     # This survives across the user's "continue" reply so the agent doesn't re-search what
     # it already found.
@@ -243,16 +462,26 @@ async def tool_agent(state: AgentState) -> dict:
     print(f"{'='*60}")
 
     tlog.log_llm_call(1, model)
-    tlog.log_llm_prompt(TOOL_AGENT_SYSTEM, user_content)
+    tlog.log_llm_prompt(active_system, user_content)
 
-    await _send_tool_status("Init", "Starting citation search…", "var(--accent-3)")
+    if refs:
+        await _send_tool_status(
+            "Init",
+            f"Restricted to your collection ({sum(len(r.get('papers') or []) for r in refs)} paper(s))…",
+            "var(--accent-3)",
+        )
+    else:
+        await _send_tool_status("Init", "Starting citation search…", "var(--accent-3)")
 
     # Create ReAct agent — LangGraph handles the tool loop
     react_agent = create_react_agent(
         llm,
-        tools=TOOLS,
-        prompt=SystemMessage(content=TOOL_AGENT_SYSTEM),
+        tools=active_tools,
+        prompt=SystemMessage(content=active_system),
     )
+
+    # Make the collection pool visible to collection_search for this run only.
+    _collection_token = _active_collection_ctx.set(collection_pool)
 
     # Get WebSocket for real-time streaming
     ws = None
@@ -334,6 +563,7 @@ async def tool_agent(state: AgentState) -> dict:
                     await track_llm_response("research", "tool_agent", model, m)
                 except Exception:
                     logger.warning("partial track_llm_response on cancel failed", exc_info=True)
+        _active_collection_ctx.reset(_collection_token)
         raise
     except Exception as exc:
         # ── Recursion-limit pause ──────────────────────────────────────────
@@ -399,6 +629,7 @@ async def tool_agent(state: AgentState) -> dict:
             tlog.log_final_output(len(partial_papers), False, len(pause_text))
             tlog.close()
 
+            _active_collection_ctx.reset(_collection_token)
             # Return a normal-shaped result. modified_latex=None tells the graph to skip
             # validate_latex/compile_pdf; respond_to_user forwards pause_text to the user.
             return {
@@ -421,8 +652,8 @@ async def tool_agent(state: AgentState) -> dict:
         )
         react_fallback = create_react_agent(
             fallback_llm,
-            tools=TOOLS,
-            prompt=SystemMessage(content=TOOL_AGENT_SYSTEM),
+            tools=active_tools,
+            prompt=SystemMessage(content=active_system),
         )
         messages = await _run_react(react_fallback, [HumanMessage(content=user_content)])
 
@@ -488,6 +719,7 @@ async def tool_agent(state: AgentState) -> dict:
             diff = compute_diff(state["latex_content"], patched)
 
     tlog.close()
+    _active_collection_ctx.reset(_collection_token)
 
     return {
         "response_message": final_content,

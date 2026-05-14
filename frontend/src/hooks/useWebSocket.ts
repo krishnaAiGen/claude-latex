@@ -249,19 +249,29 @@ export function useWebSocket() {
         comment_line?: number;
         comment_text?: string;
         attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
+        // /research/... mentions: separated from the per-turn `context` because the backend
+        // resolves them against the DB at the top level of the chat_message payload.
+        collection_refs?: { token: string; project_id: string; paper_id?: string }[];
       }
     ) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
 
       const model = useEditorStore.getState().selectedModel;
-      wsRef.current.send(
-        JSON.stringify({
-          type: "chat_message",
-          content,
-          context: context || {},
-          model,
-        })
-      );
+      const { collection_refs, ...ctx } = context || {};
+      const payload: Record<string, unknown> = {
+        type: "chat_message",
+        content,
+        context: ctx,
+        model,
+      };
+      if (collection_refs && collection_refs.length > 0) {
+        // Server only needs {project_id, paper_id?}; token is for client display.
+        payload.collection_refs = collection_refs.map(({ project_id, paper_id }) => ({
+          project_id,
+          ...(paper_id ? { paper_id } : {}),
+        }));
+      }
+      wsRef.current.send(JSON.stringify(payload));
     },
     []
   );

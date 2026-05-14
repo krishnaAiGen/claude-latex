@@ -1,14 +1,16 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.user import Project
+from app.models.research import ResearchPaper
 from app.models.collaboration import ProjectMember
 from app.services.s3_store import ensure_default_tex, delete_project_files
 from app.constants import DEFAULT_LATEX
+from app.utils.slug import slugify
 
 router = APIRouter()
 
@@ -64,6 +66,37 @@ async def list_projects(
     return {
         "projects": [fmt(p, "owner") for p in owned],
         "shared_projects": [fmt(p, m.role) for p, m in shared_rows],
+    }
+
+
+@router.get("/projects/research-list")
+async def list_research_projects(
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Research-mode projects owned by the user, with paper counts.
+
+    Used by the writing-mode chat /research/... autocomplete. Slugs are computed
+    server-side so the textarea label matches what the resolver expects.
+    """
+    stmt = (
+        select(Project, func.count(ResearchPaper.id))
+        .outerjoin(ResearchPaper, ResearchPaper.project_id == Project.id)
+        .where(Project.user_id == user["id"], Project.source == "research")
+        .group_by(Project.id)
+        .order_by(Project.updated_at.desc())
+    )
+    rows = (await db.execute(stmt)).all()
+    return {
+        "projects": [
+            {
+                "id": str(p.id),
+                "name": p.name,
+                "slug": slugify(p.name),
+                "paper_count": int(count or 0),
+            }
+            for p, count in rows
+        ],
     }
 
 

@@ -47,6 +47,7 @@ export function useChat() {
         comment_line?: number;
         comment_text?: string;
         attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
+        collection_refs?: { token: string; project_id: string; paper_id?: string }[];
       },
     ) => {
       const resolvedSelectedText = overrideContext?.selected_text ?? selectedText ?? null;
@@ -81,6 +82,7 @@ export function useChat() {
         comment_line: overrideContext?.comment_line,
         comment_text: overrideContext?.comment_text,
         attachments: overrideContext?.attachments,
+        collection_refs: overrideContext?.collection_refs,
       });
     },
     [
