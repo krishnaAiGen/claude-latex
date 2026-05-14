@@ -14,9 +14,13 @@ export default function DemoVideoModal({ onClose }: { onClose: () => void }) {
     window.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    // Signal "modal open" so the first-run tour suppresses its spotlight while
+    // this video is on screen (otherwise the spotlight would dim the video too).
+    document.body.dataset.modalOpen = "1";
     return () => {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
+      delete document.body.dataset.modalOpen;
     };
   }, [onClose]);
 
