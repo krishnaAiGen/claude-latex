@@ -3,11 +3,20 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { GoogleLogin } from "@react-oauth/google";
-import { loginApi, googleAuthApi, signupApi, verifyOtpApi, resendOtpApi } from "@/lib/api";
+import { loginApi, googleAuthApi, signupApi, verifyOtpApi, resendOtpApi, submitOnboarding } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
 
 type Mode = "signin" | "signup";
 type AuthStep = "credentials" | "org" | "otp";
+
+// User shape the auth APIs return — we only consume a subset, but typing this here
+// lets `redirectAfterAuth` decide whether to show the inline completion step.
+type AuthUser = {
+  onboarding_completed?: boolean;
+  role?: string | null;
+  organization?: string | null;
+  institution?: string | null;
+};
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
@@ -164,20 +173,39 @@ export default function HeroAuthCard() {
   const [name, setName] = useState("");
   const [org, setOrg] = useState("");
   const [orgRole, setOrgRole] = useState("");
+  const [institution, setInstitution] = useState("");
   const [otp, setOtp] = useState("");
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [err, setErr] = useState("");
   const [info, setInfo] = useState("");
+  // When true, the "org" step is reused to complete an already-authenticated user's
+  // profile (Google OAuth path, or any legacy account with onboarding_completed=false).
+  // Submit hits /auth/onboarding instead of /auth/signup.
+  const [completeProfile, setCompleteProfile] = useState(false);
 
   useEffect(() => {
     if (mode === "signin") { setAuthStep("credentials"); setErr(""); setInfo(""); }
   }, [mode]);
 
-  const redirectAfterAuth = useCallback((authUser?: { onboarding_completed?: boolean }) => {
-    if (authUser && !authUser.onboarding_completed) router.push("/onboarding");
-    else router.push("/dashboard");
-  }, [router]);
+  const enterCompleteProfileMode = useCallback((authUser: AuthUser) => {
+    setOrg(authUser.organization || "");
+    setOrgRole(authUser.role || "");
+    setInstitution(authUser.institution || "");
+    setMode("signup");
+    setAuthStep("org");
+    setCompleteProfile(true);
+    setErr("");
+    setInfo("");
+  }, []);
+
+  const redirectAfterAuth = useCallback((authUser?: AuthUser) => {
+    if (authUser && !authUser.onboarding_completed) {
+      enterCompleteProfileMode(authUser);
+      return;
+    }
+    router.push("/dashboard");
+  }, [router, enterCompleteProfileMode]);
 
   const submit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
@@ -210,12 +238,35 @@ export default function HeroAuthCard() {
       if (!orgRole) { setErr("Select your role to continue"); return; }
       setLoading(true);
       try {
-        await signupApi({ email, password, name, organization: org, role: orgRole });
-        setOtp("");
-        setAuthStep("otp");
-        setInfo(`We sent a 6-digit code to ${email}`);
+        if (completeProfile) {
+          // Already-authenticated user (Google OAuth, or legacy signin with no
+          // role/org). Finish their profile via /auth/onboarding and head to dashboard.
+          const result = await submitOnboarding({
+            role: orgRole,
+            organization: org.trim(),
+            institution: institution.trim() || undefined,
+          });
+          const stored = useEditorStore.getState();
+          if (result?.user && stored.user && stored.token) {
+            setAuth({ ...stored.user, ...result.user }, stored.token);
+          }
+          setCompleteProfile(false);
+          router.push("/dashboard");
+        } else {
+          await signupApi({
+            email,
+            password,
+            name,
+            organization: org.trim(),
+            role: orgRole,
+            institution: institution.trim() || undefined,
+          });
+          setOtp("");
+          setAuthStep("otp");
+          setInfo(`We sent a 6-digit code to ${email}`);
+        }
       } catch (e: unknown) {
-        setErr(e instanceof Error ? e.message : "Sign up failed");
+        setErr(e instanceof Error ? e.message : completeProfile ? "Couldn't save your details" : "Sign up failed");
       } finally { setLoading(false); }
       return;
     }
@@ -231,9 +282,12 @@ export default function HeroAuthCard() {
         setErr(e instanceof Error ? e.message : "Verification failed");
       } finally { setLoading(false); }
     }
-  }, [mode, authStep, email, password, name, org, orgRole, otp, setAuth, redirectAfterAuth]);
+  }, [mode, authStep, email, password, name, org, orgRole, institution, otp, completeProfile, setAuth, redirectAfterAuth, router]);
 
-  if (user) {
+  // Skip the "Welcome back" short-circuit when we're mid-completion: a Google OAuth
+  // user is technically logged in (setAuth already fired) but still owes us their org
+  // profile. The form below renders the completion step in that case.
+  if (user && !completeProfile) {
     return (
       <div
         className="rise"
@@ -280,7 +334,7 @@ export default function HeroAuthCard() {
       }}
     >
       {/* Signup step indicator — numbered labels with connectors */}
-      {mode === "signup" && (
+      {mode === "signup" && !completeProfile && (
         <div
           style={{
             display: "flex",
@@ -328,7 +382,9 @@ export default function HeroAuthCard() {
         </div>
       )}
 
-      {/* Segmented control — Sign in / Create account */}
+      {/* Segmented control — Sign in / Create account. Hidden during inline profile
+          completion since the choice doesn't apply (the user is already authed). */}
+      {!completeProfile && (
       <div
         role="tablist"
         style={{
@@ -369,6 +425,7 @@ export default function HeroAuthCard() {
           );
         })}
       </div>
+      )}
 
       {/* Heading */}
       <h2
@@ -382,16 +439,18 @@ export default function HeroAuthCard() {
           fontWeight: 500,
         }}
       >
-        {mode === "signin" ? <>Sign in to your <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>workspace</em>.</>
-          : authStep === "credentials" ? <>Start a <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>draft</em>.</>
-            : authStep === "org" ? "Where do you write?"
-              : "Check your inbox."}
+        {completeProfile ? <>One more thing.</>
+          : mode === "signin" ? <>Sign in to your <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>workspace</em>.</>
+            : authStep === "credentials" ? <>Start a <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>draft</em>.</>
+              : authStep === "org" ? "Where do you write?"
+                : "Check your inbox."}
       </h2>
       <p style={{ color: "var(--ink-3)", fontSize: 13, lineHeight: 1.5, margin: "0 0 22px" }}>
-        {mode === "signin" ? "Pick up a paper where you left off."
-          : authStep === "credentials" ? "2,000 credits free on first sign-up. No card required."
-            : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
-              : info || `We emailed a 6-digit code to ${email}.`}
+        {completeProfile ? "Tell us where you work so we can route you to the right venue templates."
+          : mode === "signin" ? "Pick up a paper where you left off."
+            : authStep === "credentials" ? "2,000 credits free on first sign-up. No card required."
+              : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
+                : info || `We emailed a 6-digit code to ${email}.`}
       </p>
 
       {/* Step 1: credentials */}
@@ -455,13 +514,15 @@ export default function HeroAuthCard() {
               <div style={{ fontSize: 13, color: "var(--ink)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name || "New researcher"}</div>
               <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{email}</div>
             </div>
-            <button
-              type="button"
-              onClick={() => setAuthStep("credentials")}
-              style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink-3)", fontSize: 11, fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: ".06em" }}
-            >
-              edit
-            </button>
+            {!completeProfile && (
+              <button
+                type="button"
+                onClick={() => setAuthStep("credentials")}
+                style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink-3)", fontSize: 11, fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: ".06em" }}
+              >
+                edit
+              </button>
+            )}
           </div>
           <label style={{ display: "block", marginBottom: 14 }}>
             <div style={fieldLabelStyle}>Organization or University <span style={{ color: "var(--err)" }}>*</span></div>
@@ -492,6 +553,15 @@ export default function HeroAuthCard() {
               <option value="other">Other</option>
             </select>
           </label>
+          <label style={{ display: "block", marginBottom: 14 }}>
+            <div style={fieldLabelStyle}>Academic institution (optional)</div>
+            <input
+              style={fieldInputStyle}
+              value={institution}
+              onChange={(e) => setInstitution(e.target.value)}
+              placeholder="e.g. MIT, Stanford University"
+            />
+          </label>
         </div>
       )}
 
@@ -517,10 +587,11 @@ export default function HeroAuthCard() {
       >
         {loading
           ? <><span className="td" /><span className="td" /><span className="td" /></>
-          : mode === "signin" ? <>Sign in →</>
-            : authStep === "credentials" ? <>Continue →</>
-              : authStep === "org" ? <>Send verification code →</>
-                : <>Verify & enter →</>}
+          : completeProfile ? <>Finish setup →</>
+            : mode === "signin" ? <>Sign in →</>
+              : authStep === "credentials" ? <>Continue →</>
+                : authStep === "org" ? <>Send verification code →</>
+                  : <>Verify & enter →</>}
       </button>
 
       {/* OAuth — shown only on credentials step */}

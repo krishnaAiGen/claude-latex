@@ -35,7 +35,7 @@ function check401(res: Response): void {
 // Auth APIs
 
 export async function signupApi(body: {
-  email: string; password: string; name?: string; organization?: string; role: string;
+  email: string; password: string; name?: string; organization: string; role: string; institution?: string;
 }) {
   const res = await fetch(`${API_BASE}/api/auth/signup`, {
     method: "POST",

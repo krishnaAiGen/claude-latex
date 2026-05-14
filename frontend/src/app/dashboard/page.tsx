@@ -235,9 +235,10 @@ export default function DashboardPage() {
   const router = useRouter();
   const { user, logout, theme, toggleTheme, token } = useEditorStore();
 
-  // Onboarding gate: redirect if not completed
+  // Onboarding gate: bounce to landing so HeroAuthCard's inline completion step
+  // can finish the user's profile. The /onboarding page has been removed.
   useEffect(() => {
-    if (user && user.onboarding_completed === false) router.push("/onboarding");
+    if (user && user.onboarding_completed === false) router.push("/");
   }, [user, router]);
 
   // Credit gate: redirect to /settings if no coupon redeemed

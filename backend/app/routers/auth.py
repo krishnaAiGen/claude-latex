@@ -34,6 +34,9 @@ def _user_dict(user) -> dict:
         "is_admin": user.is_admin,
         "onboarding_completed": user.onboarding_completed,
         "has_reviewed": user.has_reviewed,
+        "role": user.role,
+        "organization": user.organization,
+        "institution": user.institution,
     }
 
 router = APIRouter()
@@ -45,8 +48,9 @@ class SignupRequest(BaseModel):
     email: EmailStr
     password: str
     name: str | None = None
-    organization: str | None = None
+    organization: str = Field(min_length=1, max_length=255)
     role: str = Field(min_length=1, max_length=50)
+    institution: str | None = Field(default=None, max_length=255)
 
 
 @router.post("/auth/signup")
@@ -64,9 +68,11 @@ async def signup(body: SignupRequest, db: AsyncSession = Depends(get_db)):
         return {"message": "Verification code resent", "email": body.email}
 
     user = await create_unverified_user(db, body.email, body.password, body.name)
-    if body.organization:
-        user.organization = body.organization
+    user.organization = body.organization
     user.role = body.role
+    if body.institution:
+        user.institution = body.institution
+    # set_otp() below commits in the same transaction, so the profile fields land too.
     otp = await set_otp(db, user)
     send_otp_email(body.email, otp, body.name)
     return {"message": "Verification code sent", "email": body.email}
@@ -109,6 +115,11 @@ async def verify_otp(body: VerifyOtpRequest, db: AsyncSession = Depends(get_db))
     user.otp_expires_at = None
     user.otp_attempts = 0
     user.otp_last_sent_at = None
+    # The signup form's step 2 already captured role + organization, so finish onboarding
+    # here instead of routing through a redundant /onboarding page. Institution is
+    # optional, so it's not required for the mark.
+    if user.role and user.organization:
+        user.onboarding_completed = True
     await db.commit()
     await db.refresh(user)
 
