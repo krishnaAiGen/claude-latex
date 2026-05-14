@@ -15,6 +15,7 @@ from app.agent.state import AgentState
 from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
+from app.models.research import ResearchPaper
 from app.services.document_store import read_document
 from app.services.auth import decode_token
 
@@ -39,6 +40,86 @@ async def broadcast_to_project(project_id: str, payload: dict) -> None:
         except Exception:
             stale.add(ws)
     _project_rooms[project_id] -= stale
+
+
+def _serialize_paper(p: ResearchPaper) -> dict:
+    """Project a ResearchPaper row into the JSON-serializable shape the agent reads."""
+    return {
+        "id": str(p.id),
+        "title": p.title,
+        "authors": p.authors,
+        "year": p.year,
+        "venue": p.venue,
+        "abstract": p.abstract,
+        "doi": p.doi,
+        "citations": p.citations or 0,
+    }
+
+
+async def _resolve_collection_refs(
+    raw_refs: list[dict],
+    user_id: str,
+    db,
+) -> tuple[list[dict] | None, str | None]:
+    """Validate /research/... mentions against the DB.
+
+    Returns (resolved, error). Each resolved entry has the project metadata plus the
+    hydrated paper rows the agent will use as a closed corpus. Returns an error string
+    if any ref fails ownership or source check — caller surfaces it to the client.
+    """
+    if not raw_refs:
+        return None, None
+
+    project_ids: set[str] = set()
+    for r in raw_refs:
+        pid = (r or {}).get("project_id")
+        if not pid:
+            return None, "collection_refs: missing project_id"
+        project_ids.add(pid)
+
+    projects_result = await db.execute(
+        select(Project).where(Project.id.in_(project_ids), Project.user_id == user_id)
+    )
+    projects = {str(p.id): p for p in projects_result.scalars().all()}
+    for pid in project_ids:
+        proj = projects.get(pid)
+        if not proj:
+            return None, f"collection_refs: project {pid} not found or not yours"
+        if proj.source != "research":
+            return None, f"collection_refs: project {pid} is not a research project"
+
+    # Single query for all referenced papers across all projects
+    papers_result = await db.execute(
+        select(ResearchPaper).where(ResearchPaper.project_id.in_(project_ids))
+    )
+    all_papers = papers_result.scalars().all()
+    by_project: dict[str, list[ResearchPaper]] = {pid: [] for pid in project_ids}
+    by_id: dict[str, ResearchPaper] = {}
+    for p in all_papers:
+        by_project[str(p.project_id)].append(p)
+        by_id[str(p.id)] = p
+
+    resolved: list[dict] = []
+    for r in raw_refs:
+        pid = r["project_id"]
+        paper_id = r.get("paper_id")
+        proj = projects[pid]
+        if paper_id:
+            paper = by_id.get(paper_id)
+            if not paper or str(paper.project_id) != pid:
+                return None, f"collection_refs: paper {paper_id} not in project {pid}"
+            papers = [paper]
+            is_full = False
+        else:
+            papers = by_project[pid]
+            is_full = True
+        resolved.append({
+            "project_id": pid,
+            "project_name": proj.name,
+            "is_full_collection": is_full,
+            "papers": [_serialize_paper(p) for p in papers],
+        })
+    return resolved, None
 
 
 @router.websocket("/ws")
@@ -123,6 +204,7 @@ async def websocket_endpoint(
             content = data.get("content", "")
             context = data.get("context", {})
             model = data.get("model")
+            raw_collection_refs = data.get("collection_refs") or []
 
             # Detect @tool shortcuts — anywhere in the message.
             # @scholar is the current label; @google_scholar kept as alias for
@@ -131,6 +213,19 @@ async def websocket_endpoint(
             if "@scholar" in content or "@google_scholar" in content:
                 tool_shortcut = "scholar"
                 content = content.replace("@google_scholar", "").replace("@scholar", "").strip()
+
+            # Resolve /research/... mentions to paper rows. The client sends only
+            # {project_id, paper_id?} — we hydrate so the agent never re-resolves by
+            # fuzzy name and ownership is checked once, here.
+            collection_refs: list[dict] | None = None
+            if raw_collection_refs:
+                async with AsyncSessionLocal() as ref_db:
+                    collection_refs, ref_err = await _resolve_collection_refs(
+                        raw_collection_refs, user_id, ref_db,
+                    )
+                if ref_err:
+                    await ws.send_text(json.dumps({"type": "error", "message": ref_err}))
+                    continue
 
             print(f"\n{'='*60}")
             print(f"[CHAT] User: {user_id[:8]}... | Project: {project_id[:8]}...")
@@ -207,6 +302,7 @@ async def websocket_endpoint(
                 "attachments": context.get("attachments") or None,
                 "venue_preference": None,
                 "tool_shortcut": tool_shortcut,
+                "collection_refs": collection_refs,
             }
 
             thread_id = f"{user_id}_{project_id}"

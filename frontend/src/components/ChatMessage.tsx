@@ -10,6 +10,38 @@ import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp } from "lucide-rea
 import type { ChatMessageData } from "@/lib/types";
 import FeedbackButtons from "./FeedbackButtons";
 
+// Highlight /research[/<proj>[/<paper>]] tokens inline. Used in the plain-text user
+// message body so the mention stands out visually without changing the wire format.
+const RESEARCH_TOKEN_RE = /\/research\/[A-Za-z0-9][A-Za-z0-9-]*(?:\/[A-Za-z0-9][A-Za-z0-9-]*)?/g;
+
+function renderWithResearchMentions(text: string): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  RESEARCH_TOKEN_RE.lastIndex = 0;
+  while ((match = RESEARCH_TOKEN_RE.exec(text)) !== null) {
+    if (match.index > last) out.push(text.slice(last, match.index));
+    out.push(
+      <span
+        key={match.index}
+        style={{
+          fontFamily: "var(--font-mono)",
+          fontSize: "0.92em",
+          padding: "0 4px",
+          borderRadius: 4,
+          background: "color-mix(in oklab, var(--accent) 18%, transparent)",
+          color: "var(--accent)",
+        }}
+      >
+        {match[0]}
+      </span>,
+    );
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
 /** Strip LaTeX document boilerplate, returning only the body content. */
 function stripLatexBoilerplate(code: string): string {
   const bodyMatch = code.match(/\\begin\{document\}([\s\S]*?)\\end\{document\}/);
@@ -380,7 +412,7 @@ export default function ChatMessage({ message, priorMessages, model, projectId }
               wordBreak: "break-word",
             }}
           >
-            {message.content}
+            {renderWithResearchMentions(message.content)}
           </div>
         ) : (
           <div className="text-sm chat-markdown" style={{ width: "100%" }}>

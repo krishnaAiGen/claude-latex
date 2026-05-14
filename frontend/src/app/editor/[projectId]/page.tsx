@@ -65,9 +65,9 @@ export default function EditorPage() {
   const [sidebarWidth, setSidebarWidth] = useState(248);
   const sidebarResizing = useRef(false);
 
-  // Onboarding gate
+  // Onboarding gate: HeroAuthCard on "/" handles the inline completion step.
   useEffect(() => {
-    if (user && user.onboarding_completed === false) router.push("/onboarding");
+    if (user && user.onboarding_completed === false) router.push("/");
   }, [user, router]);
 
   // Credit gate: redirect to /settings if no coupon redeemed

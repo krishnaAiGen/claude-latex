@@ -1,9 +1,16 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2 } from "lucide-react";
+import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2, BookOpen, Library } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { uploadChatAttachment } from "@/lib/api";
+import {
+  uploadChatAttachment,
+  fetchResearchProjects,
+  fetchResearchPapers,
+  type ResearchProjectSummary,
+} from "@/lib/api";
+import type { ResearchPaperData } from "@/lib/types";
+import { slugify } from "@/lib/slug";
 
 interface AttachmentData {
   attachment_id: string;
@@ -11,6 +18,12 @@ interface AttachmentData {
   file_type: "pdf" | "image";
   content: string;
   size_bytes: number;
+}
+
+export interface CollectionRef {
+  token: string;       // the literal /research/... text in the message
+  project_id: string;
+  paper_id?: string;
 }
 
 // Available tools that can be triggered with @ mention
@@ -27,8 +40,17 @@ const AVAILABLE_TOOLS = [
   // { id: "translate", label: "Translate", description: "Translate section to another language", icon: "🌐" },
 ];
 
+// Matches a partial slash command at the cursor. Fires as soon as the user types `/`
+// so the autocomplete can suggest /research itself.
+//   Group 1: command-name fragment (could be "", "r", "rese", "research").
+//   Group 2: project-slug fragment (defined only once the user has typed the second `/`).
+//   Group 3: paper-slug fragment (defined only once the user has typed the third `/`).
+// Anchored to start-of-input or preceding whitespace so a slash mid-word doesn't fire.
+const RESEARCH_RE = /(?:^|\s)\/([a-z]*)(?:\/([^/\s]*)(?:\/([^\s]*))?)?$/;
+const RESEARCH_CMD = "research";
+
 interface ChatInputProps {
-  onSend: (content: string, attachments?: AttachmentData[]) => void;
+  onSend: (content: string, attachments?: AttachmentData[], mentions?: CollectionRef[]) => void;
   onStop?: () => void;
 }
 
@@ -39,10 +61,39 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
   const [selectedToolIdx, setSelectedToolIdx] = useState(0);
   const [attachments, setAttachments] = useState<AttachmentData[]>([]);
   const [uploading, setUploading] = useState(false);
+  // /research/... autocomplete state. Three stages: "root" shows just the /research hint,
+  // "projects" lists research-mode projects, "papers" lists papers in the active project.
+  const [researchStage, setResearchStage] = useState<"root" | "projects" | "papers" | null>(null);
+  const [researchFilter, setResearchFilter] = useState("");
+  const [researchIdx, setResearchIdx] = useState(0);
+  const [researchProjects, setResearchProjects] = useState<ResearchProjectSummary[]>([]);
+  const [activeProject, setActiveProject] = useState<ResearchProjectSummary | null>(null);
+  const [activePapers, setActivePapers] = useState<ResearchPaperData[]>([]);
+  const papersCache = useRef<Map<string, ResearchPaperData[]>>(new Map());
+  // Pending /research/... mentions for this draft. Pre-resolved on selection so the WS
+  // payload carries IDs (the textarea text stays human-readable).
+  const [mentions, setMentions] = useState<CollectionRef[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId } =
     useEditorStore();
+
+  // Fetch the user's research projects once. The list rarely changes between sends,
+  // and reloading on every keystroke would thrash the API.
+  useEffect(() => {
+    let cancelled = false;
+    fetchResearchProjects()
+      .then((data) => {
+        if (!cancelled) setResearchProjects(data.projects);
+      })
+      .catch((err) => {
+        // Non-fatal — slash autocomplete just won't show projects. Console for debugging.
+        console.warn("fetchResearchProjects failed:", err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Auto-resize textarea
   useEffect(() => {
@@ -81,15 +132,85 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
     );
   }, [showTools, toolFilter]);
 
+  // Fetch papers for a project on demand, caching per projectId so re-opening the
+  // dropdown for the same project is instant.
+  const loadPapersForProject = useCallback(async (projectId: string) => {
+    const cached = papersCache.current.get(projectId);
+    if (cached) {
+      setActivePapers(cached);
+      return;
+    }
+    try {
+      const { papers } = await fetchResearchPapers(projectId);
+      papersCache.current.set(projectId, papers);
+      setActivePapers(papers);
+    } catch (err) {
+      console.warn("fetchResearchPapers failed:", err);
+      setActivePapers([]);
+    }
+  }, []);
+
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
     setInput(value);
 
-    // Detect @ at the start or after a space
     const cursor = e.target.selectionStart ?? value.length;
     const textUpToCursor = value.slice(0, cursor);
-    const atMatch = textUpToCursor.match(/(?:^|\s)@(\w*)$/);
 
+    // /research/... slash mention takes priority over @ since both could match at the
+    // same cursor in pathological inputs.
+    const slashMatch = textUpToCursor.match(RESEARCH_RE);
+    if (slashMatch) {
+      const cmdPart = slashMatch[1] ?? "";
+      const projPart = slashMatch[2];
+      const paperPart = slashMatch[3];
+      setShowTools(false);
+      setToolFilter("");
+      setResearchIdx(0);
+
+      if (projPart === undefined) {
+        // No second slash yet — user is still typing the command. Show the root
+        // suggestion as long as what they've typed is a prefix of "research" (so
+        // "/", "/r", "/res", "/research" all match; "/foo" bails out).
+        if (RESEARCH_CMD.startsWith(cmdPart)) {
+          setResearchStage("root");
+          setResearchFilter(cmdPart);
+          setActiveProject(null);
+        } else {
+          setResearchStage(null);
+          setResearchFilter("");
+        }
+      } else if (cmdPart === RESEARCH_CMD) {
+        if (paperPart === undefined) {
+          // "/research/<partial>"
+          setResearchStage("projects");
+          setResearchFilter(projPart);
+          setActiveProject(null);
+        } else {
+          // "/research/<projSlug>/<paperPartial>"
+          const proj = researchProjects.find((p) => p.slug === projPart);
+          setResearchStage("papers");
+          setResearchFilter(paperPart);
+          if (proj && (!activeProject || activeProject.id !== proj.id)) {
+            setActiveProject(proj);
+            loadPapersForProject(proj.id);
+          } else if (!proj) {
+            setActiveProject(null);
+            setActivePapers([]);
+          }
+        }
+      } else {
+        // /something-else/...  — not our command.
+        setResearchStage(null);
+        setResearchFilter("");
+      }
+      return;
+    }
+
+    // @ tool mention (existing behavior)
+    const atMatch = textUpToCursor.match(/(?:^|\s)@(\w*)$/);
+    setResearchStage(null);
+    setResearchFilter("");
     if (atMatch) {
       setShowTools(true);
       setToolFilter(atMatch[1]);
@@ -98,7 +219,7 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
       setShowTools(false);
       setToolFilter("");
     }
-  }, []);
+  }, [researchProjects, activeProject, loadPapersForProject]);
 
   const insertTool = useCallback((tool: typeof AVAILABLE_TOOLS[0]) => {
     const cursor = textareaRef.current?.selectionStart ?? input.length;
@@ -114,6 +235,101 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
     setToolFilter("");
     setTimeout(() => textareaRef.current?.focus(), 0);
   }, [input]);
+
+  // Filter research projects by what the user typed after "/research/".
+  const filteredResearchProjects = useMemo(() => {
+    if (researchStage !== "projects") return [];
+    const q = researchFilter.toLowerCase();
+    if (!q) return researchProjects;
+    return researchProjects.filter(
+      (p) => p.slug.includes(q) || p.name.toLowerCase().includes(q),
+    );
+  }, [researchStage, researchFilter, researchProjects]);
+
+  const filteredPapers = useMemo(() => {
+    if (researchStage !== "papers") return [];
+    const q = researchFilter.toLowerCase();
+    if (!q) return activePapers.slice(0, 25);
+    return activePapers
+      .filter((p) => p.title.toLowerCase().includes(q) || slugify(p.title).includes(q))
+      .slice(0, 25);
+  }, [researchStage, researchFilter, activePapers]);
+
+  // Replace the trailing /research/... fragment with a finalized token. The token is
+  // what the user (and the message renderer) sees; the resolved IDs are tracked
+  // separately in `mentions` so the WS payload can authorize them server-side.
+  const insertResearchToken = useCallback(
+    (token: string, ref: { project_id: string; paper_id?: string }, addTrailingSpace: boolean) => {
+      const cursor = textareaRef.current?.selectionStart ?? input.length;
+      const textBefore = input.slice(0, cursor);
+      const textAfter = input.slice(cursor);
+      const replaced = textBefore.replace(RESEARCH_RE, (match) => {
+        const prefix = match.startsWith(" ") ? " " : "";
+        return `${prefix}${token}${addTrailingSpace ? " " : ""}`;
+      });
+      const newInput = replaced + textAfter;
+      setInput(newInput);
+      if (addTrailingSpace) {
+        // Finalized — stash the mention. We track every selection rather than parsing
+        // the input on send because two papers can share a slugified title and we'd
+        // lose the disambiguation.
+        setMentions((prev) => [
+          ...prev.filter((m) => m.token !== token),
+          { token, ...ref },
+        ]);
+        setResearchStage(null);
+        setResearchFilter("");
+        setActiveProject(null);
+      }
+      setTimeout(() => textareaRef.current?.focus(), 0);
+    },
+    [input],
+  );
+
+  // Expand the typed prefix (e.g. "/", "/r", "/research") into "/research/" and
+  // advance the dropdown to the projects stage.
+  const expandResearchRoot = useCallback(() => {
+    const cursor = textareaRef.current?.selectionStart ?? input.length;
+    const textBefore = input.slice(0, cursor);
+    const textAfter = input.slice(cursor);
+    const replaced = textBefore.replace(RESEARCH_RE, (match) => {
+      const prefix = match.startsWith(" ") ? " " : "";
+      return `${prefix}/research/`;
+    });
+    setInput(replaced + textAfter);
+    setResearchStage("projects");
+    setResearchFilter("");
+    setResearchIdx(0);
+    setActiveProject(null);
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  }, [input]);
+
+  const pickResearchProject = useCallback(
+    (proj: ResearchProjectSummary, finalize: boolean) => {
+      const token = `/research/${proj.slug}`;
+      if (finalize) {
+        insertResearchToken(token, { project_id: proj.id }, true);
+      } else {
+        // Drill down: insert "/research/<slug>/" so the next keystroke filters papers.
+        insertResearchToken(`${token}/`, { project_id: proj.id }, false);
+        setActiveProject(proj);
+        loadPapersForProject(proj.id);
+        setResearchStage("papers");
+        setResearchFilter("");
+        setResearchIdx(0);
+      }
+    },
+    [insertResearchToken, loadPapersForProject],
+  );
+
+  const pickResearchPaper = useCallback(
+    (paper: ResearchPaperData) => {
+      if (!activeProject) return;
+      const token = `/research/${activeProject.slug}/${slugify(paper.title)}`;
+      insertResearchToken(token, { project_id: activeProject.id, paper_id: paper.id }, true);
+    },
+    [activeProject, insertResearchToken],
+  );
 
   const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -137,14 +353,76 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
   const handleSend = useCallback(() => {
     const trimmed = input.trim();
     if (!trimmed || isAgentProcessing) return;
-    onSend(trimmed, attachments.length > 0 ? attachments : undefined);
+    // Only forward mentions whose token still appears in the message — if the user
+    // deleted the slash-mention text by hand, the resolved ID shouldn't tag along.
+    const usedMentions = mentions.filter((m) => trimmed.includes(m.token));
+    onSend(
+      trimmed,
+      attachments.length > 0 ? attachments : undefined,
+      usedMentions.length > 0 ? usedMentions : undefined,
+    );
     setInput("");
     setAttachments([]);
+    setMentions([]);
     setShowTools(false);
-  }, [input, isAgentProcessing, onSend, attachments]);
+    setResearchStage(null);
+    setResearchFilter("");
+    setActiveProject(null);
+  }, [input, isAgentProcessing, onSend, attachments, mentions]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // /research/... dropdown gets the key events first when it's open.
+      if (researchStage) {
+        const list =
+          researchStage === "projects"
+            ? filteredResearchProjects
+            : researchStage === "papers"
+              ? filteredPapers
+              : [];
+        const canPick = researchStage !== "root" && list.length > 0;
+        if (e.key === "ArrowDown" && canPick) {
+          e.preventDefault();
+          setResearchIdx((i) => Math.min(i + 1, list.length - 1));
+          return;
+        }
+        if (e.key === "ArrowUp" && canPick) {
+          e.preventDefault();
+          setResearchIdx((i) => Math.max(i - 1, 0));
+          return;
+        }
+        if (researchStage === "root" && (e.key === "Tab" || e.key === "Enter")) {
+          e.preventDefault();
+          expandResearchRoot();
+          return;
+        }
+        if (researchStage === "projects" && (e.key === "Tab" || e.key === "Enter")) {
+          if (!filteredResearchProjects.length) {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              return;
+            }
+            return;
+          }
+          e.preventDefault();
+          // Tab drills deeper (into papers); Enter finalizes a whole-collection mention.
+          pickResearchProject(filteredResearchProjects[researchIdx], e.key === "Enter");
+          return;
+        }
+        if (researchStage === "papers" && (e.key === "Tab" || e.key === "Enter") && filteredPapers.length > 0) {
+          e.preventDefault();
+          pickResearchPaper(filteredPapers[researchIdx]);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setResearchStage(null);
+          setResearchFilter("");
+          return;
+        }
+        // Otherwise fall through — typing more characters narrows the filter.
+      }
+
       if (showTools && filteredTools.length > 0) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -185,6 +463,157 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
         position: "relative",
       }}
     >
+      {/* /research/... autocomplete dropdown */}
+      {researchStage && (
+        <div
+          className="fadein"
+          style={{
+            position: "absolute",
+            left: 12,
+            right: 12,
+            bottom: "calc(100% - 2px)",
+            background: "var(--bg)",
+            border: "1px solid var(--rule)",
+            borderRadius: 8,
+            boxShadow: "0 8px 24px rgba(0,0,0,.12)",
+            padding: 4,
+            zIndex: 10,
+            maxHeight: 280,
+            overflowY: "auto",
+          }}
+        >
+          <div
+            style={{
+              fontSize: 10,
+              color: "var(--ink-4)",
+              fontFamily: "var(--font-mono)",
+              padding: "4px 8px",
+              letterSpacing: ".06em",
+              textTransform: "uppercase",
+            }}
+          >
+            {researchStage === "root" && "Research Collections"}
+            {researchStage === "projects" && "Research Projects"}
+            {researchStage === "papers" && `Papers in "${activeProject?.name ?? ""}"`}
+          </div>
+
+          {researchStage === "root" && (
+            <button
+              onClick={() => expandResearchRoot()}
+              style={{
+                width: "100%",
+                padding: "8px 10px",
+                borderRadius: 6,
+                border: "none",
+                background: "color-mix(in oklab, var(--accent) 10%, transparent)",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                textAlign: "left",
+              }}
+            >
+              <Library size={14} style={{ color: "var(--accent)" }} />
+              <div style={{ flex: 1 }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700, color: "var(--accent)" }}>
+                    /research
+                  </span>
+                  <span style={{ fontSize: 12, color: "var(--ink-2)" }}>
+                    Cite from a research collection
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 1 }}>
+                  Press <span className="kbd" style={{ fontSize: 9 }}>Enter</span> or{" "}
+                  <span className="kbd" style={{ fontSize: 9 }}>Tab</span> to pick a project
+                </div>
+              </div>
+            </button>
+          )}
+
+          {researchStage === "projects" && filteredResearchProjects.length === 0 && (
+            <div style={{ padding: "8px 10px", fontSize: 11, color: "var(--ink-4)" }}>
+              {researchProjects.length === 0
+                ? "No research projects yet. Create one in research mode to add papers."
+                : "No projects match."}
+            </div>
+          )}
+
+          {researchStage === "projects" &&
+            filteredResearchProjects.map((proj, i) => (
+              <button
+                key={proj.id}
+                onClick={() => pickResearchProject(proj, false)}
+                onMouseEnter={() => setResearchIdx(i)}
+                style={{
+                  width: "100%",
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  border: "none",
+                  background: i === researchIdx ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  textAlign: "left",
+                }}
+              >
+                <Library size={14} style={{ color: "var(--accent)" }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700, color: "var(--accent)" }}>
+                      /research/{proj.slug}
+                    </span>
+                    <span style={{ fontSize: 12, color: "var(--ink-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {proj.name}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 1 }}>
+                    {proj.paper_count} paper{proj.paper_count === 1 ? "" : "s"} · Enter to cite whole collection · Tab to pick a specific paper
+                  </div>
+                </div>
+              </button>
+            ))}
+
+          {researchStage === "papers" && filteredPapers.length === 0 && (
+            <div style={{ padding: "8px 10px", fontSize: 11, color: "var(--ink-4)" }}>
+              {activePapers.length === 0 ? "Loading…" : "No papers match."}
+            </div>
+          )}
+
+          {researchStage === "papers" &&
+            filteredPapers.map((paper, i) => (
+              <button
+                key={paper.id}
+                onClick={() => pickResearchPaper(paper)}
+                onMouseEnter={() => setResearchIdx(i)}
+                style={{
+                  width: "100%",
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  border: "none",
+                  background: i === researchIdx ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: 10,
+                  textAlign: "left",
+                }}
+              >
+                <BookOpen size={14} style={{ color: "var(--accent-2)", marginTop: 2 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {paper.title}
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {paper.authors || "Unknown authors"}{paper.year ? ` · ${paper.year}` : ""}{paper.venue ? ` · ${paper.venue}` : ""}
+                  </div>
+                </div>
+              </button>
+            ))}
+        </div>
+      )}
+
       {/* Tool autocomplete dropdown */}
       {showTools && filteredTools.length > 0 && (
         <div
@@ -329,7 +758,7 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
           placeholder={
             isAgentProcessing
               ? "AI is processing..."
-              : "Ask AI to modify your LaTeX... (type @ for tools)"
+              : "Ask AI to modify your LaTeX... (@ tools · / research)"
           }
           disabled={isAgentProcessing}
           rows={1}
@@ -381,6 +810,7 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
           <span>Attach</span>
         </button>
         <span style={{ color: "var(--ink-4)" }}><span className="kbd" style={{ fontSize: 9 }}>@</span> tools</span>
+        <span style={{ color: "var(--ink-4)" }}><span className="kbd" style={{ fontSize: 9 }}>/</span> research</span>
       </div>
     </div>
   );

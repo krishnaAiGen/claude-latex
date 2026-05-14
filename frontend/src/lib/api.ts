@@ -35,7 +35,7 @@ function check401(res: Response): void {
 // Auth APIs
 
 export async function signupApi(body: {
-  email: string; password: string; name?: string; organization?: string; role: string;
+  email: string; password: string; name?: string; organization: string; role: string; institution?: string;
 }) {
   const res = await fetch(`${API_BASE}/api/auth/signup`, {
     method: "POST",
@@ -653,6 +653,19 @@ export async function fetchResearchPapers(projectId: string, q?: string): Promis
   if (q) url.searchParams.set("q", q);
   const res = await fetch(url.toString(), { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to fetch papers");
+  return res.json();
+}
+
+export interface ResearchProjectSummary {
+  id: string;
+  name: string;
+  slug: string;
+  paper_count: number;
+}
+
+export async function fetchResearchProjects(): Promise<{ projects: ResearchProjectSummary[] }> {
+  const res = await fetch(`${API_BASE}/api/projects/research-list`, { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch research projects");
   return res.json();
 }
 

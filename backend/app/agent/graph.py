@@ -157,6 +157,10 @@ async def handle_clarification(state: AgentState) -> dict:
 
 def route_after_parse(state: AgentState) -> str:
     """Route based on classification result."""
+    # /research/... mentions: citation intent is implicit; skip the classifier and go
+    # straight to the tool agent so the collection-branch prompt + tools take over.
+    if state.get("collection_refs"):
+        return "tool_agent"
     # If tool shortcut was set (e.g., @google_scholar), go straight to tool_agent
     if state.get("tool_shortcut"):
         return "tool_agent"

@@ -32,6 +32,11 @@ class AgentState(TypedDict):
     venue_preference: str | None         # User's preferred venue/field
     tool_shortcut: str | None            # "@scholar" etc — skip classification
 
+    # /research/<project>[/<paper>] mentions resolved server-side from the WS payload.
+    # Each entry: {project_id, project_name, papers: [paper_row_dict, ...], is_full_collection: bool}
+    # Plain dicts so LangGraph checkpoints stay JSON-serializable.
+    collection_refs: list[dict] | None
+
     # Rolling memory
     conversation_summary: str | None  # Compressed summary of past turns (updated every 5 turns)
     turn_count: int                   # Counts turns since last summary
