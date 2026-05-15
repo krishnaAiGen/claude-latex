@@ -1,5 +1,15 @@
 from pydantic_settings import BaseSettings
+from pydantic import field_validator
 from pathlib import Path
+
+
+# Default sentinel values that must never reach production. The validators below
+# refuse to start the process if any of these slip through (env not loaded,
+# typo in the var name, etc.).
+_JWT_DEFAULT = "change-me-in-production"
+_ADMIN_PASSWORD_DEFAULT = "admin123"
+_JWT_MIN_BYTES = 32
+_ADMIN_PASSWORD_MIN_LEN = 12
 
 
 class Settings(BaseSettings):
@@ -36,11 +46,45 @@ class Settings(BaseSettings):
 
     # Auth
     google_client_id: str = ""
-    jwt_secret: str = "change-me-in-production"
+    jwt_secret: str = _JWT_DEFAULT
     jwt_algorithm: str = "HS256"
     jwt_expire_hours: int = 72
     admin_email: str = "admin@example.com"
-    admin_password: str = "admin123"
+    admin_password: str = _ADMIN_PASSWORD_DEFAULT
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def _validate_jwt_secret(cls, v: str) -> str:
+        # Fail-fast on the public default. A silent fallback here means every
+        # token in the system can be forged with a known string.
+        if not v or v == _JWT_DEFAULT:
+            raise ValueError(
+                "JWT_SECRET is set to the public default. "
+                "Generate one with `openssl rand -base64 48` and set it in .env."
+            )
+        if len(v.encode("utf-8")) < _JWT_MIN_BYTES:
+            raise ValueError(
+                f"JWT_SECRET must be at least {_JWT_MIN_BYTES} bytes "
+                f"(got {len(v.encode('utf-8'))}). Use `openssl rand -base64 48`."
+            )
+        return v
+
+    @field_validator("admin_password")
+    @classmethod
+    def _validate_admin_password(cls, v: str) -> str:
+        # Even though auto-admin-create is being removed (audit C5), the field
+        # may still be consumed by a bootstrap script. Refuse the public default
+        # and trivially short values regardless of caller.
+        if v == _ADMIN_PASSWORD_DEFAULT:
+            raise ValueError(
+                "ADMIN_PASSWORD is set to the public default. "
+                "Set a strong value in .env or unset it entirely."
+            )
+        if v and len(v) < _ADMIN_PASSWORD_MIN_LEN:
+            raise ValueError(
+                f"ADMIN_PASSWORD must be at least {_ADMIN_PASSWORD_MIN_LEN} characters."
+            )
+        return v
 
     # Redis / Celery
     redis_url: str = "redis://localhost:6379/0"

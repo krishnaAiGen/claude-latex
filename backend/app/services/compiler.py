@@ -119,6 +119,11 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
     target = tex_file or _find_main_tex(abs_dir)
     latexmk_bin = shutil.which("latexmk")
 
+    # `-no-shell-escape` is the safe default: `\write18{cmd}` becomes a TeX error
+    # instead of a real shell exec. If you genuinely need shell-escape for a
+    # package like `minted`, `gnuplot`, or `epstopdf`, swap to `-shell-restricted`
+    # (allowlist of kpathsea-approved binaries only) — never re-enable
+    # `-shell-escape` without a sandboxed compile container.
     if latexmk_bin:
         proc = await asyncio.create_subprocess_exec(
             latexmk_bin,
@@ -126,7 +131,7 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
             "-f",
             "-g",
             "-interaction=nonstopmode",
-            "-shell-escape",
+            "-no-shell-escape",
             "-synctex=1",
             "-outdir=" + abs_dir,
             target,
@@ -139,7 +144,7 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
         proc = await asyncio.create_subprocess_exec(
             pdflatex_bin,
             "-interaction=nonstopmode",
-            "-shell-escape",
+            "-no-shell-escape",
             "-synctex=1",
             "-output-directory", abs_dir,
             target,

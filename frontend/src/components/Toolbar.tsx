@@ -5,7 +5,7 @@ import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDow
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
-import { getPdfUrl } from "@/lib/api";
+import { fetchPdfBlobUrl } from "@/lib/api";
 import { AVAILABLE_MODELS } from "@/lib/types";
 import DraftStatusChip from "@/components/DraftStatusChip";
 import PresenceStack from "@/components/PresenceStack";
@@ -295,15 +295,30 @@ export default function Toolbar() {
         ))}
 
         {appMode === "writing" && (
-          <a
-            href={currentProjectId ? getPdfUrl(currentProjectId) : "#"}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
             className="btn ghost sm"
+            disabled={!currentProjectId}
+            onClick={async () => {
+              // We can't use a plain <a href=…?token=…> anymore because the
+              // PDF endpoint moved auth into the Authorization header (audit C4
+              // PDF leg). Fetch with the header, hand the user a blob URL.
+              if (!currentProjectId) return;
+              try {
+                const url = await fetchPdfBlobUrl(currentProjectId);
+                window.open(url, "_blank", "noopener,noreferrer");
+                // Blob URLs leak memory if never revoked; 60s is plenty for the
+                // new tab to load the bytes, after which the data has been
+                // copied into the tab's own document.
+                setTimeout(() => URL.revokeObjectURL(url), 60_000);
+              } catch (err) {
+                console.error("Failed to open PDF:", err);
+              }
+            }}
           >
             <Download size={13} />
             PDF
-          </a>
+          </button>
         )}
 
         {appMode === "review" && (

@@ -22,6 +22,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+# ─── Upload hardening ────────────────────────────────────────────────────────
+# Tune to actual workload. LaTeX projects + figures + bib are typically <10 MB.
+MAX_UPLOAD_BYTES       = 50 * 1024 * 1024      # 50 MB raw upload
+MAX_TOTAL_UNCOMPRESSED = 200 * 1024 * 1024     # 200 MB after decompression
+MAX_FILE_COUNT         = 1000                   # entries per archive
+MAX_PER_FILE_BYTES     = 50 * 1024 * 1024      # any single member ≤ 50 MB
+MAX_COMPRESSION_RATIO  = 100                    # uncompressed/compressed ratio per entry
+
+
 def _invalid_file_op(e: Exception, op: str) -> HTTPException:
     sentry_sdk.capture_exception(e)
     logger.warning("file_store %s failed: %r", op, e)
@@ -142,6 +151,11 @@ async def upload_files(
         data = await file.read()
         filename = file.filename or "upload"
 
+        # Cap raw upload size before doing any further work. Catches both giant
+        # legitimate uploads and the outer envelope of a zip-bomb.
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Upload too large")
+
         if filename.lower().endswith(".zip"):
             paths = []
             print(f"[ZIP UPLOAD] Extracting {filename} for project {project_id}, owner {owner_id}")
@@ -155,16 +169,79 @@ async def upload_files(
                 pass  # No existing main.tex — fine
 
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                for entry in zf.infolist():
+                infos = zf.infolist()
+
+                # Reject pathological archive shapes up front, before we touch
+                # decompression. A zip-bomb's danger isn't in opening the metadata;
+                # it's in expanding the members.
+                if len(infos) > MAX_FILE_COUNT:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Archive has too many entries ({len(infos)} > {MAX_FILE_COUNT})",
+                    )
+                total_uncompressed = sum(i.file_size for i in infos)
+                if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Archive decompresses to too much data",
+                    )
+
+                for entry in infos:
                     # Skip directory entries and macOS metadata
                     if entry.filename.endswith("/") or "__MACOSX" in entry.filename:
                         continue
                     # Skip hidden files
                     if os.path.basename(entry.filename).startswith("."):
                         continue
-                    entry_data = zf.read(entry.filename)
-                    zip_dir = os.path.dirname(entry.filename)
-                    zip_base = os.path.basename(entry.filename)
+
+                    # Zip-slip: reject any entry whose normalized path tries to escape
+                    # the project tree. `os.path.normpath` collapses `..` segments but
+                    # leaves them in place if they'd land above the root — that's what
+                    # the .startswith("..") check catches.
+                    clean = os.path.normpath(entry.filename).lstrip("/")
+                    if (
+                        clean.startswith("..")
+                        or os.path.isabs(entry.filename)
+                        or "\\" in entry.filename
+                    ):
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Refusing path-traversal entry: {entry.filename}",
+                        )
+
+                    # Per-entry size cap.
+                    if entry.file_size > MAX_PER_FILE_BYTES:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Entry too large: {entry.filename}",
+                        )
+
+                    # Per-entry compression-ratio cap — the 42.zip pattern (tiny
+                    # compressed, gigantic declared file_size). Catches members that
+                    # individually slip under the total-size guard but have absurd
+                    # expansion ratios.
+                    if (
+                        entry.compress_size > 0
+                        and entry.file_size / entry.compress_size > MAX_COMPRESSION_RATIO
+                    ):
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Suspicious compression ratio: {entry.filename}",
+                        )
+
+                    # Stream-read with a hard byte cap — defense-in-depth against
+                    # archives that lie in their file_size header. Even if the header
+                    # said "1 KB", the stream stops at MAX_PER_FILE_BYTES + 1.
+                    with zf.open(entry, "r") as src:
+                        entry_data = src.read(MAX_PER_FILE_BYTES + 1)
+                    if len(entry_data) > MAX_PER_FILE_BYTES:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Entry exceeded declared size: {entry.filename}",
+                        )
+
+                    zip_dir = os.path.dirname(clean)
+                    zip_base = os.path.basename(clean)
                     if parent_path and zip_dir:
                         entry_parent = f"{parent_path}/{zip_dir}"
                     elif parent_path:

@@ -29,8 +29,16 @@ export function useWebSocket() {
 
     ws.onclose = (event) => {
       useEditorStore.getState().setWsConnected(false);
-      // Don't reconnect on auth failures — redirect to login
-      if (event.code === 4001 || event.code === 4002) {
+      // Auth-fail signals from the backend:
+      //   4001 / 4002 — application close codes our /ws endpoint sends after
+      //                 accept() when the JWT is missing/expired or the
+      //                 project_id is absent (see backend/app/routers/ws.py).
+      //   1008        — RFC 6455 "policy violation". Belt-and-braces in case
+      //                 we ever revert to closing pre-accept; without this the
+      //                 FE would treat policy rejections as network blips and
+      //                 hot-loop reconnects with a bad token.
+      // Any of these → log the user out and redirect; do NOT reconnect.
+      if (event.code === 4001 || event.code === 4002 || event.code === 1008) {
         console.warn("WebSocket auth failed (code %d) — redirecting to login", event.code);
         useEditorStore.getState().logout();
         window.location.href = "/login";

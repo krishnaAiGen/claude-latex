@@ -125,15 +125,30 @@ async def _resolve_collection_refs(
 @router.websocket("/ws")
 async def websocket_endpoint(
     ws: WebSocket,
-    token: str = Query(default=""),
     project_id: str = Query(default=""),
 ):
-    # Accept first so we can send close frames cleanly
-    await ws.accept()
+    # Auth moved out of the URL query string (audit C4). The client sends two
+    # subprotocols on the WS handshake: ["scholarsk.jwt.v1", "<jwt>"]. We pick
+    # the first as the negotiated protocol (echoed back to the client per RFC
+    # 6455) and validate the JWT from the second. This keeps tokens out of
+    # browser history, Referer headers, proxy logs, and Sentry breadcrumbs.
+    raw_protocols = ws.headers.get("sec-websocket-protocol", "")
+    protocols = [p.strip() for p in raw_protocols.split(",") if p.strip()]
+    token = ""
+    if len(protocols) >= 2 and protocols[0] == "scholarsk.jwt.v1":
+        token = protocols[1]
 
-    # Validate JWT from query param
+    # Accept FIRST so we can deliver application-defined close codes (4001 / 4002)
+    # to the browser. If we close before accept(), the browser reports
+    # event.code === 1006 with no application code, and the FE handler in
+    # useWebSocket.ts can't distinguish "auth failed" from "network blip" — it
+    # would hot-loop reconnects instead of forcing a logout/redirect.
+    await ws.accept(subprotocol="scholarsk.jwt.v1")
+
     payload = decode_token(token) if token else None
     if not payload or "sub" not in payload:
+        # Application close codes (4000-4999 range, per RFC 6455). 4001 is the
+        # convention used by the existing FE auth-fail branch.
         await ws.close(code=4001, reason="Unauthorized")
         return
     if not project_id:

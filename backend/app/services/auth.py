@@ -168,13 +168,13 @@ def verify_google_token(credential: str) -> dict:
     )
 
 
-async def ensure_admin_exists(db: AsyncSession) -> None:
-    admin = await get_user_by_email(db, settings.admin_email)
-    if not admin:
-        await create_user(
-            db,
-            email=settings.admin_email,
-            password=settings.admin_password,
-            name="Admin",
-            is_admin=True,
-        )
+# NOTE: `ensure_admin_exists` was deliberately removed (audit C5). The old
+# implementation auto-provisioned an admin user with whatever credentials
+# happened to be in settings.admin_email / settings.admin_password, which
+# defaulted to the public-known `admin@example.com` / `admin123`. A forgotten
+# env override meant any deployment shipped with a known-good admin login.
+#
+# To create an admin user now, run the one-shot bootstrap script:
+#   python -m scripts.bootstrap_admin --email you@example.com
+# It prompts for a strong password interactively and refuses to run if a user
+# with that email already exists.

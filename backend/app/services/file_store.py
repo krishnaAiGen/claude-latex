@@ -1,6 +1,33 @@
 """File store - delegates to S3 with user+project scoped paths."""
 
+import os
+
 from app.services import s3_store
+
+
+def _validate_segment(value: str, label: str) -> str:
+    """Reject path segments that try to escape the project root.
+
+    Called on filename / parent_path before any concatenation happens. Catches:
+      - absolute paths (`/etc/passwd`, `C:\\…`)
+      - parent-directory traversal (`..`, `foo/../bar`)
+      - Windows-style backslash separators
+      - NUL bytes (some filesystems / S3 misbehave)
+    Allows ordinary slash-separated subpaths so callers can still write into
+    nested folders like `chapters/intro.tex`.
+    """
+    if value is None:
+        return ""
+    if "\x00" in value or "\\" in value:
+        raise ValueError(f"Invalid {label}: unsupported character")
+    if value.startswith("/"):
+        raise ValueError(f"Invalid {label}: absolute paths not allowed")
+    # normpath collapses '..' segments but preserves leading ones if they'd
+    # escape — that's the signal we want to reject.
+    normalized = os.path.normpath(value) if value else ""
+    if normalized == ".." or normalized.startswith("../") or "/../" in normalized:
+        raise ValueError(f"Invalid {label}: path traversal not allowed")
+    return normalized
 
 
 def list_files(user_id: str, project_id: str) -> list[dict]:
@@ -42,6 +69,12 @@ def rename_path(user_id: str, project_id: str, old_path: str, new_path: str) -> 
 
 
 def save_upload(user_id: str, project_id: str, filename: str, parent_path: str, data: bytes) -> str:
-    rel = f"{parent_path}/{filename}".lstrip("/") if parent_path else filename
+    # The zip-upload router does its own per-entry validation, but this is the
+    # last common chokepoint for every upload path — defense in depth.
+    safe_filename = _validate_segment(filename, "filename")
+    safe_parent = _validate_segment(parent_path, "parent_path")
+    if not safe_filename or safe_filename.endswith("/"):
+        raise ValueError("Invalid filename")
+    rel = f"{safe_parent}/{safe_filename}".lstrip("/") if safe_parent else safe_filename
     s3_store.upload_file(user_id, project_id, rel, data)
     return rel

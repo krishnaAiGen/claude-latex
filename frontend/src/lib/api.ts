@@ -215,9 +215,30 @@ export async function synctexLookup(
   return res.json();
 }
 
+// Plain URL — no auth in the query string anymore (audit C4). Callers that hit
+// this endpoint must send the JWT in the `Authorization: Bearer` header.
+// react-pdf accepts a `{ url, httpHeaders }` object on its <Document file=…>
+// prop; use `getPdfFile` below for that path.
 export function getPdfUrl(projectId: string): string {
-  const token = getToken() || "";
-  return `${API_BASE}/api/projects/${projectId}/pdf?token=${encodeURIComponent(token)}`;
+  return `${API_BASE}/api/projects/${projectId}/pdf`;
+}
+
+export function getPdfFile(projectId: string): { url: string; httpHeaders: Record<string, string> } {
+  return {
+    url: getPdfUrl(projectId),
+    httpHeaders: authHeaders() as Record<string, string>,
+  };
+}
+
+// Fetch the PDF as a Blob (for downloads / new-tab opens, which can't send
+// Authorization headers via a plain <a href>). Caller is responsible for
+// revoking the resulting object URL when it's done.
+export async function fetchPdfBlobUrl(projectId: string): Promise<string> {
+  const res = await fetch(getPdfUrl(projectId), { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to fetch PDF");
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
 }
 
 // File management APIs (project-scoped)
