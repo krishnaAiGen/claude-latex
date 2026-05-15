@@ -15,9 +15,12 @@ services:
       - REDIS_URL=redis://redis:6379/0
     volumes:
       - ./backend/storage:/app/storage
-      - /var/run/docker.sock:/var/run/docker.sock
+      # NOTE: the /var/run/docker.sock mount was removed (audit C2). Nothing in
+      # the backend Python code uses it — the latex compile path shells out to
+      # pdflatex/latexmk directly inside this container. If you ever reintroduce
+      # docker-in-docker, do it via a dedicated compile sidecar over HTTP, not
+      # by mounting the host socket.
     depends_on:
-      - latex-compiler
       - redis
 
   latex-compiler:

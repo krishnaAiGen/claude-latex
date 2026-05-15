@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { ZoomIn, ZoomOut, FileCode, Copy, Check } from "lucide-react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import { useEditorStore } from "@/store/editorStore";
+import { getToken } from "@/lib/auth";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
@@ -138,7 +139,19 @@ export default function PdfPreviewPanel() {
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string; sentence: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const fileUrl = pdfUrl ? `${pdfUrl}&t=${pdfTimestamp}` : null;
+  // Build the file descriptor react-pdf consumes. Audit C4: the JWT used to
+  // live in the URL query string (?token=…); it now travels in the request
+  // header so it can't leak via browser history, Referer, or proxy access logs.
+  // react-pdf re-fetches whenever this object identity changes — useMemo keeps
+  // it stable across renders as long as pdfUrl / pdfTimestamp don't move.
+  const pdfFile = useMemo(() => {
+    if (!pdfUrl) return null;
+    const token = getToken();
+    return {
+      url: `${pdfUrl}?t=${pdfTimestamp}`,
+      httpHeaders: token ? { Authorization: `Bearer ${token}` } : {},
+    };
+  }, [pdfUrl, pdfTimestamp]);
 
   const handleWheel = useCallback((e: WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
@@ -292,7 +305,7 @@ export default function PdfPreviewPanel() {
           </div>
         )}
 
-        {!fileUrl && compilationStatus !== "compiling" && (
+        {!pdfFile && compilationStatus !== "compiling" && (
           <div className="flex items-center justify-center h-full">
             <p className="text-sm text-center" style={{ color: "var(--ink-3)" }}>
               {myRole === "commenter" || myRole === "viewer"
@@ -302,9 +315,9 @@ export default function PdfPreviewPanel() {
           </div>
         )}
 
-        {fileUrl && compilationStatus !== "compiling" && (
+        {pdfFile && compilationStatus !== "compiling" && (
           <Document
-            file={fileUrl}
+            file={pdfFile}
             onLoadSuccess={({ numPages: n }) => setNumPages(n)}
             onLoadError={() => setPdfUrl(null)}
             className="flex flex-col items-center py-4 gap-4"

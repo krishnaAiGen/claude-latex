@@ -18,7 +18,6 @@ from app.models.user import Project
 from app.models.collaboration import ProjectMember
 from app.services.compiler import compile_latex, get_cache_dir, _find_main_tex, _run_pdflatex
 from app.services.s3_store import write_file_text as s3_write, upload_from_dir as s3_upload
-from app.services.auth import decode_token
 from app.middleware.auth import get_current_user
 
 router = APIRouter()
@@ -196,15 +195,21 @@ async def synctex_lookup(
 
 
 @router.get("/projects/{project_id}/pdf")
-async def get_pdf(project_id: str, token: str = Query(default=""), db: AsyncSession = Depends(get_db)):
-    """Serve PDF from local cache, falling back to S3 on cache miss (e.g. after server restart)."""
+async def get_pdf(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve PDF from local cache, falling back to S3 on cache miss (e.g. after server restart).
+
+    Auth moved off the URL (audit C4): clients now send `Authorization: Bearer <jwt>`
+    via the standard middleware. The previous `?token=…` query param leaked the JWT
+    into browser history, Referer, proxy logs, and Sentry breadcrumbs. The frontend's
+    react-pdf <Document> passes the same JWT via httpHeaders.
+    """
     from app.services.s3_store import read_file as s3_read_file
 
-    payload = decode_token(token) if token else None
-    if not payload or "sub" not in payload:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    user_id = payload["sub"]
+    user_id = user["id"]
     owner_id = await _get_owner_id(db, project_id, user_id)
     cache_dir = get_cache_dir(owner_id, project_id)
     pdf_path = os.path.join(cache_dir, "main.pdf")

@@ -29,7 +29,6 @@ import app.models.user_review  # noqa: F401 — registers user_reviews table wit
 import app.models.research  # noqa: F401 — registers research_papers table with Base.metadata
 import app.models.waitlist  # noqa: F401 — registers waitlist_signups table with Base.metadata
 import app.models.feedback  # noqa: F401 — registers message_feedback table with Base.metadata
-from app.services.auth import ensure_admin_exists
 from app.services.venue_index import load_venues
 from app.services.usage_tracker import run_reservation_sweeper
 from app.agent.graph import init_agent, shutdown_agent
@@ -79,9 +78,8 @@ async def startup():
     # Create database tables (schema managed by Alembic)
     await init_db()
 
-    # Ensure admin user exists
-    async with AsyncSessionLocal() as db:
-        await ensure_admin_exists(db)
+    # Auto-admin-create was removed (audit C5). To bootstrap an admin user, run
+    # `python -m scripts.bootstrap_admin --email you@example.com` once.
 
     # Load SCImago venue index into memory
     load_venues()

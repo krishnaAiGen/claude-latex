@@ -76,7 +76,11 @@ export function useReviewChat() {
     const token = getToken();
     if (!token) return null;
 
-    const ws = new WebSocket(`${WS_BASE}/ws?token=${encodeURIComponent(token)}&project_id=${currentProjectId}`);
+    // JWT auth moved off the URL (audit C4). See lib/ws.ts for the same pattern.
+    const ws = new WebSocket(
+      `${WS_BASE}/ws?project_id=${encodeURIComponent(currentProjectId)}`,
+      ["scholarsk.jwt.v1", token],
+    );
 
     ws.onopen = () => {
       // Send any queued message
