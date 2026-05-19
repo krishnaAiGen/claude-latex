@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope } from "lucide-react";
+import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -104,6 +104,8 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     user,
     selectedModel,
     setSelectedModel,
+    lockedPaper,
+    setLockedPaper,
   } = useEditorStore();
 
   const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
@@ -260,11 +262,11 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     setResearchProcessing(true);
     clearResearchStreaming();
 
-    sendResearchMessage(question, undefined, undefined, activePaper?.id);
+    sendResearchMessage(question, undefined, undefined, activePaper?.id ?? lockedPaper?.id);
     setInput("");
     setActivePaper(null);
     setSlashPicker(null);
-  }, [input, activePaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, clearResearchStreaming, sendResearchMessage]);
+  }, [input, activePaper, lockedPaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, clearResearchStreaming, sendResearchMessage]);
 
   const userInitial = (user?.name || user?.email || "U")[0].toUpperCase();
 
@@ -320,7 +322,19 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           </div>
         )}
 
-        {researchChatMessages.map((msg, msgIdx) => (
+        {researchChatMessages.map((msg, msgIdx) => msg.kind === "divider" ? (
+          <div
+            key={msg.id}
+            className="fadein"
+            style={{
+              textAlign: "center", fontSize: 10.5, color: "var(--ink-4)",
+              fontFamily: "var(--font-mono)", margin: "6px 0", letterSpacing: ".05em",
+              textTransform: "uppercase",
+            }}
+          >
+            ─── {msg.content} ───
+          </div>
+        ) : (
           <div
             key={msg.id}
             className="fadein"
@@ -505,6 +519,30 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
             </div>
           )}
 
+          {lockedPaper && (
+            <div style={{
+              display: "flex", alignItems: "center", gap: 6, padding: "4px 8px",
+              marginBottom: 6, borderRadius: 6,
+              background: "color-mix(in oklab, var(--accent) 8%, transparent)",
+              border: "1px solid color-mix(in oklab, var(--accent) 20%, transparent)",
+              fontSize: 11, color: "var(--ink-2)", fontFamily: "var(--font-mono)",
+            }}>
+              <FileText size={11} />
+              <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                Chatting with: {lockedPaper.title}
+              </span>
+              <button
+                onClick={() => setLockedPaper(null)}
+                title="Unlock"
+                style={{
+                  appearance: "none", background: "transparent", border: "none",
+                  cursor: "pointer", padding: 2, display: "flex", color: "var(--ink-3)",
+                }}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          )}
           <div style={{
             background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 12,
             transition: "border-color .15s, box-shadow .15s",
@@ -522,7 +560,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                 }
                 if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
               }}
-              placeholder={activePaper ? "Ask a question about this paper…" : "Ask about papers, brainstorm, draft sections… (/ to select a paper)"}
+              placeholder={activePaper ? "Ask a question about this paper…" : lockedPaper ? "Ask anything about this paper…" : "Ask about papers, brainstorm, draft sections… (/ to select a paper)"}
               disabled={isResearchProcessing}
               rows={2}
               style={{
