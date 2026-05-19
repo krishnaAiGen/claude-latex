@@ -24,6 +24,7 @@ from app.models.research import ResearchPaper
 from app.review.knowledge_base import _detect_sections_pdf, _unwrap_pdf_lines
 
 logger = logging.getLogger("paper_indexer")
+logger.setLevel(logging.INFO)
 
 
 async def _embed_texts(texts: list[str]) -> list[list[float]]:
@@ -50,12 +51,20 @@ def _extract_sections(pdf_bytes: bytes) -> list[dict]:
 
     raw_sections = _detect_sections_pdf(unwrapped)
 
+    logger.info(
+        "[CHUNKING] pdf pages=%d total_lines=%d raw_sections=%d full_chars=%d",
+        num_pages, total_lines, len(raw_sections), len(full_text),
+    )
+
     def line_to_page(line_num: int) -> int:
         return max(1, min(num_pages, int(line_num / total_lines * num_pages) + 1))
 
     if not raw_sections:
-        # Fallback: treat whole paper as one section
-        return [{"name": "paper", "text": full_text[:12000], "page_start": 1, "page_end": num_pages}]
+        logger.warning(
+            "[CHUNKING] no sections detected — using whole paper as one chunk (chars=%d)",
+            len(full_text),
+        )
+        return [{"name": "paper", "text": full_text, "page_start": 1, "page_end": num_pages}]
 
     # Assign end lines
     for i, sec in enumerate(raw_sections):
@@ -66,14 +75,26 @@ def _extract_sections(pdf_bytes: bytes) -> list[dict]:
         sec_lines = lines[sec["start_line"] + 1 : sec["end_line"] + 1]
         sec_text = "\n".join(sec_lines).strip()
         if not sec_text or len(sec_text.split()) < 8:
+            logger.info(
+                "[CHUNKING]   skip '%s' — too short (words=%d)",
+                sec["title"], len(sec_text.split()),
+            )
             continue
+        page_start = line_to_page(sec["start_line"])
+        page_end = line_to_page(sec["end_line"])
+        logger.info(
+            "[CHUNKING]   section name='%s' pages=%d-%d words=%d chars=%d",
+            sec["title"].lower(), page_start, page_end, len(sec_text.split()), len(sec_text),
+        )
         sections.append({
             "name": sec["title"].lower(),
-            "text": sec_text[:6000],  # cap per-section at ~1500 tokens
-            "page_start": line_to_page(sec["start_line"]),
-            "page_end": line_to_page(sec["end_line"]),
+            "text": sec_text,
+            "page_start": page_start,
+            "page_end": page_end,
         })
 
+    total_chars = sum(len(s["text"]) for s in sections)
+    logger.info("[CHUNKING] DONE sections=%d total_chars=%d", len(sections), total_chars)
     return sections
 
 
@@ -119,7 +140,13 @@ def retrieve_sections(payload: dict, question_vector: list[float], query_text: s
     sections = payload.get("sections", [])
     bm25_b64 = payload.get("bm25_index")
 
+    logger.info(
+        "[RETRIEVAL] query=%r page=%s candidates=%d",
+        query_text[:200], page, len(sections),
+    )
+
     if not sections:
+        logger.warning("[RETRIEVAL] no sections in payload — returning empty")
         return []
 
     pinned: list[dict] = []
@@ -130,6 +157,10 @@ def retrieve_sections(payload: dict, question_vector: list[float], query_text: s
         if "abstract" in sec["name"]:
             pinned.append(sec)
             pinned_names.add(sec["name"])
+            logger.info(
+                "[RETRIEVAL]   PIN-abstract '%s' (pages %d-%d, %d chars)",
+                sec["name"], sec["page_start"], sec["page_end"], len(sec["text"]),
+            )
             break
 
     # Include section covering the selected page
@@ -138,11 +169,19 @@ def retrieve_sections(payload: dict, question_vector: list[float], query_text: s
             if sec["name"] not in pinned_names and sec["page_start"] <= page <= sec["page_end"]:
                 pinned.append(sec)
                 pinned_names.add(sec["name"])
+                logger.info(
+                    "[RETRIEVAL]   PIN-page=%d '%s' (pages %d-%d, %d chars)",
+                    page, sec["name"], sec["page_start"], sec["page_end"], len(sec["text"]),
+                )
                 break
 
     # Hybrid retrieval over remaining sections
     remaining = [s for s in sections if s["name"] not in pinned_names]
     if not remaining:
+        logger.info(
+            "[RETRIEVAL] DONE final_sections=%s (only pinned)",
+            [s["name"] for s in pinned],
+        )
         return pinned
 
     n = len(remaining)
@@ -157,6 +196,7 @@ def retrieve_sections(payload: dict, question_vector: list[float], query_text: s
         cosine_scores = (vecs / norms) @ q
     else:
         cosine_scores = np.zeros(n)
+        logger.warning("[RETRIEVAL] cosine disabled — no question_vector or section vectors")
 
     # BM25 keyword scores
     if bm25_b64 and query_text:
@@ -171,7 +211,8 @@ def retrieve_sections(payload: dict, question_vector: list[float], query_text: s
             bm25_max = bm25_scores.max()
             if bm25_max > 0:
                 bm25_scores = bm25_scores / bm25_max
-        except Exception:
+        except Exception as e:
+            logger.warning("[RETRIEVAL] BM25 scoring failed: %s", e)
             bm25_scores = np.zeros(n)
     else:
         bm25_scores = np.zeros(n)
@@ -179,8 +220,23 @@ def retrieve_sections(payload: dict, question_vector: list[float], query_text: s
     # Hybrid combination — same weights as review system (0.6 cosine + 0.4 BM25)
     final_scores = 0.6 * cosine_scores + 0.4 * bm25_scores
 
-    top_indices = np.argsort(final_scores)[::-1][:3]
+    # Log every candidate, sorted descending by hybrid
+    order = np.argsort(final_scores)[::-1]
+    for rank, i in enumerate(order):
+        marker = " ← PICK" if rank < 3 else ""
+        logger.info(
+            "[RETRIEVAL]   rank=%d '%s' cosine=%.3f bm25=%.3f hybrid=%.3f%s",
+            rank + 1, remaining[i]["name"],
+            float(cosine_scores[i]), float(bm25_scores[i]), float(final_scores[i]),
+            marker,
+        )
+
+    top_indices = order[:3]
     for i in top_indices:
         pinned.append(remaining[i])
 
+    logger.info(
+        "[RETRIEVAL] DONE final_sections=%s",
+        [(s["name"], len(s["text"])) for s in pinned],
+    )
     return pinned

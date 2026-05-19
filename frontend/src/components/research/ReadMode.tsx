@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles } from "lucide-react";
+import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
@@ -26,7 +26,7 @@ interface Props {
 }
 
 export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: Props) {
-  const { researchPapers, setResearchPapers, token, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
+  const { researchPapers, setResearchPapers, token, researchLibraryFilters, setResearchLibraryFilters, lockedPaper, setLockedPaper, addResearchChatMessage } = useEditorStore();
   const { query: queueSearch, filter: queueFilter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType } = researchLibraryFilters;
   const setQueueSearch = (v: string) => setResearchLibraryFilters({ query: v });
   const setQueueFilter = (v: string) => setResearchLibraryFilters({ filter: v });
@@ -86,6 +86,24 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const handleUploadClick = useCallback(() => {
     fileInputRef.current?.click();
   }, []);
+
+  const isLocked = !!paper && lockedPaper?.id === paper.id;
+  const onToggleLock = useCallback(() => {
+    if (!paper) return;
+    if (isLocked) {
+      setLockedPaper(null);
+      return;
+    }
+    const prefix = lockedPaper && lockedPaper.id !== paper.id ? "Now chatting with" : "Chatting with";
+    addResearchChatMessage({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      kind: "divider",
+      content: `${prefix}: ${paper.title}`,
+      timestamp: new Date(),
+    });
+    setLockedPaper({ id: paper.id, title: paper.title });
+  }, [paper, isLocked, lockedPaper, setLockedPaper, addResearchChatMessage]);
 
   const handleFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -434,6 +452,16 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             )}
             {uploadError && (
               <span style={{ fontSize: 10.5, color: "var(--err)", fontFamily: "var(--font-mono)" }}>{uploadError}</span>
+            )}
+            {paper.has_pdf && (
+              <button
+                className="btn ghost sm"
+                onClick={onToggleLock}
+                title={isLocked ? "Stop chatting with this PDF" : "Lock chat to this PDF"}
+                style={isLocked ? { background: "color-mix(in oklab, var(--accent) 12%, transparent)", color: "var(--accent)" } : undefined}
+              >
+                <MessageSquare size={11} /> {isLocked ? "Chatting with PDF" : "Chat with PDF"}
+              </button>
             )}
             <button className="btn ghost sm" onClick={handleUploadClick} disabled={uploading}>
               <Upload size={11} /> {uploading ? "Uploading…" : paper.has_pdf ? "Replace PDF" : "Upload PDF"}

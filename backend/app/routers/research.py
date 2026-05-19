@@ -373,6 +373,17 @@ class AskPaperRequest(BaseModel):
     selected_text: str | None = None
     page: int | None = None
     abstract: str | None = None  # used when no PDF — answer from abstract only
+    model: str | None = None  # OpenRouter model id from top-bar dropdown; falls back to settings.meta_model
+
+
+# Whitelist mirrors AVAILABLE_MODELS in frontend/src/lib/types.ts.
+# Anything else falls back to settings.meta_model.
+ALLOWED_ASK_MODELS: set[str] = {
+    "anthropic/claude-sonnet-4.6",
+    "deepseek/deepseek-v4-pro",
+    "moonshotai/kimi-k2.6",
+    "google/gemini-3-flash-preview",
+}
 
 
 def _step(step: str, message: str, color: str = "var(--accent-2)") -> str:
@@ -415,7 +426,19 @@ async def ask_paper(
         # cancelled (browser tab closed) before OpenRouter emits final usage.
         prompt_chars = 0
         output_chars = 0
-        model_used = settings.meta_model
+
+        # Section E2: honor top-bar dropdown via whitelist, else fall back.
+        requested_model = (body.model or "").strip()
+        model_used = requested_model if requested_model in ALLOWED_ASK_MODELS else settings.meta_model
+        if requested_model and requested_model != model_used:
+            logger.warning("[ASK] unknown model=%r → falling back to %s", requested_model, model_used)
+
+        logger.info("=" * 80)
+        logger.info("[ASK] paper_id=%s project_id=%s user=%s", paper_id, project_id, user.get("id"))
+        logger.info("[ASK] question=%r", body.question)
+        logger.info("[ASK] selected_text=%r", (body.selected_text or "")[:500])
+        logger.info("[ASK] page=%s has_pdf=%s", body.page, paper.has_pdf)
+        logger.info("[ASK] model_used=%s (requested=%r)", model_used, requested_model or "—")
         try:
             if not paper.has_pdf:
                 # ── Abstract-only path ──────────────────────────────────────
@@ -460,6 +483,16 @@ async def ask_paper(
 
                 yield _step("Retrieving context", "Scoring sections with hybrid search (cosine + BM25)…", "var(--accent-2)")
                 context_sections = retrieve_sections(payload, question_vector, query_text, body.page)
+
+                # Dump full retrieved chunks to terminal for hallucination triage.
+                logger.info("[ASK] === retrieved %d chunks ===", len(context_sections))
+                for idx, sec in enumerate(context_sections):
+                    logger.info(
+                        "[ASK] --- chunk %d: name='%s' pages=%d-%d chars=%d ---",
+                        idx + 1, sec["name"], sec["page_start"], sec["page_end"], len(sec["text"]),
+                    )
+                    logger.info("[ASK] %s", sec["text"])
+
                 section_names = ", ".join(s["name"] for s in context_sections) or "none"
                 yield _step("Context ready", f"Using: {section_names}", "var(--ok)")
 
@@ -492,6 +525,14 @@ async def ask_paper(
                 if isinstance(c, str):
                     prompt_chars += len(c)
 
+            # Dump full prompt to terminal for hallucination triage.
+            logger.info("[ASK] === final prompt to LLM (model=%s) ===", model_used)
+            for m in messages:
+                content = m.get("content", "")
+                logger.info("[ASK] role=%s len=%d", m.get("role"), len(content) if isinstance(content, str) else 0)
+                logger.info("[ASK] %s", content)
+            logger.info("[ASK] === prompt total_chars=%d ===", prompt_chars)
+
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
             stream = await client.chat.completions.create(
                 model=model_used,
@@ -501,6 +542,7 @@ async def ask_paper(
                 stream_options={"include_usage": True},
             )
             usage_obj = None
+            full_output = ""
             async for chunk in stream:
                 # OpenRouter emits a final chunk whose choices=[] and usage is set.
                 if getattr(chunk, "usage", None) is not None:
@@ -508,11 +550,16 @@ async def ask_paper(
                 delta = chunk.choices[0].delta.content if chunk.choices else None
                 if delta:
                     output_chars += len(delta)
+                    full_output += delta
                     yield f"data: {json.dumps({'type': 'text', 'text': delta})}\n\n"
+
+            logger.info("[ASK] === LLM output (chars=%d) ===", len(full_output))
+            logger.info("[ASK] %s", full_output)
 
             if usage_obj is not None:
                 input_tokens = getattr(usage_obj, "prompt_tokens", 0) or 0
                 output_tokens = getattr(usage_obj, "completion_tokens", 0) or 0
+                logger.info("[ASK] usage prompt=%d completion=%d", input_tokens, output_tokens)
                 await record_usage(
                     user["id"], project_id, "research", "ask_paper",
                     model_used, input_tokens, output_tokens,
@@ -520,6 +567,7 @@ async def ask_paper(
                 # Clear the accumulators so the finally block doesn't double-bill.
                 prompt_chars = 0
                 output_chars = 0
+            logger.info("=" * 80)
 
         except Exception as e:
             sentry_sdk.capture_exception(e)

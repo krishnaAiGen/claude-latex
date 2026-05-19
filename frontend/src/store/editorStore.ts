@@ -160,6 +160,7 @@ interface EditorStore {
   researchStreaming: string;
   isResearchProcessing: boolean;
   researchEditorInstance: Editor | null;
+  lockedPaper: { id: string; title: string } | null;
   setResearchPapers: (papers: ResearchPaperData[]) => void;
   addResearchPaper: (paper: ResearchPaperData) => void;
   removeResearchPaper: (id: string) => void;
@@ -170,6 +171,7 @@ interface EditorStore {
   clearResearchStreaming: () => void;
   setResearchProcessing: (p: boolean) => void;
   setResearchEditorInstance: (editor: Editor | null) => void;
+  setLockedPaper: (paper: { id: string; title: string } | null) => void;
 
   // Left sidebar
   leftTab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks";
@@ -400,6 +402,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   researchStreaming: "",
   isResearchProcessing: false,
   researchEditorInstance: null,
+  lockedPaper: null,
   setResearchPapers: (papers) => set({ researchPapers: papers }),
   addResearchPaper: (paper) => set((s) => ({ researchPapers: [paper, ...s.researchPapers] })),
   removeResearchPaper: (id) => set((s) => ({ researchPapers: s.researchPapers.filter((p) => p.id !== id) })),
@@ -410,6 +413,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   clearResearchStreaming: () => set({ researchStreaming: "" }),
   setResearchProcessing: (p) => set({ isResearchProcessing: p }),
   setResearchEditorInstance: (editor) => set({ researchEditorInstance: editor }),
+  setLockedPaper: (paper) => set({ lockedPaper: paper }),
 
   // Collaboration
   myRole: null,

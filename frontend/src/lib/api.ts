@@ -778,11 +778,12 @@ export async function* askPaperQuestion(
   selectedText?: string,
   page?: number,
   abstract?: string,
+  model?: string,
 ): AsyncGenerator<{ type: string; text?: string; step?: string; message?: string; color?: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/ask`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ question, selected_text: selectedText, page, abstract }),
+    body: JSON.stringify({ question, selected_text: selectedText, page, abstract, model }),
   });
   check401(res);
   if (!res.ok) throw new Error("Ask failed");

@@ -19,7 +19,7 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
   const [busy, setBusy] = useState(false);
   const [indexing, setIndexing] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const { addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps } = useEditorStore();
+  const { addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps, selectedModel } = useEditorStore();
 
   useEffect(() => {
     setTimeout(() => inputRef.current?.focus(), 60);
@@ -47,7 +47,7 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
 
     let fullAnswer = "";
     try {
-      for await (const event of askPaperQuestion(projectId, paperId, q, selectedText, page, abstract)) {
+      for await (const event of askPaperQuestion(projectId, paperId, q, selectedText, page, abstract, selectedModel)) {
         if (event.type === "step") {
           addResearchToolStep({
             label: event.step ?? "Step",
@@ -83,7 +83,7 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
 
     setBusy(false);
     setIndexing(false);
-  }, [question, busy, projectId, paperId, selectedText, page, addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps, onClose]);
+  }, [question, busy, projectId, paperId, selectedText, page, abstract, selectedModel, addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps, onClose]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
