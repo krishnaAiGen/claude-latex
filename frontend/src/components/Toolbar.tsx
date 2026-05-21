@@ -6,8 +6,11 @@ import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
 import { fetchPdfBlobUrl } from "@/lib/api";
+// useCompilation now sends compile_request via WS; result arrives via
+// compile_status broadcast handled in useWebSocket.ts.
 import { AVAILABLE_MODELS } from "@/lib/types";
 import DraftStatusChip from "@/components/DraftStatusChip";
+import PeerCompileHint from "@/components/PeerCompileHint";
 import PresenceStack from "@/components/PresenceStack";
 import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
@@ -48,6 +51,7 @@ export default function Toolbar() {
 
   const router = useRouter();
   const { compile, stopCompile } = useCompilation();
+  const remoteCompilerName = useEditorStore((s) => s.remoteCompilerName);
   const isCompiling = compilationStatus === "compiling";
   const isActive = isCompiling || isAgentProcessing;
 
@@ -173,6 +177,9 @@ export default function Toolbar() {
           <span>{wsConnected ? "Connected" : "Disconnected"}</span>
         </div>
 
+        {/* Peer-compile hint — only renders when a collaborator just compiled. */}
+        <PeerCompileHint />
+
         {/* Model selector (writing mode only) */}
         {appMode !== "review" && <div className="relative" ref={dropdownRef}>
           <button
@@ -285,7 +292,7 @@ export default function Toolbar() {
         {appMode === "writing" && canCompile && (isCompiling ? (
           <button onClick={stopCompile} className="btn sm" style={{ background: "var(--err)", color: "white", borderColor: "var(--err)" }}>
             <Loader2 size={13} className="animate-spin" />
-            Stop
+            {remoteCompilerName ? `${remoteCompilerName} is compiling…` : "Stop"}
           </button>
         ) : (
           <button onClick={compile} className="btn accent sm">

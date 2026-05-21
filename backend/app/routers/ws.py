@@ -18,6 +18,14 @@ from app.models.user import Project
 from app.models.research import ResearchPaper
 from app.services.document_store import read_document
 from app.services.auth import decode_token
+from app.services.collab_session import (
+    get_or_create_session,
+    get_session,
+    schedule_eviction,
+    CollabClient,
+    MAX_CLIENTS_PER_PROJECT,
+)
+from app.services.collaboration import get_member_role
 
 # Context var for passing WebSocket to tool_agent (so it can send progress events)
 ws_ctx: contextvars.ContextVar[WebSocket | None] = contextvars.ContextVar("ws_ctx", default=None)
@@ -156,16 +164,52 @@ async def websocket_endpoint(
         return
 
     user_id = payload["sub"]
-    user_name = payload.get("name") or payload.get("email") or user_id
-    user_role = payload.get("role", "viewer")
 
-    # Look up the project owner once so all S3 ops use the correct prefix
+    # Look up the project owner once so all S3 ops use the correct prefix.
+    # Also resolve the user's project-specific role for collab authorization —
+    # the JWT-embedded "role" is global and not authoritative for per-project
+    # access, so we fetch it from the membership tables.
+    # And fetch the user's actual display name: the JWT only carries `sub` (a
+    # UUID), so without this query the presence stack would show truncated
+    # UUIDs instead of names.
+    from app.models.user import User
     async with AsyncSessionLocal() as db:
         result = await db.execute(select(Project).where(Project.id == project_id))
         project = result.scalar_one_or_none()
         owner_id = str(project.user_id) if project else user_id
+        user_role = await get_member_role(db, project_id, user_id) or "viewer"
+        user_row = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+        user_name = (user_row.name if user_row and user_row.name else
+                     user_row.email if user_row and user_row.email else user_id)
+
+    # Lazy-create the collaborative editing session (shared Y.Doc). Cap room size.
+    session = await get_or_create_session(project_id, owner_id)
+    if len(session.clients) >= MAX_CLIENTS_PER_PROJECT:
+        await ws.close(code=4003, reason="session_full")
+        return
+    collab_client = CollabClient(
+        ws=ws, user_id=user_id, user_name=user_name, user_role=user_role
+    )
+    session.add_client(collab_client)
 
     _project_rooms[project_id].add(ws)
+
+    # Replay the current roster to the newcomer — without this, the second user
+    # to join sees an empty presence stack until each peer next moves their
+    # cursor. Send before broadcasting our own join so the newcomer doesn't
+    # see themselves in the list.
+    for c in session.clients:
+        if c.ws is ws:
+            continue
+        try:
+            await ws.send_text(json.dumps({
+                "type": "presence_join",
+                "user_id": c.user_id,
+                "name": c.user_name,
+                "role": c.user_role,
+            }))
+        except Exception:
+            pass
 
     # Notify others that this user joined
     await broadcast_to_project(project_id, {
@@ -175,17 +219,104 @@ async def websocket_endpoint(
         "role": user_role,
     })
 
+    # Replay current awareness state to the newcomer so they see existing cursors
+    # immediately (otherwise they'd see nothing until each peer next moves).
+    for c in session.clients:
+        if c.ws is ws or not c.awareness:
+            continue
+        try:
+            await ws.send_text(json.dumps({
+                "type": "awareness_update",
+                "user_id": c.user_id,
+                "state": c.awareness,
+            }))
+        except Exception:
+            pass
+
     try:
         while True:
             try:
-                raw = await ws.receive_text()
+                message = await ws.receive()
             except RuntimeError:
                 # Client disconnected before receive could complete (Starlette
                 # raises RuntimeError instead of WebSocketDisconnect in this case)
                 break
+
+            # ── Binary frames: Yjs sync protocol ─────────────────────────
+            # Frame layout: first byte is the message type tag, remainder is
+            # the Yjs payload. Tags:
+            #   0x01 = sync_update      (client → server: apply + broadcast)
+            #   0x03 = sync_step_1      (client → server: state_vector → reply diff)
+            if "bytes" in message and message["bytes"] is not None:
+                raw_bytes = message["bytes"]
+                if not raw_bytes:
+                    continue
+                tag = raw_bytes[0]
+                payload_bytes = raw_bytes[1:]
+
+                if tag == 0x03:  # sync_step_1
+                    print(f"[COLLAB] sync_step_1 from {user_id[:8]} vec={len(payload_bytes)}B role={user_role}")
+                    await session.send_sync_step_2(ws, payload_bytes)
+                    continue
+
+                if tag == 0x01:  # sync_update
+                    # Viewers/commenters cannot write to the doc — drop silently.
+                    if user_role in ("viewer", "commenter"):
+                        continue
+                    try:
+                        session.apply_update(payload_bytes)
+                    except Exception as e:
+                        # Malformed CRDT update — log and drop, don't propagate.
+                        print(f"[COLLAB] bad sync_update from {user_id[:8]}: {e!r}")
+                        continue
+                    await session.broadcast_update(payload_bytes, exclude_ws=ws)
+                    session.schedule_snapshot()
+                    continue
+
+                # Unknown binary tag — ignore.
+                continue
+
+            # ── Text frames: existing JSON protocol ──────────────────────
+            raw = message.get("text") if isinstance(message, dict) else None
+            if raw is None:
+                # disconnect or unknown frame
+                continue
             data = json.loads(raw)
 
             msg_type = data.get("type", "")
+
+            # ── Yjs awareness (cursors / selections / colors) ────────────
+            if msg_type == "awareness_update":
+                # Even viewers can broadcast their cursor — others see them
+                # reading. State is ephemeral (never persisted).
+                state = data.get("state") or {}
+                await session.set_awareness(ws, state)
+                continue
+
+            # ── Compile request (broadcast result to all collaborators) ──
+            if msg_type == "compile_request":
+                if user_role in ("viewer", "commenter"):
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "error",
+                            "message": "Commenters and viewers cannot compile.",
+                        }))
+                    except Exception:
+                        pass
+                    continue
+                # Import lazily to avoid a circular import (compile.py imports
+                # from collab_session, which is fine; but compile.py also wants
+                # broadcast_to_project from this module).
+                from app.routers.compile import run_collab_compile
+                asyncio.create_task(
+                    run_collab_compile(
+                        project_id=project_id,
+                        owner_id=owner_id,
+                        triggered_by=user_id,
+                        triggered_by_name=user_name,
+                    )
+                )
+                continue
 
             # ── Review chat message ──────────────────────────────────────
             if msg_type == "review_chat_message":
@@ -431,8 +562,11 @@ async def websocket_endpoint(
                     "user_id": user_id,
                 })
 
-                # Run memory summarization in background (doesn't block response)
-                import asyncio
+                # Run memory summarization in background (doesn't block response).
+                # `asyncio` is already imported at module top — DO NOT re-import
+                # here, or Python will scope it as function-local across the
+                # entire handler and any earlier `asyncio.*` reference raises
+                # UnboundLocalError.
                 from app.agent.nodes.summarize_memory import summarize_memory
                 async def _bg_summarize():
                     try:
@@ -475,11 +609,31 @@ async def websocket_endpoint(
         pass
     finally:
         _project_rooms[project_id].discard(ws)
-        # Notify others that user left
-        await broadcast_to_project(project_id, {
-            "type": "presence_leave",
-            "user_id": user_id,
-        })
+
+        # Collab cleanup: clear this user's awareness from peers, drop from
+        # the session, and schedule eviction if the room is now empty.
+        # Only broadcast presence_leave if THIS user_id has no other active
+        # connections — otherwise a strict-mode double-mount or a second tab
+        # would cause a transient leave that erases the user from peers'
+        # presence stacks even though they're still here.
+        user_has_other_sessions = False
+        try:
+            sess = get_session(project_id)
+            if sess is not None:
+                await sess.clear_awareness(ws)
+                remaining = sess.remove_client(ws)
+                user_has_other_sessions = any(c.user_id == user_id for c in sess.clients)
+                if remaining == 0:
+                    schedule_eviction(sess)
+        except Exception:
+            pass
+
+        # Notify others that user left — only if they truly left.
+        if not user_has_other_sessions:
+            await broadcast_to_project(project_id, {
+                "type": "presence_leave",
+                "user_id": user_id,
+            })
 
 
 # ── Review Chat Handler ──────────────────────────────────────────────────────

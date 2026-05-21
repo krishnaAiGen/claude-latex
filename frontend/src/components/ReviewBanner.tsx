@@ -3,6 +3,7 @@
 import { Check, X, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { compileDocument, getPdfUrl } from "@/lib/api";
+import { activeCollabProvider, DOC_ROOT_KEY } from "@/hooks/useCollab";
 
 export default function ReviewBanner() {
   const {
@@ -26,6 +27,20 @@ export default function ReviewBanner() {
     oldLines.filter((l, i) => newLines[i] !== undefined && newLines[i] !== l).length;
 
   const handleAccept = async () => {
+    // When a collab session is active, the editor is bound to the Y.Doc via
+    // yCollab — `store.latexContent` is only used for the non-collab path.
+    // Pushing the accepted text into the Y.Text generates a single Yjs delta
+    // that the provider broadcasts to the server (and from there to every
+    // other collaborator), so all editors converge on the new content and
+    // the server's `materialize_text()` (used by future compiles) is correct.
+    const provider = activeCollabProvider.current;
+    if (provider && pendingLatex !== null) {
+      const ytext = provider.doc.getText(DOC_ROOT_KEY);
+      provider.doc.transact(() => {
+        ytext.delete(0, ytext.length);
+        ytext.insert(0, pendingLatex);
+      });
+    }
     acceptReview();
     // Trigger compile after accepting
     if (currentProjectId && pendingLatex) {

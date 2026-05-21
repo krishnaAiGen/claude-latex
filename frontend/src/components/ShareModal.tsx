@@ -54,7 +54,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
   const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [loading, setLoading] = useState(true);
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"editor" | "commenter" | "viewer">("commenter");
+  const [role, setRole] = useState<"editor" | "commenter" | "viewer">("editor");
   const [inviting, setInviting] = useState(false);
   const [emailWarning, setEmailWarning] = useState(false);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
@@ -242,7 +242,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                   cursor: "pointer",
                 }}
               >
-                {ROLES.map(([v, l]) => <option key={v} value={v} disabled={v === "editor"}>{l}{v === "editor" ? " (coming soon)" : ""}</option>)}
+                {ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
               <button className="btn accent" onClick={handleInvite} disabled={inviting || !email.trim()}>
                 {inviting ? <Loader2 size={13} className="animate-spin" /> : <Mail size={14} />}
@@ -442,7 +442,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                         cursor: "pointer",
                       }}
                     >
-                      {ROLES.map(([v, l]) => <option key={v} value={v} disabled={v === "editor"}>{l}{v === "editor" ? " (coming soon)" : ""}</option>)}
+                      {ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                       <option value="remove">Remove access</option>
                     </select>
                   ) : (

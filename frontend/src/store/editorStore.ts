@@ -222,6 +222,17 @@ interface EditorStore {
     status: "idle" | "compiling" | "success" | "error"
   ) => void;
   setCompilationErrors: (errors: CompilationError[]) => void;
+  // When a collaborator triggers a compile, this carries their display name
+  // so the toolbar can show "Alice is compiling…". Null when no one else is
+  // compiling, OR when the current user is the one who triggered it.
+  remoteCompilerName: string | null;
+  setRemoteCompilerName: (name: string | null) => void;
+  // Set when a peer's compile succeeds. The PDF panel renders a small "Alice
+  // compiled · refresh" chip the local user can click to load the fresh PDF
+  // (a cheap re-fetch — no new compile). Cleared when the user clicks the
+  // chip, when the user runs their own compile, or on project change.
+  peerCompileHint: { name: string; at: number } | null;
+  setPeerCompileHint: (hint: { name: string; at: number } | null) => void;
   setPdfUrl: (url: string | null) => void;
   refreshPdf: () => void;
   setActiveDiff: (diff: DiffEntry[] | null) => void;
@@ -556,6 +567,10 @@ export const useEditorStore = create<EditorStore>((set) => ({
   clearResearchToolSteps: () => set({ researchToolSteps: [] }),
 
   setCompilationStatus: (status) => set({ compilationStatus: status }),
+  remoteCompilerName: null,
+  setRemoteCompilerName: (name) => set({ remoteCompilerName: name }),
+  peerCompileHint: null,
+  setPeerCompileHint: (hint) => set({ peerCompileHint: hint }),
 
   setCompilationErrors: (errors) => set({ compilationErrors: errors }),
 

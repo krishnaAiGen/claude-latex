@@ -3,6 +3,8 @@
 import { useCallback, useRef, useEffect } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { useDocument, editorViewRef } from "@/hooks/useDocument";
+import { useCollab } from "@/hooks/useCollab";
+import { activeWebSocket } from "@/hooks/useWebSocket";
 import { readFile } from "@/lib/api";
 import ReviewBanner from "./ReviewBanner";
 import SelectionToolbar from "./SelectionToolbar";
@@ -17,6 +19,7 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { latex } from "codemirror-lang-latex";
 import { Decoration, type DecorationSet } from "@codemirror/view";
 import { MergeView, goToNextChunk } from "@codemirror/merge";
+import { yCollab } from "y-codemirror.next";
 
 // ── Compartments for dynamic reconfiguration ────────────────────────────────
 const themeCompartment = new Compartment();
@@ -113,6 +116,7 @@ export default function EditorPanel() {
     originalLatex,
     pendingLatex,
     comments,
+    user,
   } = useEditorStore();
   const { handleContentChange } = useDocument();
   // Ref wrapper so CodeMirror's closure always uses the latest handleContentChange
@@ -125,6 +129,20 @@ export default function EditorPanel() {
   const prevFileRef = useRef(activeFilePath);
   const selectionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressNextUpdate = useRef(false);
+
+  // Provision the shared Y.Doc + provider for this project. The provider
+  // talks over the existing WebSocket via activeWebSocket; we don't open a
+  // second socket. The result is null until both projectId and user resolve.
+  //
+  // `getSocket` is wrapped in useCallback with empty deps so the reference
+  // is stable. Without this, useCollab's "sync when ready" useEffect would
+  // re-fire on every parent render and spam sync_step_1 to the server.
+  const getSocket = useCallback(() => activeWebSocket.current, []);
+  const collab = useCollab(
+    currentProjectId,
+    user ? { id: user.id, name: user.name || user.email } : null,
+    getSocket,
+  );
 
   // ── Load file content when active file changes ────────────────────────────
   useEffect(() => {
@@ -144,6 +162,9 @@ export default function EditorPanel() {
   }, [activeFilePath, currentProjectId]);
 
   // ── Create / destroy the main CodeMirror editor ───────────────────────────
+  // Recreate when reviewMode toggles OR when the Y.Doc binding becomes ready —
+  // CodeMirror can't swap doc/extensions cheaply, so a clean rebuild on the
+  // collab handshake is the safe path.
   useEffect(() => {
     if (reviewMode || !containerRef.current) return;
 
@@ -153,13 +174,26 @@ export default function EditorPanel() {
       mergeRef.current = null;
     }
 
+    // If the Y.Doc is ready, bind to it. Otherwise build a plain editor so
+    // the UI doesn't blank out before the WS handshake completes — the
+    // editor will be rebuilt once `collab` resolves.
+    const collabExtensions = collab
+      ? [yCollab(collab.ytext, collab.provider.awareness)]
+      : [];
+    // Source of initial text: Y.Doc when bound (after applyUpdate from server
+    // sync_step_2 this matches everyone else), else the legacy store value.
+    const initialDoc = collab ? collab.ytext.toString() : latexContent;
+
     const startState = EditorState.create({
-      doc: latexContent,
+      doc: initialDoc,
       extensions: [
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightActiveLine(),
-        history(),
+        // History is provided by yCollab when collab is active (CRDT-aware
+        // undo that doesn't undo other people's edits). Only register the
+        // standalone history when we're NOT in a collab session.
+        ...(collab ? [] : [history()]),
         foldGutter(),
         indentOnInput(),
         bracketMatching(),
@@ -187,9 +221,13 @@ export default function EditorPanel() {
         readOnlyCompartment.of(EditorView.editable.of(!editorReadOnly)),
         commentDecoField,
         flashDecoField,
-        // Trigger debounced save on doc change — NO doc.toString(), NO store update
+        ...collabExtensions,
+        // Selection tracking is the only thing the update listener still
+        // does. The REST autosave trigger is gone — yCollab is the writer.
         EditorView.updateListener.of((update) => {
-          if (update.docChanged && !suppressNextUpdate.current) {
+          // Suppress flag still relevant for store-driven content syncs in
+          // non-collab mode (the file-switch effect below). Cleared each tick.
+          if (update.docChanged && !collab && !suppressNextUpdate.current) {
             handleContentChangeRef.current();
           }
           suppressNextUpdate.current = false;
@@ -256,14 +294,20 @@ export default function EditorPanel() {
       viewRef.current = null;
       editorViewRef.current = null;
     };
-    // Only recreate on reviewMode change — content synced via effects below
+    // Recreate when reviewMode changes OR when the collab binding flips on.
+    // (We don't include `theme`/`editorReadOnly` — those are handled by
+    // dedicated Compartment reconfigures below.)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reviewMode]);
+  }, [reviewMode, collab]);
 
   // ── Sync external content changes (file switch, AI edit) into editor ──────
+  // Skipped entirely in collab mode — Y.Doc is the source of truth there, and
+  // dispatching `latexContent` over it would clobber concurrent peers' edits.
+  // AI edits in collab mode flow through Y.Doc directly (the agent applies
+  // text patches against the materialized doc on the backend).
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || reviewMode) return;
+    if (!view || reviewMode || collab) return;
     const currentDoc = view.state.doc.toString();
     if (currentDoc !== latexContent) {
       suppressNextUpdate.current = true;
@@ -271,7 +315,7 @@ export default function EditorPanel() {
         changes: { from: 0, to: currentDoc.length, insert: latexContent },
       });
     }
-  }, [latexContent, reviewMode]);
+  }, [latexContent, reviewMode, collab]);
 
   // ── Toggle theme ──────────────────────────────────────────────────────────
   useEffect(() => {

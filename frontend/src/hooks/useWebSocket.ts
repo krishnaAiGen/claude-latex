@@ -4,7 +4,13 @@ import { useEffect, useRef, useCallback } from "react";
 import { createWebSocket } from "@/lib/ws";
 import { useEditorStore } from "@/store/editorStore";
 import { saveChatMessage, getPdfUrl } from "@/lib/api";
+import { activeCollabProvider } from "@/hooks/useCollab";
 import type { WSMessage, ChatMessageData } from "@/lib/types";
+
+// Module-level handle to the live WebSocket. The collab provider reads it on
+// every outbound message so it picks up the new socket after reconnects.
+// Single-writer (useWebSocket); multiple readers (CollabProvider via useCollab).
+export const activeWebSocket: { current: WebSocket | null } = { current: null };
 
 export function useWebSocket() {
   const wsRef = useRef<WebSocket | null>(null);
@@ -21,10 +27,18 @@ export function useWebSocket() {
 
     const ws = createWebSocket(projectId);
     wsRef.current = ws;
+    activeWebSocket.current = ws;
+    // Yjs sync uses binary frames; ArrayBuffer is fastest to slice.
+    ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
+      console.log("[ws] onopen — collabProvider present?", !!activeCollabProvider.current);
       useEditorStore.getState().setWsConnected(true);
       reconnectDelay.current = 1000;
+      // Kick off the Yjs sync handshake on every (re)connect. The provider
+      // sends its state_vector; the server replies with whatever diff we're
+      // missing. This is what makes mid-flight network drops invisible.
+      activeCollabProvider.current?.requestSync();
     };
 
     ws.onclose = (event) => {
@@ -55,8 +69,40 @@ export function useWebSocket() {
     };
 
     ws.onmessage = (event) => {
+      // Diagnostic: what does each frame look like as it arrives?
+      const dataKind = event.data instanceof ArrayBuffer
+        ? "arraybuffer"
+        : (typeof Blob !== "undefined" && event.data instanceof Blob)
+          ? "blob"
+          : typeof event.data;
+      const dataSize = event.data?.byteLength ?? event.data?.size ?? (typeof event.data === "string" ? event.data.length : "?");
+      console.log("[ws] onmessage kind=" + dataKind + " size=" + dataSize + " binaryType=" + ws.binaryType);
+
+      // ── Binary frames carry Yjs sync updates — hand straight to the provider.
+      if (event.data instanceof ArrayBuffer) {
+        activeCollabProvider.current?.handleBinaryMessage(event.data);
+        return;
+      }
+      // Defensive fallback: if the browser delivered a Blob (binaryType wasn't
+      // applied in time, e.g. across an HMR reload), convert to ArrayBuffer
+      // and feed the provider rather than letting JSON.parse blow up below.
+      if (typeof Blob !== "undefined" && event.data instanceof Blob) {
+        event.data.arrayBuffer().then((buf) => {
+          activeCollabProvider.current?.handleBinaryMessage(buf);
+        });
+        return;
+      }
+
       const store = useEditorStore.getState();
       const data: WSMessage = JSON.parse(event.data);
+
+      // ── Awareness (cursors) flows in JSON for easy debugging.
+      if (data.type === "awareness_update" || data.type === "awareness_leave") {
+        activeCollabProvider.current?.handleAwarenessMessage(
+          data as { type: string; user_id: string; state?: unknown },
+        );
+        return;
+      }
 
       switch (data.type) {
         case "agent_thinking":
@@ -113,11 +159,64 @@ export function useWebSocket() {
         }
 
         case "compile_status": {
-          store.setCompilationStatus(
-            data.status === "compile_pdf" ? "compiling" : "idle"
-          );
-          // tool_agent activity is conveyed by the live tool_status timeline
-          // (Searching / Found / Paper events) — no markdown placeholder needed.
+          // Two flavors arrive on this channel:
+          //   1. AI-agent compile node progress: status is a node name like
+          //      "compile_pdf" — same as before.
+          //   2. Collaborative compile broadcasts from run_collab_compile:
+          //      status is "running" | "success" | "error" | "superseded".
+          const status = (data as { status: string }).status;
+          const triggeredBy = (data as { triggered_by?: string }).triggered_by;
+          const errors = (data as { errors?: { line: number | null; message: string; file: string | null }[] }).errors;
+
+          if (status === "running") {
+            const me = store.user?.id;
+            const triggeredByName = (data as { triggered_by_name?: string }).triggered_by_name || "Someone";
+            if (triggeredBy && triggeredBy !== me) {
+              // A peer is compiling. DON'T flip our local status to "compiling"
+              // — that would gray out our PDF preview while we're trying to
+              // read it. Just show the "Alice is compiling…" badge.
+              store.setRemoteCompilerName(triggeredByName);
+            } else {
+              // I'm the one compiling. Flip status so the local PDF spinner shows.
+              store.setCompilationStatus("compiling");
+              store.setCompilationErrors([]);
+            }
+          } else if (status === "success") {
+            const me = store.user?.id;
+            store.setRemoteCompilerName(null);
+            if (triggeredBy === me) {
+              // I triggered this compile — refresh my PDF preview.
+              store.setCompilationStatus("success");
+              const pid = store.currentProjectId;
+              if (pid) {
+                store.setPdfUrl(getPdfUrl(pid));
+                store.refreshPdf();
+              }
+              // Any prior peer-compile hint is stale now that I've compiled.
+              store.setPeerCompileHint(null);
+            } else {
+              // A peer compiled. Don't touch their reading view — instead
+              // surface a small chip near the PDF panel they can click to
+              // fetch the fresh PDF on demand (no new compile, just a refetch).
+              const triggeredByName = (data as { triggered_by_name?: string }).triggered_by_name || "Someone";
+              store.setPeerCompileHint({ name: triggeredByName, at: Date.now() });
+            }
+          } else if (status === "error") {
+            const me = store.user?.id;
+            store.setRemoteCompilerName(null);
+            // Only show the error in the triggerer's UI — peers shouldn't see
+            // someone else's compile error as their own.
+            if (triggeredBy === me) {
+              store.setCompilationStatus("error");
+              if (errors) store.setCompilationErrors(errors);
+            }
+          } else if (status === "superseded") {
+            // Silently drop — a newer compile is already in flight and
+            // somebody else's UI will show the result for everyone.
+          } else {
+            // Legacy AI-agent compile node names ("compile_pdf", "modify_latex", etc.)
+            store.setCompilationStatus(status === "compile_pdf" ? "compiling" : "idle");
+          }
           break;
         }
 
