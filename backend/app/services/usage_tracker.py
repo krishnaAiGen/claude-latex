@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import AsyncSessionLocal
 from app.models.usage import TokenUsage
-from app.models.user import User
+from app.models.user import User, Project
 
 logger = logging.getLogger(__name__)
 
@@ -42,24 +42,42 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "anthropic/claude-opus-4.6": (6.0, 30.0),
     "anthropic/claude-opus-4-6": (6.0, 30.0),  # alias
     "google/gemini-3-flash-preview": (0.50, 3.00),
+    "google/gemini-3.5-flash": (1.50, 9.00),
     "moonshotai/kimi-k2": (0.75, 3.50),
     "moonshotai/kimi-k2.6": (0.75, 3.50),  # placeholder — confirm at OpenRouter before relying on cost telemetry
 }
 
+# Tiered pricing — rate changes at a per-request input-token threshold.
+# Each entry: {threshold, below: (in_price, out_price), above: (in_price, out_price)} — all per million.
+# When input_tokens <= threshold use `below` rates; else `above` rates apply to BOTH input and output.
+# Matches how Google bills Gemini Pro models (high-context tier kicks in on the request's input size).
+MODEL_PRICING_TIERED: dict[str, dict] = {
+    "google/gemini-3.1-pro-preview": {
+        "threshold": 200_000,
+        "below": (2.0, 12.0),
+        "above": (4.0, 18.0),
+    },
+}
+
 CREDITS_PER_DOLLAR = 1000
 
-# Worst-case credits held during an in-flight call. Sized to roughly cover one
-# medium Sonnet response (≈ 1500 output tokens × $15/M ≈ 22.5 credits).
-RESERVATION_CREDITS = 25.0
+# Worst-case credits held during an in-flight call. Sized to cover the
+# writing-mode max_tokens=32_768 ceiling at Gemini 3.5 Flash output rates
+# (32_768 × $9/M ≈ 295 credits). The reservation must scale with max_tokens
+# or low-balance users could overdraft past quota during a single big edit.
+RESERVATION_CREDITS = 300.0
 
 # Pending rows older than this are promoted to committed by the sweeper. The
 # committed-at-reservation-cost outcome prevents an indefinite quota lock if a
 # request never reaches void_reservation (worker crash, OS kill, etc.).
 STALE_RESERVATION_SECONDS = 300
 
-# Context vars to pass user/project/reservation through the agent graph
+# Context vars to pass user/project/reservation through the agent graph.
+# `billed_user_id` is set by check_quota — usually the project owner, equal to
+# `user_id` when there's no project context (solo AI calls outside a project).
 usage_user_id_ctx: contextvars.ContextVar[str | None] = contextvars.ContextVar("usage_user_id", default=None)
 usage_project_id_ctx: contextvars.ContextVar[str | None] = contextvars.ContextVar("usage_project_id", default=None)
+usage_billed_user_id_ctx: contextvars.ContextVar[str | None] = contextvars.ContextVar("usage_billed_user_id", default=None)
 usage_reservation_id_ctx: contextvars.ContextVar[str | None] = contextvars.ContextVar("usage_reservation_id", default=None)
 
 
@@ -69,6 +87,20 @@ def compute_credits(model: str, input_tokens: int, output_tokens: int) -> float:
     Falls back to Sonnet pricing for unknown models, but logs a WARNING so the
     silent overcharge surfaces in observability instead of hiding in production.
     """
+    # Tiered models (e.g. Gemini 3.1 Pro at 200K input-tokens threshold).
+    # If the request's input_tokens crosses the threshold, BOTH input and output
+    # are billed at the higher rate for that request.
+    tiered = MODEL_PRICING_TIERED.get(model)
+    if not tiered:
+        for key, val in MODEL_PRICING_TIERED.items():
+            if key in model or model in key:
+                tiered = val
+                break
+    if tiered:
+        rates = tiered["below"] if input_tokens <= tiered["threshold"] else tiered["above"]
+        cost_dollars = (input_tokens * rates[0] + output_tokens * rates[1]) / 1_000_000
+        return cost_dollars * CREDITS_PER_DOLLAR
+
     pricing = MODEL_PRICING.get(model)
     if not pricing:
         # Fallback: try partial match
@@ -95,8 +127,14 @@ async def record_usage(
     model: str,
     input_tokens: int,
     output_tokens: int,
+    billed_user_id: str | None = None,
 ) -> float:
-    """Record a single LLM call's token usage. Returns credits consumed."""
+    """Record a single LLM call's token usage. Returns credits consumed.
+
+    `billed_user_id` is the user whose credit balance pays for this call.
+    For project AI it's the project owner; for non-project AI it's the caller.
+    If omitted, falls back to caller (legacy callers that don't yet pass it).
+    """
     credits = compute_credits(model, input_tokens, output_tokens)
     if credits <= 0 and input_tokens == 0 and output_tokens == 0:
         return 0.0
@@ -105,6 +143,7 @@ async def record_usage(
         row = TokenUsage(
             id=uuid4(),
             user_id=user_id,
+            billed_user_id=billed_user_id or user_id,
             project_id=project_id,
             category=category,
             model=model,
@@ -117,7 +156,7 @@ async def record_usage(
         db.add(row)
         await db.commit()
 
-    print(f"[USAGE] {source}: {input_tokens}in + {output_tokens}out = {credits:.2f} credits ({model})")
+    print(f"[USAGE] {source}: {input_tokens}in + {output_tokens}out = {credits:.2f} credits ({model}) [billed={billed_user_id or user_id}]")
     return credits
 
 
@@ -166,11 +205,12 @@ async def track_llm_response(
     """
     uid = user_id or usage_user_id_ctx.get()
     pid = project_id or usage_project_id_ctx.get()
+    bid = usage_billed_user_id_ctx.get()
     if not uid:
         return 0.0
 
     input_tokens, output_tokens = _extract_usage(response)
-    return await record_usage(uid, pid, category, source, model, input_tokens, output_tokens)
+    return await record_usage(uid, pid, category, source, model, input_tokens, output_tokens, billed_user_id=bid)
 
 
 async def stream_with_tracking(
@@ -234,66 +274,99 @@ async def _flush_stream_usage(category, source, model, accumulated, msgs) -> Non
 
     uid = usage_user_id_ctx.get()
     pid = usage_project_id_ctx.get()
+    bid = usage_billed_user_id_ctx.get()
     if not uid:
         return
-    await record_usage(uid, pid, category, source, model, input_tokens, output_tokens)
+    await record_usage(uid, pid, category, source, model, input_tokens, output_tokens, billed_user_id=bid)
 
 
 # ─── Quota / reservations ──────────────────────────────────────────────────
 
-async def check_quota(user_id: str) -> tuple[bool, float, str, str | None]:
+async def check_quota(
+    user_id: str,
+    project_id: str | None = None,
+) -> tuple[bool, float, str, str | None, str]:
     """Check quota and atomically reserve credits for an in-flight call.
 
-    Returns (allowed, remaining, reason, reservation_id). `reservation_id` is
-    set when allowed=True and is the id of a pending TokenUsage row holding
-    RESERVATION_CREDITS against this user's balance. The caller MUST eventually
-    call void_reservation(reservation_id) (or let the sweeper commit it as a
-    fallback) to release the hold.
+    Returns (allowed, remaining, reason, reservation_id, billed_user_id).
 
-    Reasons when allowed=False: "no_coupon" (user has never redeemed any credits)
-    or "exhausted" (sum of committed + pending usage ≥ credits_limit).
+    `billed_user_id` is who pays for the call — usually the project owner when
+    `project_id` is supplied, else the caller. The caller MUST stash this in
+    `usage_billed_user_id_ctx` so record_usage / stream_with_tracking write
+    the correct attribution on the final usage row.
 
-    Concurrency: acquires pg_advisory_xact_lock on hashtext(user_id) so two
-    concurrent quota checks for the same user serialize through this section.
-    Lock auto-releases at commit; no orphan-lock risk.
+    Reasons when allowed=False:
+      - "no_coupon": billing user has 0 credits and no recurring grant
+      - "exhausted": billing user has used all their credits this period
+      - "owner_not_paid": the project owner is on the free plan (no recurring
+        credits) AND has 0 balance — collaborators see "owner needs to top up"
+
+    Concurrency: acquires pg_advisory_xact_lock on hashtext(billed_user_id),
+    NOT the caller. Two collaborators both compiling AI calls against the same
+    owner's project will serialize through the owner's lock, so they can't
+    both pass when only one budget slot remains.
     """
+    # Resolve who pays. project_id → project owner; else caller.
+    async with AsyncSessionLocal() as db_lookup:
+        billed_user_id = user_id
+        if project_id:
+            project = await db_lookup.get(Project, project_id)
+            if project is not None:
+                billed_user_id = str(project.user_id)
+
     async with AsyncSessionLocal() as db:
+        # Lock against the BILLING user — that's whose balance is at risk.
         await db.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:uid))").bindparams(uid=user_id)
+            text("SELECT pg_advisory_xact_lock(hashtext(:uid))").bindparams(uid=billed_user_id)
         )
 
-        user = await db.get(User, user_id)
-        if not user:
+        biller = await db.get(User, billed_user_id)
+        if not biller:
             await db.commit()
-            return True, 0.0, "", None
+            return True, 0.0, "", None, billed_user_id
 
-        if user.plan == "unlimited":
+        if biller.plan == "unlimited":
             await db.commit()
-            return True, float("inf"), "", None
+            return True, float("inf"), "", None, billed_user_id
 
-        if user.credits_limit == 0:
+        # `credits_limit` is the running balance. 0 means either (a) free user
+        # who used their signup bonus or (b) paid user whose monthly grant has
+        # been spent. For free users with no recurring grant, surface a clear
+        # "owner_not_paid" reason so collaborators see the right message —
+        # callers with project_id != self get "owner needs to top up", solo
+        # callers get the legacy "no_coupon".
+        if biller.credits_limit == 0:
             await db.commit()
-            return False, 0.0, "no_coupon", None
+            if biller.plan == "free":
+                reason = "owner_not_paid" if billed_user_id != user_id else "no_coupon"
+            else:
+                # Paid plan but balance is zero — they ran through this period
+                reason = "exhausted"
+            return False, 0.0, reason, None, billed_user_id
 
-        # Count BOTH committed usage AND outstanding pending reservations.
+        # Count BOTH committed usage AND outstanding pending reservations, but
+        # against the BILLED user (so credits spent by collaborators count
+        # against the owner's allowance).
         total_row = await db.execute(
             select(func.coalesce(func.sum(TokenUsage.credits_used), 0.0))
-            .where(TokenUsage.user_id == user_id)
+            .where(TokenUsage.billed_user_id == billed_user_id)
             .where(TokenUsage.status.in_(("committed", "pending")))
         )
         used = float(total_row.scalar() or 0.0)
-        remaining = user.credits_limit - used
+        remaining = biller.credits_limit - used
 
         if remaining <= 0:
             await db.commit()
-            return False, 0.0, "exhausted", None
+            return False, 0.0, "exhausted", None, billed_user_id
 
-        # Hold a worst-case slice so a parallel call from the same user sees
-        # it counted and is gated correctly.
+        # Hold a worst-case slice. The reservation is recorded with both
+        # `user_id` (the caller) and `billed_user_id` (the owner) so the next
+        # parallel quota check sees it counted under the owner's balance.
         reservation = TokenUsage(
             id=uuid4(),
             user_id=user_id,
-            project_id=None,
+            billed_user_id=billed_user_id,
+            project_id=project_id,
             category="reservation",
             model="reservation",
             input_tokens=0,
@@ -304,7 +377,7 @@ async def check_quota(user_id: str) -> tuple[bool, float, str, str | None]:
         )
         db.add(reservation)
         await db.commit()
-        return True, round(remaining, 2), "", str(reservation.id)
+        return True, round(remaining, 2), "", str(reservation.id), billed_user_id
 
 
 async def void_reservation(reservation_id: str | None) -> None:
@@ -365,8 +438,13 @@ async def run_reservation_sweeper(interval_seconds: int = 60) -> None:
 # ─── User-facing summary ───────────────────────────────────────────────────
 
 async def get_usage_summary(user_id: str) -> dict:
-    """Get usage summary for a user. Excludes pending reservations from the
-    visible total so transient holds don't flash into the credits-used UI."""
+    """Get usage summary for a user — i.e. what was charged to THEIR balance.
+
+    Counts rows where `billed_user_id == user_id`, so AI calls collaborators
+    made inside this user's projects show up here (and AI calls this user made
+    inside someone else's project do NOT). Excludes pending reservations from
+    the visible total so transient holds don't flash into the credits-used UI.
+    """
     async with AsyncSessionLocal() as db:
         user = await db.get(User, user_id)
         if not user:
@@ -381,7 +459,7 @@ async def get_usage_summary(user_id: str) -> dict:
                     TokenUsage.category,
                     func.sum(TokenUsage.credits_used).label("total"),
                 )
-                .where(TokenUsage.user_id == user_id)
+                .where(TokenUsage.billed_user_id == user_id)
                 .where(TokenUsage.status == "committed")
                 .group_by(TokenUsage.category)
             )

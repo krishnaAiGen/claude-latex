@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # Model tiers — light (router/keywords) < medium (review, chat) < heavy (LaTeX edits, research_agent fallback)
-    heavy_model: str = "anthropic/claude-sonnet-4-6"       # Chat agent (LaTeX editing, AI assistant) — was Opus 4.6
+    heavy_model: str = "anthropic/claude-sonnet-4-6"       # Chat agent (LaTeX editing, AI assistant) — Sonnet 4.6 (reverted from Gemini 3.5 Flash; Flash's SEARCH/REPLACE format adherence was unreliable, will revisit after migrating to structured output)
     medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
     synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
     research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
@@ -107,6 +107,7 @@ class Settings(BaseSettings):
     # Research mode — per-session paper cap. Hard limit enforced in code after each
     # search_and_index batch; triggers the pause card so the user can extend or write.
     research_paper_budget: int = 50
+    research_max_tokens: int = 32_768
 
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar

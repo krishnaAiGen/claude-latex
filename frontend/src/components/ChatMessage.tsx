@@ -328,6 +328,14 @@ const ASSISTANT_MD_COMPONENTS = {
 
 export default function ChatMessage({ message, priorMessages, model, projectId }: ChatMessageProps) {
   const isUser = message.role === "user";
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyMessage = () => {
+    navigator.clipboard.writeText(message.content).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
 
   const conversationSnapshot = !isUser
     ? [...(priorMessages ?? []).slice(-9), message].map((m) => ({
@@ -434,8 +442,39 @@ export default function ChatMessage({ message, priorMessages, model, projectId }
           </div>
         )}
 
-        <div style={{ fontSize: 11, color: "var(--ink-3)" }}>
-          {message.timestamp.toLocaleTimeString()}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            fontSize: 11,
+            color: "var(--ink-3)",
+          }}
+        >
+          <span>{message.timestamp.toLocaleTimeString()}</span>
+          {message.content?.trim() && (
+            <button
+              onClick={handleCopyMessage}
+              title={copied ? "Copied" : "Copy message"}
+              style={{
+                appearance: "none",
+                border: "1px solid var(--rule)",
+                borderRadius: 6,
+                background: "var(--paper)",
+                cursor: "pointer",
+                padding: "2px 6px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                fontSize: 11,
+                color: copied ? "var(--ok)" : "var(--ink-3)",
+                transition: "color .15s",
+              }}
+            >
+              {copied ? <Check size={11} /> : <Copy size={11} />}
+              {copied ? "Copied" : "Copy"}
+            </button>
+          )}
         </div>
 
         {!isUser && message.content?.trim() && (

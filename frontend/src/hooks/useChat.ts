@@ -14,6 +14,7 @@ export function useChat() {
     setMessages,
     setAgentProcessing,
     clearStreamingContent,
+    clearToolSteps,
     token,
     currentProjectId,
   } = useEditorStore();
@@ -70,6 +71,7 @@ export function useChat() {
       addMessage(userMsg);
       setAgentProcessing(true);
       clearStreamingContent();
+      clearToolSteps();
 
       // Persist to DB
       const pid = useEditorStore.getState().currentProjectId;
@@ -91,6 +93,7 @@ export function useChat() {
       addMessage,
       setAgentProcessing,
       clearStreamingContent,
+      clearToolSteps,
       wsSend,
     ]
   );

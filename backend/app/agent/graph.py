@@ -12,8 +12,18 @@ from app.agent.nodes.tool_agent import tool_agent
 from app.config import settings
 
 
-def _build_conv_context(state: dict, max_messages: int = 10) -> str:
-    """Build conversation context from summary + recent FULL messages (no truncation)."""
+def _build_conv_context(
+    state: dict,
+    max_messages: int = 10,
+    truncate_chars: int = 1500,
+) -> str:
+    """Build conversation context from summary + recent messages.
+
+    `truncate_chars` caps each message's content. Default 1500 preserves the
+    behaviour for substantive nodes (modify_latex, answer_question). Routing/
+    classifier nodes (parse_instruction) can pass a smaller value (e.g. 400)
+    since they only need the gist for follow-up resolution.
+    """
     parts = []
     summary = state.get("conversation_summary")
     if summary:
@@ -26,8 +36,10 @@ def _build_conv_context(state: dict, max_messages: int = 10) -> str:
         msg_parts = []
         for m in recent:
             role = "User" if m.type == "human" else "AI"
-            # Keep full content — no 300-char truncation
-            content = m.content if len(m.content) <= 1500 else m.content[:1500] + "..."
+            content = (
+                m.content if len(m.content) <= truncate_chars
+                else m.content[:truncate_chars] + "..."
+            )
             msg_parts.append(f"{role}: {content}")
         parts.append("Recent messages:\n" + "\n".join(msg_parts))
 
@@ -44,7 +56,7 @@ async def answer_question(state: AgentState) -> dict:
         model=model,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
-        max_tokens=1024,
+        max_tokens=32_768,
     )
     # Build conversation context from summary + recent full messages
     conv_ctx = _build_conv_context(state, max_messages=5)
@@ -108,7 +120,7 @@ async def answer_question(state: AgentState) -> dict:
             model=settings.fallback_model,
             api_key=settings.openrouter_api_key,
             base_url=settings.openrouter_base_url,
-            max_tokens=1024,
+            max_tokens=32_768,
         )
         response = await stream_with_tracking(
             fallback_llm, msgs, "writing", "answer_question", settings.fallback_model

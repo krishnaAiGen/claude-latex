@@ -4,6 +4,7 @@ import { useEffect, useRef, useCallback } from "react";
 import { Bot, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useChat } from "@/hooks/useChat";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
 import ToolTimeline from "./ToolTimeline";
@@ -18,6 +19,11 @@ const SUGGESTIONS = [
 export default function ChatPanel() {
   const { messages, isAgentProcessing, streamingContent, toolSteps, selectedModel, currentProjectId } = useEditorStore();
   const { sendMessage, stopStream } = useChat();
+  // canUseAI = role allows AI AND owner pays (paid plan). aiTooltip is the
+  // user-facing reason — populated only when canUseAI is false, so we wire
+  // both as the ChatInput disabled gate. See [useEntitlements.ts] for the
+  // exact role × plan × ownerPlan resolution.
+  const { canUseAI, aiTooltip } = useEntitlements();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const userScrolledUp = useRef(false);
@@ -191,6 +197,8 @@ export default function ChatPanel() {
               key={s}
               className="btn ghost sm"
               style={{ border: "1px solid var(--rule)", fontSize: 11, padding: "4px 9px" }}
+              disabled={!canUseAI}
+              title={!canUseAI ? aiTooltip : undefined}
               onClick={() => window.dispatchEvent(new CustomEvent("chat-prefill", { detail: { text: s } }))}
             >
               <Sparkles size={10} style={{ color: "var(--accent)" }} /> {s}
@@ -199,7 +207,11 @@ export default function ChatPanel() {
         </div>
       )}
 
-      {/* Input with stop button */}
+      {/* Input with stop button. `disabled` is the role/plan gate — when set,
+          ChatInput swaps the placeholder/tooltip to `disabledReason` and
+          disables the textarea, send, and attach buttons. Server still
+          enforces the same gate via the `role_blocked` WS error, so this
+          is purely UX. */}
       <ChatInput
         onSend={(content, attachments, mentions) => {
           const ctx = (attachments || mentions)
@@ -208,6 +220,8 @@ export default function ChatPanel() {
           sendMessage(content, ctx);
         }}
         onStop={stopStream}
+        disabled={!canUseAI}
+        disabledReason={aiTooltip}
       />
     </div>
   );

@@ -20,9 +20,23 @@ interface Props {
   onPin: () => void;
   onDelete: () => void;
   onOpenRead?: () => void;
+  // Set to false for viewer role — disables Pin and Delete with a tooltip
+  // explaining why. Pin = PATCH /research/papers/{id}; Delete = DELETE same.
+  // Backend rejects both for viewers; this just keeps the UI consistent.
+  canMutate?: boolean;
+  mutateTooltip?: string;
 }
 
-export default function PaperRow({ paper, selected, onSelect, onPin, onDelete, onOpenRead }: Props) {
+export default function PaperRow({
+  paper,
+  selected,
+  onSelect,
+  onPin,
+  onDelete,
+  onOpenRead,
+  canMutate = true,
+  mutateTooltip = "",
+}: Props) {
   const [showFullAbstract, setShowFullAbstract] = useState(false);
   const sourceColor = SOURCE_COLORS[paper.source || ""] || "var(--ink-3)";
   const firstAuthor = paper.authors.split(",")[0];
@@ -146,7 +160,12 @@ export default function PaperRow({ paper, selected, onSelect, onPin, onDelete, o
                 <BookOpen size={11} /> Read
               </button>
             )}
-            <button className="btn sm" onClick={(e) => { e.stopPropagation(); onPin(); }}>
+            <button
+              className="btn sm"
+              onClick={(e) => { e.stopPropagation(); onPin(); }}
+              disabled={!canMutate}
+              title={canMutate ? undefined : mutateTooltip}
+            >
               <Star size={11} fill={paper.pinned ? "var(--accent-3)" : "none"} style={{ color: paper.pinned ? "var(--accent-3)" : "currentColor" }} />
               {paper.pinned ? "Pinned" : "Pin"}
             </button>
@@ -155,7 +174,13 @@ export default function PaperRow({ paper, selected, onSelect, onPin, onDelete, o
                 <ExternalLink size={11} /> Source
               </a>
             )}
-            <button className="btn sm ghost" onClick={(e) => { e.stopPropagation(); onDelete(); }} style={{ color: "var(--err)", marginLeft: "auto" }}>
+            <button
+              className="btn sm ghost"
+              onClick={(e) => { e.stopPropagation(); onDelete(); }}
+              disabled={!canMutate}
+              title={canMutate ? undefined : mutateTooltip}
+              style={{ color: "var(--err)", marginLeft: "auto", opacity: canMutate ? 1 : 0.4 }}
+            >
               <Trash2 size={11} />
             </button>
           </div>

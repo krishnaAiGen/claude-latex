@@ -7,6 +7,7 @@ import {
   BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import { createProject, deleteProject, uploadForReview, fetchUsage, fetchDashboardStats } from "@/lib/api";
 import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
@@ -85,29 +86,40 @@ function WritingCard({
         {glyph}
       </div>
 
+      {/* Mode label. Used to read "Writing" unconditionally — so a research
+          or review project shown via this same card (e.g. under "Shared with
+          me") was mis-labeled. Pick the label from project.source so the same
+          card body adapts across tabs. */}
       <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>
-        Writing
+        {project.source === "research" ? "Research" : project.source === "review" ? "Review" : "Writing"}
       </div>
       <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "6px 0 4px", letterSpacing: "-0.01em", color: "var(--ink)", WebkitTextStroke: "0.3px" }}>
         {project.name}
       </h3>
 
-      {/* Metrics */}
-      <div style={{ fontSize: 12, color: "var(--ink-4)", display: "flex", gap: 8, fontFamily: "var(--font-mono)" }}>
-        <span>{pages}p</span><span>·</span>
-        <span>{words.toLocaleString()} words</span><span>·</span>
-        <span>{eqns} eqns</span>
-      </div>
+      {/* Metrics — only meaningful for writing-mode projects. Research and
+          review have different success measures; hide the writing stats
+          rather than render misleading numbers. */}
+      {(!project.source || project.source === "writing") && (
+        <div style={{ fontSize: 12, color: "var(--ink-4)", display: "flex", gap: 8, fontFamily: "var(--font-mono)" }}>
+          <span>{pages}p</span><span>·</span>
+          <span>{words.toLocaleString()} words</span><span>·</span>
+          <span>{eqns} eqns</span>
+        </div>
+      )}
 
-      {/* Progress bar */}
-      <div style={{ marginTop: 14 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--ink-3)", marginBottom: 5 }}>
-          <span>Draft progress</span><span>{pct}%</span>
+      {/* Progress bar — same gating as metrics: "Draft progress" only makes
+          sense for writing projects. */}
+      {(!project.source || project.source === "writing") && (
+        <div style={{ marginTop: 14 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--ink-3)", marginBottom: 5 }}>
+            <span>Draft progress</span><span>{pct}%</span>
+          </div>
+          <div style={{ height: 4, background: "var(--bg-2)", borderRadius: 4, overflow: "hidden" }}>
+            <div style={{ height: "100%", width: `${pct}%`, background: `linear-gradient(90deg, ${color}, var(--accent-2))`, borderRadius: 4, transition: "width .4s" }} />
+          </div>
         </div>
-        <div style={{ height: 4, background: "var(--bg-2)", borderRadius: 4, overflow: "hidden" }}>
-          <div style={{ height: "100%", width: `${pct}%`, background: `linear-gradient(90deg, ${color}, var(--accent-2))`, borderRadius: 4, transition: "width .4s" }} />
-        </div>
-      </div>
+      )}
 
       {/* Bottom row */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14, paddingTop: 12, borderTop: "1px dashed var(--rule)" }}>
@@ -236,6 +248,18 @@ function WritingRow({
 export default function DashboardPage() {
   const router = useRouter();
   const { user, logout, theme, toggleTheme, token } = useEditorStore();
+  // Plan limits for the "New Project" button. Plus: 10 projects.
+  // Pro/Unlimited: no cap. Free: no recurring cap, but seats=1 (can't invite).
+  // Backend enforces all of these; the dashboard just surfaces the limit
+  // visually so users don't get a 403 surprise when they click.
+  const { plan } = useEntitlements();
+  const projectCaps: Record<string, number | null> = {
+    free: null,    // unlimited create on free; the gate is seat-limit elsewhere
+    plus: 10,
+    pro: null,
+    unlimited: null,
+  };
+  const projectCap = projectCaps[plan] ?? null;
 
   // Onboarding gate: bounce to landing so HeroAuthCard's inline completion step
   // can finish the user's profile. The /onboarding page has been removed.
@@ -696,14 +720,35 @@ export default function DashboardPage() {
                 </button>
               ))}
             </div>
-            <button
-              className="btn sm"
-              data-tour-id="new-project-cta"
-              onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
-              style={{ background: meta.accent, borderColor: meta.accent, color: "white", gap: 5 }}
-            >
-              <Plus size={13} /> New {meta.noun}
-            </button>
+            {(() => {
+              // Cap is per-OWNED project, so count owned (filter shared out).
+              // `projects` already excludes shared in this view per the upstream
+              // hook; see useProjects. If the cap is null the button never disables.
+              const ownedCount = projects.length;
+              const atCap = projectCap !== null && ownedCount >= projectCap;
+              const tooltip = atCap
+                ? `Your ${plan.charAt(0).toUpperCase() + plan.slice(1)} plan allows ${projectCap} projects. Upgrade to Pro for unlimited.`
+                : undefined;
+              return (
+                <button
+                  className="btn sm"
+                  data-tour-id="new-project-cta"
+                  disabled={atCap}
+                  title={tooltip}
+                  onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
+                  style={{
+                    background: meta.accent,
+                    borderColor: meta.accent,
+                    color: "white",
+                    gap: 5,
+                    opacity: atCap ? 0.5 : 1,
+                    cursor: atCap ? "not-allowed" : "pointer",
+                  }}
+                >
+                  <Plus size={13} /> New {meta.noun}
+                </button>
+              );
+            })()}
           </div>
         </section>
 
@@ -1066,45 +1111,117 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* Shared with me (writing mode only) */}
-          {!loading && activeMode === "writing" && sharedProjects.length > 0 && (
-            <div style={{ marginTop: 40 }}>
-              <h2 style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 16, fontFamily: "var(--font-mono)", letterSpacing: ".04em", textTransform: "uppercase" }}>
-                Shared with me
-                <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>{sharedProjects.length}</span>
-              </h2>
-              <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : "1fr", gap: 16 }}>
-                {sharedProjects.map((p, i) => (
-                  view === "grid" ? (
-                    <div key={p.id} style={{ position: "relative" }}>
-                      <WritingCard
-                        project={p} index={i}
-                        onOpen={() => router.push(`/editor/${p.id}`)}
-                        onDelete={() => { }}
-                        deleting={false}
-                      />
+          {/* Shared with me — filtered by the current mode tab. A research-mode
+              project shared with me appears under the research tab; review-mode
+              under the review tab; writing-mode (or legacy null-source) under
+              writing. Without this filter, all shared projects bled into the
+              writing tab regardless of their actual mode. */}
+          {(() => {
+            if (loading) return null;
+            const sharedForCurrentMode = sharedProjects.filter((p) => {
+              const src = (p as Project & { source?: string }).source || "writing";
+              return src === activeMode;
+            });
+            if (sharedForCurrentMode.length === 0) return null;
+            // Match grid metrics to the OWNED projects in the current tab:
+            // research uses a tighter 240px grid (matches the owned research
+            // listing above); writing/review use the wider 300px grid.
+            const gridColumns = activeMode === "research"
+              ? "repeat(auto-fill, minmax(240px, 1fr))"
+              : "repeat(auto-fill, minmax(300px, 1fr))";
+            return (
+              <div style={{ marginTop: 40 }}>
+                <h2 style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 16, fontFamily: "var(--font-mono)", letterSpacing: ".04em", textTransform: "uppercase" }}>
+                  Shared with me
+                  <span style={{ fontSize: 11, color: "var(--ink-4)", marginLeft: 8 }}>{sharedForCurrentMode.length}</span>
+                </h2>
+                <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? gridColumns : "1fr", gap: activeMode === "research" ? 12 : 16 }}>
+                  {sharedForCurrentMode.map((p, i) => {
+                    // Carry the project's source through `?mode=` so the editor
+                    // page routes to the right UI (otherwise the editor defaults
+                    // to writing for missing modes).
+                    const sharedSource = (p as Project & { source?: string }).source;
+                    const modeSuffix = sharedSource && sharedSource !== "writing"
+                      ? `?mode=${sharedSource}`
+                      : "";
+                    const openShared = () => router.push(`/editor/${p.id}${modeSuffix}`);
+                    const role = (p as Project & { role?: string }).role || "editor";
+                    const roleChip = (
                       <span className="chip" style={{
-                        position: "absolute", top: 10, left: 10,
                         fontSize: 9, fontFamily: "var(--font-mono)",
                         background: "color-mix(in oklab, var(--accent) 12%, transparent)",
                         borderColor: "transparent", color: "var(--accent)",
                         textTransform: "uppercase", letterSpacing: ".05em",
                       }}>
-                        {(p as Project & { role?: string }).role || "editor"}
+                        {role}
                       </span>
-                    </div>
-                  ) : (
-                    <WritingRow
-                      key={p.id} project={p} index={i}
-                      onOpen={() => router.push(`/editor/${p.id}`)}
-                      onDelete={() => { }}
-                      deleting={false}
-                    />
-                  )
-                ))}
+                    );
+
+                    // Research-mode shared card — matches the owned research
+                    // collection card style above (line ~868). Smaller, with
+                    // BookOpen + name + date, no fake metrics / progress bar,
+                    // and an "Open" button instead of the writing card's
+                    // delete confirm flow (invitees can't delete others'
+                    // projects anyway).
+                    if (activeMode === "research") {
+                      return (
+                        <div
+                          key={p.id}
+                          className="card"
+                          onClick={openShared}
+                          style={{ padding: 16, cursor: "pointer", transition: "box-shadow .15s", position: "relative" }}
+                          onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "var(--shadow-2)")}
+                          onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "")}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                            <BookOpen size={16} style={{ color: "var(--accent-2)" }} />
+                            <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", flex: 1 }}>{p.name}</span>
+                            {roleChip}
+                          </div>
+                          <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginBottom: 10 }}>
+                            {new Date(p.created_at).toLocaleDateString()}
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <button
+                              className="btn sm"
+                              onClick={(e) => { e.stopPropagation(); openShared(); }}
+                              style={{ gap: 4 }}
+                            >
+                              Open <span style={{ fontSize: 13 }}>→</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    // Writing (and legacy null-source) and review — keep using
+                    // the existing WritingCard which already adapts its label
+                    // via project.source. Role chip floats top-right so it
+                    // doesn't collide with the mode label that sits top-left
+                    // inside the card padding.
+                    return view === "grid" ? (
+                      <div key={p.id} style={{ position: "relative" }}>
+                        <WritingCard
+                          project={p} index={i}
+                          onOpen={openShared}
+                          onDelete={() => { }}
+                          deleting={false}
+                        />
+                        <span style={{ position: "absolute", top: 10, right: 10, zIndex: 1 }}>{roleChip}</span>
+                      </div>
+                    ) : (
+                      <WritingRow
+                        key={p.id} project={p} index={i}
+                        onOpen={openShared}
+                        onDelete={() => { }}
+                        deleting={false}
+                      />
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </section>
 
       </div>{/* end scrollable content */}

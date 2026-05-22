@@ -13,11 +13,51 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.research import ResearchPaper
+from app.models.user import Project
+from app.services.collaboration import get_member_role
 from app.services.s3_store import get_s3
 from app.config import settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _resolve_research_owner_and_role(
+    db: AsyncSession,
+    project_id: str,
+    user_id: str,
+) -> tuple[str, str]:
+    """Return (owner_id, effective_role) for a research-mode project.
+
+    Used by chat history endpoints to (a) read/write against the OWNER's S3
+    key so editors share a single brainstorm thread with the owner, and
+    (b) gate viewers out of the chat entirely. Treats project-not-found as
+    a viewer-fallback so the endpoint returns an empty list rather than 500.
+    """
+    project = await db.get(Project, project_id)
+    if project is None:
+        return user_id, "viewer"
+    owner_id = str(project.user_id)
+    if owner_id == user_id:
+        return owner_id, "owner"
+    role = await get_member_role(db, project_id, user_id) or "viewer"
+    return owner_id, role
+
+
+async def _require_research_editor(
+    db: AsyncSession,
+    project_id: str,
+    user_id: str,
+) -> None:
+    """Reject viewers from mutating the research project (add/delete/edit
+    papers, upload PDFs). Editors and owner are allowed. Raises 403 directly
+    so callers can chain it before any DB writes."""
+    _, role = await _resolve_research_owner_and_role(db, project_id, user_id)
+    if role not in ("owner", "editor"):
+        raise HTTPException(
+            status_code=403,
+            detail="Viewers can't modify the research collection. Ask the project owner for editor access.",
+        )
 
 
 # ─── Paper Collection ────────────────────────────────────────────────────────
@@ -101,6 +141,7 @@ async def add_paper(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _require_research_editor(db, project_id, user["id"])
     # Check for duplicate (same title + project)
     existing = await db.execute(
         select(ResearchPaper).where(
@@ -137,6 +178,7 @@ async def delete_paper(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _require_research_editor(db, project_id, user["id"])
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
@@ -158,6 +200,7 @@ async def update_paper(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _require_research_editor(db, project_id, user["id"])
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
@@ -183,6 +226,7 @@ async def upload_paper_pdf(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _require_research_editor(db, project_id, user["id"])
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
@@ -244,9 +288,18 @@ def _content_key(user_id: str, project_id: str) -> str:
 async def get_content(
     project_id: str,
     user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
+    """Read the project's shared TipTap content.
+
+    Stored under the owner's S3 prefix; editors and viewers both read from
+    the same key so a research project has one canonical document. Without
+    this, an invited editor would open the project and see an empty editor
+    (their per-user key would be empty).
+    """
+    owner_id, _ = await _resolve_research_owner_and_role(db, project_id, user["id"])
     s3 = get_s3()
-    key = _content_key(user["id"], project_id)
+    key = _content_key(owner_id, project_id)
     try:
         obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
         content = obj["Body"].read().decode("utf-8")
@@ -266,9 +319,15 @@ async def save_content(
     project_id: str,
     body: SaveContentRequest,
     user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
+    """Save to the project's shared TipTap content. Owner + editors only.
+    Viewers are read-only — they see the doc but can't mutate it."""
+    owner_id, role = await _resolve_research_owner_and_role(db, project_id, user["id"])
+    if role not in ("owner", "editor"):
+        raise HTTPException(status_code=403, detail="Viewers can't edit research content.")
     s3 = get_s3()
-    key = _content_key(user["id"], project_id)
+    key = _content_key(owner_id, project_id)
     s3.put_object(
         Bucket=settings.s3_bucket,
         Key=key,
@@ -288,9 +347,25 @@ def _chat_history_key(user_id: str, project_id: str) -> str:
 async def get_chat_history(
     project_id: str,
     user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
+    """Return the project's shared research brainstorm thread.
+
+    Research mode treats the chat as a communal log among owner + editors
+    (different from writing/review chat, which is per-user private). All
+    editors read and write against the OWNER's S3 key. Viewers are blocked
+    — they can read the paper collection / notes but not the brainstorm.
+    """
+    owner_id, role = await _resolve_research_owner_and_role(db, project_id, user["id"])
+    if role not in ("owner", "editor"):
+        # Viewers (and unauthorized users) don't see the brainstorm thread.
+        # Return empty rather than 403 so the frontend doesn't have to
+        # branch on status codes — it'll render an empty chat panel that
+        # is already gated to read-only by useEntitlements.
+        return {"messages": []}
+
     s3 = get_s3()
-    key = _chat_history_key(user["id"], project_id)
+    key = _chat_history_key(owner_id, project_id)
     try:
         obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
         data = json.loads(obj["Body"].read().decode("utf-8"))
@@ -310,9 +385,21 @@ async def save_chat_history(
     project_id: str,
     body: SaveChatHistoryRequest,
     user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
+    """Append to the project's shared brainstorm thread.
+
+    Same write target as read: the owner's S3 key. Editors writing to the
+    same key means a brainstorm conversation a collaborator starts shows
+    up in the owner's view (and vice versa). Viewers are rejected — they
+    can't author brainstorm messages.
+    """
+    owner_id, role = await _resolve_research_owner_and_role(db, project_id, user["id"])
+    if role not in ("owner", "editor"):
+        raise HTTPException(status_code=403, detail="Viewers can't write to the research brainstorm.")
+
     s3 = get_s3()
-    key = _chat_history_key(user["id"], project_id)
+    key = _chat_history_key(owner_id, project_id)
     s3.put_object(
         Bucket=settings.s3_bucket,
         Key=key,
@@ -332,9 +419,12 @@ def _notes_key(user_id: str, project_id: str) -> str:
 async def get_notes(
     project_id: str,
     user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
+    """Read the project's shared notes from the owner's S3 key."""
+    owner_id, _ = await _resolve_research_owner_and_role(db, project_id, user["id"])
     s3 = get_s3()
-    key = _notes_key(user["id"], project_id)
+    key = _notes_key(owner_id, project_id)
     try:
         obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
         data = json.loads(obj["Body"].read().decode("utf-8"))
@@ -354,9 +444,14 @@ async def save_notes(
     project_id: str,
     body: SaveNotesRequest,
     user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
+    """Save to the project's shared notes — owner + editors only."""
+    owner_id, role = await _resolve_research_owner_and_role(db, project_id, user["id"])
+    if role not in ("owner", "editor"):
+        raise HTTPException(status_code=403, detail="Viewers can't edit research notes.")
     s3 = get_s3()
-    key = _notes_key(user["id"], project_id)
+    key = _notes_key(owner_id, project_id)
     s3.put_object(
         Bucket=settings.s3_bucket,
         Key=key,
@@ -538,7 +633,7 @@ async def ask_paper(
                 model=model_used,
                 messages=messages,
                 stream=True,
-                max_tokens=1024,
+                max_tokens=settings.research_max_tokens,
                 stream_options={"include_usage": True},
             )
             usage_obj = None

@@ -8,6 +8,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import { useWebSocket } from "@/hooks/useWebSocket";
 import ToolTimeline from "@/components/ToolTimeline";
 import FeedbackButtons from "@/components/FeedbackButtons";
@@ -107,6 +108,12 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     lockedPaper,
     setLockedPaper,
   } = useEditorStore();
+  // canUseAI is false for viewers in research mode and for owners whose
+  // biller is exhausted / unpaid. We disable the textarea + send button
+  // when locked; the backend role gate on `research_chat_message` already
+  // rejects WS frames from viewers, but the UX is much better when the
+  // chat input itself is greyed out.
+  const { canUseAI, aiTooltip } = useEntitlements();
 
   const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
   const toggleDeepResearch = useCallback(() => {
@@ -560,8 +567,17 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                 }
                 if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
               }}
-              placeholder={activePaper ? "Ask a question about this paper…" : lockedPaper ? "Ask anything about this paper…" : "Ask about papers, brainstorm, draft sections… (/ to select a paper)"}
-              disabled={isResearchProcessing}
+              placeholder={
+                !canUseAI
+                  ? aiTooltip
+                  : activePaper
+                    ? "Ask a question about this paper…"
+                    : lockedPaper
+                      ? "Ask anything about this paper…"
+                      : "Ask about papers, brainstorm, draft sections… (/ to select a paper)"
+              }
+              disabled={isResearchProcessing || !canUseAI}
+              title={!canUseAI ? aiTooltip : undefined}
               rows={2}
               style={{
                 width: "100%", padding: "10px 12px 6px", background: "transparent",
@@ -612,8 +628,9 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                 ) : (
                   <button
                     onClick={handleSend}
-                    disabled={!input.trim()}
-                    className={`btn sm ${input.trim() ? "accent" : ""}`}
+                    disabled={!input.trim() || !canUseAI}
+                    title={!canUseAI ? aiTooltip : undefined}
+                    className={`btn sm ${input.trim() && canUseAI ? "accent" : ""}`}
                     style={{ padding: "5px 10px" }}
                   >
                     <Send size={11} /> Send

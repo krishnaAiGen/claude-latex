@@ -1,60 +1,57 @@
 "use client";
 
-import { useCallback, useRef } from "react";
-import { compileDocument, getPdfUrl } from "@/lib/api";
+import { useCallback } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { editorViewRef } from "./useDocument";
+import { activeWebSocket } from "./useWebSocket";
 
 export function useCompilation() {
   const {
     setCompilationStatus,
     setCompilationErrors,
-    setPdfUrl,
-    refreshPdf,
   } = useEditorStore();
 
-  const abortRef = useRef<AbortController | null>(null);
-
-  const compile = useCallback(async () => {
+  /**
+   * Send a compile request over the project's WebSocket. The backend
+   * (run_collab_compile) materializes the current Y.Doc state, runs
+   * pdflatex, and broadcasts the result to every collaborator — so we
+   * don't await a response here. The PDF URL and any errors arrive
+   * later via `compile_status` messages handled in useWebSocket.ts.
+   */
+  const compile = useCallback(() => {
     const pid = useEditorStore.getState().currentProjectId;
     if (!pid) return;
 
-    // Read content from CodeMirror view and sync to store.
-    // This is when DraftStatusChip, OutlinePanel, SourceControlPanel update.
+    // Sync editor → store for non-collab consumers (DraftStatusChip,
+    // OutlinePanel, SourceControlPanel). In collab mode this content is
+    // already mirrored by Y.Doc; the call is harmless either way.
     const content = editorViewRef.current?.state.doc.toString() ?? "";
     useEditorStore.getState().setLatexContent(content);
 
-    abortRef.current?.abort();
-    abortRef.current = new AbortController();
-
     setCompilationStatus("compiling");
     setCompilationErrors([]);
+    // The user just chose to compile — any pending peer-compile hint is now
+    // moot. Clear it so the chip doesn't sit there during/after our own run.
+    useEditorStore.getState().setPeerCompileHint(null);
 
-    try {
-      const result = await compileDocument(pid, content);
-
-      if (abortRef.current?.signal.aborted) return;
-
-      if (result.success) {
-        setCompilationStatus("success");
-        setPdfUrl(getPdfUrl(pid));
-        refreshPdf();
-      } else {
-        setCompilationStatus("error");
-        setCompilationErrors(result.errors || []);
-      }
-    } catch {
-      if (abortRef.current?.signal.aborted) return;
+    const ws = activeWebSocket.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      // WS not ready — surface as a transient error rather than silently
+      // dropping. The next reconnect will resync state.
       setCompilationStatus("error");
       setCompilationErrors([
-        { line: null, message: "Failed to connect to server", file: null },
+        { line: null, message: "Not connected — try again in a moment.", file: null },
       ]);
+      return;
     }
-  }, [setCompilationStatus, setCompilationErrors, setPdfUrl, refreshPdf]);
+    ws.send(JSON.stringify({ type: "compile_request" }));
+  }, [setCompilationStatus, setCompilationErrors]);
 
   const stopCompile = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    // Compiles serialize on the backend lock now — there's nothing meaningful
+    // a client-side abort can do mid-pdflatex. We just clear the local
+    // "compiling" indicator; the actual run finishes server-side and
+    // everyone (including this client) gets the final `compile_status`.
     setCompilationStatus("idle");
   }, [setCompilationStatus]);
 
