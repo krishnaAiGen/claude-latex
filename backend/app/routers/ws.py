@@ -11,7 +11,6 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 
 import app.agent.graph as agent_module
-from app.agent.state import AgentState
 from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
@@ -318,6 +317,27 @@ async def websocket_endpoint(
                 )
                 continue
 
+            # ── Role gate for ALL AI messages ─────────────────────────────
+            # Centralized check so a malicious client can't bypass the UI hide
+            # and burn the owner's credits by hand-crafting a WS frame. The
+            # capabilities() function in entitlements applies the role × mode
+            # matrix: viewer/commenter never have AI; commenter only exists in
+            # writing mode (degraded to viewer in review/research at invite time).
+            # `chat_message` is the writing-mode AI handler; the other two
+            # carry their own mode names. We key off project.source (the actual
+            # mode of the room) so any future role/mode combos route correctly.
+            if msg_type in ("chat_message", "review_chat_message", "research_chat_message"):
+                from app.services.entitlements import capabilities
+                project_mode = project.source if project else "writing"
+                caps = capabilities(user_role, project_mode)
+                if not caps.can_use_ai:
+                    await ws.send_text(json.dumps({
+                        "type": "error",
+                        "code": "role_blocked",
+                        "message": "Your role on this project doesn't include AI features.",
+                    }))
+                    continue
+
             # ── Review chat message ──────────────────────────────────────
             if msg_type == "review_chat_message":
                 await _handle_review_chat(ws, data, user_id)
@@ -393,20 +413,27 @@ async def websocket_endpoint(
                 void_reservation,
                 usage_user_id_ctx,
                 usage_project_id_ctx,
+                usage_billed_user_id_ctx,
             )
-            allowed, remaining, reason, reservation_id = await check_quota(user_id)
+            # project_id is the room the WS is bound to. check_quota resolves
+            # the project owner and bills credits against THEM, not the caller —
+            # so editors invited to A's project consume A's credits.
+            allowed, remaining, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
             if not allowed:
-                msg = (
-                    "Please redeem a coupon in Account Settings to start using AI tools."
-                    if reason == "no_coupon"
-                    else "You've used all your credits. Enter a new coupon code in Account Settings to continue."
-                )
-                await ws.send_text(json.dumps({"type": "error", "message": msg}))
+                if reason == "owner_not_paid":
+                    msg = "Project owner is out of credits — they need to top up. AI is paused for everyone in this project."
+                elif reason == "no_coupon":
+                    msg = "Please redeem a coupon or pick a plan in Account Settings to start using AI tools."
+                else:
+                    msg = "You've used all your credits. Top up or enter a new coupon code in Account Settings to continue."
+                await ws.send_text(json.dumps({"type": "error", "code": reason, "message": msg}))
                 continue
 
-            # Set context vars for usage tracking in agent nodes
+            # Set context vars for usage tracking in agent nodes. `billed_user_id`
+            # flows into TokenUsage rows written by stream_with_tracking.
             usage_user_id_ctx.set(user_id)
             usage_project_id_ctx.set(project_id)
+            usage_billed_user_id_ctx.set(billed_uid)
 
             # Read current document from S3 using owner's prefix
             latex_content, _ = read_document(owner_id, project_id)
@@ -419,8 +446,15 @@ async def websocket_endpoint(
                 "user_name": user_name,
             })
 
-            # Build initial state
-            initial_state: AgentState = {
+            # Build initial state as a partial delta. Persistent memory fields
+            # (conversation_summary, turn_count, search_papers, search_queries,
+            # venue_preference, search_session_summary) are intentionally OMITTED
+            # so LangGraph hydrates them from the PostgresSaver checkpoint via
+            # thread_id below. Setting them to None would overwrite the checkpoint
+            # because only `messages` has a reducer in AgentState — every other
+            # field uses the default LastValue reducer.
+            initial_state: dict = {
+                # Per-turn inputs (must update each turn)
                 "messages": [HumanMessage(content=content)],
                 "latex_content": latex_content,
                 "user_instruction": content,
@@ -431,24 +465,19 @@ async def websocket_endpoint(
                 "user_id": owner_id,
                 "project_id": project_id,
                 "model": model,
+                "attachments": context.get("attachments") or None,
+                "tool_shortcut": tool_shortcut,
+                "collection_refs": collection_refs,
+                # Per-turn ephemerals — legitimately reset each turn (pipeline outputs)
                 "classification": None,
                 "skeleton": None,
                 "ref_map_summary": None,
-                "parsed_intent": None,
                 "modified_latex": None,
                 "raw_patches": None,
                 "diff": None,
                 "compilation_result": None,
                 "response_message": None,
                 "retry_count": 0,
-                "conversation_summary": None,
-                "turn_count": 0,
-                "search_papers": None,
-                "search_queries": None,
-                "attachments": context.get("attachments") or None,
-                "venue_preference": None,
-                "tool_shortcut": tool_shortcut,
-                "collection_refs": collection_refs,
             }
 
             thread_id = f"{user_id}_{project_id}"
@@ -790,7 +819,7 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
             full = ""
             stream = await client.chat.completions.create(
-                model=model, messages=messages, stream=True, max_tokens=1024
+                model=model, messages=messages, stream=True, max_tokens=settings.research_max_tokens
             )
             async for chunk in stream:
                 delta = chunk.choices[0].delta.content if chunk.choices else None
@@ -859,6 +888,7 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
         void_reservation,
         usage_user_id_ctx,
         usage_project_id_ctx,
+        usage_billed_user_id_ctx,
     )
 
     content = data.get("content", "")
@@ -879,11 +909,18 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     if not content:
         return
 
-    # Quota check — holds a worst-case reservation while the agent runs.
-    allowed, _, reason, reservation_id = await check_quota(user_id)
+    # Quota check — bills the project owner (research project owner pays for
+    # invited researchers' AI calls). Holds a worst-case reservation while
+    # the agent runs.
+    allowed, _, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
     if not allowed:
-        msg = "Please redeem a coupon to use research tools." if reason == "no_coupon" else "No credits remaining."
-        await ws.send_text(json.dumps({"type": "error", "message": msg}))
+        if reason == "owner_not_paid":
+            msg = "Project owner is out of credits — they need to top up. Research AI is paused."
+        elif reason == "no_coupon":
+            msg = "Please redeem a coupon or pick a plan to use research tools."
+        else:
+            msg = "No credits remaining."
+        await ws.send_text(json.dumps({"type": "error", "code": reason, "message": msg}))
         return
 
     print(f"\n[research-chat] User: {user_id[:8]}... | Project: {project_id[:8]}...")
@@ -895,6 +932,7 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     # into any task created with asyncio.create_task below, so the agent sees them.
     usage_user_id_ctx.set(user_id)
     usage_project_id_ctx.set(project_id)
+    usage_billed_user_id_ctx.set(billed_uid)
     ws_ctx.set(ws)
 
     # Fire-and-forget: run the agent in a background task and return immediately.

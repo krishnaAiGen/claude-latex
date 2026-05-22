@@ -2,6 +2,7 @@
 
 import { Check, X, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import { compileDocument, getPdfUrl } from "@/lib/api";
 import { activeCollabProvider, DOC_ROOT_KEY } from "@/hooks/useCollab";
 
@@ -88,31 +89,53 @@ export default function ReviewBanner() {
         </span>
       </div>
 
-      <div className="flex items-center gap-2">
-        <button
-          onClick={rejectReview}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium transition-colors"
-          style={{
-            backgroundColor: "var(--paper)",
-            color: "var(--ink)",
-            border: "1px solid var(--rule)",
-          }}
-        >
-          <X size={14} />
-          Reject All
-        </button>
-        <button
-          onClick={handleAccept}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium"
-          style={{
-            backgroundColor: "var(--ok)",
-            color: "white",
-          }}
-        >
-          <Check size={14} />
-          Accept All
-        </button>
-      </div>
+      <ReviewBannerActions onAccept={handleAccept} onReject={rejectReview} />
+    </div>
+  );
+}
+
+// Accept/reject buttons gated by canEditText. Viewers/commenters shouldn't
+// be able to apply or discard AI suggestions to the canonical doc — only
+// editors and owners. Defense-in-depth: they also can't trigger AI to
+// produce `pendingLatex` in the first place, so this banner is unlikely
+// to even render for them, but locking the buttons keeps the contract
+// tight if a pendingLatex ever lands in their store via some other path.
+function ReviewBannerActions({ onAccept, onReject }: { onAccept: () => void; onReject: () => void }) {
+  const { canEditText, effectiveRole } = useEntitlements();
+  const tooltip = canEditText
+    ? undefined
+    : effectiveRole === "viewer"
+    ? "Viewers can't apply AI edits. Ask the project owner for editor access."
+    : "Your role on this project doesn't include editing.";
+  return (
+    <div className="flex items-center gap-2">
+      <button
+        onClick={onReject}
+        disabled={!canEditText}
+        title={tooltip}
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        style={{
+          backgroundColor: "var(--paper)",
+          color: "var(--ink)",
+          border: "1px solid var(--rule)",
+        }}
+      >
+        <X size={14} />
+        Reject All
+      </button>
+      <button
+        onClick={onAccept}
+        disabled={!canEditText}
+        title={tooltip}
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+        style={{
+          backgroundColor: "var(--ok)",
+          color: "white",
+        }}
+      >
+        <Check size={14} />
+        Accept All
+      </button>
     </div>
   );
 }

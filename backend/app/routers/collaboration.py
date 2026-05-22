@@ -13,8 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.user import Project, User
-from app.models.collaboration import ProjectInvitation
+from app.models.collaboration import ProjectInvitation, ProjectMember
 from app.services import collaboration as svc
+from app.services import entitlements
+from sqlalchemy import func
 
 logger = logging.getLogger(__name__)
 from app.services.diff_summary import compute_diff_stats, generate_diff_summary
@@ -43,6 +45,26 @@ async def _require_role(db: AsyncSession, project_id: str, user_id: str, min_rol
         sentry_sdk.capture_exception(e)
         logger.warning("PermissionError on project %s for user %s: %r", project_id, user_id, e)
         raise HTTPException(status_code=403, detail="You don't have permission to access this resource")
+
+
+async def _require_owner_feature(db: AsyncSession, project_id: str, feature: str, label: str):
+    """Gate an endpoint behind a Pro/Plus feature owned by the project's OWNER.
+
+    The owner subsidizes paid features for invited collaborators. So an editor
+    invited to a Pro owner's project gets PDF export and version history; an
+    editor invited to a free owner's project does not.
+    """
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    owner = await db.get(User, project.user_id)
+    owner_plan = owner.plan if owner else "free"
+    if not entitlements.has_feature(owner_plan, feature):
+        raise HTTPException(
+            status_code=403,
+            detail=f"{label} is a Pro feature. The project owner needs to upgrade to Pro.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +252,7 @@ async def list_history(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_role(db, project_id, user["id"], "viewer")
+    await _require_owner_feature(db, project_id, "version_history", "Version history")
     versions = await svc.get_version_history(db, project_id)
 
     # Enrich with pusher name
@@ -259,6 +282,7 @@ async def get_version(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_role(db, project_id, user["id"], "viewer")
+    await _require_owner_feature(db, project_id, "version_history", "Version history")
     version = await svc.get_version(db, project_id, version_id)
     if not version:
         raise HTTPException(status_code=404, detail="Version not found")
@@ -287,6 +311,7 @@ async def restore_version(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_role(db, project_id, user["id"], "owner")
+    await _require_owner_feature(db, project_id, "version_history", "Version history")
     project = await _get_project_or_404(db, project_id)
 
     version = await svc.get_version(db, project_id, version_id)
@@ -376,8 +401,36 @@ async def invite_member(
     if body.role not in ("editor", "commenter", "viewer"):
         raise HTTPException(status_code=400, detail="Invalid role")
 
+    project = await _get_project_or_404(db, project_id)
+
+    # Seat-limit check (counts owner + existing members). Owner's plan
+    # determines the cap. Free plan = 1 seat — can't invite at all.
+    owner = await db.get(User, project.user_id)
+    owner_plan = owner.plan if owner else "free"
+    seat_limit = entitlements.seat_limit(owner_plan)
+    if seat_limit is not None:
+        member_count_row = await db.execute(
+            select(func.count()).select_from(ProjectMember).where(ProjectMember.project_id == project_id)
+        )
+        total_seats = int(member_count_row.scalar() or 0) + 1  # +1 for the owner
+        if total_seats >= seat_limit:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Your {owner_plan.title()} plan allows {seat_limit} seats per project "
+                    f"(owner + {seat_limit - 1} collaborator{'s' if seat_limit != 2 else ''}). "
+                    "Upgrade to add more."
+                ),
+            )
+
+    # Commenter degradation: review/research projects don't have a meaningful
+    # "comment" surface, so a commenter invite gets quietly downgraded to viewer.
+    # The frontend surfaces a toast using the `degraded` flag we return below.
+    effective_role = entitlements.normalize_role_for_mode(body.role, project.source)
+    degraded = effective_role != body.role
+
     invitation = await svc.create_invitation(
-        db, project_id, user["id"], body.email, body.role
+        db, project_id, user["id"], body.email, effective_role
     )
 
     # Send email via Resend if configured
@@ -387,14 +440,13 @@ async def invite_member(
         try:
             import resend
             resend.api_key = settings.resend_api_key
-            project = await _get_project_or_404(db, project_id)
             resend.Emails.send({
                 "from": "noreply@thesailab.com",
                 "to": body.email,
                 "subject": f"You've been invited to collaborate on '{project.name}'",
                 "html": (
                     f"<p>{user.get('name') or user['email']} has invited you to collaborate "
-                    f"on the LaTeX project <strong>{project.name}</strong> as <em>{body.role}</em>.</p>"
+                    f"on the LaTeX project <strong>{project.name}</strong> as <em>{effective_role}</em>.</p>"
                     f"<p><a href='{invite_url}'>Accept invitation</a></p>"
                     f"<p>This link expires in 7 days.</p>"
                 ),
@@ -408,9 +460,21 @@ async def invite_member(
         from sqlalchemy import delete as sql_delete
         await db.execute(sql_delete(ProjectInvitation).where(ProjectInvitation.id == invitation.id))
         await db.commit()
-        return {"token": None, "invite_url": None, "email_sent": False}
+        return {
+            "token": None,
+            "invite_url": None,
+            "email_sent": False,
+            "role": effective_role,
+            "degraded": degraded,
+        }
 
-    return {"token": invitation.token, "invite_url": invite_url, "email_sent": True}
+    return {
+        "token": invitation.token,
+        "invite_url": invite_url,
+        "email_sent": True,
+        "role": effective_role,
+        "degraded": degraded,
+    }
 
 
 @router.get("/projects/{project_id}/invite-link")

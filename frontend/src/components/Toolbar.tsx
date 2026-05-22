@@ -5,6 +5,7 @@ import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDow
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchPdfBlobUrl } from "@/lib/api";
 // useCompilation now sends compile_request via WS; result arrives via
 // compile_status broadcast handled in useWebSocket.ts.
@@ -54,6 +55,11 @@ export default function Toolbar() {
   const remoteCompilerName = useEditorStore((s) => s.remoteCompilerName);
   const isCompiling = compilationStatus === "compiling";
   const isActive = isCompiling || isAgentProcessing;
+
+  // Plan/role-derived flags. canUseAI gates the model selector (no point in
+  // picking a model if AI is locked); canCompile already encodes role here
+  // so we keep the existing variable name for the compile button.
+  const { canUseAI, aiTooltip } = useEntitlements();
 
   const canCompile = myRole === "owner" || myRole === "editor";
 
@@ -180,19 +186,24 @@ export default function Toolbar() {
         {/* Peer-compile hint — only renders when a collaborator just compiled. */}
         <PeerCompileHint />
 
-        {/* Model selector (writing mode only) */}
+        {/* Model selector (writing mode only). Disabled — not hidden — when
+            !canUseAI so non-paid users / wrong-role users see the affordance
+            but get an upsell tooltip. Picking a model with AI locked would
+            be useless, so we block opening the dropdown entirely. */}
         {appMode !== "review" && <div className="relative" ref={dropdownRef}>
           <button
-            onClick={() => setModelDropdownOpen(!modelDropdownOpen)}
+            onClick={() => { if (canUseAI) setModelDropdownOpen(!modelDropdownOpen); }}
+            disabled={!canUseAI}
+            title={!canUseAI ? aiTooltip : undefined}
             className="btn sm"
-            style={{ gap: 6 }}
+            style={{ gap: 6, opacity: canUseAI ? 1 : 0.5, cursor: canUseAI ? "pointer" : "not-allowed" }}
           >
             <Sparkles size={13} style={{ color: "var(--accent)" }} />
             {AVAILABLE_MODELS.find(m => m.id === selectedModel)?.name || "Select Model"}
             <ChevronDown size={12} style={{ color: "var(--ink-3)" }} />
           </button>
 
-          {modelDropdownOpen && (
+          {canUseAI && modelDropdownOpen && (
             <div
               className="card absolute right-0 top-full mt-1 w-72 z-50 animate-fadeIn overflow-hidden"
               style={{ padding: 0 }}

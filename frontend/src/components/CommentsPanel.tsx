@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, Check, CornerDownRight, MessageSquare, Trash2, Wand2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import { getComments, createComment, resolveComment, deleteComment } from "@/lib/api";
 import type { Comment } from "@/lib/types";
 
@@ -41,6 +42,17 @@ export default function CommentsPanel({ projectId }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const canComment = myRole === "owner" || myRole === "editor" || myRole === "commenter";
+
+  // Comment-AI is a Pro-only feature per spec ("Plus: threaded comments,
+  // no AI fix"). Two independent gates:
+  //   1. canUseAI — role + plan + owner-pays check
+  //   2. hasFeature("fix_all_comments_ai") — Pro tier required
+  // We disable when EITHER is false and pick the more informative tooltip.
+  const { canUseAI, aiTooltip, hasFeature } = useEntitlements();
+  const commentAIDisabled = !canUseAI || !hasFeature("fix_all_comments_ai");
+  const commentAITooltip = !canUseAI
+    ? aiTooltip
+    : "AI on comments is a Pro feature. Upgrade to Pro to unlock.";
 
   useEffect(() => {
     getComments(projectId)
@@ -145,12 +157,16 @@ export default function CommentsPanel({ projectId }: Props) {
         </div>
       </div>
 
-      {/* Fix all button */}
+      {/* Fix all button — shown disabled (not hidden) for non-owner/editor roles
+          and for non-Pro plans, so users see the upsell. Backend rejects via
+          the existing role gate + Pro feature gate independently. */}
       {openCount > 0 && (myRole === "owner" || myRole === "editor") && (
         <div style={{ padding: "0 10px 6px" }}>
           <button
             className="btn sm accent"
             onClick={handleFixAllAI}
+            disabled={commentAIDisabled}
+            title={commentAIDisabled ? commentAITooltip : undefined}
             style={{ width: "100%", gap: 4, display: "flex", alignItems: "center", justifyContent: "center" }}
           >
             <Wand2 size={12} />
@@ -218,6 +234,8 @@ export default function CommentsPanel({ projectId }: Props) {
             onDelete={handleDelete}
             onAskAI={handleAskAI}
             onFixAI={handleFixAI}
+            aiDisabled={commentAIDisabled}
+            aiTooltip={commentAITooltip}
           />
         ))}
       </div>
@@ -236,6 +254,8 @@ function CommentCard({
   onDelete,
   onAskAI,
   onFixAI,
+  aiDisabled,
+  aiTooltip,
 }: {
   comment: Comment;
   canComment: boolean;
@@ -247,6 +267,10 @@ function CommentCard({
   onDelete: (id: string) => void;
   onAskAI: (c: Comment) => void;
   onFixAI: (c: Comment) => void;
+  // External role/plan gate for the per-comment AI buttons. When true,
+  // both Ask AI and Fix AI are disabled; `aiTooltip` explains why.
+  aiDisabled: boolean;
+  aiTooltip: string;
 }) {
   const color = nameToColor(comment.userName);
   const initials = (comment.userName || "?").slice(0, 2).toUpperCase();
@@ -302,7 +326,8 @@ function CommentCard({
             <button
               className="btn icon ghost sm"
               onClick={(e) => { e.stopPropagation(); onAskAI(comment); }}
-              title="Ask AI about this comment"
+              disabled={aiDisabled}
+              title={aiDisabled ? aiTooltip : "Ask AI about this comment"}
               style={{ color: "var(--accent)" }}
             >
               <Bot size={13} />
@@ -310,7 +335,8 @@ function CommentCard({
             <button
               className="btn icon ghost sm"
               onClick={(e) => { e.stopPropagation(); onFixAI(comment); }}
-              title="Fix with AI"
+              disabled={aiDisabled}
+              title={aiDisabled ? aiTooltip : "Fix with AI"}
               style={{ color: "var(--warn)" }}
             >
               <Wand2 size={13} />

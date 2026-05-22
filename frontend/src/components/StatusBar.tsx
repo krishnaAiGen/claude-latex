@@ -3,10 +3,12 @@
 import { useState } from "react";
 import { AlertCircle, CheckCircle, Loader2, ChevronUp, ChevronDown, Copy, Check, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 
 export default function StatusBar() {
   const { compilationStatus, compilationErrors, selectionRange } =
     useEditorStore();
+  const { canUseAI, aiTooltip } = useEntitlements();
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -46,7 +48,9 @@ export default function StatusBar() {
                     detail: { message: `Fix these LaTeX compilation errors in my document:\n\n${errorText}\n\nPlease identify the issues and provide the corrected LaTeX code.` },
                   }));
                 }}
-                className="flex items-center gap-1 text-xs px-2 py-0.5 rounded"
+                disabled={!canUseAI}
+                title={!canUseAI ? aiTooltip : undefined}
+                className="flex items-center gap-1 text-xs px-2 py-0.5 rounded disabled:opacity-40 disabled:cursor-not-allowed"
                 style={{
                   backgroundColor: "color-mix(in oklab, var(--accent) 15%, var(--bg-3))",
                   color: "var(--accent)",

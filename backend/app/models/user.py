@@ -17,8 +17,18 @@ class User(Base):
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     google_id: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, index=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
-    plan: Mapped[str] = mapped_column(String(20), nullable=False, default="free")  # free | pro | unlimited
-    credits_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 0 = no coupon redeemed yet
+    plan: Mapped[str] = mapped_column(String(20), nullable=False, default="free")  # free | plus | pro | unlimited
+    credits_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # current balance — refilled on billing rollover or coupon redemption
+    # Credits granted on each billing cycle rollover. 0 for free (no recurring),
+    # 7000 for plus, 15000 for pro, 0 for unlimited (no refill needed).
+    monthly_credit_grant: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # When the current billing cycle's credits expire. Null = no recurring grant
+    # (free, or unlimited). Stripe webhook sets this to checkout-time + 1 month/year.
+    billing_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    stripe_subscription_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # One-time 1000-credit signup bonus has been issued — prevents double-claim.
+    signup_bonus_granted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # Onboarding
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     role: Mapped[str | None] = mapped_column(String(50), nullable=True)

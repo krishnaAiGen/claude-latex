@@ -27,17 +27,36 @@ import ReviewChat from "@/components/review/ReviewChat";
 import { ReviewAgentsPanel, ReviewFindingsPanel, ReviewBenchmarksPanel } from "@/components/review/ReviewSidebarPanels";
 import { fetchDocument, fetchUsage } from "@/lib/api";
 
-// fetch project metadata including role and name
-async function fetchProjectMeta(projectId: string): Promise<{ role: "owner" | "editor" | "commenter" | "viewer"; name: string }> {
+// fetch project metadata including role, name, mode, owner plan, and a
+// boolean for whether the owner has spendable credits. Mode + owner_plan
+// + owner_has_credits flow into editorStore so useEntitlements can resolve
+// the (role × mode × owner billing) capability matrix without an extra
+// request. The has-credits flag matters for pre-migration coupon-holders
+// whose plan is "free" but credits_limit > 0 — they're still a valid AI
+// biller and shouldn't see the UI as locked.
+async function fetchProjectMeta(projectId: string): Promise<{
+  role: "owner" | "editor" | "commenter" | "viewer";
+  name: string;
+  source: string | null;
+  ownerPlan: string | null;
+  ownerHasCredits: boolean;
+}> {
   const token = typeof window !== "undefined" ? localStorage.getItem("academic_os_token") : null;
-  if (!token) return { role: "viewer", name: "" };
+  const fallback = { role: "viewer" as const, name: "", source: null, ownerPlan: null, ownerHasCredits: false };
+  if (!token) return fallback;
   const res = await fetch(
     `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/projects/${projectId}`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
-  if (!res.ok) return { role: "viewer", name: "" };
+  if (!res.ok) return fallback;
   const data = await res.json();
-  return { role: data.project?.role || "owner", name: data.project?.name || data.project?.title || "" };
+  return {
+    role: data.project?.role || "owner",
+    name: data.project?.name || data.project?.title || "",
+    source: data.project?.source ?? null,
+    ownerPlan: data.project?.owner_plan ?? null,
+    ownerHasCredits: Boolean(data.project?.owner_has_credits),
+  };
 }
 
 export default function EditorPage() {
@@ -51,6 +70,8 @@ export default function EditorPage() {
     setCurrentProjectId,
     setMyRole,
     setCurrentProjectName,
+    setCurrentProjectMeta,
+    currentProjectSource,
     leftTab,
     setLeftTab,
     setSidebarOpen,
@@ -85,23 +106,41 @@ export default function EditorPage() {
     }
   }, [projectId, currentProjectId, setCurrentProjectId]);
 
-  // Load role and name on mount
+  // Load role, name, mode, owner plan, and owner credit-flag on mount. These
+  // feed useEntitlements so AI / compile / comment affordances reflect the
+  // correct (role × mode × owner billing) gate without an extra round-trip.
+  // owner_has_credits matters for pre-migration coupon-holders whose plan
+  // is "free" but credits_limit > 0 — they're still a valid AI biller.
   useEffect(() => {
-    fetchProjectMeta(projectId).then(({ role, name }) => {
+    fetchProjectMeta(projectId).then(({ role, name, source, ownerPlan, ownerHasCredits }) => {
       setMyRole(role);
       if (name) setCurrentProjectName(name);
+      setCurrentProjectMeta(source, ownerPlan, ownerHasCredits);
     });
-  }, [projectId, setMyRole, setCurrentProjectName]);
+  }, [projectId, setMyRole, setCurrentProjectName, setCurrentProjectMeta]);
 
-  // Sync appMode with URL ?mode= param on every project navigation.
-  // The Zustand store persists across SPA navigation, so without an explicit reset to
-  // "writing" the previous research/review mode bleeds into the next opened project.
+  // Sync appMode. The URL `?mode=` param wins (so deep-links + the dashboard's
+  // owned-project links work). When the URL has no mode param, fall back to
+  // the project's own `source` from the backend — this fixes the case where
+  // a shared research/review project is opened via a link that doesn't carry
+  // `?mode=`, which would otherwise default to writing and render the wrong
+  // UI (and call writing-only endpoints like /draft and /files/main.tex,
+  // producing 403s for the invitee).
+  //
+  // The Zustand store persists across SPA navigation, so without resetting
+  // we'd also leak the previous project's mode into the next one opened.
   useEffect(() => {
     const mode = searchParams.get("mode");
     if (mode === "review") setAppMode("review");
     else if (mode === "research") setAppMode("research");
-    else setAppMode("writing");
-  }, [searchParams, setAppMode]);
+    else if (mode === "writing") setAppMode("writing");
+    else if (currentProjectSource === "review") setAppMode("review");
+    else if (currentProjectSource === "research") setAppMode("research");
+    else if (currentProjectSource === "writing") setAppMode("writing");
+    // else: source not loaded yet — wait for fetchProjectMeta to populate it
+    // and the effect to re-fire. We deliberately don't default to "writing"
+    // before the project metadata arrives.
+  }, [searchParams, setAppMode, currentProjectSource]);
 
   // Show loader until store is synced with URL param
   if (currentProjectId !== projectId) {

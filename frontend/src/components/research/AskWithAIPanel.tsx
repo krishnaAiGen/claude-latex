@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { Sparkles, X, Send, Loader2 } from "lucide-react";
 import { askPaperQuestion } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 
 interface Props {
   projectId: string;
@@ -20,6 +21,9 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
   const [indexing, setIndexing] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const { addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps, selectedModel } = useEditorStore();
+  // AI ask-about-paper requires the same biller as research chat. Viewers
+  // are role-blocked; free / out-of-credit users see the upgrade tooltip.
+  const { canUseAI, aiTooltip } = useEntitlements();
 
   useEffect(() => {
     setTimeout(() => inputRef.current?.focus(), 60);
@@ -123,7 +127,9 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask a question about this passage… (Enter to send)"
+          placeholder={canUseAI ? "Ask a question about this passage… (Enter to send)" : aiTooltip}
+          disabled={!canUseAI}
+          title={!canUseAI ? aiTooltip : undefined}
           rows={2}
           style={{
             flex: 1, background: "transparent", border: "none", outline: "none",
@@ -133,12 +139,13 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
         />
         <button
           onClick={submit}
-          disabled={!question.trim() || busy}
+          disabled={!question.trim() || busy || !canUseAI}
+          title={!canUseAI ? aiTooltip : undefined}
           style={{
             appearance: "none", border: "none", borderRadius: 8, padding: "6px 8px",
-            background: question.trim() && !busy ? "oklch(65% 0.18 280)" : "var(--rule)",
-            color: question.trim() && !busy ? "#fff" : "var(--ink-4)",
-            cursor: question.trim() && !busy ? "pointer" : "default",
+            background: question.trim() && !busy && canUseAI ? "oklch(65% 0.18 280)" : "var(--rule)",
+            color: question.trim() && !busy && canUseAI ? "#fff" : "var(--ink-4)",
+            cursor: question.trim() && !busy && canUseAI ? "pointer" : "default",
             display: "flex", alignItems: "center", flexShrink: 0, transition: "background .15s",
           }}
         >

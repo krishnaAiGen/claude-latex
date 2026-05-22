@@ -29,6 +29,15 @@ interface AuthUser {
   onboarding_completed?: boolean;
   has_reviewed?: boolean;
   has_seen_tour?: boolean;
+  // Billing — populated by /auth/me, /auth/verify-otp, /auth/google.
+  // Used by useEntitlements to derive isPaid, isPro, canUseAI, etc.
+  plan?: "free" | "plus" | "pro" | "unlimited";
+  credits_limit?: number;
+  monthly_credit_grant?: number;
+  billing_period_end?: string | null;
+  signup_bonus_granted?: boolean;
+  is_paid?: boolean;        // server-computed: plan !== "free"
+  is_pro_tier?: boolean;    // server-computed: plan in {pro, unlimited}
 }
 
 interface EditorStore {
@@ -41,8 +50,27 @@ interface EditorStore {
   // Project
   currentProjectId: string | null;
   currentProjectName: string | null;
+  // Mode the project was created in ("writing" | "review" | "research").
+  // Drives the role × mode capability matrix in useEntitlements.
+  currentProjectSource: string | null;
+  // Plan of the project's OWNER. AI access for invited collaborators is
+  // determined by the owner's plan (project-owner-pays-for-AI model), so
+  // useEntitlements reads this — not user.plan — when computing canUseAI
+  // inside a shared project.
+  currentProjectOwnerPlan: string | null;
+  // Whether the owner currently has spendable credits (either a paid plan
+  // with budget remaining, or a free-plan owner with coupon credits). This
+  // lets useEntitlements unlock AI for pre-migration coupon-holders whose
+  // plan is "free" but credits_limit > 0 — the backend would accept their
+  // AI call, so we shouldn't pre-emptively disable the UI.
+  currentProjectOwnerHasCredits: boolean;
   setCurrentProjectId: (id: string | null) => void;
   setCurrentProjectName: (name: string | null) => void;
+  setCurrentProjectMeta: (
+    source: string | null,
+    ownerPlan: string | null,
+    ownerHasCredits: boolean,
+  ) => void;
 
   // Document
   latexContent: string;
@@ -271,8 +299,17 @@ export const useEditorStore = create<EditorStore>((set) => ({
   // Project
   currentProjectId: null,
   currentProjectName: null,
+  currentProjectSource: null,
+  currentProjectOwnerPlan: null,
+  currentProjectOwnerHasCredits: false,
   setCurrentProjectId: (id) => set({
     currentProjectId: id,
+    // Reset project-scoped state. The caller should follow up with
+    // setCurrentProjectMeta(source, owner_plan, owner_has_credits) once
+    // project metadata arrives so useEntitlements has correct values.
+    currentProjectSource: null,
+    currentProjectOwnerPlan: null,
+    currentProjectOwnerHasCredits: false,
     messages: [], latexContent: "", fileTree: [],
     pdfUrl: null, compilationStatus: "idle",
     mainContent: "", mainContentLoaded: false,
@@ -289,6 +326,12 @@ export const useEditorStore = create<EditorStore>((set) => ({
     originalLatex: null,
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
+  setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>
+    set({
+      currentProjectSource: source,
+      currentProjectOwnerPlan: ownerPlan,
+      currentProjectOwnerHasCredits: ownerHasCredits,
+    }),
 
   // Document
   latexContent: "",

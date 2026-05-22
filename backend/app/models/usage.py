@@ -17,6 +17,12 @@ class TokenUsage(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
+    # Who PAID for this call. Differs from user_id only when the caller is
+    # editing a project they don't own — then billed_user_id is the project owner.
+    # For solo work, caller == biller.
+    billed_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
     project_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True
     )
@@ -36,4 +42,6 @@ class TokenUsage(Base):
     __table_args__ = (
         Index("ix_token_usage_user_created", "user_id", "created_at"),
         Index("ix_token_usage_user_status_created", "user_id", "status", "created_at"),
+        Index("ix_token_usage_billed_created", "billed_user_id", "created_at"),
+        Index("ix_token_usage_billed_status_created", "billed_user_id", "status", "created_at"),
     )

@@ -9,11 +9,12 @@ from app.services.diff import compute_diff
 from app.utils.section_extractor import extract_sections, extract_full_document, extract_comment_context
 
 
-def _get_llm(state: AgentState, max_tokens: int = 4096) -> ChatOpenAI:
+def _get_llm(state: AgentState, max_tokens: int = 32_768) -> ChatOpenAI:
     model = state.get("model") or settings.heavy_model
     kwargs: dict = {}
-    # Enable reasoning for DeepSeek V4 Pro
-    if "v4" in model.lower() and "deepseek" in model.lower():
+    # Enable reasoning for DeepSeek V4 Pro, Gemini 3.1 Pro Preview, and Gemini 3.5 Flash
+    ml = model.lower()
+    if ("v4" in ml and "deepseek" in ml) or "gemini-3.1-pro" in ml or "gemini-3.5-flash" in ml:
         kwargs["model_kwargs"] = {"extra_body": {"reasoning": {"enabled": True}}}
     return ChatOpenAI(
         model=model,
@@ -104,6 +105,51 @@ async def modify_latex(state: AgentState) -> dict:
 
     user_msg = f"{conversation_context}{annotation}Document {context_note}:\n```\n{doc_context}\n```\n\nInstruction: {instruction}"
 
+    # Inject papers collected by a prior tool_agent turn so the A-path of the
+    # HITL pause card ("write with what I have") has citation material in scope.
+    prior_papers = state.get("search_papers") or []
+    if prior_papers:
+        top = sorted(
+            prior_papers, key=lambda p: p.get("citations", 0) or 0, reverse=True
+        )[:15]
+        paper_lines = []
+        for i, p in enumerate(top, 1):
+            line = (
+                f"[P{i}] {p.get('title','?')} — {p.get('authors','?')} "
+                f"({p.get('venue','?')}, {p.get('year','?')})"
+            )
+            abstract = (p.get("abstract") or "").strip()
+            if abstract:
+                line += f"\n  Abstract: {abstract[:400]}"
+            paper_lines.append(line)
+        user_msg += (
+            "\n\nAvailable papers from prior search (cite with \\cite{authorYear}; "
+            "generate matching BibTeX entries):\n" + "\n\n".join(paper_lines)
+        )
+        print(f"[MODIFY] Injected {len(top)} prior-search papers into prompt")
+
+    # Continuation: if the prior turn was truncated and the user replied
+    # "continue", parse_instruction set classification.is_continuation=True
+    # and we kept truncated_response in state. Re-prompt the model with the
+    # partial output and instruct it to emit only the remaining edits.
+    is_continuation = (state.get("classification") or {}).get("is_continuation")
+    prior_partial = state.get("truncated_response")
+    if is_continuation and prior_partial:
+        user_msg = (
+            "CONTINUATION MODE — your prior response was cut off at the token "
+            "limit. Here's everything you produced so far (some SEARCH/REPLACE "
+            "blocks may be complete, the last one is likely cut mid-stream):\n\n"
+            f"```\n{prior_partial}\n```\n\n"
+            "Emit ONLY the remaining SEARCH/REPLACE blocks needed to finish the "
+            "original instruction. Do NOT repeat any block that was already "
+            "complete (look for matching `<<<END` markers above). If the "
+            "partial output ended mid-block, restart that block cleanly with a "
+            "full `<<<SEARCH ... >>>REPLACE ... <<<END`.\n\n"
+            f"Original instruction (for reference): {instruction}\n\n"
+            f"Original document:\n```\n{doc_context}\n```"
+        )
+        print(f"[MODIFY] Continuation mode — re-prompting with {len(prior_partial)} chars of prior partial")
+
     if state.get("selected_text"):
         user_msg += f"\n\nSelected text to modify:\n```latex\n{state['selected_text']}\n```"
 
@@ -161,7 +207,7 @@ async def modify_latex(state: AgentState) -> dict:
             model=settings.fallback_model,
             api_key=settings.openrouter_api_key,
             base_url=settings.openrouter_base_url,
-            max_tokens=4096,
+            max_tokens=32_768,
         )
         response = await stream_with_tracking(
             fallback_llm, msgs, "writing", "modify_latex", settings.fallback_model
@@ -169,6 +215,18 @@ async def modify_latex(state: AgentState) -> dict:
         response_text = (getattr(response, "content", "") or "").strip()
     usage = getattr(response, "usage_metadata", None) or {}
     print(f"[MODIFY] Tokens: input={usage.get('input_tokens', '?')} output={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
+
+    # Detect truncation: OpenRouter sets finish_reason="length" when the
+    # response hit max_tokens before the model finished generating. We use
+    # this to gate the "continue" resume flow (Steps 3-6 of the plan).
+    finish_reason = ""
+    try:
+        finish_reason = (getattr(response, "response_metadata", None) or {}).get("finish_reason", "")
+    except AttributeError:
+        pass
+    was_truncated = finish_reason == "length"
+    if was_truncated:
+        print(f"[MODIFY] ⚠️ finish_reason=length — output truncated at max_tokens")
 
     # Apply patches to the FULL document (not the extracted section)
     modified = apply_patches(latex, response_text)
@@ -190,4 +248,34 @@ async def modify_latex(state: AgentState) -> dict:
     diff = compute_diff(latex, modified)
     print(f"[MODIFY] Applied: {'YES' if changed else 'NO'} | Diff entries: {len(diff)}")
 
-    return {"modified_latex": modified, "diff": diff, "raw_patches": response_text}
+    # Truncation path: emit a user-facing notice + persist the partial output so
+    # the next "continue" reply can resume from where we stopped.
+    if was_truncated:
+        from langchain_core.messages import AIMessage as _AI
+        patches_extracted = response_text.count("<<<END")
+        applied_str = (
+            f"Applied **{patches_extracted}** complete edit(s) so far. "
+            if patches_extracted > 0
+            else "No complete edits could be applied from the partial output. "
+        )
+        notice = (
+            "⚠️ **Edit incomplete — output cut off at the 32K-token ceiling.**\n\n"
+            f"{applied_str}The rest of my response was truncated mid-generation. "
+            "Reply **`continue`** and I'll pick up where I stopped and finish the remaining edits."
+        )
+        return {
+            "modified_latex": modified if changed else None,
+            "diff": diff if changed else None,
+            "raw_patches": response_text,
+            "response_message": notice,
+            "truncated_response": response_text,
+            "messages": [_AI(content=notice)],
+        }
+
+    return {
+        "modified_latex": modified,
+        "diff": diff,
+        "raw_patches": response_text,
+        # Clear any prior truncation state — this turn completed cleanly
+        "truncated_response": None,
+    }

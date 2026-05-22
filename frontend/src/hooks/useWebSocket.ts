@@ -133,6 +133,7 @@ export function useWebSocket() {
 
         case "agent_response": {
           store.clearStreamingContent();
+          store.clearToolSteps();
           const assistantMsg: ChatMessageData = {
             id: crypto.randomUUID(),
             role: "assistant",
@@ -252,6 +253,7 @@ export function useWebSocket() {
             store.setResearchProcessing(false);
           } else {
             store.clearStreamingContent();
+            store.clearToolSteps();
             const errorMsg: ChatMessageData = {
               id: crypto.randomUUID(),
               role: "assistant",
@@ -405,6 +407,7 @@ export function useWebSocket() {
 
     store.setAgentProcessing(false);
     store.clearStreamingContent();
+    store.clearToolSteps();
     store.setCompilationStatus("idle");
     setTimeout(() => connect(), 300);
   }, [connect]);

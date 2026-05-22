@@ -5,10 +5,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.middleware.auth import get_current_user
-from app.models.user import Project
+from app.models.user import Project, User
 from app.models.research import ResearchPaper
 from app.models.collaboration import ProjectMember
 from app.services.s3_store import ensure_default_tex, delete_project_files
+from app.services import entitlements
 from app.constants import DEFAULT_LATEX
 from app.utils.slug import slugify
 
@@ -32,6 +33,12 @@ async def list_projects(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # Caller's own plan + credit flag — needed so the frontend knows
+    # owner_plan/owner_has_credits for owned projects (caller IS the owner).
+    me = await db.get(User, user["id"])
+    my_plan = me.plan if me else "free"
+    my_has_credits = bool(me and (me.credits_limit > 0 or me.plan == "unlimited"))
+
     # Owned projects
     query = select(Project).where(Project.user_id == user["id"])
     if source:
@@ -40,10 +47,22 @@ async def list_projects(
     owned_result = await db.execute(query)
     owned = owned_result.scalars().all()
 
-    # Shared projects (user is a member but not owner)
+    # Shared projects — join owner so frontend can derive AI access. We pull
+    # both `User.plan` and a derived `has_credits` boolean (no need to leak
+    # the owner's actual balance — collaborators only need to know whether
+    # the owner's pool is non-empty). Pre-migration coupon-holders with
+    # `plan="free"` but `credits_limit>0` qualify as biller via has_credits;
+    # without this flag they'd be locked out despite the backend accepting
+    # the call.
     shared_query = (
-        select(Project, ProjectMember)
+        select(
+            Project,
+            ProjectMember,
+            User.plan,
+            ((User.credits_limit > 0) | (User.plan == "unlimited")).label("has_credits"),
+        )
         .join(ProjectMember, ProjectMember.project_id == Project.id)
+        .join(User, User.id == Project.user_id)
         .where(ProjectMember.user_id == user["id"])
     )
     if source:
@@ -52,7 +71,7 @@ async def list_projects(
     shared_result = await db.execute(shared_query)
     shared_rows = shared_result.all()
 
-    def fmt(p: Project, role: str = "owner") -> dict:
+    def fmt(p: Project, role: str, owner_plan: str, owner_has_credits: bool) -> dict:
         return {
             "id": str(p.id),
             "name": p.name,
@@ -61,11 +80,16 @@ async def list_projects(
             "created_at": p.created_at.isoformat(),
             "updated_at": p.updated_at.isoformat(),
             "role": role,
+            "owner_plan": owner_plan,
+            "owner_has_credits": owner_has_credits,
         }
 
     return {
-        "projects": [fmt(p, "owner") for p in owned],
-        "shared_projects": [fmt(p, m.role) for p, m in shared_rows],
+        "projects": [fmt(p, "owner", my_plan, my_has_credits) for p in owned],
+        "shared_projects": [
+            fmt(p, m.role, owner_plan, bool(has_credits))
+            for p, m, owner_plan, has_credits in shared_rows
+        ],
     }
 
 
@@ -107,6 +131,25 @@ async def create_project(
     db: AsyncSession = Depends(get_db),
 ):
     source = body.source or "writing"
+
+    # Plan-based project cap. Free users have project_limit=None (unlimited
+    # creation; they're constrained by seats=1 instead — they just can't invite
+    # anyone). Plus = 10. Pro = unlimited. See entitlements.PLAN_LIMITS.
+    me = await db.get(User, user["id"])
+    if me is None:
+        raise HTTPException(status_code=401, detail="User not found")
+    limit = entitlements.project_limit(me.plan)
+    if limit is not None:
+        count_row = await db.execute(
+            select(func.count()).select_from(Project).where(Project.user_id == user["id"])
+        )
+        owned_count = int(count_row.scalar() or 0)
+        if owned_count >= limit:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Your {me.plan.title()} plan allows {limit} projects. Upgrade to Pro for unlimited.",
+            )
+
     project = Project(
         user_id=user["id"],
         name=body.name,
@@ -126,8 +169,10 @@ async def create_project(
             "id": str(project.id),
             "name": project.name,
             "description": project.description,
+            "source": project.source,
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
+            "owner_plan": me.plan,
         }
     }
 
@@ -166,15 +211,32 @@ async def get_project(
         m = member_result2.scalar_one_or_none()
         role = m.role if m else "viewer"
 
+    # Owner's plan determines AI access for collaborators: in shared projects
+    # the owner pays for AI, so the frontend gates on whether the owner CAN
+    # pay. Two ways the owner can pay:
+    #   1. They're on a paid plan (plus/pro/unlimited) — handled by `owner_plan`.
+    #   2. They're on free plan but redeemed a coupon → credits_limit > 0.
+    # Pre-migration coupon-holders are case (2). We expose a boolean
+    # `owner_has_credits` (not the actual balance — that's owner-private) so
+    # the frontend recognizes them as a valid biller too. Without this flag,
+    # everyone in a coupon-owner's project would see AI disabled even though
+    # the backend would happily accept and debit the call.
+    owner = await db.get(User, project.user_id)
+    owner_plan = owner.plan if owner else "free"
+    owner_has_credits = bool(owner and (owner.credits_limit > 0 or owner.plan == "unlimited"))
+
     return {
         "project": {
             "id": str(project.id),
             "name": project.name,
             "description": project.description,
+            "source": project.source,
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
             "role": role,
             "doc_version": project.doc_version,
+            "owner_plan": owner_plan,
+            "owner_has_credits": owner_has_credits,
         }
     }
 

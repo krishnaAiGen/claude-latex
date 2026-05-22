@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Panel, Group, Separator } from "react-resizable-panels";
 import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
 import PaperPdfViewer from "./PaperPdfViewer";
@@ -27,6 +28,13 @@ interface Props {
 
 export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: Props) {
   const { researchPapers, setResearchPapers, token, researchLibraryFilters, setResearchLibraryFilters, lockedPaper, setLockedPaper, addResearchChatMessage } = useEditorStore();
+  // canEditText covers note authoring + PDF upload. Both backend endpoints
+  // (PUT /research/notes and POST /research/papers/{id}/pdf) reject viewers
+  // with 403; this disables the UI so they don't get the "click → error" loop.
+  const { canEditText, effectiveRole } = useEntitlements();
+  const writeTooltip = effectiveRole === "viewer"
+    ? "Viewers can't write notes or upload PDFs. Ask the project owner for editor access."
+    : "Action not available with your current role.";
   const { query: queueSearch, filter: queueFilter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType } = researchLibraryFilters;
   const setQueueSearch = (v: string) => setResearchLibraryFilters({ query: v });
   const setQueueFilter = (v: string) => setResearchLibraryFilters({ filter: v });
@@ -406,7 +414,13 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               Index papers in Research mode, then come here to read.<br />
               Or upload a PDF directly.
             </div>
-            <button className="btn" style={{ gap: 6 }} onClick={handleUploadClick} disabled={uploading}>
+            <button
+              className="btn"
+              style={{ gap: 6 }}
+              onClick={handleUploadClick}
+              disabled={uploading || !canEditText}
+              title={!canEditText ? writeTooltip : undefined}
+            >
               <Upload size={13} /> {uploading ? "Uploading…" : "Upload PDF"}
             </button>
           </div>
@@ -590,14 +604,18 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             <input
               value={noteSubject}
               onChange={(e) => setNoteSubject(e.target.value)}
-              placeholder="Subject (optional)"
+              placeholder={canEditText ? "Subject (optional)" : "Viewers can't add notes"}
+              disabled={!canEditText}
+              title={!canEditText ? writeTooltip : undefined}
               style={{ width: "100%", padding: "8px 10px 4px", background: "transparent", border: "none", borderBottom: "1px solid var(--rule)", outline: "none", fontFamily: "var(--font-ui)", fontSize: 11.5, fontWeight: 600, color: "var(--ink)" }}
             />
             <textarea
               ref={noteTextareaRef}
               value={noteText}
               onChange={(e) => setNoteText(e.target.value)}
-              placeholder="Write your note…"
+              placeholder={canEditText ? "Write your note…" : "Read-only — ask the owner for editor access to add notes."}
+              disabled={!canEditText}
+              title={!canEditText ? writeTooltip : undefined}
               rows={2}
               style={{ width: "100%", padding: "6px 10px", background: "transparent", border: "none", outline: "none", resize: "none", fontFamily: "var(--font-ui)", fontSize: 12, color: "var(--ink)", minHeight: 44 }}
             />
@@ -615,7 +633,13 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                   />
                 ))}
               </div>
-              <button onClick={addNote} className="btn sm primary" disabled={!noteText.trim()} style={{ padding: "4px 9px" }}>
+              <button
+                onClick={addNote}
+                className="btn sm primary"
+                disabled={!noteText.trim() || !canEditText}
+                title={!canEditText ? writeTooltip : undefined}
+                style={{ padding: "4px 9px" }}
+              >
                 Save
               </button>
             </div>

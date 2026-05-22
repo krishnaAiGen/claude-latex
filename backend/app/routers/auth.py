@@ -1,6 +1,9 @@
+import logging
 from datetime import datetime, timezone
 
 import sentry_sdk
+
+logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +29,14 @@ from app.models.user import User
 
 
 def _user_dict(user) -> dict:
-    """Standard user response dict."""
+    """Standard user response dict.
+
+    Includes plan + billing fields so the frontend `useEntitlements` hook
+    can derive `isPaid` / `isPro` / `hasFeature` without an extra request.
+    Don't expose stripe_customer_id / subscription_id here — those are
+    internal billing handles and there's no UI reason for the client to know.
+    """
+    from app.services.entitlements import is_paid, is_pro_tier
     return {
         "id": str(user.id),
         "email": user.email,
@@ -38,6 +48,14 @@ def _user_dict(user) -> dict:
         "role": user.role,
         "organization": user.organization,
         "institution": user.institution,
+        # Billing — frontend gates on these
+        "plan": user.plan,
+        "credits_limit": user.credits_limit,
+        "monthly_credit_grant": user.monthly_credit_grant,
+        "billing_period_end": user.billing_period_end.isoformat() if user.billing_period_end else None,
+        "signup_bonus_granted": user.signup_bonus_granted,
+        "is_paid": is_paid(user.plan),
+        "is_pro_tier": is_pro_tier(user.plan),
     }
 
 router = APIRouter()
@@ -82,6 +100,12 @@ async def signup(body: SignupRequest, db: AsyncSession = Depends(get_db)):
 class VerifyOtpRequest(BaseModel):
     email: EmailStr
     otp: str
+    # Set when the user came in via an `/invite?token=...` URL. If present:
+    #   1. The pending invitation is accepted at verify time (one less click).
+    #   2. NO 1000-credit signup bonus is granted — invited users use the
+    #      project owner's credits inside shared projects, so giving them
+    #      their own bonus would be double-dipping.
+    invite_token: str | None = None
 
 
 @router.post("/auth/verify-otp")
@@ -121,11 +145,36 @@ async def verify_otp(body: VerifyOtpRequest, db: AsyncSession = Depends(get_db))
     # optional, so it's not required for the mark.
     if user.role and user.organization:
         user.onboarding_completed = True
+
+    # Signup bonus + invite acceptance.
+    # Direct signup → 1000 one-time free credits to try AI before picking a plan.
+    # Invite-link signup → no bonus (they'll use the owner's credits in shared
+    # projects), but auto-accept the invitation so they land directly in the
+    # project after this call instead of needing an extra click.
+    accepted_invitation = None
+    if body.invite_token:
+        try:
+            from app.services.collaboration import accept_invitation
+            accepted_invitation = await accept_invitation(db, body.invite_token, str(user.id))
+        except ValueError as e:
+            # Invitation expired or invalid — proceed without it. Caller can
+            # still sign in; they just won't auto-join the project. We log so
+            # support can trace the dead link if the inviter follows up.
+            logger.warning("Invite token rejected during verify-otp for %s: %r", body.email, e)
+
+    if not user.signup_bonus_granted and not body.invite_token:
+        user.credits_limit = 1000
+        user.signup_bonus_granted = True
+
     await db.commit()
     await db.refresh(user)
 
     token = create_token(str(user.id))
-    return {"token": token, "user": _user_dict(user)}
+    response: dict = {"token": token, "user": _user_dict(user)}
+    if accepted_invitation is not None:
+        # Frontend uses this to redirect to the project they were invited to.
+        response["accepted_project_id"] = str(accepted_invitation.project_id)
+    return response
 
 
 class ResendOtpRequest(BaseModel):
@@ -177,6 +226,10 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
 
 class GoogleAuthRequest(BaseModel):
     credential: str
+    # Same purpose as VerifyOtpRequest.invite_token — if the user landed on the
+    # signup screen from an `/invite?token=...` URL, pass it through so we can
+    # accept the invitation server-side and skip the signup-bonus grant.
+    invite_token: str | None = None
 
 
 @router.post("/auth/google")
@@ -199,6 +252,7 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
 
     # 3-path lookup: google_id → link existing email account → create new
     user = await get_user_by_google_id(db, google_id)
+    is_new_account = False
     if not user:
         user = await get_user_by_email(db, email)
         if user:
@@ -208,9 +262,30 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
             await db.refresh(user)
         else:
             user = await create_oauth_user(db, email=email, name=name, google_id=google_id)
+            is_new_account = True
+
+    # Same signup-bonus / invite acceptance flow as verify-otp. Idempotent via
+    # `signup_bonus_granted` so re-running Google auth on an existing account
+    # doesn't double-credit.
+    accepted_invitation = None
+    if body.invite_token:
+        try:
+            from app.services.collaboration import accept_invitation
+            accepted_invitation = await accept_invitation(db, body.invite_token, str(user.id))
+        except ValueError as e:
+            logger.warning("Invite token rejected during google_auth for %s: %r", email, e)
+
+    if is_new_account and not user.signup_bonus_granted and not body.invite_token:
+        user.credits_limit = 1000
+        user.signup_bonus_granted = True
+        await db.commit()
+        await db.refresh(user)
 
     token = create_token(str(user.id))
-    return {"token": token, "user": _user_dict(user)}
+    response: dict = {"token": token, "user": _user_dict(user)}
+    if accepted_invitation is not None:
+        response["accepted_project_id"] = str(accepted_invitation.project_id)
+    return response
 
 
 # ─── Session ──────────────────────────────────────────────────────────────────

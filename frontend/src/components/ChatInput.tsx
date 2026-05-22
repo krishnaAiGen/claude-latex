@@ -52,9 +52,14 @@ const RESEARCH_CMD = "research";
 interface ChatInputProps {
   onSend: (content: string, attachments?: AttachmentData[], mentions?: CollectionRef[]) => void;
   onStop?: () => void;
+  // External gate (role/plan/credits). When true, the input + send + attach
+  // buttons go disabled and the placeholder/tooltip show `disabledReason`.
+  // useEntitlements supplies both — see ChatPanel.tsx.
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
-export default function ChatInput({ onSend, onStop }: ChatInputProps) {
+export default function ChatInput({ onSend, onStop, disabled = false, disabledReason }: ChatInputProps) {
   const [input, setInput] = useState("");
   const [showTools, setShowTools] = useState(false);
   const [toolFilter, setToolFilter] = useState("");
@@ -756,11 +761,14 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
           placeholder={
-            isAgentProcessing
-              ? "AI is processing..."
-              : "Ask AI to modify your LaTeX... (@ tools · / research)"
+            disabled
+              ? (disabledReason || "AI is not available")
+              : isAgentProcessing
+                ? "AI is processing..."
+                : "Ask AI to modify your LaTeX... (@ tools · / research)"
           }
-          disabled={isAgentProcessing}
+          disabled={isAgentProcessing || disabled}
+          title={disabled ? disabledReason : undefined}
           rows={1}
           className="textarea flex-1 resize-none text-sm disabled:opacity-50"
           style={{ fontSize: 13, minHeight: 36, padding: "8px 12px" }}
@@ -777,9 +785,9 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
         ) : (
           <button
             onClick={handleSend}
-            disabled={!input.trim() || isAgentProcessing}
+            disabled={!input.trim() || isAgentProcessing || disabled}
             className="btn accent icon sm"
-            title="Send (Enter)"
+            title={disabled ? disabledReason : "Send (Enter)"}
           >
             <Send size={14} />
           </button>
@@ -790,7 +798,8 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6, fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
         <button
           onClick={() => fileInputRef.current?.click()}
-          disabled={uploading || isAgentProcessing}
+          disabled={uploading || isAgentProcessing || disabled}
+          title={disabled ? (disabledReason || "AI is not available") : "Attach PDF or image"}
           className="hover:opacity-80 disabled:opacity-40"
           style={{
             cursor: "pointer",
@@ -804,7 +813,6 @@ export default function ChatInput({ onSend, onStop }: ChatInputProps) {
             background: "var(--bg-3)",
             color: "var(--ink-2)",
           }}
-          title="Attach PDF or image"
         >
           <Paperclip size={13} style={{ color: "var(--ink-1)" }} />
           <span>Attach</span>

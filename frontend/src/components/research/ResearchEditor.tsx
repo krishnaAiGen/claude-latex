@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { saveResearchContent, fetchResearchContent } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 
 const HL_COLORS = [
   { id: "yellow", color: "oklch(92% 0.16 95)", label: "Yellow" },
@@ -40,9 +41,19 @@ export default function ResearchEditor({ projectId }: Props) {
   const loadedRef = useRef(false);
   const isLoadingContentRef = useRef(false);
   const { setResearchEditorInstance } = useEditorStore();
+  // canEditText is false for viewers in any mode. We pass it straight to
+  // TipTap's `editable` prop so the whole editor goes read-only without
+  // having to disable each toolbar button individually. Auto-save also
+  // shorts out below — the backend would reject with 403, but skipping
+  // the request keeps the network tab clean.
+  const { canEditText, aiTooltip, effectiveRole } = useEntitlements();
+  const readOnlyTooltip = effectiveRole === "viewer"
+    ? "Viewers can't edit research content. Ask the project owner for editor access."
+    : aiTooltip;
 
   const editor = useEditor({
     immediatelyRender: false,
+    editable: canEditText,
     extensions: [
       StarterKit,
       Highlight.configure({ multicolor: true }),
@@ -63,6 +74,11 @@ export default function ResearchEditor({ projectId }: Props) {
     onUpdate: ({ editor: ed }) => {
       // Skip saves triggered by the initial content load
       if (isLoadingContentRef.current) return;
+      // Belt-and-suspenders: if the user is a viewer, TipTap shouldn't be
+      // firing updates anyway (editable=false blocks input). Still, gate
+      // the save so a programmatic mutation (extension, hot-reload, etc.)
+      // doesn't trigger a doomed PUT.
+      if (!canEditText) return;
       setSaved(false);
       setWordCount(ed.getText().split(/\s+/).filter(Boolean).length);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -70,7 +86,7 @@ export default function ResearchEditor({ projectId }: Props) {
         saveResearchContent(projectId, ed.getJSON()).then(() => setSaved(true)).catch(() => {});
       }, 2000);
     },
-  });
+  }, [canEditText]);
 
   // Register editor instance in store so other components (e.g. ResearchChat) can insert content
   useEffect(() => {
@@ -136,18 +152,24 @@ export default function ResearchEditor({ projectId }: Props) {
     </div>
   );
 
+  // Toolbar button. Inherits canEditText from the enclosing component so
+  // viewers see all the formatting controls greyed out with an "Ask the
+  // owner for editor access" tooltip instead of needing each call site
+  // to plumb the disabled state separately.
   const ToolBtn = ({ onClick, active, children, title }: { onClick: () => void; active?: boolean; children: React.ReactNode; title: string }) => (
     <button
       onClick={onClick}
-      title={title}
+      disabled={!canEditText}
+      title={!canEditText ? readOnlyTooltip : title}
       style={{
-        appearance: "none", cursor: "pointer", width: 28, height: 28, borderRadius: 6,
+        appearance: "none", cursor: canEditText ? "pointer" : "not-allowed", width: 28, height: 28, borderRadius: 6,
         display: "grid", placeItems: "center", border: "none",
         background: active ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "transparent",
         color: active ? "var(--accent)" : "var(--ink-3)",
+        opacity: canEditText ? 1 : 0.4,
         transition: "all .12s",
       }}
-      onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 6%, transparent)"; }}
+      onMouseEnter={(e) => { if (!active && canEditText) e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 6%, transparent)"; }}
       onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = active ? "color-mix(in oklab, var(--accent) 12%, transparent)" : "transparent"; }}
     >
       {children}
@@ -189,11 +211,13 @@ export default function ResearchEditor({ projectId }: Props) {
               <button
                 key={c.id}
                 onClick={() => editor.chain().focus().toggleHighlight({ color: c.color }).run()}
-                title={c.label}
+                disabled={!canEditText}
+                title={!canEditText ? readOnlyTooltip : c.label}
                 style={{
                   appearance: "none", border: `1.5px solid ${isOn ? "var(--ink)" : "transparent"}`,
                   width: 18, height: 18, borderRadius: 5, padding: 0,
-                  background: c.color, cursor: "pointer",
+                  background: c.color, cursor: canEditText ? "pointer" : "not-allowed",
+                  opacity: canEditText ? 1 : 0.4,
                 }}
               />
             );

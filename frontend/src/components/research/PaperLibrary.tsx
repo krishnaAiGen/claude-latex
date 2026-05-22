@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
 import PaperRow from "./PaperRow";
 import type { ResearchPaperData } from "@/lib/types";
@@ -27,6 +28,14 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  // Viewers can browse + filter the paper collection but can't add / delete /
+  // pin / edit. Backend already returns 403 for those mutations; this gates
+  // the UI so they aren't clickable in the first place.
+  const { canEditText, effectiveRole } = useEntitlements();
+  const canMutate = canEditText;
+  const mutateTooltip = effectiveRole === "viewer"
+    ? "Viewers can't modify the research collection. Ask the project owner for editor access."
+    : "Action not available with your current role.";
 
   // When a citation is clicked, expand + scroll to the highlighted paper
   useEffect(() => {
@@ -138,7 +147,13 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
           <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
             Paper Collection
           </div>
-          <button className="btn icon ghost sm" title="Manual upload"><Upload size={12} /></button>
+          <button
+            className="btn icon ghost sm"
+            disabled={!canMutate}
+            title={canMutate ? "Manual upload" : mutateTooltip}
+          >
+            <Upload size={12} />
+          </button>
         </div>
         <div style={{ position: "relative" }}>
           <Search size={13} style={{ position: "absolute", left: 9, top: 9, color: "var(--ink-4)" }} />
@@ -354,6 +369,8 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
               onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
               onPin={() => handlePin(p)}
               onDelete={() => handleDelete(p.id)}
+              canMutate={canMutate}
+              mutateTooltip={mutateTooltip}
             />
           </div>
         ))}
