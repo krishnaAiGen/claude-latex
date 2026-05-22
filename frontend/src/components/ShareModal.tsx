@@ -19,6 +19,17 @@ const ROLES = [
   ["editor", "Editor", "Can edit and compile"],
 ] as const;
 
+// Review and research projects don't have inline comments, so "commenter"
+// has no meaning there. Backend already degrades it to viewer at invite
+// time, but we hide the option in the UI for clarity. See
+// `entitlements.normalize_role_for_mode` for the matching server rule.
+function availableRoles(projectSource: string | null) {
+  if (projectSource === "review" || projectSource === "research") {
+    return ROLES.filter(([v]) => v !== "commenter");
+  }
+  return ROLES;
+}
+
 const COLORS = [
   "#7C6CF6", "#2BB673", "#E0833F", "#C94F7C",
   "#3A8FD6", "#B06AB3", "#E0A030", "#4CA8A0",
@@ -49,14 +60,21 @@ interface Props {
 }
 
 export default function ShareModal({ projectId, projectName, onClose }: Props) {
-  const { myRole, user } = useEditorStore();
+  const { myRole, user, currentProjectSource } = useEditorStore();
+  // Role options shown in the invite dropdowns. Review and research projects
+  // drop "commenter" (no inline comments in those modes).
+  const roleOptions = availableRoles(currentProjectSource);
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [invitations, setInvitations] = useState<ProjectInvitation[]>([]);
   const [loading, setLoading] = useState(true);
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"editor" | "commenter" | "viewer">("commenter");
+  const [role, setRole] = useState<"editor" | "commenter" | "viewer">("editor");
   const [inviting, setInviting] = useState(false);
   const [emailWarning, setEmailWarning] = useState(false);
+  // Backend may downgrade `commenter` → `viewer` in review/research projects.
+  // When that happens we flash this notice next to the invite form so the
+  // inviter understands their commenter pick was applied as viewer.
+  const [degradeNotice, setDegradeNotice] = useState<string | null>(null);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [linkAccess, setLinkAccess] = useState<"restricted" | "anyone-view" | "anyone-comment">("restricted");
@@ -80,11 +98,21 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
     if (!email.trim()) return;
     setInviting(true);
     setEmailWarning(false);
+    setDegradeNotice(null);
     try {
       const result = await inviteToProject(projectId, email.trim(), role);
       if (!result.email_sent) {
         setEmailWarning(true);
         return;
+      }
+      // If the backend downgraded the role (commenter → viewer in
+      // review/research projects), surface a short notice so the inviter
+      // understands what landed. Auto-clears after 5 s.
+      if (result.degraded && result.role) {
+        setDegradeNotice(
+          `Commenters can only join writing-mode projects — invited as ${result.role} instead.`,
+        );
+        setTimeout(() => setDegradeNotice(null), 5000);
       }
       setInviteLink(result.invite_url);
       setEmail("");
@@ -242,14 +270,29 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                   cursor: "pointer",
                 }}
               >
-                {ROLES.map(([v, l]) => <option key={v} value={v} disabled={v === "editor"}>{l}{v === "editor" ? " (coming soon)" : ""}</option>)}
+                {roleOptions.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
               <button className="btn accent" onClick={handleInvite} disabled={inviting || !email.trim()}>
                 {inviting ? <Loader2 size={13} className="animate-spin" /> : <Mail size={14} />}
                 Send invite
               </button>
             </div>
-            {emailWarning ? (
+            {degradeNotice ? (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  background: "color-mix(in oklab, var(--accent) 10%, var(--bg-2))",
+                  border: "1px dashed color-mix(in oklab, var(--accent) 40%, var(--rule))",
+                  fontSize: 11,
+                  color: "var(--accent)",
+                  fontFamily: "var(--font-mono)",
+                }}
+              >
+                ⓘ {degradeNotice}
+              </div>
+            ) : emailWarning ? (
               <div
                 style={{
                   marginTop: 10,
@@ -442,7 +485,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                         cursor: "pointer",
                       }}
                     >
-                      {ROLES.map(([v, l]) => <option key={v} value={v} disabled={v === "editor"}>{l}{v === "editor" ? " (coming soon)" : ""}</option>)}
+                      {roleOptions.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                       <option value="remove">Remove access</option>
                     </select>
                   ) : (

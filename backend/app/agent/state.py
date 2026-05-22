@@ -41,6 +41,18 @@ class AgentState(TypedDict):
     conversation_summary: str | None  # Compressed summary of past turns (updated every 5 turns)
     turn_count: int                   # Counts turns since last summary
 
+    # HITL pause card persistence. Written by tool_agent when it emits the
+    # A/B/C sufficiency-or-recursion-limit card. Consumed and cleared by
+    # parse_instruction on the next turn when the user replies.
+    search_session_summary: str | None
+
+    # Set by modify_latex / tool_agent when an LLM response hit max_tokens
+    # mid-output. parse_instruction reads this on the next turn — if the user
+    # replies "continue"/"keep going", we route back to modify_latex with the
+    # partial text injected as continuation context. Cleared after the resume
+    # turn completes.
+    truncated_response: str | None
+
     # Stage 2 results
     modified_latex: str | None
     raw_patches: str | None

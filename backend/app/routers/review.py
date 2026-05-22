@@ -11,15 +11,16 @@ from io import BytesIO
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, WebSocket
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.review import Review
-from app.models.user import Project
+from app.models.user import Project, User
 from app.review.pipeline import run_review_pipeline
+from app.services import entitlements
 from app.review.schemas import ReviewResult, DimensionScore, MetaRecommendation
 from app.services.document_store import read_document
 from app.services.s3_store import write_file_text
@@ -208,11 +209,87 @@ async def start_review(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # Check quota before starting review
+    # Resolve project owner — caps and AI credits both apply to them, not the
+    # caller. (Invited editors can't start reviews per spec; the frontend hides
+    # the button, but the backend rejection below is the authoritative gate.)
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if str(project.user_id) != user["id"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the project owner can start a new review. Editors can chat with existing reviews.",
+        )
+
+    owner = await db.get(User, project.user_id)
+    owner_plan = owner.plan if owner else "free"
+    limits = entitlements.limits_for(owner_plan)
+
+    # Deep Review is Pro-only. Speed Review is Plus + Pro. Both have monthly
+    # per-project caps. `mode` values are "speed" | "depth" | "novelty" |
+    # "rebuttal"; we gate the first two and leave the rest unrestricted for
+    # now (user spec only covered Speed + Deep).
+    if body.mode == "depth":
+        if not entitlements.has_feature(owner_plan, "deep_review"):
+            raise HTTPException(
+                status_code=403,
+                detail="Deep Review is a Pro feature. Upgrade to Pro to unlock venue-specific RAG reviews.",
+            )
+        monthly_cap = limits.deep_reviews_per_month
+        cap_label = "Deep Review"
+    elif body.mode == "speed":
+        if not entitlements.has_feature(owner_plan, "speed_review"):
+            raise HTTPException(
+                status_code=403,
+                detail="Speed Review requires a paid plan. Upgrade to Plus or Pro.",
+            )
+        monthly_cap = limits.speed_reviews_per_month
+        cap_label = "Speed Review"
+    else:
+        monthly_cap = None
+        cap_label = None
+
+    # Per-project monthly cap. Counted from the 1st of the current calendar
+    # month — simple and predictable for users. Doesn't reset on Stripe
+    # billing-cycle rollover (the billing cycle is per-user; this cap is
+    # per-project, so calendar-month is the natural reset).
+    if monthly_cap is not None:
+        from datetime import datetime, timezone
+        month_start = datetime.now(timezone.utc).replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
+        )
+        count_row = await db.execute(
+            select(func.count())
+            .select_from(Review)
+            .where(Review.project_id == project_id)
+            .where(Review.mode == body.mode)
+            .where(Review.created_at >= month_start)
+        )
+        used_this_month = int(count_row.scalar() or 0)
+        if used_this_month >= monthly_cap:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"This project has used its {monthly_cap} {cap_label}s for the month. "
+                    f"The counter resets on the 1st."
+                ),
+            )
+
+    # Check quota — bills against the project owner (and the only caller
+    # allowed past the ownership gate above is the owner themselves, so
+    # caller == biller here, but passing project_id keeps attribution
+    # consistent for future "editors can start reviews" relaxations).
     from app.services.usage_tracker import check_quota, void_reservation
-    allowed, remaining, reason, reservation_id = await check_quota(user["id"])
+    allowed, remaining, reason, reservation_id, _billed_uid = await check_quota(
+        user["id"], project_id=project_id
+    )
     if not allowed:
-        msg = "Please redeem a coupon in Account Settings first." if reason == "no_coupon" else "No credits remaining. Please add a coupon."
+        if reason == "owner_not_paid":
+            msg = "Project owner is out of credits — top up to start a review."
+        elif reason == "no_coupon":
+            msg = "Please redeem a coupon or pick a plan to start a review."
+        else:
+            msg = "No credits remaining. Top up or add a coupon to continue."
         raise HTTPException(status_code=403, detail=msg)
 
     latex, _ = read_document(user["id"], project_id)
@@ -339,6 +416,22 @@ async def export_review_pdf(
     user = await get_user_by_id(db, payload["sub"])
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+
+    # Pro-only feature. Plus / free users see the in-app review but can't
+    # download a PDF copy. Editors invited to the project follow the OWNER's
+    # plan — if the owner is Pro, invited editors can download too (matches
+    # the "owner unlocks features for collaborators" model used for AI).
+    project = await db.get(Project, project_id)
+    owner_plan = "free"
+    if project is not None:
+        owner = await db.get(User, project.user_id)
+        owner_plan = owner.plan if owner else "free"
+    if not entitlements.has_feature(owner_plan, "export_review_pdf"):
+        raise HTTPException(
+            status_code=403,
+            detail="PDF export is a Pro feature. The project owner needs to upgrade to Pro to enable PDF export.",
+        )
+
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.colors import HexColor
@@ -493,11 +586,19 @@ async def list_review_chat(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """List all chat messages for a review."""
+    """List the CURRENT USER's chat messages for a review.
+
+    Each collaborator has their own private AI conversation per review.
+    Owners and other invited editors should never see each other's chats —
+    a question to the review AI may include private notes about the paper.
+    Filtering by `user_id` enforces that boundary at the data layer; the
+    frontend already renders whatever it receives, so no UI change is needed.
+    """
     from app.models.review import ReviewChatMessage
     result = await db.execute(
         select(ReviewChatMessage)
         .where(ReviewChatMessage.review_id == review_id)
+        .where(ReviewChatMessage.user_id == user["id"])
         .order_by(ReviewChatMessage.created_at.asc())
     )
     messages = result.scalars().all()
@@ -544,15 +645,19 @@ async def clear_review_chat(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Clear all chat messages for a review."""
+    """Clear the CURRENT USER's chat history for a review.
+
+    Mirrors the privacy contract of the list endpoint: a user can only wipe
+    their own conversation, never another collaborator's. Without the
+    user_id filter, a malicious editor could erase the project owner's
+    private notes against the review.
+    """
     from app.models.review import ReviewChatMessage
-    await db.execute(
-        select(ReviewChatMessage)
-        .where(ReviewChatMessage.review_id == review_id)
-    )
     from sqlalchemy import delete
     await db.execute(
-        delete(ReviewChatMessage).where(ReviewChatMessage.review_id == review_id)
+        delete(ReviewChatMessage)
+        .where(ReviewChatMessage.review_id == review_id)
+        .where(ReviewChatMessage.user_id == user["id"])
     )
     await db.commit()
     return {"cleared": True}

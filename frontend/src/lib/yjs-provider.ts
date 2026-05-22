@@ -1,0 +1,212 @@
+/**
+ * Custom Yjs provider that piggybacks on the project's existing WebSocket.
+ *
+ * Rather than opening a second socket (which would mean a second JWT
+ * subprotocol handshake, a second presence channel, and a second
+ * reconnection loop), this provider plugs into the WS that useWebSocket
+ * already owns. The WS layer just forwards binary frames and a handful of
+ * collab-flavored JSON messages here.
+ *
+ * Wire protocol (matches backend `collab_session.py`):
+ *   Binary frames are prefixed with a 1-byte tag:
+ *     0x01 — sync_update      (bidirectional: a Y.Doc delta)
+ *     0x02 — sync_step_2      (server → client: diff in response to step 1)
+ *     0x03 — sync_step_1      (client → server: peer's state vector)
+ *
+ * Awareness (cursors / selections / colors) flows as JSON over the same
+ * socket: `{type:"awareness_update", user_id, state}` /
+ * `{type:"awareness_leave", user_id}`.
+ */
+import * as Y from "yjs";
+import { Awareness } from "y-protocols/awareness";
+
+const TAG_SYNC_UPDATE = 0x01;
+const TAG_SYNC_STEP_2 = 0x02;
+const TAG_SYNC_STEP_1 = 0x03;
+
+// Awareness rebroadcast throttle. Matches what Figma uses; below this users
+// can't perceive the lag and we cut WS traffic ~4x for chatty typists.
+const AWARENESS_THROTTLE_MS = 50;
+
+export interface ProviderOptions {
+  /** Returns the live WebSocket, or null if disconnected. The provider calls
+   *  this on every outgoing message so reconnects pick up the new socket. */
+  getSocket: () => WebSocket | null;
+  /** The local user's identity. Stamped into outbound awareness so peers can
+   *  render cursors with names + colors. */
+  localUser: { id: string; name: string; color: string };
+}
+
+export class CollabProvider {
+  readonly doc: Y.Doc;
+  readonly awareness: Awareness;
+  private readonly opts: ProviderOptions;
+  private docUpdateHandler: (update: Uint8Array, origin: unknown) => void;
+  private awarenessChangeHandler: () => void;
+  private awarenessThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingAwarenessSend = false;
+  /** Origin tag for updates we apply from the wire. Filters our own loop. */
+  private readonly REMOTE_ORIGIN = Symbol("remote");
+
+  constructor(doc: Y.Doc, opts: ProviderOptions) {
+    this.doc = doc;
+    this.awareness = new Awareness(doc);
+    this.opts = opts;
+
+    // Stamp local awareness with identity. Cursor/selection fields are filled
+    // in by y-codemirror.next as the user moves around.
+    this.awareness.setLocalStateField("user", {
+      name: opts.localUser.name,
+      color: opts.localUser.color,
+      id: opts.localUser.id,
+    });
+
+    this.docUpdateHandler = (update, origin) => {
+      // Don't echo updates we just received from the network back out.
+      if (origin === this.REMOTE_ORIGIN) return;
+      this.sendBinary(TAG_SYNC_UPDATE, update);
+    };
+    this.doc.on("update", this.docUpdateHandler);
+
+    this.awarenessChangeHandler = () => {
+      // Throttle: ~20Hz max. Latest state always wins on the next tick.
+      this.pendingAwarenessSend = true;
+      if (this.awarenessThrottleTimer) return;
+      this.awarenessThrottleTimer = setTimeout(() => {
+        this.awarenessThrottleTimer = null;
+        if (!this.pendingAwarenessSend) return;
+        this.pendingAwarenessSend = false;
+        this.sendAwareness();
+      }, AWARENESS_THROTTLE_MS);
+    };
+    this.awareness.on("change", this.awarenessChangeHandler);
+  }
+
+  /** Trigger the initial sync handshake. Call on first connect AND on every
+   *  reconnect — the server replies with whatever updates we're missing. */
+  requestSync(): void {
+    const vector = Y.encodeStateVector(this.doc);
+    console.log("[collab] sync_step_1 →", vector.byteLength, "bytes");
+    this.sendBinary(TAG_SYNC_STEP_1, vector);
+    // Also re-broadcast our awareness so peers reconnect see our cursor.
+    this.sendAwareness();
+  }
+
+  /** Forward a binary frame received over the WS. Idempotent and safe to call
+   *  with anything — unknown tags are ignored. */
+  handleBinaryMessage(buffer: ArrayBuffer): void {
+    if (buffer.byteLength < 1) return;
+    const view = new Uint8Array(buffer);
+    const tag = view[0];
+    const payload = view.slice(1);
+    console.log("[collab] ← tag 0x" + tag.toString(16), "len", payload.byteLength);
+
+    if (tag === TAG_SYNC_STEP_2 || tag === TAG_SYNC_UPDATE) {
+      // Apply with REMOTE_ORIGIN so we don't echo it back out via the
+      // update handler above.
+      Y.applyUpdate(this.doc, payload, this.REMOTE_ORIGIN);
+      const ytext = this.doc.getText("source");
+      console.log("[collab] applied, ytext length", ytext.length);
+    }
+    // Tag 0x03 (sync_step_1) is client→server only; ignore if echoed.
+  }
+
+  /** Apply a peer's awareness update from the JSON channel. */
+  handleAwarenessMessage(data: { type: string; user_id: string; state?: unknown }): void {
+    if (data.type === "awareness_update") {
+      // y-protocols/awareness uses numeric "client IDs". Bridge by stamping
+      // a deterministic numeric id derived from user_id, so the same user
+      // across reconnects maps to the same awareness slot.
+      const clientId = hashStringToInt(data.user_id);
+      const states = new Map<number, unknown>();
+      states.set(clientId, data.state ?? {});
+      // 4th arg is `origin` — anything non-local prevents the awareness
+      // change handler from re-broadcasting back to the network.
+      applyAwarenessStates(this.awareness, clientId, data.state as Record<string, unknown> | null);
+    } else if (data.type === "awareness_leave") {
+      const clientId = hashStringToInt(data.user_id);
+      applyAwarenessStates(this.awareness, clientId, null);
+    }
+  }
+
+  destroy(): void {
+    this.doc.off("update", this.docUpdateHandler);
+    this.awareness.off("change", this.awarenessChangeHandler);
+    if (this.awarenessThrottleTimer) {
+      clearTimeout(this.awarenessThrottleTimer);
+      this.awarenessThrottleTimer = null;
+    }
+    this.awareness.destroy();
+  }
+
+  // ─── Internal send helpers ────────────────────────────────────────────
+
+  private sendBinary(tag: number, payload: Uint8Array): void {
+    const ws = this.opts.getSocket();
+    console.log("[collab] sendBinary tag 0x" + tag.toString(16), "ws", !!ws, "ready", ws?.readyState);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const frame = new Uint8Array(payload.length + 1);
+    frame[0] = tag;
+    frame.set(payload, 1);
+    ws.send(frame);
+  }
+
+  private sendAwareness(): void {
+    const ws = this.opts.getSocket();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const state = this.awareness.getLocalState() ?? {};
+    ws.send(JSON.stringify({ type: "awareness_update", state }));
+  }
+}
+
+// ─── Awareness state map helpers ────────────────────────────────────────
+
+/** Apply a peer's state directly to the local Awareness map, bypassing the
+ *  "change" event handler we registered (we don't want to ricochet remote
+ *  states back onto the network). y-protocols' Awareness exposes its
+ *  internal `states` Map so we can do this surgically. */
+function applyAwarenessStates(
+  awareness: Awareness,
+  clientId: number,
+  state: Record<string, unknown> | null,
+): void {
+  // Access the internal states Map. The official API path is
+  // `applyAwarenessUpdate` but it requires the y-protocols binary format;
+  // we're using JSON to keep this small and debuggable.
+  const states = (awareness as unknown as { states: Map<number, unknown> }).states;
+  const meta = (awareness as unknown as { meta: Map<number, { clock: number; lastUpdated: number }> }).meta;
+
+  if (state === null) {
+    if (states.has(clientId)) {
+      states.delete(clientId);
+      meta.delete(clientId);
+      // Emit a synthetic change event so y-codemirror.next removes the cursor.
+      (awareness as unknown as { emit: (k: string, args: unknown[]) => void })
+        .emit("change", [{ added: [], updated: [], removed: [clientId] }, "remote"]);
+    }
+    return;
+  }
+
+  const existed = states.has(clientId);
+  states.set(clientId, state);
+  meta.set(clientId, { clock: (meta.get(clientId)?.clock ?? 0) + 1, lastUpdated: Date.now() });
+  (awareness as unknown as { emit: (k: string, args: unknown[]) => void }).emit("change", [
+    existed
+      ? { added: [], updated: [clientId], removed: [] }
+      : { added: [clientId], updated: [], removed: [] },
+    "remote",
+  ]);
+}
+
+/** Stable, deterministic int hash for user IDs so the same user maps to the
+ *  same awareness "client ID" across reconnects. Collision risk is fine here
+ *  — at most ~25 collaborators per project. */
+function hashStringToInt(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  // Force unsigned, clamp to JS safe int range
+  return h >>> 0;
+}

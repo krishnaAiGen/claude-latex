@@ -468,7 +468,7 @@ async def run_research_agent(
         model=model_name,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
-        max_tokens=4096,
+        max_tokens=settings.research_max_tokens,
     )
 
     # Inject existing collection so LLM knows what's already indexed

@@ -29,6 +29,7 @@ import app.models.user_review  # noqa: F401 — registers user_reviews table wit
 import app.models.research  # noqa: F401 — registers research_papers table with Base.metadata
 import app.models.waitlist  # noqa: F401 — registers waitlist_signups table with Base.metadata
 import app.models.feedback  # noqa: F401 — registers message_feedback table with Base.metadata
+import app.models.collab  # noqa: F401 — registers collab_documents + compile_jobs tables with Base.metadata
 from app.services.venue_index import load_venues
 from app.services.usage_tracker import run_reservation_sweeper
 from app.agent.graph import init_agent, shutdown_agent

@@ -27,7 +27,18 @@ logger = logging.getLogger("agent.tool_agent")
 # recursion_limit; injected & cleared on the next tool_agent invocation
 # so the agent resumes with full prior-session awareness instead of
 # silently re-running on a fallback model and double-billing.
+# DEPRECATED: superseded by AgentState.search_session_summary (checkpointed,
+# survives backend restarts). Kept here as a fallback during rollout — can be
+# removed once Step 3c is verified in production.
 _writing_pause_context: dict[str, str] = {}
+
+# Matches LLM phrasings that signal it could not gather enough material —
+# used to trigger the sufficiency pause card even when num_papers > 0.
+_INSUFFICIENT_PHRASES = re.compile(
+    r"(could ?n'?t find|no (relevant )?(papers|matches|results)|"
+    r"nothing (relevant|that fits)|unable to (find|locate))",
+    re.IGNORECASE,
+)
 
 # Active /research/... corpus for the current tool_agent invocation. Set at the top
 # of tool_agent() before the ReAct loop runs and cleared in finally; collection_search
@@ -386,6 +397,131 @@ def _build_references_block(refs: list[dict]) -> tuple[str, list[dict]]:
     return "\n\n".join(blocks), pool
 
 
+async def _assess_sufficiency(
+    instruction: str,
+    queries_run: list[str],
+    papers_this_turn: list[dict],
+    prior_papers: list[dict],
+) -> dict:
+    """Light LLM call → JSON {verdict, reasoning, suggested_next_searches}.
+
+    Falls back to a safe default if the model returns malformed JSON. Used by
+    both the natural-exit sufficiency trigger and the recursion-limit branch.
+    """
+    llm = ChatOpenAI(
+        model=settings.light_model,
+        api_key=settings.openrouter_api_key,
+        base_url=settings.openrouter_base_url,
+        max_tokens=400,
+    )
+    top = sorted(
+        papers_this_turn, key=lambda p: p.get("citations", 0) or 0, reverse=True
+    )[:8]
+    paper_lines = "\n".join(
+        f"- {p.get('title','?')} ({p.get('venue','?')}, {p.get('year','?')}): "
+        f"{(p.get('abstract') or '')[:200]}"
+        for p in top
+    ) or "(none found this turn)"
+
+    user = (
+        f"Original instruction: {instruction}\n\n"
+        f"Searches run this turn: {', '.join(queries_run) or '(none)'}\n\n"
+        f"Papers found this turn ({len(papers_this_turn)} total, top by citations):\n"
+        f"{paper_lines}\n\n"
+        f"Prior-turn papers carried over: {len(prior_papers)}\n\n"
+        'Output JSON only: {"verdict": "sufficient"|"partial"|"insufficient", '
+        '"reasoning": "<1-2 sentences>", '
+        '"suggested_next_searches": ["<concrete query>", ...]}'
+    )
+    try:
+        resp = await llm.ainvoke([
+            SystemMessage(content=(
+                "You assess whether a paper-search session has gathered enough "
+                "material to answer the user's LaTeX writing request. "
+                "Output strict JSON only."
+            )),
+            HumanMessage(content=user),
+        ])
+        from app.services.usage_tracker import track_llm_response
+        await track_llm_response(
+            "writing", "sufficiency_check", settings.light_model, resp
+        )
+        raw = (resp.content or "").strip()
+        # Strip possible markdown fence
+        if raw.startswith("```"):
+            raw = "\n".join(raw.split("\n")[1:])
+            if raw.endswith("```"):
+                raw = raw[:-3]
+        data = json.loads(raw)
+        if data.get("verdict") not in ("sufficient", "partial", "insufficient"):
+            data["verdict"] = "partial"
+        data["reasoning"] = (data.get("reasoning") or "")[:400]
+        data["suggested_next_searches"] = [
+            s for s in (data.get("suggested_next_searches") or [])
+            if isinstance(s, str)
+        ][:3]
+        return data
+    except Exception as e:
+        print(f"[SUFFICIENCY] parse failed: {e} — defaulting to partial")
+        return {
+            "verdict": "partial",
+            "reasoning": (
+                "Could not assess automatically; review what's collected and "
+                "decide whether to continue."
+            ),
+            "suggested_next_searches": [],
+        }
+
+
+def _build_pause_card(
+    verdict: str,
+    reasoning: str,
+    suggested: list[str],
+    papers: list[dict],
+    queries: list[str],
+) -> tuple[str, str]:
+    """Returns (user_facing_markdown, server_side_summary_for_checkpoint).
+
+    Shared by the sufficiency-check branch (natural exit) and the recursion-limit
+    branch so both pause cards have an identical shape.
+    """
+    top = sorted(
+        papers, key=lambda p: p.get("citations", 0) or 0, reverse=True
+    )[:5]
+    paper_lines = "\n".join(
+        f"- {p.get('title','?')} ({p.get('venue','?')}, {p.get('year','?')}) — "
+        f"{p.get('citations', 0)} cites"
+        for p in top
+    ) or "*(none collected)*"
+    query_lines = "\n".join(f"- `{q}`" for q in queries) or "*(none recorded)*"
+    suggested_inline = (
+        ", ".join(f"`{s}`" for s in suggested)
+        if suggested
+        else "(no specific suggestions — tell me where to look)"
+    )
+
+    card_md = (
+        f"🔍 **Search checkpoint — {len(papers)} paper(s) collected · "
+        f"{verdict}**\n\n"
+        f"**Reasoning:** {reasoning}\n\n"
+        f"**Searches run:**\n{query_lines}\n\n"
+        f"**Top papers:**\n{paper_lines}\n\n"
+        f"What would you like me to do?\n\n"
+        f"**A)** Write the section using what I have now\n"
+        f"**B)** Continue searching — I'd try: {suggested_inline}\n"
+        f"**C)** Tell me what to do differently (free-text reply)"
+    )
+
+    summary_for_state = (
+        f"PRIOR PAUSE CARD (verdict: {verdict}):\n"
+        f"Reasoning: {reasoning}\n"
+        f"Queries run: {', '.join(queries) or '(none)'}\n"
+        f"Papers collected: {len(papers)}\n"
+        f"Suggested next searches: {', '.join(suggested) or '(none)'}\n"
+    )
+    return card_md, summary_for_state
+
+
 async def tool_agent(state: AgentState) -> dict:
     """Run the tool agent using LangGraph's built-in ReAct loop."""
     tlog = ToolLogger(state.get("project_id", ""), state.get("user_instruction", ""))
@@ -393,14 +529,16 @@ async def tool_agent(state: AgentState) -> dict:
 
     model = state.get("model") or settings.heavy_model
     extra_kwargs: dict = {}
-    if "v4" in model.lower() and "deepseek" in model.lower():
+    # Enable reasoning for DeepSeek V4 Pro, Gemini 3.1 Pro Preview, and Gemini 3.5 Flash
+    ml = model.lower()
+    if ("v4" in ml and "deepseek" in ml) or "gemini-3.1-pro" in ml or "gemini-3.5-flash" in ml:
         extra_kwargs["model_kwargs"] = {"extra_body": {"reasoning": {"enabled": True}}}
 
     llm = ChatOpenAI(
         model=model,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
-        max_tokens=4096,
+        max_tokens=32_768,
         **extra_kwargs,
     )
 
@@ -444,16 +582,44 @@ async def tool_agent(state: AgentState) -> dict:
         active_system = TOOL_AGENT_SYSTEM
         active_tools = TOOLS
 
-    # Inject prior-session pause context if we're resuming after a recursion-limit pause.
-    # This survives across the user's "continue" reply so the agent doesn't re-search what
-    # it already found.
-    stored_pause = _writing_pause_context.pop(state.get("project_id", ""), None)
-    if stored_pause:
+    # ── Step 2: surface prior-turn search context (Goal A) ─────────────────
+    # Hydrated from the checkpoint via the WS handler omitting these keys from
+    # initial_state. Empty/absent on the first turn or turns that didn't use the
+    # tool agent — block is skipped in that case.
+    prior_papers = state.get("search_papers") or []
+    prior_queries = state.get("search_queries") or []
+    if prior_papers or prior_queries:
+        top_prior = sorted(
+            prior_papers, key=lambda p: p.get("citations", 0) or 0, reverse=True
+        )[:8]
+        prior_paper_lines = "\n".join(
+            f"  - {p.get('title','?')} ({p.get('venue','?')}, {p.get('year','?')}) — "
+            f"{p.get('citations', 0)} cites"
+            for p in top_prior
+        ) or "  (none)"
+        prior_query_lines = "\n".join(f"  - {q}" for q in prior_queries) or "  (none)"
+        prior_block = (
+            "PRIOR-TURN CONTEXT (don't repeat these searches verbatim):\n"
+            f"Queries already attempted:\n{prior_query_lines}\n\n"
+            f"Papers already found (top by citations):\n{prior_paper_lines}\n"
+        )
+        user_content = f"{prior_block}\n---\n{user_content}"
+        print(
+            f"[TOOL_AGENT] Injected prior-turn context: "
+            f"{len(prior_queries)} queries, {len(prior_papers)} papers"
+        )
+
+    # Checkpointed pause-card summary (replaces the in-memory _writing_pause_context
+    # hack — Step 3a/3c). When the user replies "B" / "continue", parse_instruction
+    # routes back here with this still in state; we prepend it so the inner ReAct
+    # has the prior verdict + suggested queries.
+    pause_summary_in = state.get("search_session_summary")
+    if pause_summary_in:
         user_content = (
-            f"PREVIOUS SESSION CONTEXT (paused at step limit):\n{stored_pause}\n\n"
+            f"PREVIOUS PAUSE SUMMARY:\n{pause_summary_in}\n\n"
             f"---\n{user_content}"
         )
-        print(f"[TOOL_AGENT] Resuming from paused session — injected prior context")
+        print(f"[TOOL_AGENT] Resuming from pause card — injected prior summary")
 
     print(f"\n{'='*60}")
     print(f"[TOOL_AGENT] Starting ReAct agent")
@@ -566,18 +732,22 @@ async def tool_agent(state: AgentState) -> dict:
         _active_collection_ctx.reset(_collection_token)
         raise
     except Exception as exc:
-        # ── Recursion-limit pause ──────────────────────────────────────────
+        # ── Step 3c: Recursion-limit pause (Goal B) ────────────────────────
+        # Reuses the same _assess_sufficiency + _build_pause_card helpers as
+        # Step 3b's natural-exit branch, and persists via the checkpointed
+        # search_session_summary field instead of the in-memory module dict.
         if type(exc).__name__ == "GraphRecursionError":
             # Try to recover any messages that ran before the limit fired
             messages_so_far = []
             try:
-                state_snap = await react_agent.aget_state({"configurable": {"thread_id": state.get("project_id", "")}})
+                state_snap = await react_agent.aget_state(
+                    {"configurable": {"thread_id": state.get("project_id", "")}}
+                )
                 if state_snap and state_snap.values.get("messages"):
                     messages_so_far = state_snap.values["messages"]
             except Exception:
                 pass
 
-            # Extract partial papers and queries from the truncated session
             partial_papers: list[dict] = []
             partial_queries: list[str] = []
             for m in messages_so_far:
@@ -590,55 +760,70 @@ async def tool_agent(state: AgentState) -> dict:
                         pass
                 if hasattr(m, "type") and m.type == "ai":
                     for tc in (getattr(m, "tool_calls", None) or []):
-                        if tc.get("name") == "paper_search":
+                        if tc.get("name") in ("paper_search", "collection_search"):
                             q = tc.get("args", {}).get("query", "")
                             if q and q not in partial_queries:
                                 partial_queries.append(q)
 
-            top_papers = sorted(partial_papers, key=lambda p: p.get("citations", 0) or 0, reverse=True)[:5]
-            paper_lines = "\n".join(
-                f"- {p.get('title','?')} ({p.get('venue','?')}, {p.get('year','?')}) — {p.get('citations', 0)} cites"
-                for p in top_papers
-            ) or "*(no papers collected before pause)*"
-            query_lines = "\n".join(f"- `{q}`" for q in partial_queries) or "*(no queries logged)*"
+            # Reuse the SAME assessment helper as Step 3b. Skip the LLM call
+            # when nothing was collected — verdict is trivially insufficient.
+            if partial_papers:
+                assessment = await _assess_sufficiency(
+                    instruction=state["user_instruction"],
+                    queries_run=partial_queries,
+                    papers_this_turn=partial_papers,
+                    prior_papers=prior_papers,
+                )
+            else:
+                assessment = {
+                    "verdict": "insufficient",
+                    "reasoning": (
+                        "Hit the step limit before any papers were collected — "
+                        "the search strategy likely needs to be reframed."
+                    ),
+                    "suggested_next_searches": [],
+                }
 
-            # User-facing pause card (rendered as a normal markdown assistant message)
-            pause_text = (
-                f"⏸ **Paused at step limit** — collected {len(partial_papers)} paper(s) so far.\n\n"
-                f"**Searches run:**\n{query_lines}\n\n"
-                f"**Top papers:**\n{paper_lines}\n\n"
-                f"Reply with **\"continue\"** to keep searching, or tell me what to do with the papers I already have."
+            merged_papers_rl = (prior_papers or []) + partial_papers
+            merged_queries_rl = list(prior_queries) + [
+                q for q in partial_queries if q not in prior_queries
+            ]
+            card_md, state_summary = _build_pause_card(
+                verdict=assessment["verdict"],
+                reasoning=(
+                    f"Step limit reached after {len(partial_queries)} queries. "
+                    f"{assessment['reasoning']}"
+                ),
+                suggested=assessment["suggested_next_searches"],
+                papers=merged_papers_rl,
+                queries=partial_queries,
             )
 
-            # Server-side summary for next-turn injection
-            pause_summary = (
-                f"Original instruction: {instruction}\n"
-                f"Queries already run: {', '.join(partial_queries) or '(none)'}\n"
-                f"Papers already collected: {len(partial_papers)}\n"
-                f"Top papers:\n{paper_lines}"
-            )
-            _writing_pause_context[state.get("project_id", "")] = pause_summary
-
-            # Record partial-run usage so the user is billed for what actually consumed
+            # Record partial-run usage so the user is billed for what consumed
             from app.services.usage_tracker import track_llm_response
             for m in messages_so_far:
                 if hasattr(m, "type") and m.type == "ai":
                     await track_llm_response("research", "tool_agent", model, m)
 
-            print(f"[TOOL_AGENT] ⏸ Recursion limit hit — pausing with {len(partial_papers)} papers, {len(partial_queries)} queries")
-            tlog.log_final_output(len(partial_papers), False, len(pause_text))
+            print(
+                f"[TOOL_AGENT] ⏸ Recursion limit hit — pause card: "
+                f"{len(partial_papers)} papers, {len(partial_queries)} queries, "
+                f"verdict={assessment['verdict']}"
+            )
+            tlog.log_final_output(len(partial_papers), False, len(card_md))
             tlog.close()
-
             _active_collection_ctx.reset(_collection_token)
-            # Return a normal-shaped result. modified_latex=None tells the graph to skip
-            # validate_latex/compile_pdf; respond_to_user forwards pause_text to the user.
+            # modified_latex=None tells the graph to skip validate_latex/compile_pdf;
+            # respond_to_user forwards card_md to the user.
             return {
-                "response_message": pause_text,
+                "response_message": card_md,
                 "modified_latex": None,
                 "raw_patches": None,
                 "diff": None,
-                "search_papers": partial_papers or None,
-                "messages": [AIMessage(content=pause_text)],
+                "search_papers": merged_papers_rl or None,
+                "search_queries": merged_queries_rl or None,
+                "search_session_summary": state_summary,
+                "messages": [AIMessage(content=card_md)],
             }
 
         # ── Other failures → model fallback (existing behavior) ────────────
@@ -648,7 +833,7 @@ async def tool_agent(state: AgentState) -> dict:
             model=settings.fallback_model,
             api_key=settings.openrouter_api_key,
             base_url=settings.openrouter_base_url,
-            max_tokens=4096,
+            max_tokens=32_768,
         )
         react_fallback = create_react_agent(
             fallback_llm,
@@ -703,6 +888,86 @@ async def tool_agent(state: AgentState) -> dict:
     if has_patches:
         tlog.log_patches(final_content)
 
+    # Extract queries the inner ReAct ran this turn (used by Step 3b + carryover)
+    queries_this_turn: list[str] = []
+    for m in messages:
+        if hasattr(m, "type") and m.type == "ai":
+            for tc in (getattr(m, "tool_calls", None) or []):
+                if tc.get("name") in ("paper_search", "collection_search"):
+                    q = tc.get("args", {}).get("query", "")
+                    if q and q not in queries_this_turn:
+                        queries_this_turn.append(q)
+    merged_queries = list(prior_queries) + [
+        q for q in queries_this_turn if q not in prior_queries
+    ]
+    merged_papers = (prior_papers or []) + (all_papers or [])
+
+    # Detect truncation on the last AI message (OpenRouter sets
+    # finish_reason="length" when the model hit max_tokens mid-output).
+    # Truncation has its own dedicated "continue" flow — gate the sufficiency
+    # card below on `not was_truncated` so we don't double-pause the user.
+    last_ai_finish = ""
+    for m in reversed(messages):
+        if hasattr(m, "type") and m.type == "ai":
+            last_ai_finish = (getattr(m, "response_metadata", None) or {}).get(
+                "finish_reason", ""
+            )
+            break
+    was_truncated = last_ai_finish == "length"
+    if was_truncated:
+        print(f"[TOOL_AGENT] ⚠️ finish_reason=length — output truncated at max_tokens")
+
+    # ── Step 3b: sufficiency check before declaring failure (Goal C) ───────
+    # If the inner ReAct exited naturally but the result is thin (no papers,
+    # papers but no patches, or LLM signalled "couldn't find anything"), run
+    # a small light-model assessment and emit the same A/B/C pause card the
+    # recursion-limit branch uses (Step 3c). Both branches share helpers.
+    no_papers = len(all_papers) == 0
+    no_patches = "<<<SEARCH" not in final_content
+    llm_signalled = bool(_INSUFFICIENT_PHRASES.search(final_content or ""))
+    should_pause = (
+        not was_truncated
+        and (no_papers or (len(all_papers) > 0 and no_patches) or llm_signalled)
+    )
+
+    if should_pause:
+        assessment = await _assess_sufficiency(
+            instruction=state["user_instruction"],
+            queries_run=queries_this_turn,
+            papers_this_turn=all_papers,
+            prior_papers=prior_papers,
+        )
+        card_md, state_summary = _build_pause_card(
+            verdict=assessment["verdict"],
+            reasoning=assessment["reasoning"],
+            suggested=assessment["suggested_next_searches"],
+            papers=merged_papers,
+            queries=queries_this_turn,
+        )
+        await _send_tool_status(
+            "Checkpoint",
+            f"Sufficiency: {assessment['verdict']}",
+            "var(--accent-3)",
+        )
+        print(
+            f"[TOOL_AGENT] ⏸ Sufficiency pause — verdict={assessment['verdict']}, "
+            f"papers={len(all_papers)}, no_patches={no_patches}, "
+            f"llm_signalled={llm_signalled}"
+        )
+        tlog.log_final_output(len(all_papers), False, len(card_md))
+        tlog.close()
+        _active_collection_ctx.reset(_collection_token)
+        return {
+            "response_message": card_md,
+            "modified_latex": None,
+            "raw_patches": None,
+            "diff": None,
+            "search_papers": merged_papers or None,
+            "search_queries": merged_queries or None,
+            "search_session_summary": state_summary,
+            "messages": [AIMessage(content=card_md)],
+        }
+
     # Apply SEARCH/REPLACE patches if present
     modified_latex = None
     raw_patches = None
@@ -721,11 +986,43 @@ async def tool_agent(state: AgentState) -> dict:
     tlog.close()
     _active_collection_ctx.reset(_collection_token)
 
+    # Truncation path: emit a "reply continue" notice and persist the partial
+    # output. Any complete SEARCH/REPLACE blocks already applied via the block
+    # above; the rest will be generated on the next turn (Step 6).
+    if was_truncated:
+        patches_extracted = final_content.count("<<<END")
+        applied_str = (
+            f"Applied **{patches_extracted}** complete edit(s) so far. "
+            if patches_extracted > 0
+            else "No complete edits could be applied from the partial output. "
+        )
+        notice = (
+            "⚠️ **Edit incomplete — output cut off at the 32K-token ceiling.**\n\n"
+            f"{applied_str}The rest of my response was truncated mid-generation. "
+            "Reply **`continue`** and I'll pick up where I stopped and finish the remaining edits."
+        )
+        return {
+            "response_message": notice,
+            "modified_latex": modified_latex,
+            "raw_patches": raw_patches,
+            "diff": diff,
+            "search_papers": merged_papers if merged_papers else None,
+            "search_queries": merged_queries if merged_queries else None,
+            "search_session_summary": None,
+            "truncated_response": final_content,
+            "messages": [AIMessage(content=notice)],
+        }
+
     return {
         "response_message": final_content,
         "modified_latex": modified_latex,
         "raw_patches": raw_patches,
         "diff": diff,
-        "search_papers": all_papers if all_papers else None,
+        "search_papers": merged_papers if merged_papers else None,
+        "search_queries": merged_queries if merged_queries else None,
+        # Clear any prior pause summary now that we produced real output
+        "search_session_summary": None,
+        # Clear any prior truncation state — this turn completed cleanly
+        "truncated_response": None,
         "messages": [AIMessage(content=final_content)],
     }

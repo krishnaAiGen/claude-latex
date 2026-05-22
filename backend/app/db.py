@@ -29,5 +29,11 @@ async def get_db():
 
 
 async def init_db():
+    """Verify DB connectivity at startup. Schema is owned by Alembic — do
+    NOT call `Base.metadata.create_all` here. When a new model is added,
+    `create_all` would silently create its table out-of-band, and the next
+    `alembic upgrade` would then fail with DuplicateTable. `alembic current`
+    is the single source of truth for applied schema."""
+    from sqlalchemy import text
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text("SELECT 1"))

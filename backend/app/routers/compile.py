@@ -3,21 +3,26 @@ import os
 import shutil
 import subprocess
 import tempfile
+import uuid
 from dataclasses import asdict
+from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, HTTPException, Depends, Body, Query, BackgroundTasks
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_db
+from app.db import get_db, AsyncSessionLocal
 from app.models.document import DocumentContent
 from app.models.user import Project
 from app.models.collaboration import ProjectMember
+from app.models.collab import CompileJob
 from app.services.compiler import compile_latex, get_cache_dir, _find_main_tex, _run_pdflatex
 from app.services.s3_store import write_file_text as s3_write, upload_from_dir as s3_upload
+from app.services.collab_session import get_session
+from app.services.document_store import read_document
 from app.middleware.auth import get_current_user
 
 router = APIRouter()
@@ -77,6 +82,125 @@ def _bg_sync_to_s3(owner_id: str, project_id: str, cache_dir: str, latex_content
         s3_upload(owner_id, project_id, cache_dir, pdf_name)
     except Exception:
         pass  # S3 sync failure shouldn't break anything
+
+
+# ─── Collaborative compile (WS-triggered, broadcast result to all clients) ───
+
+async def run_collab_compile(
+    project_id: str,
+    owner_id: str,
+    triggered_by: str,
+    triggered_by_name: str,
+) -> None:
+    """Materialize the live Y.Doc text and run pdflatex, then broadcast the
+    result to every collaborator on this project.
+
+    Compiles are serialized per-project via `CollabSession.compile_lock`. If a
+    second compile arrives while one is already running, the queued one
+    supersedes any older queued job — only the latest produces a PDF, and the
+    losers are sent `compile_status: superseded` so the UI swallows them
+    silently.
+
+    Called as `asyncio.create_task(...)` from the WS handler — so this
+    function owns its own DB sessions and never raises out to the caller.
+    """
+    # Imported lazily here to break the circular import (ws.py imports from
+    # compile.py and vice versa via the WS handler entry point).
+    from app.routers.ws import broadcast_to_project
+
+    session = get_session(project_id)
+    if session is None:
+        # No active CRDT session — fall back to reading from S3 main.tex.
+        # This is rare (e.g. someone calls compile via WS without ever
+        # opening the editor) but harmless.
+        latex_content, _ = read_document(owner_id, project_id)
+    else:
+        latex_content = session.materialize_text()
+
+    job_id = str(uuid.uuid4())
+
+    # Supersede any older queued/running jobs for this project. The lock below
+    # actually serializes execution; this DB mark is just for audit/observability.
+    async with AsyncSessionLocal() as db:
+        await db.execute(
+            update(CompileJob)
+            .where(CompileJob.project_id == project_id, CompileJob.status.in_(("queued", "running")))
+            .values(status="superseded", finished_at=datetime.now(timezone.utc))
+        )
+        db.add(CompileJob(
+            id=uuid.UUID(job_id),
+            project_id=project_id,
+            triggered_by=triggered_by,
+            status="queued",
+        ))
+        await db.commit()
+
+    # Acquire the per-project compile lock so only one pdflatex runs at a time.
+    lock = session.compile_lock if session is not None else None
+    if lock is None:
+        # Cold path: project has no active session. Use a throwaway lock.
+        lock = __import__("asyncio").Lock()
+
+    async with lock:
+        # Mark running + announce
+        async with AsyncSessionLocal() as db:
+            await db.execute(
+                update(CompileJob)
+                .where(CompileJob.id == job_id)
+                .values(status="running", started_at=datetime.now(timezone.utc))
+            )
+            await db.commit()
+        await broadcast_to_project(project_id, {
+            "type": "compile_status",
+            "status": "running",
+            "triggered_by": triggered_by,
+            "triggered_by_name": triggered_by_name,
+            "job_id": job_id,
+        })
+
+        # Persist the live text to S3 first so the compiler reads the right thing.
+        # compile_latex() writes main.tex into the local cache_dir itself.
+        result = await compile_latex(owner_id, project_id, latex_content)
+
+        if result.success:
+            cache_dir = get_cache_dir(owner_id, project_id)
+            try:
+                # Sync inline so the broadcast PDF URL is hot in S3 for any
+                # client that loads via the S3-fallback path.
+                _bg_sync_to_s3(owner_id, project_id, cache_dir, latex_content)
+            except Exception:
+                pass
+
+        # Bare PDF URL. The FE's `refreshPdf()` already appends `?t=<ts>` for
+        # cache-busting; if we put `?v=<job_id>` here too the FE produces
+        # `?v=...?t=...` (two `?`s) and pdfjs 404s.
+        pdf_url = f"/api/projects/{project_id}/pdf" if result.success else None
+        new_status = "success" if result.success else "error"
+
+        async with AsyncSessionLocal() as db:
+            await db.execute(
+                update(CompileJob)
+                .where(CompileJob.id == job_id)
+                .values(
+                    status=new_status,
+                    pdf_url=pdf_url,
+                    log=(result.log or "")[-8000:],
+                    finished_at=datetime.now(timezone.utc),
+                )
+            )
+            await db.commit()
+
+        # Broadcast the final state to everyone (including the triggering user).
+        await broadcast_to_project(project_id, {
+            "type": "compile_status",
+            "status": new_status,
+            "triggered_by": triggered_by,
+            "triggered_by_name": triggered_by_name,
+            "job_id": job_id,
+            "pdf_url": pdf_url,
+            "errors": [asdict(e) for e in result.errors],
+            "warnings": result.warnings,
+        })
 
 
 @router.post("/projects/{project_id}/compile")

@@ -388,7 +388,21 @@ export async function getProjectMembers(projectId: string): Promise<{ members: P
   return res.json();
 }
 
-export async function inviteToProject(projectId: string, email: string, role: string): Promise<{ token: string | null; invite_url: string | null; email_sent: boolean }> {
+export async function inviteToProject(
+  projectId: string,
+  email: string,
+  role: string,
+): Promise<{
+  token: string | null;
+  invite_url: string | null;
+  email_sent: boolean;
+  // Backend may downgrade the requested role (e.g. commenter → viewer in
+  // a review-mode project). `role` is the effective role recorded on the
+  // invitation; `degraded` is true when it differs from the request, so
+  // the UI can surface a one-time toast.
+  role?: string;
+  degraded?: boolean;
+}> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/invite`, {
     method: "POST",
     headers: jsonAuthHeaders(),

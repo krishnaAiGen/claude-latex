@@ -13,6 +13,15 @@ llm = ChatOpenAI(
     max_tokens=512,
 )
 
+# Short replies that resume a HITL pause card. Only honored when
+# state.search_session_summary is set AND the instruction is ≤ 3 words.
+_PAUSE_A_KEYWORDS = {"a", "write", "write it", "go", "proceed", "ok", "yes"}
+_PAUSE_B_KEYWORDS = {"b", "continue", "keep searching", "more", "search more"}
+
+# Short replies that resume a truncated-output edit. Only honored when
+# state.truncated_response is set AND the instruction is ≤ 3 words.
+_CONTINUE_KEYWORDS = {"continue", "keep going", "go on", "resume", "finish it", "next"}
+
 SYSTEM_PROMPT = """You are a LaTeX document editor assistant. Given a user instruction and the document's structure, classify the request.
 
 Respond with ONLY a JSON object (no markdown, no explanation):
@@ -40,7 +49,8 @@ Rules:
 - An instruction can have multiple actions (e.g., "explain X and fix it" = question + modify).
 - For "question" type, list the sections the user is asking about.
 - If unsure which sections, set scope to "global".
-- Use "cite" when the user asks to: find papers, cite a claim, add references, find related work, write with citations, search for academic papers, look up a paper's abstract/details/results/methodology, describe a specific paper, or find information about a paper. If the user mentions @google_scholar anywhere, always use "cite"."""
+- Use "cite" when the user asks to: find papers, cite a claim, add references, find related work, write with citations, search for academic papers, look up a paper's abstract/details/results/methodology, describe a specific paper, or find information about a paper. If the user mentions @google_scholar anywhere, always use "cite".
+- If the instruction contains demonstratives like "that", "those", "the one above", "what you generated", "your previous response", "the one we discussed": resolve them against the most recent AI message in the conversation history. Do NOT mark these as low-confidence — confidence is "high" when the referent is clear from prior turns. If the user asks to add/include/use prior search results, classify as "cite" so the tool agent (which has the search_papers from the prior turn) handles it."""
 
 
 async def parse_instruction(state: AgentState) -> dict:
@@ -48,12 +58,93 @@ async def parse_instruction(state: AgentState) -> dict:
     ref_map = state.get("ref_map_summary") or "No references"
     instruction = state["user_instruction"]
 
+    # ── Truncation-resume routing (Step 5 of the 32K plan) ────────────────
+    # If the prior turn was cut off at max_tokens, state.truncated_response
+    # carries the partial output. A short "continue"-style reply routes back
+    # to modify_latex with the partial injected as continuation context;
+    # longer replies fall through to normal classification.
+    truncated = state.get("truncated_response")
+    if truncated:
+        instruction_lc = instruction.strip().lower()
+        if len(instruction_lc.split()) <= 3 and instruction_lc in _CONTINUE_KEYWORDS:
+            print(f"[PARSE] Truncation resume: continuing prior edit")
+            return {
+                "classification": {
+                    "actions": [{
+                        "type": "modify",
+                        "scope": "global",
+                        "sections": [],
+                        "include_preamble": False,
+                    }],
+                    "confidence": "high",
+                    "clarification": None,
+                    # Signal to modify_latex that this is a continuation
+                    "is_continuation": True,
+                },
+                "parsed_intent": "modify",
+                # Keep truncated_response set — modify_latex reads it then clears it
+            }
+
+    # ── Step 3e: HITL pause-card resume routing ────────────────────────────
+    # If the prior turn ended in a sufficiency / recursion-limit pause card,
+    # state.search_session_summary will be hydrated from the checkpoint.
+    # Short A/B replies bypass the classifier and route directly; longer
+    # messages fall through to C (normal classification, summary cleared).
+    pause_summary = state.get("search_session_summary")
+    if pause_summary:
+        instruction_lc = instruction.strip().lower()
+        if len(instruction_lc.split()) <= 3:
+            if instruction_lc in _PAUSE_A_KEYWORDS:
+                print(f"[PARSE] Pause-card resume: A (write with current papers)")
+                return {
+                    "classification": {
+                        "actions": [{
+                            "type": "modify",
+                            "scope": "global",
+                            "sections": [],
+                            "include_preamble": False,
+                        }],
+                        "confidence": "high",
+                        "clarification": None,
+                    },
+                    "parsed_intent": "modify",
+                    # Consumed — clear so the card doesn't re-fire
+                    "search_session_summary": None,
+                }
+            if instruction_lc in _PAUSE_B_KEYWORDS:
+                print(f"[PARSE] Pause-card resume: B (continue searching)")
+                return {
+                    "classification": {
+                        "actions": [{
+                            "type": "cite",
+                            "scope": "global",
+                            "sections": [],
+                            "include_preamble": False,
+                        }],
+                        "confidence": "high",
+                        "clarification": None,
+                    },
+                    "parsed_intent": "cite",
+                    # Keep summary for one more turn so tool_agent can inject it,
+                    # then tool_agent clears it on return (Step 3b/3c).
+                }
+        # C path: free-text. Clear the summary here so it doesn't leak across
+        # unrelated turns; prior_papers / prior_queries are already injected
+        # by tool_agent's Step 2 block if the C reply routes to citation.
+        print(f"[PARSE] Pause-card resume: C (free-text — '{instruction[:40]}')")
+        # Fall through to normal classifier below; clear via the return at end.
+
     context_parts = []
 
-    # Inject conversation summary for follow-up understanding
-    summary = state.get("conversation_summary")
-    if summary:
-        context_parts.append(f"Conversation history summary:\n{summary}\n")
+    # Conversation context for follow-up resolution. _build_conv_context handles
+    # both the rolling summary (turn ≥ 5) and the sliding window of recent
+    # messages. Tight truncation (400 chars/msg) keeps the gist for routing
+    # decisions without exploding the classifier's input — generally follow-ups
+    # only reference the last 2-3 turns.
+    from app.agent.graph import _build_conv_context
+    conv_ctx = _build_conv_context(state, max_messages=10, truncate_chars=400)
+    if conv_ctx:
+        context_parts.append(conv_ctx + "\n")
 
     context_parts.append(f"Document structure:\n{skeleton}")
     if ref_map and ref_map != "No references":
@@ -134,7 +225,12 @@ async def parse_instruction(state: AgentState) -> dict:
     usage = response.usage_metadata or {}
     print(f"[PARSE] Intent: {intent} | Scope: {first_action.get('scope', '?')} | Sections: {first_action.get('sections', [])} | Confidence: {classification.get('confidence', '?')} | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
 
-    return {
+    result: dict = {
         "classification": classification,
         "parsed_intent": intent,
     }
+    # C-path cleanup: if we were in a pause and the user typed free-text, clear
+    # the summary so subsequent unrelated turns don't keep seeing it.
+    if pause_summary:
+        result["search_session_summary"] = None
+    return result
