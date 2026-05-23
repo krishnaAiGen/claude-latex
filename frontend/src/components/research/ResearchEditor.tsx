@@ -18,6 +18,9 @@ import { TableHeader } from "@tiptap/extension-table-header";
 import { Placeholder } from "@tiptap/extension-placeholder";
 import { Collaboration } from "@tiptap/extension-collaboration";
 import { CollaborationCaret } from "@tiptap/extension-collaboration-caret";
+import { Mathematics } from "@tiptap/extension-mathematics";
+import { Extension, InputRule, PasteRule } from "@tiptap/core";
+import "katex/dist/katex.min.css";
 import {
   Bold, Italic, Underline as UnderlineIcon, Highlighter, List,
   Heading1, Heading2, Quote, Code, Table as TableIcon, Undo, Redo,
@@ -61,9 +64,115 @@ function buildTurndown(): TurndownService {
     filter: ["u"],
     replacement: (content) => `<u>${content}</u>`,
   });
+  // Math nodes round-trip via their `data-latex` attr. The KaTeX-rendered HTML
+  // inside the wrapper would be unreadable as markdown, so we ignore `content`
+  // and rebuild $..$ / $$..$$ from the source LaTeX. Filter on data-type so we
+  // don't accidentally swallow other spans/divs that happen to carry a latex
+  // attribute.
+  td.addRule("inline-math", {
+    filter: (node) =>
+      node.nodeName === "SPAN" &&
+      (node as HTMLElement).getAttribute("data-type") === "inline-math",
+    replacement: (_content, node) => `$${(node as HTMLElement).getAttribute("data-latex") || ""}$`,
+  });
+  td.addRule("block-math", {
+    filter: (node) =>
+      node.nodeName === "DIV" &&
+      (node as HTMLElement).getAttribute("data-type") === "block-math",
+    replacement: (_content, node) => `\n\n$$${(node as HTMLElement).getAttribute("data-latex") || ""}$$\n\n`,
+  });
   return td;
 }
 const turndown = buildTurndown();
+
+// Standard LaTeX convention support for math. Upstream
+// @tiptap/extension-mathematics fires on $$..$$ for inline and $$$..$$$ for
+// block, which is non-standard — ResearchChat uses $..$ inline and $$..$$
+// block (the conventional LaTeX delimiters). This companion extension adds:
+//   - Input rules so typing $..$ / $$..$$ creates math nodes
+//   - Paste rules so pasted text containing $..$ / $$..$$ auto-converts
+// Lookarounds keep the inline rule from firing inside a $$..$$ block delimiter
+// pair (where a `$` is immediately adjacent to another `$`).
+const INLINE_MATH_RE = /(?<!\$)\$([^$\n]+?)\$(?!\$)/;
+const BLOCK_MATH_RE = /\$\$([^$\n]+?)\$\$/;
+const INLINE_MATH_PASTE_RE = /(?<!\$)\$([^$\n]+?)\$(?!\$)/g;
+const BLOCK_MATH_PASTE_RE = /\$\$([^$\n]+?)\$\$/g;
+
+const MathDelimitersRule = Extension.create({
+  name: "mathDelimitersRule",
+  addInputRules() {
+    return [
+      // Block math first — when the user types the second `$` of `$$..$$`,
+      // we want the block rule to match before the inline rule tries to
+      // interpret `$x$` (which wouldn't even match, since lookarounds bail).
+      new InputRule({
+        find: BLOCK_MATH_RE,
+        handler: ({ state, range, match }) => {
+          const latex = match[1]?.trim();
+          const blockMath = state.schema.nodes.blockMath;
+          if (!blockMath || !latex) return;
+          state.tr.replaceWith(range.from, range.to, blockMath.create({ latex }));
+        },
+      }),
+      new InputRule({
+        find: INLINE_MATH_RE,
+        handler: ({ state, range, match }) => {
+          const latex = match[1]?.trim();
+          const inlineMath = state.schema.nodes.inlineMath;
+          if (!inlineMath || !latex) return;
+          state.tr.replaceWith(range.from, range.to, inlineMath.create({ latex }));
+        },
+      }),
+    ];
+  },
+  addPasteRules() {
+    return [
+      new PasteRule({
+        find: BLOCK_MATH_PASTE_RE,
+        handler: ({ state, range, match }) => {
+          const latex = match[1]?.trim();
+          const blockMath = state.schema.nodes.blockMath;
+          if (!blockMath || !latex) return;
+          state.tr.replaceWith(range.from, range.to, blockMath.create({ latex }));
+        },
+      }),
+      new PasteRule({
+        find: INLINE_MATH_PASTE_RE,
+        handler: ({ state, range, match }) => {
+          const latex = match[1]?.trim();
+          const inlineMath = state.schema.nodes.inlineMath;
+          if (!inlineMath || !latex) return;
+          state.tr.replaceWith(range.from, range.to, inlineMath.create({ latex }));
+        },
+      }),
+    ];
+  },
+});
+
+// PDF / Word exports run inside a fresh document (iframe or Blob) that doesn't
+// inherit the parent page's KaTeX stylesheet + fonts. Rather than ship katex.css
+// + the font files into every export, swap the KaTeX-rendered math wrappers
+// for their raw `data-latex` source wrapped in a styled span — readable as
+// $..$ / $$..$$ in the printed page. Markdown export uses turndown rules
+// instead (which produce clean $..$ syntax).
+function stripMathToSource(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll('[data-type="inline-math"]').forEach((el) => {
+    const latex = el.getAttribute("data-latex") || "";
+    const span = doc.createElement("span");
+    span.className = "math-source math-inline";
+    span.textContent = `$${latex}$`;
+    el.replaceWith(span);
+  });
+  doc.querySelectorAll('[data-type="block-math"]').forEach((el) => {
+    const latex = el.getAttribute("data-latex") || "";
+    const div = doc.createElement("div");
+    div.className = "math-source math-block";
+    div.textContent = `$$${latex}$$`;
+    el.replaceWith(div);
+  });
+  return doc.body.innerHTML;
+}
 
 // Trigger a browser download for a Blob with the given filename. Cleans up
 // the temporary <a> + object URL after the click is dispatched.
@@ -168,6 +277,14 @@ export default function ResearchEditor({ projectId }: Props) {
       TableCell,
       TableHeader,
       Placeholder.configure({ placeholder: "Start writing your research notes…" }),
+      // KaTeX-rendered inline + block math. The companion MathDelimitersRule
+      // below adds standard LaTeX delimiters ($..$ inline, $$..$$ block) for
+      // typing AND pasting, so this editor renders the same math syntax that
+      // ResearchChat parses.
+      Mathematics.configure({
+        katexOptions: { throwOnError: false, strict: "ignore" },
+      }),
+      MathDelimitersRule,
       // Real-time collab is only mounted once the Y.Doc is ready. The
       // editor rebuilds when `researchCollab` flips from null to non-null
       // (the dependency array below), so the extensions list reflects this
@@ -267,6 +384,10 @@ export default function ResearchEditor({ projectId }: Props) {
     mark{padding:0 2px;border-radius:2px;
          -webkit-print-color-adjust:exact;print-color-adjust:exact;color-adjust:exact;}
     u{text-decoration:underline;}
+    .math-source{font-family:"SF Mono",Menlo,Consolas,monospace;background:#f4f4f4;
+                 padding:1px 4px;border-radius:3px;
+                 -webkit-print-color-adjust:exact;print-color-adjust:exact;}
+    .math-source.math-block{display:block;padding:8px 10px;margin:8px 0;text-align:center;}
     @media print{
       body{margin:0;}
       *{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;}
@@ -284,7 +405,7 @@ export default function ResearchEditor({ projectId }: Props) {
 
   const downloadPdf = useCallback(() => {
     if (!editor) return;
-    const html = editor.getHTML();
+    const html = stripMathToSource(editor.getHTML());
     const iframe = document.createElement("iframe");
     iframe.style.display = "none";
     document.body.appendChild(iframe);
@@ -318,7 +439,7 @@ export default function ResearchEditor({ projectId }: Props) {
   //     <meta charset> below covers UTF-8 detection without the BOM.
   const downloadDocx = useCallback(() => {
     if (!editor) return;
-    const html = editor.getHTML();
+    const html = stripMathToSource(editor.getHTML());
     const wordHtml = `<!DOCTYPE html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
