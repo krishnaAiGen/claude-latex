@@ -16,6 +16,29 @@ import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
 import { marked } from "marked";
 import type { ChatMessageData } from "@/lib/types";
 
+// Replace $$..$$ and $..$ math delimiters with the math-node HTML wrappers
+// that Tiptap's @tiptap/extension-mathematics recognizes via its parseHTML
+// rules. Runs BEFORE marked() so the markdown parser sees plain HTML it can
+// pass through, and Tiptap's `insertContent(html)` materializes proper math
+// nodes instead of dropping the LaTeX as literal `$..$` text.
+//
+// Block ($$..$$) is replaced first because the inline regex would otherwise
+// match the inner content of a block delimiter pair. The currency guard
+// (?!\d+\$)…(?!\d) on the inline pattern keeps `$100 to $200` text intact.
+function preprocessMathForTiptap(md: string): string {
+  const escapeAttr = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  return md
+    // Block math may span multiple lines in chat output, so we allow any
+    // non-$ character (including newlines) inside the delimiters.
+    .replace(/\$\$([^$]+?)\$\$/g, (_m, latex) =>
+      `<div data-type="block-math" data-latex="${escapeAttr(latex.trim())}"></div>`)
+    // Inline stays single-line; the (?!\d+\$) / (?!\d) guards keep "$100 to
+    // $200" from being mis-parsed as math.
+    .replace(/(?<!\$)\$(?!\d+\$)([^$\n]+?)\$(?!\d)/g, (_m, latex) =>
+      `<span data-type="inline-math" data-latex="${escapeAttr(latex.trim())}"></span>`);
+}
+
 const SUGGESTIONS = [
   "LLM advancements last 2 years major algorithms.",
   "Find me a paper on distributed training of LLMs published in A* conferences only",
@@ -289,7 +312,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
 
   const handleCopyToEditor = useCallback((id: string, content: string) => {
     if (!researchEditorInstance) return;
-    const html = marked(content) as string;
+    const html = marked(preprocessMathForTiptap(content)) as string;
     const end = researchEditorInstance.state.doc.content.size;
     researchEditorInstance.chain().focus().setTextSelection(end).insertContent(html).run();
     setCopiedEditorId(id);
