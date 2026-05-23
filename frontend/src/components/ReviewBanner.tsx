@@ -4,7 +4,7 @@ import { Check, X, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { compileDocument, getPdfUrl } from "@/lib/api";
-import { activeCollabProvider, DOC_ROOT_KEY } from "@/hooks/useCollab";
+import { activeCollabProviders, DOC_ROOT_KEY } from "@/hooks/useCollab";
 
 export default function ReviewBanner() {
   const {
@@ -34,7 +34,7 @@ export default function ReviewBanner() {
     // that the provider broadcasts to the server (and from there to every
     // other collaborator), so all editors converge on the new content and
     // the server's `materialize_text()` (used by future compiles) is correct.
-    const provider = activeCollabProvider.current;
+    const provider = activeCollabProviders.latex;
     if (provider && pendingLatex !== null) {
       const ytext = provider.doc.getText(DOC_ROOT_KEY);
       provider.doc.transact(() => {

@@ -4,7 +4,8 @@ import { useEffect, useRef, useCallback } from "react";
 import { createWebSocket } from "@/lib/ws";
 import { useEditorStore } from "@/store/editorStore";
 import { saveChatMessage, getPdfUrl } from "@/lib/api";
-import { activeCollabProvider } from "@/hooks/useCollab";
+import { activeCollabProviders } from "@/hooks/useCollab";
+import { kindForTag, type CollabKind } from "@/lib/yjs-provider";
 import type { WSMessage, ChatMessageData } from "@/lib/types";
 
 // Module-level handle to the live WebSocket. The collab provider reads it on
@@ -32,13 +33,29 @@ export function useWebSocket() {
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
-      console.log("[ws] onopen — collabProvider present?", !!activeCollabProvider.current);
+      const activeKinds = (Object.keys(activeCollabProviders) as CollabKind[])
+        .filter((k) => activeCollabProviders[k] !== null);
+      console.log("[ws] onopen — active collab providers:", activeKinds);
       useEditorStore.getState().setWsConnected(true);
       reconnectDelay.current = 1000;
-      // Kick off the Yjs sync handshake on every (re)connect. The provider
-      // sends its state_vector; the server replies with whatever diff we're
-      // missing. This is what makes mid-flight network drops invisible.
-      activeCollabProvider.current?.requestSync();
+      // Kick off the Yjs sync handshake on every (re)connect for each active
+      // provider. The provider sends its state_vector; the server replies with
+      // whatever diff we're missing. This is what makes mid-flight network
+      // drops invisible.
+      //
+      // For non-default kinds (currently just 'research') we also need to
+      // resubscribe — the server registry is per-connection, so a reconnect
+      // means the new socket starts out subscribed to latex only.
+      for (const kind of activeKinds) {
+        if (kind !== "latex") {
+          try {
+            ws.send(JSON.stringify({ type: "subscribe_collab", kind }));
+          } catch {
+            /* socket may have closed between filter and send */
+          }
+        }
+        activeCollabProviders[kind]?.requestSync();
+      }
     };
 
     ws.onclose = (event) => {
@@ -68,6 +85,18 @@ export function useWebSocket() {
       ws.close();
     };
 
+    // Route a binary frame to the right provider by inspecting its 1-byte
+    // tag. Frames with unknown tags are dropped silently — matches the
+    // server-side behaviour and means a future kind can roll out without
+    // breaking older clients.
+    const dispatchBinaryFrame = (buffer: ArrayBuffer) => {
+      if (buffer.byteLength < 1) return;
+      const tag = new Uint8Array(buffer, 0, 1)[0];
+      const kind = kindForTag(tag);
+      if (kind === null) return;
+      activeCollabProviders[kind]?.handleBinaryMessage(buffer);
+    };
+
     ws.onmessage = (event) => {
       // Diagnostic: what does each frame look like as it arrives?
       const dataKind = event.data instanceof ArrayBuffer
@@ -78,18 +107,17 @@ export function useWebSocket() {
       const dataSize = event.data?.byteLength ?? event.data?.size ?? (typeof event.data === "string" ? event.data.length : "?");
       console.log("[ws] onmessage kind=" + dataKind + " size=" + dataSize + " binaryType=" + ws.binaryType);
 
-      // ── Binary frames carry Yjs sync updates — hand straight to the provider.
+      // ── Binary frames carry Yjs sync updates. The first byte (tag) is
+      //     per-kind so we route to the right provider (latex vs research).
       if (event.data instanceof ArrayBuffer) {
-        activeCollabProvider.current?.handleBinaryMessage(event.data);
+        dispatchBinaryFrame(event.data);
         return;
       }
       // Defensive fallback: if the browser delivered a Blob (binaryType wasn't
       // applied in time, e.g. across an HMR reload), convert to ArrayBuffer
       // and feed the provider rather than letting JSON.parse blow up below.
       if (typeof Blob !== "undefined" && event.data instanceof Blob) {
-        event.data.arrayBuffer().then((buf) => {
-          activeCollabProvider.current?.handleBinaryMessage(buf);
-        });
+        event.data.arrayBuffer().then(dispatchBinaryFrame);
         return;
       }
 
@@ -98,9 +126,16 @@ export function useWebSocket() {
 
       // ── Awareness (cursors) flows in JSON for easy debugging.
       if (data.type === "awareness_update" || data.type === "awareness_leave") {
-        activeCollabProvider.current?.handleAwarenessMessage(
-          data as { type: string; user_id: string; state?: unknown },
-        );
+        const awarenessData = data as {
+          type: string;
+          kind?: CollabKind;
+          user_id: string;
+          state?: unknown;
+        };
+        // `kind` defaults to latex for messages from older server builds
+        // that didn't stamp it.
+        const targetKind: CollabKind = awarenessData.kind ?? "latex";
+        activeCollabProviders[targetKind]?.handleAwarenessMessage(awarenessData);
         return;
       }
 

@@ -20,15 +20,39 @@
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 
-const TAG_SYNC_UPDATE = 0x01;
-const TAG_SYNC_STEP_2 = 0x02;
-const TAG_SYNC_STEP_1 = 0x03;
+// Binary frame tag ranges per collab kind. Mirrors the server-side mapping
+// in backend/app/services/collab_session.py — keep these tables in sync.
+//   latex    → 0x01 / 0x02 / 0x03
+//   research → 0x11 / 0x12 / 0x13
+export type CollabKind = "latex" | "research";
+
+interface TagSet {
+  syncUpdate: number;
+  syncStep2: number;
+  syncStep1: number;
+}
+
+const TAGS_BY_KIND: Record<CollabKind, TagSet> = {
+  latex:    { syncUpdate: 0x01, syncStep2: 0x02, syncStep1: 0x03 },
+  research: { syncUpdate: 0x11, syncStep2: 0x12, syncStep1: 0x13 },
+};
+
+/** Map an inbound binary tag back to the kind it belongs to. Returns null
+ *  for unknown tags so the caller can drop the frame. */
+export function kindForTag(tag: number): CollabKind | null {
+  if (tag === 0x01 || tag === 0x02 || tag === 0x03) return "latex";
+  if (tag === 0x11 || tag === 0x12 || tag === 0x13) return "research";
+  return null;
+}
 
 // Awareness rebroadcast throttle. Matches what Figma uses; below this users
 // can't perceive the lag and we cut WS traffic ~4x for chatty typists.
 const AWARENESS_THROTTLE_MS = 50;
 
 export interface ProviderOptions {
+  /** Which Y.Doc this provider is bound to (latex source or research notes).
+   *  Selects the binary tag range used on the wire. */
+  kind: CollabKind;
   /** Returns the live WebSocket, or null if disconnected. The provider calls
    *  this on every outgoing message so reconnects pick up the new socket. */
   getSocket: () => WebSocket | null;
@@ -40,6 +64,8 @@ export interface ProviderOptions {
 export class CollabProvider {
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
+  readonly kind: CollabKind;
+  private readonly tags: TagSet;
   private readonly opts: ProviderOptions;
   private docUpdateHandler: (update: Uint8Array, origin: unknown) => void;
   private awarenessChangeHandler: () => void;
@@ -51,6 +77,8 @@ export class CollabProvider {
   constructor(doc: Y.Doc, opts: ProviderOptions) {
     this.doc = doc;
     this.awareness = new Awareness(doc);
+    this.kind = opts.kind;
+    this.tags = TAGS_BY_KIND[opts.kind];
     this.opts = opts;
 
     // Stamp local awareness with identity. Cursor/selection fields are filled
@@ -64,7 +92,7 @@ export class CollabProvider {
     this.docUpdateHandler = (update, origin) => {
       // Don't echo updates we just received from the network back out.
       if (origin === this.REMOTE_ORIGIN) return;
-      this.sendBinary(TAG_SYNC_UPDATE, update);
+      this.sendBinary(this.tags.syncUpdate, update);
     };
     this.doc.on("update", this.docUpdateHandler);
 
@@ -86,29 +114,27 @@ export class CollabProvider {
    *  reconnect — the server replies with whatever updates we're missing. */
   requestSync(): void {
     const vector = Y.encodeStateVector(this.doc);
-    console.log("[collab] sync_step_1 →", vector.byteLength, "bytes");
-    this.sendBinary(TAG_SYNC_STEP_1, vector);
+    console.log(`[collab/${this.kind}] sync_step_1 →`, vector.byteLength, "bytes");
+    this.sendBinary(this.tags.syncStep1, vector);
     // Also re-broadcast our awareness so peers reconnect see our cursor.
     this.sendAwareness();
   }
 
-  /** Forward a binary frame received over the WS. Idempotent and safe to call
-   *  with anything — unknown tags are ignored. */
+  /** Forward a binary frame received over the WS. Caller has already
+   *  verified the tag belongs to this provider's kind via kindForTag. */
   handleBinaryMessage(buffer: ArrayBuffer): void {
     if (buffer.byteLength < 1) return;
     const view = new Uint8Array(buffer);
     const tag = view[0];
     const payload = view.slice(1);
-    console.log("[collab] ← tag 0x" + tag.toString(16), "len", payload.byteLength);
+    console.log(`[collab/${this.kind}] ← tag 0x` + tag.toString(16), "len", payload.byteLength);
 
-    if (tag === TAG_SYNC_STEP_2 || tag === TAG_SYNC_UPDATE) {
+    if (tag === this.tags.syncStep2 || tag === this.tags.syncUpdate) {
       // Apply with REMOTE_ORIGIN so we don't echo it back out via the
       // update handler above.
       Y.applyUpdate(this.doc, payload, this.REMOTE_ORIGIN);
-      const ytext = this.doc.getText("source");
-      console.log("[collab] applied, ytext length", ytext.length);
     }
-    // Tag 0x03 (sync_step_1) is client→server only; ignore if echoed.
+    // sync_step_1 (client→server) should never arrive here.
   }
 
   /** Apply a peer's awareness update from the JSON channel. */
@@ -155,7 +181,7 @@ export class CollabProvider {
     const ws = this.opts.getSocket();
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const state = this.awareness.getLocalState() ?? {};
-    ws.send(JSON.stringify({ type: "awareness_update", state }));
+    ws.send(JSON.stringify({ type: "awareness_update", kind: this.kind, state }));
   }
 }
 
