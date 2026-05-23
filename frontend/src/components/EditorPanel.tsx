@@ -177,12 +177,17 @@ export default function EditorPanel() {
     // If the Y.Doc is ready, bind to it. Otherwise build a plain editor so
     // the UI doesn't blank out before the WS handshake completes — the
     // editor will be rebuilt once `collab` resolves.
-    const collabExtensions = collab
-      ? [yCollab(collab.ytext, collab.provider.awareness)]
+    //
+    // useCollab now returns a discriminated union (latex|research); this
+    // component only ever requests the latex kind (the hook default), so
+    // narrow to that shape before reaching for ytext.
+    const latexCollab = collab && collab.kind === "latex" ? collab : null;
+    const collabExtensions = latexCollab
+      ? [yCollab(latexCollab.ytext, latexCollab.provider.awareness)]
       : [];
     // Source of initial text: Y.Doc when bound (after applyUpdate from server
     // sync_step_2 this matches everyone else), else the legacy store value.
-    const initialDoc = collab ? collab.ytext.toString() : latexContent;
+    const initialDoc = latexCollab ? latexCollab.ytext.toString() : latexContent;
 
     const startState = EditorState.create({
       doc: initialDoc,
