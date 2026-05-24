@@ -385,6 +385,10 @@ async def websocket_endpoint(
                     except Exception:
                         pass
                     continue
+                # file_path selects which file in the latex Y.Map to compile —
+                # the triggering client's active editor file. Missing or empty
+                # falls back to main.tex on the backend (legacy clients).
+                req_file_path = data.get("file_path") or None
                 # Import lazily to avoid a circular import (compile.py imports
                 # from collab_session, which is fine; but compile.py also wants
                 # broadcast_to_project from this module).
@@ -395,6 +399,7 @@ async def websocket_endpoint(
                         owner_id=owner_id,
                         triggered_by=user_id,
                         triggered_by_name=user_name,
+                        file_path=req_file_path,
                     )
                 )
                 continue

@@ -221,11 +221,13 @@ export function useWebSocket() {
             const me = store.user?.id;
             store.setRemoteCompilerName(null);
             if (triggeredBy === me) {
-              // I triggered this compile — refresh my PDF preview.
+              // I triggered this compile — refresh my PDF preview, scoped
+              // to whichever file I was compiling (so non-main targets
+              // serve chapters/intro.pdf instead of main.pdf).
               store.setCompilationStatus("success");
               const pid = store.currentProjectId;
               if (pid) {
-                store.setPdfUrl(getPdfUrl(pid));
+                store.setPdfUrl(getPdfUrl(pid, store.activeFilePath));
                 store.refreshPdf();
               }
               // Any prior peer-compile hint is stale now that I've compiled.

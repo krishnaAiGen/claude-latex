@@ -20,26 +20,30 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pycrdt import Doc, Text
+from pycrdt import Doc, Map, Text
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db import AsyncSessionLocal
 from app.models.collab import CollabDocument
-from app.services.document_store import read_document
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
 
 # Document root keys per kind.
-#   latex    — single Y.Text under "source". The CodeMirror binding and the
-#              server-side compile pipeline both rely on this exact name.
+#   latex    — Y.Map under "files" keyed by file path → Y.Text per file. The
+#              CodeMirror binding picks the Y.Text matching the active file,
+#              and the compile pipeline reads the same Y.Text via file_path.
+#              (Legacy snapshots may carry a single Y.Text under "source";
+#              get_or_create_session migrates that into files["main.tex"]
+#              on first hydration.)
 #   research — Tiptap's Collaboration extension defaults to a Y.XmlFragment
 #              under "default". We don't materialize it server-side; the
 #              binary CRDT state in `yjs_state` is the source of truth.
-DOC_ROOT_KEY = "source"  # legacy LaTeX-only constant — keep for external imports
-LATEX_ROOT_KEY = "source"
+DOC_ROOT_KEY = "source"  # legacy LaTeX-only constant — kept for external imports
+LATEX_ROOT_KEY = "source"  # legacy — see migration in get_or_create_session
+LATEX_FILES_KEY = "files"
 RESEARCH_ROOT_KEY = "default"
 
 # Kinds we accept. Anything else is rejected at session-creation time.
@@ -88,16 +92,25 @@ class CollabSession:
 
     # ─── Text materialization ───────────────────────────────────────────
 
-    def materialize_text(self) -> str:
-        """Return current document text. LaTeX-only — research mode has no
-        meaningful plain-text projection (it's a structured Tiptap doc) and
-        callers shouldn't be asking. Returns "" for non-latex kinds rather
-        than raising, so any incidental call from logging/diagnostics
-        degrades gracefully."""
-        if self.kind != "latex":
+    def materialize_file_text(self, file_path: str) -> str:
+        """Return current text for a single file in the latex Y.Map. Empty
+        string when the file isn't in the map yet (a client hasn't opened it
+        in this session) or for non-latex kinds. The compile path uses this
+        instead of materialize_text() so the correct file's CRDT contents
+        get written to disk before pdflatex runs."""
+        if self.kind != "latex" or not file_path:
             return ""
-        ytext = self.ydoc.get(LATEX_ROOT_KEY, type=Text)
-        return str(ytext)
+        files = self.ydoc.get(LATEX_FILES_KEY, type=Map)
+        if file_path not in files:
+            return ""
+        return str(files[file_path])
+
+    def materialize_text(self) -> str:
+        """Back-compat shim: return main.tex's text from the latex Y.Map.
+        Older callers (snapshot.content column, diagnostics) used to call
+        this without knowing about file paths. New code paths should call
+        materialize_file_text(path) explicitly."""
+        return self.materialize_file_text("main.tex")
 
     # ─── State sync (Yjs protocol step 1 / 2) ───────────────────────────
 
@@ -315,7 +328,11 @@ async def get_or_create_session(
     Y.Doc for first-ever use. Subsequent calls return the in-memory instance.
 
     kind:
-      - "latex"    — seed from S3 main.tex if no snapshot exists.
+      - "latex"    — provision an empty Y.Map under "files"; clients lazily
+                     seed each path's Y.Text from S3 when they first open
+                     the file in this session. Legacy snapshots with a
+                     single Y.Text under "source" are migrated in-place
+                     into files["main.tex"] on first hydration.
       - "research" — start empty; the first connecting client pushes initial
                      content from S3 via a Y.XmlFragment transaction. We don't
                      hydrate server-side because converting Tiptap JSON to a
@@ -337,9 +354,6 @@ async def get_or_create_session(
             return existing
 
         ydoc = Doc()
-        if kind == "latex":
-            ytext = Text()
-            ydoc[LATEX_ROOT_KEY] = ytext
         # For research, no pre-bound shared type — Tiptap's Collaboration
         # extension creates the Y.XmlFragment lazily on first client mutation.
 
@@ -355,18 +369,28 @@ async def get_or_create_session(
         if row is not None and row.yjs_state:
             # Hydrate from previous snapshot — same path for both kinds.
             ydoc.apply_update(row.yjs_state)
-        elif kind == "latex":
-            # Seed LaTeX from S3 main.tex so first-ever session starts from
-            # the canonical text. Empty string if the file doesn't exist yet.
-            try:
-                main_text, _ = read_document(owner_id, project_id)
-            except Exception:
-                main_text = ""
-            if main_text:
-                # ytext is defined in the latex branch above
-                ytext += main_text  # type: ignore[possibly-undefined]
-        # Research first-ever connects start with an empty Y.Doc; the client
-        # is responsible for the one-shot setContent() seed from S3.
+
+        if kind == "latex":
+            # Ensure the files Y.Map exists. `doc.get(key, type=Map)` is a
+            # no-op when the snapshot already populated it; on a fresh doc
+            # it materializes an empty Y.Map under "files".
+            files_map = ydoc.get(LATEX_FILES_KEY, type=Map)
+            # Legacy migration: a snapshot from before per-file storage will
+            # have a non-empty Y.Text at "source" and an empty files map.
+            # Move that text into files["main.tex"] so the new code path
+            # finds it. We don't delete "source" — keeping it empty-friendly
+            # for any straggler tooling, and it costs ~0 bytes once empty.
+            legacy = ydoc.get(LATEX_ROOT_KEY, type=Text)
+            legacy_str = str(legacy)
+            if legacy_str and "main.tex" not in files_map:
+                migrated = Text()
+                files_map["main.tex"] = migrated
+                migrated += legacy_str
+                print(
+                    f"[COLLAB] migrated legacy 'source' Y.Text "
+                    f"({len(legacy_str)} chars) into files['main.tex'] "
+                    f"for project {project_id}"
+                )
 
         session = CollabSession(
             project_id=project_id,

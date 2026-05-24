@@ -167,21 +167,52 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
     return proc.returncode or 0, output + err
 
 
-async def compile_latex(user_id: str, project_id: str, latex_content: str | None = None) -> CompilationResult:
+def _resolve_compile_target(cache_dir: str, file_path: str | None) -> str:
+    """Resolve which .tex file to compile, with path-traversal safety.
+
+    When `file_path` is provided (collaborative compile from a specific
+    active file in the editor), validate it stays inside cache_dir and use
+    it as the entry point. If it doesn't end in .tex, or escapes the cache,
+    fall back to `_find_main_tex` — the caller's pdflatex run then targets
+    the project's canonical main file rather than refusing outright.
+    """
+    abs_cache = os.path.abspath(cache_dir)
+    if file_path and file_path.lower().endswith(".tex"):
+        candidate = os.path.abspath(os.path.join(abs_cache, file_path))
+        # Block .. and absolute-path escapes — candidate must live inside the cache.
+        if (candidate == abs_cache or candidate.startswith(abs_cache + os.sep)):
+            return candidate
+    return _find_main_tex(abs_cache)
+
+
+async def compile_latex(
+    user_id: str,
+    project_id: str,
+    latex_content: str | None = None,
+    file_path: str | None = None,
+) -> CompilationResult:
     cache_dir = get_cache_dir(user_id, project_id)
 
     # Sync project files from S3 to cache (manifest-based: only downloads changed/new files)
     sync_to_cache(user_id, project_id, cache_dir)
 
     try:
-        # Auto-detect the main .tex file
-        tex_path = _find_main_tex(cache_dir)
+        # Resolve compile target: explicit file_path if safe, else auto-detect.
+        tex_path = _resolve_compile_target(cache_dir, file_path)
         tex_name = os.path.basename(tex_path)
         pdf_name = tex_name.rsplit(".", 1)[0] + ".pdf"
         pdf_path = os.path.join(cache_dir, pdf_name)
 
-        # Write content to the detected main file
-        if latex_content is not None:
+        # Write content to the resolved target file. For non-main targets the
+        # parent directory may not exist in cache (sync_to_cache only creates
+        # dirs for files that exist in S3), so ensure it before writing.
+        #
+        # Empty/None latex_content means "use whatever sync_to_cache just put
+        # on disk" — without this guard a cold-start compile (where the CRDT
+        # entry for this file hasn't been seeded yet) would blank main.tex
+        # with an empty string and pdflatex would emergency-stop.
+        if latex_content:
+            os.makedirs(os.path.dirname(tex_path), exist_ok=True)
             with open(tex_path, "w", encoding="utf-8") as f:
                 f.write(latex_content.replace("\r\n", "\n").replace("\r", "\n"))
 
