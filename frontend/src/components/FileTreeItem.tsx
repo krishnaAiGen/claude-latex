@@ -27,6 +27,17 @@ interface FileTreeItemProps {
 
 const TEXT_EXTENSIONS = new Set([".tex", ".bib", ".cls", ".sty", ".txt", ".md", ".csv", ".bst"]);
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf", ".eps"]);
+// What MediaViewer can actually render. EPS isn't browser-renderable so it
+// stays out — clicking one is a no-op like before.
+const PREVIEWABLE_MEDIA_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".ico", ".pdf"]);
+export function isPreviewableMedia(path: string): boolean {
+  const ext = "." + path.split(".").pop()?.toLowerCase();
+  return PREVIEWABLE_MEDIA_EXTENSIONS.has(ext);
+}
+export function isOpenableTextFile(path: string): boolean {
+  const ext = "." + path.split(".").pop()?.toLowerCase();
+  return TEXT_EXTENSIONS.has(ext);
+}
 
 function getFileIcon(name: string) {
   const ext = "." + name.split(".").pop()?.toLowerCase();
@@ -48,7 +59,12 @@ export default function FileTreeItem({ node, depth, onDelete, onRefresh }: FileT
     } else {
       const ext = "." + node.name.split(".").pop()?.toLowerCase();
       if (TEXT_EXTENSIONS.has(ext)) {
+        // Text file: flush any pending CodeMirror autosave on the file we're
+        // leaving before swapping in the new active path.
         flushEditorSave();
+        setActiveFile(node.path);
+      } else if (PREVIEWABLE_MEDIA_EXTENSIONS.has(ext)) {
+        // Media file: no editor state to flush — MediaViewer is read-only.
         setActiveFile(node.path);
       }
     }

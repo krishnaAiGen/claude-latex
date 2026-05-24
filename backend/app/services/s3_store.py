@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -164,6 +165,40 @@ _MANIFEST = ".manifest.json"
 _COMPILE_ARTIFACTS = {".aux", ".log", ".out", ".toc", ".fls", ".fdb_latexmk", ".synctex.gz", ".pdf", ".bbl", ".blg"}
 
 
+def _etag_for_bytes(data: bytes) -> str:
+    """Compute the S3 ETag for a single-part `put_object` upload — MD5 hex
+    wrapped in double quotes. Every write path in this module uses
+    `put_object` (no multipart upload), so this matches what S3 itself
+    would hand back, and we don't need a HEAD round-trip after the upload.
+    """
+    return '"' + hashlib.md5(data).hexdigest() + '"'
+
+
+def set_manifest_entry(local_dir: str, rel_path: str, etag: str) -> None:
+    """Patch one entry in the cache's `.manifest.json` so the next
+    `sync_to_cache` sees our local file's hash match S3 and skips the
+    download. Without this, every upload leaves the manifest stale and
+    `sync_to_cache` redundantly re-pulls bytes we just put in S3.
+
+    Safe to call before the manifest file exists (creates it). No-ops if
+    `local_dir` doesn't exist yet — that's the very-first-compile case,
+    where the next `sync_to_cache` writes a fresh full manifest anyway.
+    """
+    if not os.path.isdir(local_dir):
+        return
+    manifest_path = os.path.join(local_dir, _MANIFEST)
+    current: dict[str, str] = {}
+    if os.path.exists(manifest_path):
+        try:
+            with open(manifest_path, "r") as f:
+                current = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            current = {}
+    current[rel_path] = etag
+    with open(manifest_path, "w") as f:
+        json.dump(current, f)
+
+
 def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> None:
     """Manifest-based sync: only download changed/new files from S3.
 
@@ -235,11 +270,15 @@ def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> None:
 
 
 def upload_from_dir(user_id: str, project_id: str, local_dir: str, filename: str) -> None:
-    """Upload a specific file from local dir back to S3."""
+    """Upload a specific file from local dir back to S3, and stamp the
+    cache manifest with the new ETag so the next sync doesn't re-download
+    the bytes we just pushed up."""
     local_path = os.path.join(local_dir, filename)
     if os.path.exists(local_path):
         with open(local_path, "rb") as f:
-            write_file(user_id, project_id, filename, f.read())
+            data = f.read()
+        write_file(user_id, project_id, filename, data)
+        set_manifest_entry(local_dir, filename, _etag_for_bytes(data))
 
 
 def ensure_default_tex(user_id: str, project_id: str, default_content: str) -> None:

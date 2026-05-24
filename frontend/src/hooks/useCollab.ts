@@ -2,13 +2,19 @@
 
 import { useEffect, useState } from "react";
 import * as Y from "yjs";
-import type { Text as YText, XmlFragment as YXmlFragment } from "yjs";
+import type { Map as YMap, Text as YText, XmlFragment as YXmlFragment } from "yjs";
 import { CollabProvider, type CollabKind } from "@/lib/yjs-provider";
 
-// Shared key under which the LaTeX source lives in the Y.Doc. The backend
-// (`collab_session.py`) uses the same key, so server-side text materialization
-// for compile finds the right shared type.
+// Legacy shared key under which a single LaTeX Y.Text used to live. The
+// backend now stores per-file Y.Texts in a Y.Map keyed by file path under
+// DOC_FILES_KEY; this constant is kept for backwards compatibility with
+// any external code that imports it, and the server migrates the legacy
+// "source" entry into files["main.tex"] on first hydration.
 export const DOC_ROOT_KEY = "source";
+
+// Y.Map<string, Y.Text> under this key holds one Y.Text per file path in
+// the project. Matches the backend `LATEX_FILES_KEY` in collab_session.py.
+export const DOC_FILES_KEY = "files";
 
 // Tiptap's Collaboration extension default field name. The Y.XmlFragment
 // is created lazily by the Collaboration extension on first edit.
@@ -40,8 +46,25 @@ export const activeCollabProviders: Record<CollabKind, CollabProvider | null> = 
 interface UseCollabLatexResult {
   kind: "latex";
   ydoc: Y.Doc;
-  ytext: YText;
+  /** Y.Map<string, Y.Text> keyed by file path. Each entry is the shared text
+   *  for one file in the project. Callers should NOT mutate this map
+   *  directly — use `getOrCreateFileText` so the lazy-seed logic stays
+   *  consistent with the server-side migration. */
+  filesMap: YMap<YText>;
+  /** Lazily look up or create the Y.Text for a given file path. If the
+   *  entry is missing and `initialContent` is provided, the new Y.Text is
+   *  seeded with it inside a single Y.Doc transaction — this matches what
+   *  the legacy server-side seed used to do for main.tex, but now happens
+   *  per-file on the first client to open the file. */
+  getOrCreateFileText: (filePath: string, initialContent?: string) => YText;
   provider: CollabProvider;
+  /** True once the provider has received its first sync_step_2 from the
+   *  server. Editor bindings MUST gate on this — calling
+   *  getOrCreateFileText before initial sync creates an orphan Y.Text that
+   *  loses conflict resolution against the server's existing entry, so all
+   *  the user's edits end up in a detached shared type and never appear
+   *  in materialize_file_text. */
+  synced: boolean;
 }
 
 interface UseCollabResearchResult {
@@ -120,14 +143,71 @@ export function useCollab(
     }
 
     if (kind === "latex") {
-      const ytext = ydoc.getText(DOC_ROOT_KEY);
-      setResult({ kind: "latex", ydoc, ytext, provider });
+      // Y.Map<string, Y.Text> keyed by file path. Entries are created lazily
+      // by getOrCreateFileText below as the user opens each file. The
+      // server-side session may have pre-populated entries from a previous
+      // snapshot (or from the legacy "source" migration) — both cases are
+      // transparent to the caller.
+      const filesMap = ydoc.getMap<YText>(DOC_FILES_KEY);
+
+      const getOrCreateFileText = (filePath: string, initialContent?: string): YText => {
+        // Fast path: entry already exists (either from a peer's session, a
+        // hydrated snapshot, or a previous call in this session).
+        const existing = filesMap.get(filePath);
+        if (existing) return existing;
+        // Race-tolerant create: wrap in a transact so the map mutation and
+        // initial-text insert ship as one Yjs update. If two clients race
+        // here Y.Map's last-writer-wins picks one Y.Text; both started from
+        // the same S3 content so the visible result converges, and the
+        // losing client rebinds via the editor-build effect on next render.
+        let fresh!: YText;
+        ydoc.transact(() => {
+          // Re-check inside the transact — another local caller may have
+          // beaten us between the get() above and here.
+          const inner = filesMap.get(filePath);
+          if (inner) {
+            fresh = inner;
+            return;
+          }
+          fresh = new Y.Text();
+          filesMap.set(filePath, fresh);
+          if (initialContent) fresh.insert(0, initialContent);
+        });
+        return fresh;
+      };
+
+      setResult({
+        kind: "latex",
+        ydoc,
+        filesMap,
+        getOrCreateFileText,
+        provider,
+        synced: provider.synced,
+      });
     } else {
       const xmlFragment = ydoc.getXmlFragment(TIPTAP_FRAGMENT_KEY);
       setResult({ kind: "research", ydoc, xmlFragment, provider });
     }
 
+    // Flip `synced` on the result when the first sync_step_2 arrives.
+    // EditorPanel's editor-build effect uses this as a dep so the yCollab
+    // binding only attaches AFTER the server's state is applied — without
+    // this gate, the binding races with sync_step_2 and ends up attached
+    // to an orphan Y.Text that the Y.Map conflict resolution leaves
+    // unreferenced. Only meaningful for latex; research consumers don't
+    // gate on it.
+    const unsubSynced = provider.onSynced(() => {
+      setResult((prev) => {
+        // Stale-effect guard: if a re-mount has already replaced the
+        // provider, don't clobber the new result with our old one.
+        if (!prev || prev.provider !== provider) return prev;
+        if (prev.kind === "latex") return { ...prev, synced: true };
+        return prev;
+      });
+    });
+
     return () => {
+      unsubSynced();
       provider.destroy();
       ydoc.destroy();
       if (activeCollabProviders[kind] === provider) {

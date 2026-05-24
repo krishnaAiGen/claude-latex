@@ -147,8 +147,15 @@ export default function PdfPreviewPanel() {
   const pdfFile = useMemo(() => {
     if (!pdfUrl) return null;
     const token = getToken();
+    // Cache-bust with `t=<ts>`. The backend's pdf_url may already carry a
+    // query string (e.g. `?file_path=chapters/intro.tex` for non-main
+    // targets), so pick `&` vs `?` based on what's already there —
+    // otherwise we ship `?file_path=…?t=…` and the server parses
+    // file_path as the whole literal "…?t=…", failing the `.endswith(".tex")`
+    // check and silently falling back to main.pdf.
+    const sep = pdfUrl.includes("?") ? "&" : "?";
     return {
-      url: `${pdfUrl}?t=${pdfTimestamp}`,
+      url: `${pdfUrl}${sep}t=${pdfTimestamp}`,
       httpHeaders: token ? { Authorization: `Bearer ${token}` } : {},
     };
   }, [pdfUrl, pdfTimestamp]);

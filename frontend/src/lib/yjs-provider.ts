@@ -73,6 +73,26 @@ export class CollabProvider {
   private pendingAwarenessSend = false;
   /** Origin tag for updates we apply from the wire. Filters our own loop. */
   private readonly REMOTE_ORIGIN = Symbol("remote");
+  /** True once we've received the first sync_step_2 from the server.
+   *  Consumers (the editor's Y.Text binding) MUST wait for this before
+   *  calling something like `getOrCreateFileText` — otherwise they race
+   *  with the inbound server state and create an orphaned Y.Text that the
+   *  Y.Map's conflict resolution then leaves unreferenced (edits go to the
+   *  orphan, `materialize_file_text` reads the survivor). */
+  private syncedFlag = false;
+  private syncedHandlers: Set<() => void> = new Set();
+  get synced(): boolean { return this.syncedFlag; }
+  /** Subscribe to the one-shot synced event. Returns an unsubscribe fn.
+   *  If already synced when called, fires the handler synchronously so
+   *  late subscribers don't deadlock. */
+  onSynced(handler: () => void): () => void {
+    if (this.syncedFlag) {
+      handler();
+      return () => {};
+    }
+    this.syncedHandlers.add(handler);
+    return () => this.syncedHandlers.delete(handler);
+  }
 
   constructor(doc: Y.Doc, opts: ProviderOptions) {
     this.doc = doc;
@@ -133,6 +153,17 @@ export class CollabProvider {
       // Apply with REMOTE_ORIGIN so we don't echo it back out via the
       // update handler above.
       Y.applyUpdate(this.doc, payload, this.REMOTE_ORIGIN);
+      // First sync_step_2 — fire the synced event so deferred consumers
+      // (e.g. EditorPanel's yCollab binding) can now safely look up shared
+      // types like files["main.tex"] without racing the server's state.
+      if (tag === this.tags.syncStep2 && !this.syncedFlag) {
+        this.syncedFlag = true;
+        const handlers = Array.from(this.syncedHandlers);
+        this.syncedHandlers.clear();
+        for (const h of handlers) {
+          try { h(); } catch (e) { console.error("[collab] synced handler threw:", e); }
+        }
+      }
     }
     // sync_step_1 (client→server) should never arrive here.
   }

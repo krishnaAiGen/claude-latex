@@ -8,6 +8,8 @@ import { activeWebSocket } from "@/hooks/useWebSocket";
 import { readFile } from "@/lib/api";
 import ReviewBanner from "./ReviewBanner";
 import SelectionToolbar from "./SelectionToolbar";
+import MediaViewer from "./MediaViewer";
+import { isOpenableTextFile, isPreviewableMedia } from "./FileTreeItem";
 
 import { EditorView, lineNumbers, keymap, highlightActiveLineGutter, highlightActiveLine, scrollPastEnd } from "@codemirror/view";
 import { EditorState, Compartment, StateField, StateEffect } from "@codemirror/state";
@@ -143,23 +145,64 @@ export default function EditorPanel() {
     user ? { id: user.id, name: user.name || user.email } : null,
     getSocket,
   );
+  // The Y.Doc binding is only safe to attach AFTER the provider's first
+  // sync_step_2 is applied — otherwise getOrCreateFileText fires against
+  // an empty local Map and creates an orphan Y.Text that the inbound
+  // server state then displaces, leaving yCollab bound to a detached
+  // shared type (user's edits go nowhere visible). All other places in
+  // this component that used to gate on raw `collab` must use this
+  // derived value instead.
+  const latexCollab =
+    collab && collab.kind === "latex" && collab.synced ? collab : null;
 
   // ── Load file content when active file changes ────────────────────────────
+  // Updates the zustand store (for non-editor consumers like DraftStatusChip
+  // and the outline panel) AND, when collab is active, lazily seeds the
+  // per-file Y.Text from S3 the first time this file is opened in the
+  // session. yCollab mirrors the insert into CodeMirror immediately, so the
+  // user sees their content appear without an extra editor rebuild.
   useEffect(() => {
     if (!currentProjectId) return;
-    if (activeFilePath !== prevFileRef.current) {
+    // Media files (images, PDFs) are handled by MediaViewer below — don't
+    // hit the text-file endpoint (it would 500 on binary content) and don't
+    // create a phantom Y.Text for the binary path in the collab Y.Map.
+    if (!isOpenableTextFile(activeFilePath)) {
       prevFileRef.current = activeFilePath;
-      let ignore = false;
-      readFile(currentProjectId, activeFilePath)
-        .then((content) => {
-          if (ignore) return;
+      return;
+    }
+    // Re-run on file switch OR when collab transitions from null → ready
+    // (the seed-into-Y.Text branch needs collab to exist). We track
+    // last-seen file via prevFileRef to dedupe under React strict-mode
+    // double-invokes.
+    const fileChanged = activeFilePath !== prevFileRef.current;
+    prevFileRef.current = activeFilePath;
+    let ignore = false;
+    readFile(currentProjectId, activeFilePath)
+      .then((content) => {
+        if (ignore) return;
+        if (fileChanged) {
           useEditorStore.getState().setLatexContent(content);
           useEditorStore.getState().setSavedContent(content);
-        })
-        .catch(console.error);
-      return () => { ignore = true; };
-    }
-  }, [activeFilePath, currentProjectId]);
+        }
+        // Seed the per-file Y.Text if (a) the provider has synced (so
+        // getOrCreateFileText can safely look up the server's existing
+        // entry instead of creating an orphan that loses conflict
+        // resolution) and (b) the CRDT entry for this file is empty.
+        // Existing entries are the source of truth and must NOT be
+        // overwritten — peers may have unsaved edits that haven't reached
+        // S3 yet.
+        const syncedLatex =
+          collab && collab.kind === "latex" && collab.synced ? collab : null;
+        if (syncedLatex && content) {
+          const ytext = syncedLatex.getOrCreateFileText(activeFilePath);
+          if (ytext.length === 0) {
+            ytext.insert(0, content);
+          }
+        }
+      })
+      .catch(console.error);
+    return () => { ignore = true; };
+  }, [activeFilePath, currentProjectId, collab]);
 
   // ── Create / destroy the main CodeMirror editor ───────────────────────────
   // Recreate when reviewMode toggles OR when the Y.Doc binding becomes ready —
@@ -174,20 +217,18 @@ export default function EditorPanel() {
       mergeRef.current = null;
     }
 
-    // If the Y.Doc is ready, bind to it. Otherwise build a plain editor so
-    // the UI doesn't blank out before the WS handshake completes — the
-    // editor will be rebuilt once `collab` resolves.
-    //
-    // useCollab now returns a discriminated union (latex|research); this
-    // component only ever requests the latex kind (the hook default), so
-    // narrow to that shape before reaching for ytext.
-    const latexCollab = collab && collab.kind === "latex" ? collab : null;
-    const collabExtensions = latexCollab
-      ? [yCollab(latexCollab.ytext, latexCollab.provider.awareness)]
+    // `latexCollab` is hoisted at the top of this component — null until
+    // the provider has received its first sync_step_2. Before that, we
+    // render a plain (non-collab) editor seeded from `latexContent`
+    // (file-load effect populates it from S3); once sync flips,
+    // `latexCollab` becomes non-null and this effect re-runs (collab is
+    // in its dep array), rebuilding the editor bound to the correct
+    // shared Y.Text.
+    const fileYText = latexCollab ? latexCollab.getOrCreateFileText(activeFilePath) : null;
+    const collabExtensions = latexCollab && fileYText
+      ? [yCollab(fileYText, latexCollab.provider.awareness)]
       : [];
-    // Source of initial text: Y.Doc when bound (after applyUpdate from server
-    // sync_step_2 this matches everyone else), else the legacy store value.
-    const initialDoc = latexCollab ? latexCollab.ytext.toString() : latexContent;
+    const initialDoc = fileYText ? fileYText.toString() : latexContent;
 
     const startState = EditorState.create({
       doc: initialDoc,
@@ -195,10 +236,12 @@ export default function EditorPanel() {
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightActiveLine(),
-        // History is provided by yCollab when collab is active (CRDT-aware
+        // History is provided by yCollab when latexCollab is bound (CRDT-aware
         // undo that doesn't undo other people's edits). Only register the
-        // standalone history when we're NOT in a collab session.
-        ...(collab ? [] : [history()]),
+        // standalone history when we're NOT yet bound (i.e. pre-sync or
+        // non-collab mode); the effect re-runs after sync_step_2 lands and
+        // rebuilds without this standalone history.
+        ...(latexCollab ? [] : [history()]),
         foldGutter(),
         indentOnInput(),
         bracketMatching(),
@@ -232,7 +275,10 @@ export default function EditorPanel() {
         EditorView.updateListener.of((update) => {
           // Suppress flag still relevant for store-driven content syncs in
           // non-collab mode (the file-switch effect below). Cleared each tick.
-          if (update.docChanged && !collab && !suppressNextUpdate.current) {
+          // Use `latexCollab` (post-sync) instead of raw `collab` so the
+          // autosave path still fires during the brief pre-sync window when
+          // the editor is running in store-driven mode.
+          if (update.docChanged && !latexCollab && !suppressNextUpdate.current) {
             handleContentChangeRef.current();
           }
           suppressNextUpdate.current = false;
@@ -299,20 +345,23 @@ export default function EditorPanel() {
       viewRef.current = null;
       editorViewRef.current = null;
     };
-    // Recreate when reviewMode changes OR when the collab binding flips on.
+    // Recreate when reviewMode changes, when the collab binding flips on,
+    // OR when the active file changes — each file binds to its own Y.Text
+    // under the latex Y.Map and CodeMirror can't swap docs cheaply.
     // (We don't include `theme`/`editorReadOnly` — those are handled by
     // dedicated Compartment reconfigures below.)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reviewMode, collab]);
+  }, [reviewMode, collab, activeFilePath]);
 
   // ── Sync external content changes (file switch, AI edit) into editor ──────
-  // Skipped entirely in collab mode — Y.Doc is the source of truth there, and
+  // Skipped once yCollab is bound — Y.Doc is the source of truth there, and
   // dispatching `latexContent` over it would clobber concurrent peers' edits.
-  // AI edits in collab mode flow through Y.Doc directly (the agent applies
-  // text patches against the materialized doc on the backend).
+  // Gating on `latexCollab` (not raw `collab`) keeps this path active during
+  // the pre-sync window so the editor still reflects file-load updates while
+  // we're waiting for sync_step_2.
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || reviewMode || collab) return;
+    if (!view || reviewMode || latexCollab) return;
     const currentDoc = view.state.doc.toString();
     if (currentDoc !== latexContent) {
       suppressNextUpdate.current = true;
@@ -320,7 +369,7 @@ export default function EditorPanel() {
         changes: { from: 0, to: currentDoc.length, insert: latexContent },
       });
     }
-  }, [latexContent, reviewMode, collab]);
+  }, [latexContent, reviewMode, latexCollab]);
 
   // ── Toggle theme ──────────────────────────────────────────────────────────
   useEffect(() => {
@@ -481,9 +530,20 @@ export default function EditorPanel() {
 
       <ReviewBanner />
 
-      <div ref={containerRef} className="cm-container" style={{ flex: 1, minHeight: 0, position: "relative" }} />
+      {!reviewMode && currentProjectId && isPreviewableMedia(activeFilePath) ? (
+        // Read-only preview for images / PDFs. We still render this inside
+        // EditorPanel so the surrounding chrome (header bar, ReviewBanner)
+        // stays consistent, and so useCollab / Y.Doc lifecycle is unchanged
+        // — peers on the .tex side keep editing while one user looks at a
+        // figure.
+        <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
+          <MediaViewer projectId={currentProjectId} filePath={activeFilePath} />
+        </div>
+      ) : (
+        <div ref={containerRef} className="cm-container" style={{ flex: 1, minHeight: 0, position: "relative" }} />
+      )}
 
-      {!reviewMode && <SelectionToolbar />}
+      {!reviewMode && !isPreviewableMedia(activeFilePath) && <SelectionToolbar />}
     </div>
   );
 }
