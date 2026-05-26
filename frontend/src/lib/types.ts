@@ -334,7 +334,7 @@ export type WSMessage =
       errors?: CompilationError[];
       warnings?: string[];
     }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; code?: string }
   | { type: "main_updated"; version_number: number; pushed_by: string; ai_summary: string }
   | { type: "presence_join"; user_id: string; name: string; role: string }
   | { type: "presence_leave"; user_id: string }
@@ -346,6 +346,7 @@ export type WSMessage =
   | { type: "research_chat_response"; message: string }
   | { type: "research_stopped"; message: string }
   | { type: "research_paused"; message: string }
+  | { type: "research_status"; in_progress: boolean }
   // Yjs collab — awareness (cursors / selections / colors) over JSON. Yjs
   // sync deltas themselves travel as binary frames and are handled outside
   // this discriminated union.

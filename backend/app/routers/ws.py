@@ -435,6 +435,20 @@ async def websocket_endpoint(
                 await _handle_research_chat(ws, data, user_id, project_id)
                 continue
 
+            # ── Research status query (used by ResearchChat on mount to
+            #    re-surface a ghost run after a page reload — the new WS has
+            #    no awareness of a task that's still streaming against the
+            #    old socket, so the user would be locked out by the
+            #    research_in_progress guard with no visible Stop button.) ──
+            if msg_type == "get_research_status":
+                task = _active_research_tasks.get(project_id)
+                in_progress = bool(task and not task.done())
+                await ws.send_text(json.dumps({
+                    "type": "research_status",
+                    "in_progress": in_progress,
+                }))
+                continue
+
             # ── Stop research agent ───────────────────────────────────────
             if msg_type == "stop_research":
                 from app.agent.nodes.research_agent import set_cancel_flag
