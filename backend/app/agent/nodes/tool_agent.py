@@ -532,7 +532,7 @@ async def tool_agent(state: AgentState) -> dict:
     extras = openrouter_extra_body(model)
     extra_kwargs: dict = {}
     if extras:
-        extra_kwargs["model_kwargs"] = {"extra_body": extras}
+        extra_kwargs["extra_body"] = extras
 
     llm = ChatOpenAI(
         model=model,

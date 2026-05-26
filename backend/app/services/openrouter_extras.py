@@ -11,8 +11,9 @@ spread the value.
 """
 
 # Routing preference for deepseek-v4-flash, as chosen by the user. Order is
-# tried top-to-bottom; strict=False lets OpenRouter fall back to providers
-# outside this list rather than failing the request.
+# tried top-to-bottom; allow_fallbacks=True lets OpenRouter fall back to
+# providers outside this list rather than failing the request if all four are
+# unavailable. (OpenRouter rejects `strict` — it's not part of their schema.)
 _DEEPSEEK_V4_FLASH_PROVIDERS = [
     "Alibaba Cloud Int.",
     "AtlasCloud",
@@ -42,6 +43,6 @@ def openrouter_extra_body(model: str) -> dict:
     if model == "deepseek/deepseek-v4-flash":
         body["provider"] = {
             "order": list(_DEEPSEEK_V4_FLASH_PROVIDERS),
-            "strict": False,
+            "allow_fallbacks": True,
         }
     return body

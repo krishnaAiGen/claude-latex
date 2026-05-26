@@ -147,6 +147,9 @@ export interface ChatMessageData {
   // Snapshot of tool-step timeline frozen into a stopped/paused assistant message.
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
   kind?: "divider";
+  // Wall-clock ms from user-message send → assistant-message finalize. Surfaced as
+  // a subtle footer chip so model-vs-model latency is visible while benchmarking.
+  durationMs?: number;
 }
 
 export interface AgentResponse {

@@ -89,6 +89,10 @@ interface EditorStore {
   messages: ChatMessageData[];
   isAgentProcessing: boolean;
   streamingContent: string;
+  // Wall-clock when the most recent user message was dispatched. Read once on
+  // assistant-finalize to compute durationMs, then cleared. Single field is
+  // safe because writing and research modes are mutually exclusive.
+  pendingResponseStartedAt: number | null;
 
   // Editor selection
   selectedText: string | null;
@@ -236,6 +240,7 @@ interface EditorStore {
   addMessage: (message: ChatMessageData) => void;
   setMessages: (messages: ChatMessageData[]) => void;
   setAgentProcessing: (processing: boolean) => void;
+  setPendingResponseStartedAt: (ts: number | null) => void;
   appendStreamingContent: (content: string) => void;
   clearStreamingContent: () => void;
   usage: UsageSummary | null;
@@ -347,6 +352,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   messages: [],
   isAgentProcessing: false,
   streamingContent: "",
+  pendingResponseStartedAt: null,
 
   selectedText: null,
   selectionRange: null,
@@ -593,6 +599,8 @@ export const useEditorStore = create<EditorStore>((set) => ({
 
   setAgentProcessing: (processing) =>
     set({ isAgentProcessing: processing, editorReadOnly: processing }),
+
+  setPendingResponseStartedAt: (ts) => set({ pendingResponseStartedAt: ts }),
 
   appendStreamingContent: (content) =>
     set((state) => ({

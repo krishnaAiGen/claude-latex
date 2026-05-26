@@ -15,7 +15,7 @@ def _get_llm(state: AgentState, max_tokens: int = 32_768) -> ChatOpenAI:
     extras = openrouter_extra_body(model)
     kwargs: dict = {}
     if extras:
-        kwargs["model_kwargs"] = {"extra_body": extras}
+        kwargs["extra_body"] = extras
     return ChatOpenAI(
         model=model,
         api_key=settings.openrouter_api_key,

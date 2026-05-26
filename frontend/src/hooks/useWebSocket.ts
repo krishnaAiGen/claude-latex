@@ -134,11 +134,14 @@ export function useWebSocket() {
         case "agent_response": {
           store.clearStreamingContent();
           store.clearToolSteps();
+          const startedAt = store.pendingResponseStartedAt;
+          store.setPendingResponseStartedAt(null);
           const assistantMsg: ChatMessageData = {
             id: crypto.randomUUID(),
             role: "assistant",
             content: data.message,
             timestamp: new Date(),
+            durationMs: startedAt ? Date.now() - startedAt : undefined,
           };
           store.addMessage(assistantMsg);
 
@@ -242,6 +245,9 @@ export function useWebSocket() {
           break;
 
         case "error": {
+          const startedAt = store.pendingResponseStartedAt;
+          store.setPendingResponseStartedAt(null);
+          const durationMs = startedAt ? Date.now() - startedAt : undefined;
           if (store.appMode === "research") {
             store.clearResearchStreaming();
             store.addResearchChatMessage({
@@ -249,6 +255,7 @@ export function useWebSocket() {
               role: "assistant",
               content: "Something went wrong. Please try again later.",
               timestamp: new Date(),
+              durationMs,
             });
             store.setResearchProcessing(false);
           } else {
@@ -259,6 +266,7 @@ export function useWebSocket() {
               role: "assistant",
               content: "Something went wrong. Please try again later.",
               timestamp: new Date(),
+              durationMs,
             };
             store.addMessage(errorMsg);
             store.setAgentProcessing(false);
@@ -311,11 +319,14 @@ export function useWebSocket() {
         case "research_chat_response": {
           store.clearResearchToolSteps();
           store.clearResearchStreaming();
+          const startedAt = store.pendingResponseStartedAt;
+          store.setPendingResponseStartedAt(null);
           store.addResearchChatMessage({
             id: crypto.randomUUID(),
             role: "assistant",
             content: data.message,
             timestamp: new Date(),
+            durationMs: startedAt ? Date.now() - startedAt : undefined,
           });
           store.setResearchProcessing(false);
           break;
@@ -335,11 +346,14 @@ export function useWebSocket() {
           // GraphRecursionError fallback: backend sends a rich summary with A/B choice.
           store.clearResearchToolSteps();
           store.clearResearchStreaming();
+          const startedAt = store.pendingResponseStartedAt;
+          store.setPendingResponseStartedAt(null);
           store.addResearchChatMessage({
             id: crypto.randomUUID(),
             role: "assistant",
             content: data.message,
             timestamp: new Date(),
+            durationMs: startedAt ? Date.now() - startedAt : undefined,
           });
           store.setResearchProcessing(false);
           break;
@@ -393,6 +407,8 @@ export function useWebSocket() {
     const store = useEditorStore.getState();
 
     const partial = store.streamingContent;
+    const startedAt = store.pendingResponseStartedAt;
+    store.setPendingResponseStartedAt(null);
     if (partial) {
       const msg = partial + "\n\n*(stopped by user)*";
       store.addMessage({
@@ -400,6 +416,7 @@ export function useWebSocket() {
         role: "assistant",
         content: msg,
         timestamp: new Date(),
+        durationMs: startedAt ? Date.now() - startedAt : undefined,
       });
       const pid = store.currentProjectId;
       if (pid) saveChatMessage(pid, "assistant", msg).catch(console.error);
