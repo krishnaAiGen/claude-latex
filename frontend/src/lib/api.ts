@@ -889,6 +889,66 @@ export async function redeemCoupon(code: string): Promise<{ success: boolean; cr
   return res.json();
 }
 
+// ─── Razorpay Payments API ───────────────────────────────────────────────────
+
+export interface CreateRazorpayOrderResponse {
+  order_id: string;
+  amount: number;            // paise
+  currency: string;
+  key_id: string;
+  plan_id: string;
+  billing_cycle: string;
+  amount_usd_cents: number;  // what we advertised
+  fx_rate: number;           // USD→INR locked at order creation
+}
+
+// The client picks a (plan_id, billing_cycle) only — the backend looks the
+// price up from its server-side map. Anything the client sent for `amount`
+// would be ignored, so we don't pass one.
+export async function createRazorpayOrder(input: {
+  plan_id: "plus" | "pro";
+  billing_cycle: "monthly" | "annual";
+}): Promise<CreateRazorpayOrderResponse> {
+  const res = await fetch(`${API_BASE}/api/payments/create-order`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Could not start checkout" }));
+    throw new Error(err.detail || "Could not start checkout");
+  }
+  return res.json();
+}
+
+export interface VerifyRazorpayPaymentResponse {
+  status: "success";
+  order_id: string;
+  payment_id: string;
+  plan: string;
+  credits_granted: number;
+  new_balance: number;
+}
+
+export async function verifyRazorpayPayment(input: {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}): Promise<VerifyRazorpayPaymentResponse> {
+  const res = await fetch(`${API_BASE}/api/payments/verify-payment`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Payment verification failed" }));
+    throw new Error(err.detail || "Payment verification failed");
+  }
+  return res.json();
+}
+
 // ─── Review Upload API ───────────────────────────────────────────────────────
 
 export async function uploadForReview(file: File): Promise<{ project_id: string }> {

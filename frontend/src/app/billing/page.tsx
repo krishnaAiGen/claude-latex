@@ -18,6 +18,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Check, Sparkles, Loader2, ArrowLeft } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { redeemCoupon, fetchMe } from "@/lib/api";
+import { startCheckout } from "@/lib/razorpay";
 
 interface PlanCard {
   id: "plus" | "pro";
@@ -87,6 +88,11 @@ export default function BillingPage() {
   const [redeemResult, setRedeemResult] = useState<string | null>(null);
   const [redeemError, setRedeemError] = useState<string | null>(null);
 
+  // Razorpay checkout state
+  const [checkoutPlan, setCheckoutPlan] = useState<"plus" | "pro" | null>(null);
+  const [payResult, setPayResult] = useState<string | null>(null);
+  const [payError, setPayError] = useState<string | null>(null);
+
   const handleRedeem = async () => {
     if (!code.trim()) return;
     setRedeeming(true);
@@ -112,13 +118,48 @@ export default function BillingPage() {
     }
   };
 
-  const handlePickPlan = (planId: "plus" | "pro") => {
-    // Stripe Checkout will be wired in the next session. For now we tell the
-    // user we'll have it ready shortly so they don't think the button is broken.
-    alert(
-      `Stripe Checkout for ${planId.toUpperCase()} (${annual ? "annual" : "monthly"}) ` +
-        "lands tomorrow. For now, please redeem a coupon code or contact us.",
-    );
+  const handlePickPlan = async (planId: "plus" | "pro") => {
+    const plan = PLANS.find((p) => p.id === planId);
+    if (!plan) return;
+
+    const billingCycle = annual ? "annual" : "monthly";
+
+    setPayError(null);
+    setPayResult(null);
+    setCheckoutPlan(planId);
+    try {
+      // Amount is decided server-side from plan_id + billing_cycle — the
+      // backend rejects unknown combinations. Frontend doesn't quote prices.
+      const result = await startCheckout({
+        plan_id: planId,
+        billing_cycle: billingCycle,
+        name: "ScholarSK",
+        description: `${plan.name} plan (${billingCycle})`,
+        prefill: user
+          ? { name: user.name ?? undefined, email: user.email ?? undefined }
+          : undefined,
+        themeColor: "#4f46e5",
+      });
+      setPayResult(
+        `${result.plan.toUpperCase()} activated · +${result.credits_granted.toLocaleString()} credits`,
+      );
+      // Refresh /auth/me so the editor store picks up the new plan + balance
+      // granted server-side. The user can see the updated state immediately
+      // without a hard reload.
+      try {
+        const me = await fetchMe();
+        const token = useEditorStore.getState().token;
+        if (token && me?.user) setAuth(me.user, token);
+      } catch {
+        // Non-fatal — the payment is already applied server-side.
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Checkout failed";
+      // Don't show a scary error if the user just closed the modal.
+      if (msg !== "Payment cancelled") setPayError(msg);
+    } finally {
+      setCheckoutPlan(null);
+    }
   };
 
   return (
@@ -308,7 +349,7 @@ export default function BillingPage() {
                 </div>
                 <button
                   onClick={() => handlePickPlan(p.id)}
-                  disabled={isCurrent}
+                  disabled={isCurrent || checkoutPlan !== null}
                   className="btn accent"
                   style={{
                     width: "100%",
@@ -317,7 +358,11 @@ export default function BillingPage() {
                     color: isCurrent ? "var(--ink-3)" : isPro ? "white" : undefined,
                   }}
                 >
-                  {isCurrent ? "Current plan" : `Choose ${p.name}`}
+                  {isCurrent
+                    ? "Current plan"
+                    : checkoutPlan === p.id
+                    ? <Loader2 size={13} className="animate-spin" />
+                    : `Choose ${p.name}`}
                 </button>
                 <ul
                   style={{
@@ -352,6 +397,25 @@ export default function BillingPage() {
             );
           })}
         </div>
+
+        {/* Razorpay result/error banner */}
+        {(payResult || payError) && (
+          <div
+            style={{
+              maxWidth: 540,
+              margin: "0 auto 20px",
+              padding: "10px 14px",
+              borderRadius: 6,
+              border: "1px solid var(--rule)",
+              fontSize: 12,
+              fontFamily: "var(--font-mono)",
+              color: payError ? "var(--err)" : "var(--ok)",
+              background: "var(--bg-2)",
+            }}
+          >
+            {payError ? `⚠ ${payError}` : `✓ ${payResult}`}
+          </div>
+        )}
 
         {/* Coupon redemption */}
         <div

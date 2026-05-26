@@ -130,6 +130,16 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     app_url: str = "http://localhost:3000"
 
+    # Razorpay — Standard Checkout. Test keys (rzp_test_*) are safe to leave
+    # unset locally; the payments router refuses to create orders when either
+    # value is empty so we fail loudly instead of hitting Razorpay with blanks.
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    # Webhook signing secret — configured in the Razorpay dashboard when you
+    # add the webhook endpoint. If empty, the webhook route refuses all
+    # callbacks (returns 503) so we never grant credits on unverified events.
+    razorpay_webhook_secret: str = ""
+
     cors_origins: list[str] = [
         "http://localhost:3000",
         "http://localhost:3001",

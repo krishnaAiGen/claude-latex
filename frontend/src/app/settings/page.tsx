@@ -94,7 +94,10 @@ export default function SettingsPage() {
   return (
     <div
       style={{
-        minHeight: "100vh",
+        // Body is `overflow-hidden` globally (editor relies on that for its
+        // pane layout), so the settings page owns its own scroll container.
+        height: "100vh",
+        overflowY: "auto",
         background: "var(--bg)",
         color: "var(--ink)",
         fontFamily: "var(--font-ui)",
@@ -280,10 +283,9 @@ export default function SettingsPage() {
             {usage?.plan === "free" && (
               <button
                 className="btn accent sm"
-                style={{ opacity: 0.6, cursor: "not-allowed" }}
-                disabled
+                onClick={() => router.push("/billing")}
               >
-                Upgrade to Pro — Coming Soon
+                Upgrade to Pro
               </button>
             )}
           </div>
