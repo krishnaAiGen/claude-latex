@@ -2,6 +2,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 from sqlalchemy.orm import DeclarativeBase
 
 from app.config import settings
+from app.db_retry import with_deadlock_retry  # re-exported for app.db.with_deadlock_retry callers
 
 # Pool configured for long-running operations (review pipeline can hold a
 # session for 5+ minutes). pool_pre_ping validates each checkout with a cheap
@@ -37,3 +38,6 @@ async def init_db():
     from sqlalchemy import text
     async with engine.begin() as conn:
         await conn.execute(text("SELECT 1"))
+
+
+__all__ = ["engine", "AsyncSessionLocal", "Base", "get_db", "init_db", "with_deadlock_retry"]

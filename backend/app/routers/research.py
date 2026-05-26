@@ -8,9 +8,10 @@ import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel
 from sqlalchemy import select, func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_db
+from app.db import get_db, with_deadlock_retry
 from app.middleware.auth import get_current_user
 from app.models.research import ResearchPaper
 from app.models.user import Project
@@ -142,33 +143,38 @@ async def add_paper(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_research_editor(db, project_id, user["id"])
-    # Check for duplicate (same title + project)
-    existing = await db.execute(
-        select(ResearchPaper).where(
-            ResearchPaper.project_id == project_id,
-            ResearchPaper.title == body.title,
-        )
-    )
-    if existing.scalar_one_or_none():
-        return {"status": "duplicate", "message": "Paper already in collection"}
+    new_id = uuid4()
 
-    paper = ResearchPaper(
-        id=uuid4(),
-        project_id=project_id,
-        title=body.title,
-        authors=body.authors,
-        year=body.year,
-        venue=body.venue,
-        abstract=body.abstract,
-        abstract_source=body.abstract_source,
-        link=body.link,
-        doi=body.doi,
-        citations=body.citations,
-        added_by="manual",
-    )
-    db.add(paper)
-    await db.commit()
-    return {"status": "added", "paper_id": str(paper.id)}
+    # Single upsert — collisions with a concurrent agent insert resolve via
+    # ON CONFLICT instead of raising IntegrityError, and rare deadlocks (40P01)
+    # are retried by with_deadlock_retry.
+    async def _do_insert() -> int:
+        stmt = (
+            pg_insert(ResearchPaper)
+            .values(
+                id=new_id,
+                project_id=project_id,
+                title=body.title,
+                authors=body.authors,
+                year=body.year,
+                venue=body.venue,
+                abstract=body.abstract,
+                abstract_source=body.abstract_source,
+                link=body.link,
+                doi=body.doi,
+                citations=body.citations,
+                added_by="manual",
+            )
+            .on_conflict_do_nothing(index_elements=["project_id", "title"])
+        )
+        res = await db.execute(stmt)
+        await db.commit()
+        return res.rowcount or 0
+
+    inserted = await with_deadlock_retry(_do_insert)
+    if inserted == 0:
+        return {"status": "duplicate", "message": "Paper already in collection"}
+    return {"status": "added", "paper_id": str(new_id)}
 
 
 @router.delete("/projects/{project_id}/research/papers/{paper_id}")
