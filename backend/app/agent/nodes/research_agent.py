@@ -17,11 +17,19 @@ from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
 from app.config import settings
-from app.db import AsyncSessionLocal
+from app.db import AsyncSessionLocal, with_deadlock_retry
 from app.models.research import ResearchPaper
 from app.services.paper_search import search_semantic_scholar_bulk
 from app.agent.research_logger import ResearchLogger
-from sqlalchemy import select, func
+from app.agent.nodes.research_synthesis import (
+    HYBRID_MODEL_ID,
+    LOOP_MODEL,
+    SYNTH_MODEL,
+    LOOP_SYSTEM_PROMPT,
+    build_synthesis_user_content,
+    synthesize_with_v4_flash,
+)
+from sqlalchemy import select, func, delete, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.agent.utils import extract_chunk_text
 
@@ -177,7 +185,6 @@ async def search_and_index(
     await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
     # Abstracts already included in SS response — no separate enrichment needed
 
-    # Upsert — ON CONFLICT DO NOTHING handles any remaining races atomically
     from app.review.venue_lookup import (
         lookup_venue_by_issn, lookup_venue_fuzzy,
         get_fuzzy_candidates, crossref_lookup, llm_disambiguate_venue, lookup_core,
@@ -185,91 +192,111 @@ async def search_and_index(
 
     _CONF_KEYWORDS = {"conference", "symposium", "workshop", "proceedings", "congress", "meeting"}
 
-    indexed = 0
-    async with AsyncSessionLocal() as db:
-        for p in new_papers:
-            venue_name = p.get("venue", "")
-            doi = p.get("doi")
-            sjr_val = h_idx = quartile = pub = paper_type = core_rank = None
-            cr: dict = {}
+    # Phase A — enrichment OUTSIDE any DB session. Each paper's CrossRef HTTP +
+    # SJR/CORE lookup + (occasional) LLM disambiguation runs without holding a
+    # transaction open. This is what previously kept the TX alive for tens of
+    # seconds and made every other writer race against it.
+    enriched: list[dict] = []
+    for p in new_papers:
+        venue_name = p.get("venue", "")
+        doi = p.get("doi")
+        sjr_val = h_idx = quartile = pub = paper_type = core_rank = None
+        cr: dict = {}
 
-            # ── Layer 1: DOI → CrossRef → publisher/type/ISSN ────────────────
-            if doi:
-                cr = await crossref_lookup(doi)
-                paper_type = cr.get("type") or None
-                pub = cr.get("publisher") or None
-                for issn in cr.get("issns", []):
-                    info = lookup_venue_by_issn(issn)
-                    if info:
-                        sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
-                        h_idx = int(info["h_index"]) if info.get("h_index") else None
-                        quartile = info.get("quartile") or None
-                        pub = pub or info.get("publisher") or None
-                        break
-                if not quartile and cr.get("container_title"):
-                    info = lookup_venue_fuzzy(cr["container_title"])
-                    if info:
-                        sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
-                        h_idx = int(info["h_index"]) if info.get("h_index") else None
-                        quartile = info.get("quartile") or None
-
-            # ── CORE CS lookup (conferences only, before SJR fallback) ────────
-            is_conference = (
-                paper_type == "proceedings-article"
-                or any(w in venue_name.lower() for w in _CONF_KEYWORDS)
-            )
-            if is_conference:
-                core_entry = None
-                if cr.get("container_title"):
-                    core_entry = lookup_core(cr["container_title"])
-                if not core_entry and venue_name:
-                    core_entry = lookup_core(venue_name)
-                if core_entry:
-                    core_rank = core_entry["rank"]
-
-            # ── Layer 2: Fuzzy SJR on raw venue string ────────────────────────
-            if not quartile and venue_name:
-                info = lookup_venue_fuzzy(venue_name)
+        if doi:
+            cr = await crossref_lookup(doi)
+            paper_type = cr.get("type") or None
+            pub = cr.get("publisher") or None
+            for issn in cr.get("issns", []):
+                info = lookup_venue_by_issn(issn)
                 if info:
                     sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
                     h_idx = int(info["h_index"]) if info.get("h_index") else None
                     quartile = info.get("quartile") or None
                     pub = pub or info.get("publisher") or None
-                else:
-                    # ── Layer 3: LLM disambiguation ──────────────────────────
-                    candidates = get_fuzzy_candidates(venue_name)
-                    if candidates:
-                        info = await llm_disambiguate_venue(venue_name, candidates)
-                        if info:
-                            sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
-                            h_idx = int(info["h_index"]) if info.get("h_index") else None
-                            quartile = info.get("quartile") or None
-                            pub = pub or info.get("publisher") or None
+                    break
+            if not quartile and cr.get("container_title"):
+                info = lookup_venue_fuzzy(cr["container_title"])
+                if info:
+                    sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
+                    h_idx = int(info["h_index"]) if info.get("h_index") else None
+                    quartile = info.get("quartile") or None
 
-            stmt = pg_insert(ResearchPaper).values(
-                id=uuid4(),
-                project_id=pid,
-                title=p.get("title", ""),
-                authors=p.get("authors", ""),
-                year=p.get("year"),
-                venue=venue_name,
-                doi=doi,
-                abstract=p.get("abstract") or p.get("snippet", ""),
-                abstract_source="full" if p.get("abstract") else ("snippet" if p.get("snippet") else "none"),
-                link=p.get("link", ""),
-                citations=p.get("citations", 0),
-                sjr=sjr_val,
-                h_index=h_idx,
-                sjr_quartile=quartile,
-                publisher=pub,
-                paper_type=paper_type,
-                core_rank=core_rank,
-                added_by="ai",
-            ).on_conflict_do_nothing(index_elements=["project_id", "title"])
-            result = await db.execute(stmt)
-            if result.rowcount > 0:
-                indexed += 1
-        await db.commit()
+        is_conference = (
+            paper_type == "proceedings-article"
+            or any(w in venue_name.lower() for w in _CONF_KEYWORDS)
+        )
+        if is_conference:
+            core_entry = None
+            if cr.get("container_title"):
+                core_entry = lookup_core(cr["container_title"])
+            if not core_entry and venue_name:
+                core_entry = lookup_core(venue_name)
+            if core_entry:
+                core_rank = core_entry["rank"]
+
+        if not quartile and venue_name:
+            info = lookup_venue_fuzzy(venue_name)
+            if info:
+                sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
+                h_idx = int(info["h_index"]) if info.get("h_index") else None
+                quartile = info.get("quartile") or None
+                pub = pub or info.get("publisher") or None
+            else:
+                candidates = get_fuzzy_candidates(venue_name)
+                if candidates:
+                    info = await llm_disambiguate_venue(venue_name, candidates)
+                    if info:
+                        sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
+                        h_idx = int(info["h_index"]) if info.get("h_index") else None
+                        quartile = info.get("quartile") or None
+                        pub = pub or info.get("publisher") or None
+
+        enriched.append({
+            "id": uuid4(),
+            "project_id": pid,
+            "title": p.get("title", ""),
+            "authors": p.get("authors", ""),
+            "year": p.get("year"),
+            "venue": venue_name,
+            "doi": doi,
+            "abstract": p.get("abstract") or p.get("snippet", ""),
+            "abstract_source": "full" if p.get("abstract") else ("snippet" if p.get("snippet") else "none"),
+            "link": p.get("link", ""),
+            "citations": p.get("citations", 0),
+            "sjr": sjr_val,
+            "h_index": h_idx,
+            "sjr_quartile": quartile,
+            "publisher": pub,
+            "paper_type": paper_type,
+            "core_rank": core_rank,
+            "added_by": "ai",
+        })
+
+    # Phase B — sort by title so concurrent batches lock keys in the same
+    # deterministic order. Two batches inserting in identical order serialise
+    # (second waits for first) instead of forming a circular wait.
+    enriched.sort(key=lambda r: r["title"])
+
+    # Phase C — single short-lived TX. ON CONFLICT DO NOTHING is idempotent,
+    # so retrying on 40P01 is safe. SET LOCAL lock_timeout ensures a stuck
+    # peer transaction fails fast (5s) rather than starving the pool.
+    if not enriched:
+        indexed = 0
+    else:
+        async def _do_insert() -> int:
+            async with AsyncSessionLocal() as db:
+                await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+                stmt = (
+                    pg_insert(ResearchPaper)
+                    .values(enriched)
+                    .on_conflict_do_nothing(index_elements=["project_id", "title"])
+                )
+                result = await db.execute(stmt)
+                await db.commit()
+                return result.rowcount or 0
+
+        indexed = await with_deadlock_retry(_do_insert)
 
     await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
     if (rlog := _rlog_ctx.get()):
@@ -349,20 +376,28 @@ async def remove_paper_from_collection(paper_title: str) -> str:
     if _is_answer_now_requested(pid):
         raise _AnswerNowRequested()
 
+    # Stage 1 — resolve pattern → concrete (id, title). SELECT-only, no
+    # deadlock surface against concurrent inserts.
     async with AsyncSessionLocal() as db:
-        result = await db.execute(
-            select(ResearchPaper).where(
+        row = (await db.execute(
+            select(ResearchPaper.id, ResearchPaper.title).where(
                 ResearchPaper.project_id == pid,
                 ResearchPaper.title.ilike(f"%{paper_title}%"),
             ).limit(1)
-        )
-        paper = result.scalars().first()
-        if not paper:
-            return json.dumps({"removed": False, "message": f"Paper not found: {paper_title}"})
-        title = paper.title
-        await db.delete(paper)
-        await db.commit()
+        )).first()
 
+    if not row:
+        return json.dumps({"removed": False, "message": f"Paper not found: {paper_title}"})
+
+    paper_id, title = row[0], row[1]
+
+    async def _do_delete():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+            await db.execute(delete(ResearchPaper).where(ResearchPaper.id == paper_id))
+            await db.commit()
+
+    await with_deadlock_retry(_do_delete)
     return json.dumps({"removed": True, "title": title})
 
 
@@ -380,22 +415,44 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
     if _is_answer_now_requested(pid):
         raise _AnswerNowRequested()
 
-    removed = []
+    if not paper_titles:
+        return json.dumps({"removed": 0, "titles": []})
+
+    # Stage 1 — resolve patterns → concrete (id, title) pairs. SELECTs only;
+    # no exclusive locks, so this stage cannot deadlock against inserts.
     async with AsyncSessionLocal() as db:
-        for title in paper_titles:
-            result = await db.execute(
-                select(ResearchPaper).where(
+        matched: list[tuple] = []
+        seen_ids: set = set()
+        for pattern in paper_titles:
+            row = (await db.execute(
+                select(ResearchPaper.id, ResearchPaper.title).where(
                     ResearchPaper.project_id == pid,
-                    ResearchPaper.title.ilike(f"%{title}%"),
+                    ResearchPaper.title.ilike(f"%{pattern}%"),
                 ).limit(1)
-            )
-            paper = result.scalars().first()
-            if paper:
-                removed.append(paper.title)
-                await db.delete(paper)
-        await db.commit()
-    await _send_status("Removed", f"Removed {len(removed)} papers", "var(--ok)")
-    return json.dumps({"removed": len(removed), "titles": removed})
+            )).first()
+            if row and row[0] not in seen_ids:
+                seen_ids.add(row[0])
+                matched.append((row[0], row[1]))
+
+    if not matched:
+        await _send_status("Removed", "Removed 0 papers", "var(--ok)")
+        return json.dumps({"removed": 0, "titles": []})
+
+    # Stage 2 — sort by id (stringified UUID) so concurrent callers acquire
+    # row locks in identical order, then issue a single batched DELETE.
+    matched.sort(key=lambda r: str(r[0]))
+    ids = [r[0] for r in matched]
+    titles = [r[1] for r in matched]
+
+    async def _do_delete():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+            await db.execute(delete(ResearchPaper).where(ResearchPaper.id.in_(ids)))
+            await db.commit()
+
+    await with_deadlock_retry(_do_delete)
+    await _send_status("Removed", f"Removed {len(titles)} papers", "var(--ok)")
+    return json.dumps({"removed": len(titles), "titles": titles})
 
 
 TOOLS = [search_and_index, get_collection_summary, remove_paper_from_collection, remove_papers_from_collection]
@@ -464,13 +521,20 @@ async def run_research_agent(
     _rlog_ctx.set(rlog)
 
     model_name = model or settings.research_tool_model
+    is_hybrid = (model_name == HYBRID_MODEL_ID)
+    # In hybrid mode, the ReAct loop is driven by Gemini Flash (cheap routing);
+    # a separate V4 Flash call at the end writes the user-facing answer.
+    # loop_model is the id that gets billed for every AI message produced by
+    # the loop — it must be the real underlying model, NOT the virtual hybrid id
+    # (the hybrid id has no MODEL_PRICING entry and would silently overcharge).
+    loop_model = LOOP_MODEL if is_hybrid else model_name
     from app.services.openrouter_extras import openrouter_extra_body
-    extras = openrouter_extra_body(model_name)
+    extras = openrouter_extra_body(loop_model)
     llm_kwargs: dict = {}
     if extras:
         llm_kwargs["extra_body"] = extras
     llm = ChatOpenAI(
-        model=model_name,
+        model=loop_model,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
         max_tokens=settings.research_max_tokens,
@@ -521,8 +585,14 @@ async def run_research_agent(
         user_content = history_ctx + "\n\n---\n" + user_content
 
     rlog.log_setup(model_name, user_content)
+    if is_hybrid:
+        rlog.log_phase("loop", LOOP_MODEL, details=f"synth={SYNTH_MODEL}")
+        # print so the marker is guaranteed visible — backend doesn't set
+        # an INFO-level logging config, so logger.info would be swallowed.
+        print(f"[RESEARCH-AGENT] hybrid mode: loop={LOOP_MODEL} synth={SYNTH_MODEL}")
 
-    react_agent = create_react_agent(llm, tools=TOOLS, prompt=SystemMessage(content=SYSTEM_PROMPT))
+    loop_prompt = LOOP_SYSTEM_PROMPT if is_hybrid else SYSTEM_PROMPT
+    react_agent = create_react_agent(llm, tools=TOOLS, prompt=SystemMessage(content=loop_prompt))
     agent_config = {"recursion_limit": 20}
 
     # Get WebSocket for streaming
@@ -541,7 +611,18 @@ async def run_research_agent(
             version="v2",
         ):
             kind = event.get("event")
-            if kind == "on_chat_model_stream":
+            # Event-time logging — fires while the loop runs so timestamps
+            # reflect actual wall-clock progression instead of one batch at
+            # the end. The post-loop billing pass still walks `messages` for
+            # token tracking; we just stop duplicating it into the rlog.
+            if kind == "on_chat_model_start":
+                rlog.log_iter_llm_start(loop_model)
+            elif kind == "on_chat_model_stream":
+                # In hybrid mode the loop is just for tool routing — its text
+                # output is routing noise that confuses the user. The visible
+                # answer comes from Phase B (synthesize_with_v4_flash).
+                if is_hybrid:
+                    continue
                 chunk = event.get("data", {}).get("chunk")
                 if chunk and hasattr(chunk, "content") and ws:
                     text = extract_chunk_text(chunk.content)
@@ -550,6 +631,34 @@ async def run_research_agent(
                             await ws.send_text(json.dumps({"type": "agent_message_delta", "content": text}))
                         except Exception:
                             pass
+            elif kind == "on_chat_model_end":
+                output = event.get("data", {}).get("output")
+                if output is not None:
+                    tool_calls_out = list(getattr(output, "tool_calls", None) or [])
+                    usage = getattr(output, "usage_metadata", None) or {}
+                    rlog.log_iter_llm_end(
+                        content=getattr(output, "content", "") or "",
+                        tokens=usage if isinstance(usage, dict) else {},
+                        tool_calls=tool_calls_out,
+                    )
+            elif kind == "on_tool_start":
+                rlog.log_iter_tool_start(
+                    tool_name=event.get("name", "?"),
+                    args=event.get("data", {}).get("input", {}),
+                    run_id=str(event.get("run_id") or ""),
+                )
+            elif kind == "on_tool_end":
+                output = event.get("data", {}).get("output", "")
+                # ToolMessage carries content; raw return may also appear here.
+                if hasattr(output, "content"):
+                    result_str = output.content or ""
+                else:
+                    result_str = str(output)
+                rlog.log_iter_tool_end(
+                    tool_name=event.get("name", "?"),
+                    result=result_str,
+                    run_id=str(event.get("run_id") or ""),
+                )
             elif kind == "on_chain_end":
                 output = event.get("data", {}).get("output")
                 if isinstance(output, dict) and "messages" in output:
@@ -557,12 +666,15 @@ async def run_research_agent(
     except _asyncio.CancelledError:
         # User pressed Stop. Bill every AI message that already ran before
         # propagating the cancel — we have already been charged by OpenRouter
-        # for any tokens those messages generated.
+        # for any tokens those messages generated. In hybrid mode these are
+        # Gemini-Flash messages (tagged with LOOP_MODEL + research_tool_loop);
+        # in single-model mode they're tagged with model_name + research_agent.
         from app.services.usage_tracker import track_llm_response
+        bill_source = "research_tool_loop" if is_hybrid else "research_agent"
         for m in messages:
             if hasattr(m, "type") and m.type == "ai":
                 try:
-                    await track_llm_response("research", "research_agent", model_name, m)
+                    await track_llm_response("research", bill_source, loop_model, m)
                 except Exception:
                     logger.warning("partial track_llm_response on cancel failed", exc_info=True)
         rlog.close()
@@ -654,50 +766,67 @@ async def run_research_agent(
                 # mid-synthesis). The provider already charged for streamed tokens;
                 # we record them against the user's quota regardless of how we exit.
                 try:
-                    async for event in llm.astream_events(
-                        [SystemMessage(content=synth_system), HumanMessage(content=synth_human)],
-                        version="v2",
-                    ):
-                        kind = event.get("event")
-                        if kind == "on_chat_model_stream":
-                            chunk = event.get("data", {}).get("chunk")
-                            if chunk and hasattr(chunk, "content"):
-                                # Accumulate chunks as a fallback in case on_chat_model_end
-                                # is never delivered (CancelledError mid-stream).
-                                accumulated_chunk = (
-                                    chunk if accumulated_chunk is None else accumulated_chunk + chunk
-                                )
-                                text = extract_chunk_text(chunk.content)
-                                if text:
-                                    final_text += text
-                                    if ws:
-                                        try:
-                                            await ws.send_text(json.dumps(
-                                                {"type": "agent_message_delta", "content": text}
-                                            ))
-                                        except Exception:
-                                            pass
-                        elif kind == "on_chat_model_end":
-                            output = event.get("data", {}).get("output")
-                            if output is not None:
-                                final_msg = output
+                    if is_hybrid:
+                        # Hybrid: route Answer-Now synthesis through V4 Flash —
+                        # it does its own billing internally (research_synthesis
+                        # source, SYNTH_MODEL id) and forwards tokens to ws.
+                        rlog.log_phase("answer_now_synthesis", SYNTH_MODEL, details=f"papers={total}")
+                        print(f"[RESEARCH-AGENT] phase=answer_now_synthesis papers={total} model={SYNTH_MODEL}")
+                        final_text = await synthesize_with_v4_flash(
+                            user_content=f"{synth_system}\n\n---\n{synth_human}",
+                            ws=ws,
+                            rlog=rlog,
+                        )
+                    else:
+                        async for event in llm.astream_events(
+                            [SystemMessage(content=synth_system), HumanMessage(content=synth_human)],
+                            version="v2",
+                        ):
+                            kind = event.get("event")
+                            if kind == "on_chat_model_stream":
+                                chunk = event.get("data", {}).get("chunk")
+                                if chunk and hasattr(chunk, "content"):
+                                    # Accumulate chunks as a fallback in case on_chat_model_end
+                                    # is never delivered (CancelledError mid-stream).
+                                    accumulated_chunk = (
+                                        chunk if accumulated_chunk is None else accumulated_chunk + chunk
+                                    )
+                                    text = extract_chunk_text(chunk.content)
+                                    if text:
+                                        final_text += text
+                                        if ws:
+                                            try:
+                                                await ws.send_text(json.dumps(
+                                                    {"type": "agent_message_delta", "content": text}
+                                                ))
+                                            except Exception:
+                                                pass
+                            elif kind == "on_chat_model_end":
+                                output = event.get("data", {}).get("output")
+                                if output is not None:
+                                    final_msg = output
                 finally:
                     # Always bill — propagates CancelledError after recording usage.
                     from app.services.usage_tracker import track_llm_response
+                    bill_source_loop = "research_tool_loop" if is_hybrid else "research_agent"
                     for m in messages:
                         if hasattr(m, "type") and m.type == "ai":
                             try:
-                                await track_llm_response("research", "research_agent", model_name, m)
+                                await track_llm_response("research", bill_source_loop, loop_model, m)
                             except Exception:
                                 logger.warning("track_llm_response failed for in-loop msg on answer_now", exc_info=True)
-                    # Prefer the final on_chat_model_end output; fall back to accumulated
-                    # chunks (still carries usage_metadata in most provider SDKs).
-                    bill_target = final_msg or accumulated_chunk
-                    if bill_target is not None:
-                        try:
-                            await track_llm_response("research", "research_agent_answer_now", model_name, bill_target)
-                        except Exception:
-                            logger.warning("track_llm_response failed for answer_now synthesis", exc_info=True)
+                    # Hybrid mode: synthesize_with_v4_flash already recorded its
+                    # own TokenUsage (research_synthesis source, V4 Flash id),
+                    # so we skip the LangChain bill_target path entirely.
+                    if not is_hybrid:
+                        # Prefer the final on_chat_model_end output; fall back to accumulated
+                        # chunks (still carries usage_metadata in most provider SDKs).
+                        bill_target = final_msg or accumulated_chunk
+                        if bill_target is not None:
+                            try:
+                                await track_llm_response("research", "research_agent_answer_now", model_name, bill_target)
+                            except Exception:
+                                logger.warning("track_llm_response failed for answer_now synthesis", exc_info=True)
                     rlog.log_final(len(final_text), len(messages), 0, len(messages) + 1)
                     rlog.close()
                     clear_answer_now_flag(project_id)
@@ -748,39 +877,96 @@ async def run_research_agent(
             return {"response_message": pause_msg, "messages": [AIMessage(content=pause_msg)]}
         raise
 
-    # Log all messages from the ReAct loop
-    tool_call_count = 0
-    llm_call_count = 0
-    for m in messages:
-        if hasattr(m, "type"):
-            if m.type == "ai":
-                llm_call_count += 1
-                usage = getattr(m, "usage_metadata", None) or {}
-                rlog.log_llm_response(m.content or "", usage if isinstance(usage, dict) else {})
-                # Log tool calls if present
-                tool_calls = getattr(m, "tool_calls", None)
-                if tool_calls:
-                    for tc in tool_calls:
-                        rlog.log_tool_call(tc.get("name", "?"), json.dumps(tc.get("args", {})))
-            elif m.type == "tool":
-                tool_call_count += 1
-                rlog.log_tool_result(getattr(m, "name", "tool"), m.content or "")
+    # Walk the message list to count AI and tool messages for log_final.
+    # Per-message detail logging happened during the stream (log_iter_llm_*,
+    # log_iter_tool_*) so timestamps reflect real wall-clock — we don't want
+    # to re-log here, that would produce same-timestamp duplicates.
+    tool_call_count = sum(1 for m in messages if hasattr(m, "type") and m.type == "tool")
+    llm_call_count = sum(1 for m in messages if hasattr(m, "type") and m.type == "ai")
 
-    # Extract final response
-    final_content = ""
-    for m in reversed(messages):
-        if hasattr(m, "type") and m.type == "ai" and m.content:
-            final_content = m.content
-            break
+    # Flush the loop summary (iterations, total LLM/tool time, papers added).
+    rlog.log_loop_complete()
+
+    # ─── Final answer ────────────────────────────────────────────────────
+    # Two paths:
+    #   Hybrid: Gemini Flash gathered material in the ReAct loop above; now
+    #           DeepSeek V4 Flash synthesizes the user-facing answer in one
+    #           streaming completion. Each phase bills under its real model id.
+    #   Single-model: the last AI message from the loop IS the answer.
+    from app.services.usage_tracker import track_llm_response
+
+    if is_hybrid:
+        # Extract what Phase A produced this turn to feed Phase B.
+        queries_run: list[str] = []
+        new_papers_summaries: list[dict] = []
+        for m in messages:
+            if hasattr(m, "type") and m.type == "ai":
+                for tc in (getattr(m, "tool_calls", None) or []):
+                    if tc.get("name") == "search_and_index":
+                        q = tc.get("args", {}).get("query", "")
+                        if q and q not in queries_run:
+                            queries_run.append(q)
+            elif hasattr(m, "type") and m.type == "tool" and m.content:
+                try:
+                    parsed = json.loads(m.content)
+                    for p in parsed.get("papers", []):
+                        new_papers_summaries.append(p)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+
+        # Same shape as the collection_ctx the loop saw, so Phase B has the
+        # same view of "what's already indexed" as Phase A did.
+        if existing_papers:
+            existing_block = (
+                f"Already indexed in this collection ({len(existing_papers)} papers):\n"
+                + "\n".join(
+                    f"- {r[0]} ({r[2].split(',')[0] if r[2] else '?'}, {r[1] or '?'})"
+                    for r in existing_papers[:60]
+                )
+            )
+        else:
+            existing_block = ""
+
+        synth_user = build_synthesis_user_content(
+            user_instruction=user_instruction,
+            existing_papers_block=existing_block,
+            new_papers_summaries=new_papers_summaries,
+            queries_run=queries_run,
+            chat_history=chat_history,
+        )
+        if editor_content:
+            synth_user += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
+
+        rlog.log_phase(
+            "synthesis", SYNTH_MODEL,
+            details=f"new_papers={len(new_papers_summaries)} queries={len(queries_run)}",
+        )
+        print(
+            f"[RESEARCH-AGENT] phase=synthesis papers={len(new_papers_summaries)} "
+            f"model={SYNTH_MODEL}"
+        )
+        # synthesize_with_v4_flash streams to ws AND records its own
+        # TokenUsage row (research_synthesis source, V4 Flash id).
+        final_content = await synthesize_with_v4_flash(user_content=synth_user, ws=ws, rlog=rlog)
+
+        # Bill Phase A — Gemini messages that ran in the loop above.
+        # Source distinguishes the two rows from the same turn.
+        for m in messages:
+            if hasattr(m, "type") and m.type == "ai":
+                await track_llm_response("research", "research_tool_loop", loop_model, m)
+    else:
+        # Single-model: the loop's final AI message IS the user's answer.
+        final_content = ""
+        for m in reversed(messages):
+            if hasattr(m, "type") and m.type == "ai" and m.content:
+                final_content = m.content
+                break
+
+        for m in messages:
+            if hasattr(m, "type") and m.type == "ai":
+                await track_llm_response("research", "research_agent", model_name, m)
 
     rlog.log_final(len(final_content), len(messages), tool_call_count, llm_call_count)
-
-    # Track token usage
-    from app.services.usage_tracker import track_llm_response
-    for m in messages:
-        if hasattr(m, "type") and m.type == "ai":
-            await track_llm_response("research", "research_agent", model_name, m)
-
     rlog.close()
 
     return {

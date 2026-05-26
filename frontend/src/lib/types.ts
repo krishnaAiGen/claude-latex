@@ -5,20 +5,36 @@ export interface ModelOption {
   inputPrice: string;
   outputPrice: string;
   reasoning?: boolean;
+  // `disabled: true` and `disabledInModes` keep the entry visible-but-greyed
+  // (sorted to bottom of the dropdown). `hideInModes` is stronger — the entry
+  // is filtered out entirely for that mode. Use hideInModes when the model
+  // shouldn't be offered at all (e.g. unsupported in research), reserve the
+  // disabled variants for "coming soon" / "not yet enabled here" affordances.
   disabled?: boolean;
   disabledInModes?: AppMode[];
+  hideInModes?: AppMode[];
+  // 1-3 signal bars (network-strength style). Lets users pick by trade-off
+  // instead of by tier+price alone. Rankings the dropdown reflects today:
+  //   Reasoning: V4 Pro ≈ Sonnet 4.6 > V4 Flash > Gemini 3 Flash
+  //   Speed:    Gemini 3 Flash > Sonnet 4.6 ≈ V4 Flash > V4 Pro
+  reasoningScore?: 1 | 2 | 3;
+  speedScore?: 1 | 2 | 3;
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
-  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15" },
-  { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true },
-  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true },
-  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Lowest", inputPrice: "$0.15", outputPrice: "$0.30", reasoning: true, disabledInModes: ["review"] },
-  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabledInModes: ["writing", "research"] },
-  { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true },
-  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"] },
-  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["research", "review"] },
-  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"] },
+  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15", reasoningScore: 3, speedScore: 2 },
+  { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true, hideInModes: ["research"], reasoningScore: 1, speedScore: 2 },
+  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true, reasoningScore: 3, speedScore: 1 },
+  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Lowest", inputPrice: "$0.15", outputPrice: "$0.30", reasoning: true, disabledInModes: ["review"], reasoningScore: 2, speedScore: 2 },
+  // Hybrid is fully disabled — keep the backend code path warm for future A/B
+  // testing but hide from the dropdown after the actual run showed it cost
+  // ~2.4× pure V4 Flash for the same query.
+  { id: "hybrid/gemini-deepseek-v4-flash", name: "Gemini + DeepSeek (Hybrid)", tier: "Best", inputPrice: "$0.15–$0.50", outputPrice: "$0.30–$3", reasoning: true, disabled: true, reasoningScore: 2, speedScore: 2 },
+  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabledInModes: ["writing"], hideInModes: ["research"], reasoningScore: 1, speedScore: 2 },
+  { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true, hideInModes: ["research"], reasoningScore: 2, speedScore: 2 },
+  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"], reasoningScore: 1, speedScore: 3 },
+  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["review"], hideInModes: ["research"], reasoningScore: 3, speedScore: 1 },
+  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 2, speedScore: 3 },
 ];
 
 export interface Project {

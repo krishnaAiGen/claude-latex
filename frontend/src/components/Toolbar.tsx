@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -17,11 +17,24 @@ import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
 import TokenUsageDropdown from "@/components/TokenUsageDropdown";
 
-const TIER_COLORS: Record<string, string> = {
-  Best: "var(--ok)",
-  Medium: "var(--accent)",
-  Lowest: "var(--warn)",
-};
+// 3-bar network-strength indicator. Used twice per dropdown row (reasoning
+// + speed) so users can pick by trade-off, not just by tier+price.
+function SignalBar({ score, dim = false }: { score: 1 | 2 | 3; dim?: boolean }) {
+  const lit = dim ? "var(--ink-4)" : "var(--ok)";
+  const off = "color-mix(in oklab, var(--ink) 18%, transparent)";
+  return (
+    <span style={{ display: "inline-flex", alignItems: "flex-end", gap: 1.5, height: 10 }}>
+      {[1, 2, 3].map(n => (
+        <span key={n} style={{
+          width: 2.5,
+          height: n === 1 ? 4 : n === 2 ? 7 : 10,
+          background: n <= score ? lit : off,
+          borderRadius: 1,
+        }} />
+      ))}
+    </span>
+  );
+}
 
 export default function Toolbar() {
   const {
@@ -205,20 +218,26 @@ export default function Toolbar() {
 
           {canUseAI && modelDropdownOpen && (
             <div
-              className="card absolute right-0 top-full mt-1 w-72 z-50 animate-fadeIn overflow-hidden"
+              className="card absolute right-0 top-full mt-1 w-80 z-50 animate-fadeIn overflow-hidden"
               style={{ padding: 0 }}
             >
-              {(["Best", "Medium", "Lowest"] as const).map(tier => (
-                <div key={tier}>
-                  <div
-                    className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wider"
-                    style={{ color: TIER_COLORS[tier], background: "var(--bg-2)", fontFamily: "var(--font-mono)" }}
-                  >
-                    {tier}
-                  </div>
-                  {AVAILABLE_MODELS.filter(m => m.tier === tier).map(model => {
-                    const isDisabled = !!model.disabled || !!model.disabledInModes?.includes(appMode);
-                    return (
+              {/* Sort: enabled first (by reasoning+speed total, then reasoning),
+                  disabled at the bottom. `hideInModes` entries are filtered out
+                  entirely so they don't clutter the dropdown for a mode that
+                  doesn't support them. */}
+              {AVAILABLE_MODELS
+                .filter(model => !model.hideInModes?.includes(appMode))
+                .map(model => ({
+                  model,
+                  isDisabled: !!model.disabled || !!model.disabledInModes?.includes(appMode),
+                  totalScore: (model.reasoningScore ?? 0) + (model.speedScore ?? 0),
+                }))
+                .sort((a, b) => {
+                  if (a.isDisabled !== b.isDisabled) return a.isDisabled ? 1 : -1;
+                  if (a.totalScore !== b.totalScore) return b.totalScore - a.totalScore;
+                  return (b.model.reasoningScore ?? 0) - (a.model.reasoningScore ?? 0);
+                })
+                .map(({ model, isDisabled }) => (
                     <button
                       key={model.id}
                       onClick={() => { if (!isDisabled) { setSelectedModel(model.id); setModelDropdownOpen(false); } }}
@@ -238,27 +257,38 @@ export default function Toolbar() {
                         if (selectedModel !== model.id) e.currentTarget.style.background = "transparent";
                       }}
                     >
-                      <span
-                        style={{
-                          width: 8, height: 8, borderRadius: "50%",
-                          background: isDisabled ? "var(--ink-4)" : TIER_COLORS[model.tier],
-                          flexShrink: 0,
-                        }}
-                      />
-                      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", flex: 1 }}>
+                      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", flex: 1, minWidth: 0 }}>
                         <span style={{ fontWeight: 600 }}>{model.name} {isDisabled && <span style={{ fontSize: 9, color: "var(--ink-4)", fontWeight: 400 }}>{model.disabled ? "Coming soon" : "Unavailable in this mode"}</span>}</span>
                         <span style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
                           {model.inputPrice} / {model.outputPrice}
                         </span>
                       </span>
+                      {/* Two signal bars: reasoning (brain) + speed (lightning).
+                          More green bars = stronger on that axis. Title attrs
+                          surface the exact score on hover. */}
+                      {(model.reasoningScore || model.speedScore) && (
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                          <span
+                            title={`Reasoning: ${model.reasoningScore ?? "?"}/3`}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 3, color: isDisabled ? "var(--ink-4)" : "var(--ink-3)" }}
+                          >
+                            <Brain size={11} />
+                            <SignalBar score={(model.reasoningScore ?? 1) as 1 | 2 | 3} dim={isDisabled} />
+                          </span>
+                          <span
+                            title={`Speed: ${model.speedScore ?? "?"}/3`}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 3, color: isDisabled ? "var(--ink-4)" : "var(--ink-3)" }}
+                          >
+                            <Zap size={11} />
+                            <SignalBar score={(model.speedScore ?? 1) as 1 | 2 | 3} dim={isDisabled} />
+                          </span>
+                        </span>
+                      )}
                       {selectedModel === model.id && (
-                        <Check size={13} style={{ color: "var(--accent)", marginLeft: "auto" }} />
+                        <Check size={13} style={{ color: "var(--accent)", marginLeft: 4 }} />
                       )}
                     </button>
-                    );
-                  })}
-                </div>
-              ))}
+                ))}
             </div>
           )}
         </div>}

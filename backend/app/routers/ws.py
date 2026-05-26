@@ -917,6 +917,19 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     if not content:
         return
 
+    # Reject if an agent run is already in flight for this project. Without
+    # this, two rapid messages spawn parallel agent runs that race on
+    # research_papers inserts (deadlock). `task.done()` covers crashed/cancelled
+    # prior tasks, so the guard self-heals.
+    existing_task = _active_research_tasks.get(project_id)
+    if existing_task and not existing_task.done():
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "code": "research_in_progress",
+            "message": "A research run is already in progress on this project. Stop it first to start a new one.",
+        }))
+        return
+
     # Quota check — bills the project owner (research project owner pays for
     # invited researchers' AI calls). Holds a worst-case reservation while
     # the agent runs.
