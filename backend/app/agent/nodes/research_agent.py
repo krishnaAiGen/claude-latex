@@ -464,11 +464,17 @@ async def run_research_agent(
     _rlog_ctx.set(rlog)
 
     model_name = model or settings.research_tool_model
+    from app.services.openrouter_extras import openrouter_extra_body
+    extras = openrouter_extra_body(model_name)
+    llm_kwargs: dict = {}
+    if extras:
+        llm_kwargs["model_kwargs"] = {"extra_body": extras}
     llm = ChatOpenAI(
         model=model_name,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
         max_tokens=settings.research_max_tokens,
+        **llm_kwargs,
     )
 
     # Inject existing collection so LLM knows what's already indexed

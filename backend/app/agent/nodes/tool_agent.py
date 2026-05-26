@@ -528,11 +528,11 @@ async def tool_agent(state: AgentState) -> dict:
     set_tool_logger(tlog)
 
     model = state.get("model") or settings.heavy_model
+    from app.services.openrouter_extras import openrouter_extra_body
+    extras = openrouter_extra_body(model)
     extra_kwargs: dict = {}
-    # Enable reasoning for DeepSeek V4 Pro, Gemini 3.1 Pro Preview, and Gemini 3.5 Flash
-    ml = model.lower()
-    if ("v4" in ml and "deepseek" in ml) or "gemini-3.1-pro" in ml or "gemini-3.5-flash" in ml:
-        extra_kwargs["model_kwargs"] = {"extra_body": {"reasoning": {"enabled": True}}}
+    if extras:
+        extra_kwargs["model_kwargs"] = {"extra_body": extras}
 
     llm = ChatOpenAI(
         model=model,

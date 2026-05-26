@@ -909,11 +909,19 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             await ws.send_text(json.dumps({"type": "tool_status", "step": label, "message": message, "color": color}))
 
         async def stream_answer(messages: list) -> str:
+            from app.services.openrouter_extras import openrouter_extra_body
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
             full = ""
-            stream = await client.chat.completions.create(
-                model=model, messages=messages, stream=True, max_tokens=settings.research_max_tokens
-            )
+            extras = openrouter_extra_body(model)
+            create_kwargs: dict = {
+                "model": model,
+                "messages": messages,
+                "stream": True,
+                "max_tokens": settings.research_max_tokens,
+            }
+            if extras:
+                create_kwargs["extra_body"] = extras
+            stream = await client.chat.completions.create(**create_kwargs)
             async for chunk in stream:
                 delta = chunk.choices[0].delta.content if chunk.choices else None
                 if delta:

@@ -99,21 +99,7 @@ export default function PaperRow({
             <AlertTriangle size={9} /> No PDF
           </span>
         )}
-        {paper.core_rank ? (
-          <span style={{
-            fontSize: 9, padding: "1px 5px", borderRadius: 3, fontFamily: "var(--font-mono)", fontWeight: 700,
-            background: paper.core_rank === "A+" ? "color-mix(in oklab, var(--ok) 14%, transparent)"
-              : paper.core_rank === "A" ? "color-mix(in oklab, var(--accent) 12%, transparent)"
-              : paper.core_rank === "B" ? "color-mix(in oklab, var(--accent-2) 14%, transparent)"
-              : "color-mix(in oklab, var(--ink) 6%, transparent)",
-            color: paper.core_rank === "A+" ? "var(--ok)"
-              : paper.core_rank === "A" ? "var(--accent)"
-              : paper.core_rank === "B" ? "var(--accent-2)"
-              : "var(--ink-3)",
-          }}>
-            {paper.core_rank} (CS)
-          </span>
-        ) : paper.sjr_quartile ? (
+        {paper.sjr_quartile ? (
           <span style={{
             fontSize: 9, padding: "1px 5px", borderRadius: 3, fontFamily: "var(--font-mono)", fontWeight: 600,
             background: paper.sjr_quartile === "Q1" ? "color-mix(in oklab, var(--ok) 14%, transparent)"

@@ -476,6 +476,7 @@ class AskPaperRequest(BaseModel):
 ALLOWED_ASK_MODELS: set[str] = {
     "anthropic/claude-sonnet-4.6",
     "deepseek/deepseek-v4-pro",
+    "deepseek/deepseek-v4-flash",
     "moonshotai/kimi-k2.6",
     "google/gemini-3-flash-preview",
 }
@@ -634,14 +635,19 @@ async def ask_paper(
                 logger.info("[ASK] %s", content)
             logger.info("[ASK] === prompt total_chars=%d ===", prompt_chars)
 
+            from app.services.openrouter_extras import openrouter_extra_body
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
-            stream = await client.chat.completions.create(
-                model=model_used,
-                messages=messages,
-                stream=True,
-                max_tokens=settings.research_max_tokens,
-                stream_options={"include_usage": True},
-            )
+            extras = openrouter_extra_body(model_used)
+            create_kwargs: dict = {
+                "model": model_used,
+                "messages": messages,
+                "stream": True,
+                "max_tokens": settings.research_max_tokens,
+                "stream_options": {"include_usage": True},
+            }
+            if extras:
+                create_kwargs["extra_body"] = extras
+            stream = await client.chat.completions.create(**create_kwargs)
             usage_obj = None
             full_output = ""
             async for chunk in stream:

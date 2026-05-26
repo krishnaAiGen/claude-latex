@@ -10,12 +10,12 @@ from app.utils.section_extractor import extract_sections, extract_full_document,
 
 
 def _get_llm(state: AgentState, max_tokens: int = 32_768) -> ChatOpenAI:
+    from app.services.openrouter_extras import openrouter_extra_body
     model = state.get("model") or settings.heavy_model
+    extras = openrouter_extra_body(model)
     kwargs: dict = {}
-    # Enable reasoning for DeepSeek V4 Pro, Gemini 3.1 Pro Preview, and Gemini 3.5 Flash
-    ml = model.lower()
-    if ("v4" in ml and "deepseek" in ml) or "gemini-3.1-pro" in ml or "gemini-3.5-flash" in ml:
-        kwargs["model_kwargs"] = {"extra_body": {"reasoning": {"enabled": True}}}
+    if extras:
+        kwargs["model_kwargs"] = {"extra_body": extras}
     return ChatOpenAI(
         model=model,
         api_key=settings.openrouter_api_key,
