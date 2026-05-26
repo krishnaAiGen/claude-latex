@@ -20,7 +20,7 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
   const [busy, setBusy] = useState(false);
   const [indexing, setIndexing] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const { addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps, selectedModel } = useEditorStore();
+  const { addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps, selectedModel, setPendingResponseStartedAt } = useEditorStore();
   // AI ask-about-paper requires the same biller as research chat. Viewers
   // are role-blocked; free / out-of-credit users see the upgrade tooltip.
   const { canUseAI, aiTooltip } = useEntitlements();
@@ -47,6 +47,8 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
     clearResearchStreaming();
     clearResearchToolSteps();
     setResearchProcessing(true);
+    const startedAt = Date.now();
+    setPendingResponseStartedAt(startedAt);
     onClose();
 
     let fullAnswer = "";
@@ -78,16 +80,18 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
     clearResearchStreaming();
     clearResearchToolSteps();
     setResearchProcessing(false);
+    setPendingResponseStartedAt(null);
     addResearchChatMessage({
       id: crypto.randomUUID(),
       role: "assistant",
       content: fullAnswer || "No response received.",
       timestamp: new Date(),
+      durationMs: Date.now() - startedAt,
     });
 
     setBusy(false);
     setIndexing(false);
-  }, [question, busy, projectId, paperId, selectedText, page, abstract, selectedModel, addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, addResearchToolStep, clearResearchToolSteps, onClose]);
+  }, [question, busy, projectId, paperId, selectedText, page, abstract, selectedModel, addResearchChatMessage, appendResearchStreaming, clearResearchStreaming, setResearchProcessing, setPendingResponseStartedAt, addResearchToolStep, clearResearchToolSteps, onClose]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }

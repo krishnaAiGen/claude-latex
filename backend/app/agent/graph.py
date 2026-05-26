@@ -56,7 +56,7 @@ async def answer_question(state: AgentState) -> dict:
     extras = openrouter_extra_body(model)
     llm_kwargs: dict = {}
     if extras:
-        llm_kwargs["model_kwargs"] = {"extra_body": extras}
+        llm_kwargs["extra_body"] = extras
     llm = ChatOpenAI(
         model=model,
         api_key=settings.openrouter_api_key,

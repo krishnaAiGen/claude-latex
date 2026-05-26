@@ -8,6 +8,7 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp } from "lucide-react";
 import type { ChatMessageData } from "@/lib/types";
+import { formatDuration } from "@/lib/formatDuration";
 import FeedbackButtons from "./FeedbackButtons";
 
 // Highlight /research[/<proj>[/<paper>]] tokens inline. Used in the plain-text user
@@ -452,6 +453,14 @@ export default function ChatMessage({ message, priorMessages, model, projectId }
           }}
         >
           <span>{message.timestamp.toLocaleTimeString()}</span>
+          {!isUser && typeof message.durationMs === "number" && (
+            <span
+              title="LLM response time"
+              style={{ color: "var(--ink-4)", fontFamily: "var(--font-mono)", fontSize: 10.5 }}
+            >
+              · {formatDuration(message.durationMs)}
+            </span>
+          )}
           {message.content?.trim() && (
             <button
               onClick={handleCopyMessage}
