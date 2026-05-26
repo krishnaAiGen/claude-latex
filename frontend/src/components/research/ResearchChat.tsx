@@ -109,6 +109,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     lockedPaper,
     setLockedPaper,
     setPendingResponseStartedAt,
+    wsConnected,
   } = useEditorStore();
   // canUseAI is false for viewers in research mode and for owners whose
   // biller is exhausted / unpaid. We disable the textarea + send button
@@ -119,7 +120,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
 
   const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
   const toggleDeepResearch = useCallback(() => {
-    setSelectedModel(isDeepResearch ? "google/gemini-3-flash-preview" : "deepseek/deepseek-v4-pro");
+    setSelectedModel(isDeepResearch ? "deepseek/deepseek-v4-flash" : "deepseek/deepseek-v4-pro");
   }, [isDeepResearch, setSelectedModel]);
 
   const mdComponents = useMemo(
@@ -127,7 +128,17 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     [onCitationClick]
   );
 
-  const { sendResearchMessage, sendStopResearch, sendAnswerNow } = useWebSocket();
+  const { sendResearchMessage, sendStopResearch, sendAnswerNow, sendGetResearchStatus } = useWebSocket();
+
+  // On mount (and after each reconnect), ask the backend whether a research
+  // task is still running for this project. If yes, the WS handler flips
+  // isResearchProcessing back to true so the Stop button reappears — the
+  // user can then cancel the ghost run instead of being locked out by the
+  // research_in_progress guard with no visible affordance.
+  useEffect(() => {
+    if (!wsConnected) return;
+    sendGetResearchStatus();
+  }, [wsConnected, sendGetResearchStatus]);
 
   const handleStop = useCallback(() => {
     // Freeze whatever was in progress (tool steps + partial tokens) into one assistant message

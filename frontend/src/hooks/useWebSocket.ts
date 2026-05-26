@@ -245,6 +245,20 @@ export function useWebSocket() {
           break;
 
         case "error": {
+          // research_in_progress is a rejection, not a failure. The previous
+          // run is still streaming (typically a ghost from before a page
+          // reload); surface the backend's actionable message and keep the
+          // Stop button visible so the user can cancel it.
+          if (data.code === "research_in_progress" && store.appMode === "research") {
+            store.addResearchChatMessage({
+              id: crypto.randomUUID(),
+              role: "assistant",
+              content: data.message,
+              timestamp: new Date(),
+            });
+            store.setResearchProcessing(true);
+            break;
+          }
           const startedAt = store.pendingResponseStartedAt;
           store.setPendingResponseStartedAt(null);
           const durationMs = startedAt ? Date.now() - startedAt : undefined;
@@ -358,6 +372,17 @@ export function useWebSocket() {
           store.setResearchProcessing(false);
           break;
         }
+
+        case "research_status": {
+          // Fired on ResearchChat mount so a ghost run (left over from a
+          // previous page load) re-surfaces the Stop button. We can't replay
+          // the deltas the old socket missed — surfacing the in-flight state
+          // is enough to unblock the user.
+          if (data.in_progress && store.appMode === "research") {
+            store.setResearchProcessing(true);
+          }
+          break;
+        }
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -467,5 +492,10 @@ export function useWebSocket() {
     wsRef.current.send(JSON.stringify({ type: "answer_now" }));
   }, []);
 
-  return { sendMessage, sendResearchMessage, sendStopResearch, sendAnswerNow, stopStream };
+  const sendGetResearchStatus = useCallback(() => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "get_research_status" }));
+  }, []);
+
+  return { sendMessage, sendResearchMessage, sendStopResearch, sendAnswerNow, sendGetResearchStatus, stopStream };
 }
