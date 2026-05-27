@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     # emits unified diffs; on any hunk-apply failure, the partially-applied doc
     # plus the failed hunks are sent to editor_fallback_model for regeneration
     # against the current state (Strategy 2 per-hunk fallback).
-    editor_model: str = ""                                  # blank → resolves to heavy_model. Set EDITOR_MODEL=deepseek/deepseek-v4-flash to activate cheap-first editing.
+    editor_model: str = "deepseek/deepseek-v4-flash"        # cheap-first editing; falls back to editor_fallback_model (Sonnet) on hunk apply failure
     editor_fallback_model: str = "anthropic/claude-sonnet-4-6"  # Sonnet retry when the udiff cascade refuses one or more hunks
 
     # Local storage (temp files for compilation)
