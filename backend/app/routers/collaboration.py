@@ -165,8 +165,13 @@ async def generate_summary(
     )
     allowed, _, reason, reservation_id = await check_quota(user["id"])
     if not allowed:
-        msg = "Please redeem a coupon in Account Settings first." if reason == "no_coupon" else "No credits remaining. Please add a coupon."
-        raise HTTPException(status_code=403, detail=msg)
+        code = "out_of_credits"
+        msg = (
+            "You're out of credits. Redeem a coupon or pick a plan to keep using AI."
+            if reason == "no_coupon"
+            else "No credits remaining. Top up or add a coupon to continue."
+        )
+        raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
 
     usage_user_id_ctx.set(user["id"])
     usage_project_id_ctx.set(project_id)

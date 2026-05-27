@@ -284,13 +284,19 @@ async def start_review(
         user["id"], project_id=project_id
     )
     if not allowed:
+        # 402 + machine-readable `code` lets the frontend redirect to /billing
+        # (out_of_credits) or show a toast (owner_no_credits) without parsing
+        # the human message. `reason` is kept for telemetry.
         if reason == "owner_not_paid":
+            code = "owner_no_credits"
             msg = "Project owner is out of credits — top up to start a review."
         elif reason == "no_coupon":
-            msg = "Please redeem a coupon or pick a plan to start a review."
+            code = "out_of_credits"
+            msg = "You're out of credits. Redeem a coupon or pick a plan to start a review."
         else:
+            code = "out_of_credits"
             msg = "No credits remaining. Top up or add a coupon to continue."
-        raise HTTPException(status_code=403, detail=msg)
+        raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
 
     latex, _ = read_document(user["id"], project_id)
 

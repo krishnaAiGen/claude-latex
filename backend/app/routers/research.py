@@ -67,7 +67,11 @@ async def _require_research_editor(
 async def list_papers(
     project_id: str,
     q: str = Query(default="", description="Search within titles/abstracts"),
-    limit: int = Query(default=200, le=500),
+    # Per-request cap raised to 1000 so small/medium libraries fetch in one
+    # round-trip. Frontend uses fetchAllResearchPapers which loops with offset
+    # until `received.length >= total` — so the real "all papers" guarantee
+    # comes from the client loop, not from a single huge response.
+    limit: int = Query(default=500, le=1000),
     offset: int = Query(default=0, ge=0),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -512,8 +516,13 @@ async def ask_paper(
     )
     allowed, _, reason, reservation_id = await check_quota(user["id"])
     if not allowed:
-        msg = "Please redeem a coupon in Account Settings first." if reason == "no_coupon" else "No credits remaining. Please add a coupon."
-        raise HTTPException(status_code=403, detail=msg)
+        code = "out_of_credits"
+        msg = (
+            "You're out of credits. Redeem a coupon or pick a plan to keep using research."
+            if reason == "no_coupon"
+            else "No credits remaining. Top up or add a coupon to continue."
+        )
+        raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
 
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:

@@ -6,7 +6,7 @@ import { useEditorStore } from "@/store/editorStore";
 import {
   uploadChatAttachment,
   fetchResearchProjects,
-  fetchResearchPapers,
+  fetchAllResearchPapers,
   type ResearchProjectSummary,
 } from "@/lib/api";
 import type { ResearchPaperData } from "@/lib/types";
@@ -146,11 +146,11 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
       return;
     }
     try {
-      const { papers } = await fetchResearchPapers(projectId);
+      const { papers } = await fetchAllResearchPapers(projectId);
       papersCache.current.set(projectId, papers);
       setActivePapers(papers);
     } catch (err) {
-      console.warn("fetchResearchPapers failed:", err);
+      console.warn("fetchAllResearchPapers failed:", err);
       setActivePapers([]);
     }
   }, []);

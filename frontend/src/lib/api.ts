@@ -32,6 +32,28 @@ function check401(res: Response): void {
   }
 }
 
+// Credit-exhaustion gate. The backend returns 402 with a structured detail
+// {code, reason, message} on AI endpoints when the biller has 0 credits.
+//   code="out_of_credits"  → self-payable; redirect the user to /billing.
+//   code="owner_no_credits" → collaborator can't fix it; throw the message
+//                             so the caller surfaces it as a toast/modal.
+// Returns the parsed error (after redirect or throw, depending on code).
+async function check402(res: Response): Promise<void> {
+  if (res.status !== 402) return;
+  let detail: { code?: string; reason?: string; message?: string } | undefined;
+  try {
+    const body = await res.clone().json();
+    detail = body?.detail ?? body;
+  } catch {
+    detail = undefined;
+  }
+  if (detail?.code === "out_of_credits") {
+    if (typeof window !== "undefined") window.location.assign("/billing");
+    throw new Error(detail.message || "Out of credits");
+  }
+  throw new Error(detail?.message || "Payment required");
+}
+
 // Auth APIs
 
 export async function signupApi(body: {
@@ -342,7 +364,7 @@ export async function generateDiffSummary(
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ main_content: mainContent, draft_content: draftContent }),
   });
-  check401(res); if (!res.ok) throw new Error("Failed to generate summary");
+  check401(res); await check402(res); if (!res.ok) throw new Error("Failed to generate summary");
   return res.json();
 }
 
@@ -550,7 +572,7 @@ export async function startReview(projectId: string, config: ReviewConfig): Prom
     headers: jsonAuthHeaders(),
     body: JSON.stringify(config),
   });
-  check401(res); if (!res.ok) throw new Error("Failed to start review");
+  check401(res); await check402(res); if (!res.ok) throw new Error("Failed to start review");
   const data = await res.json();
   invalidateProjectReviews(projectId);
   return data;
@@ -689,12 +711,39 @@ export async function getMyReview(): Promise<{ review: { rating: number; text: s
 
 import type { ResearchPaperData } from "./types";
 
-export async function fetchResearchPapers(projectId: string, q?: string): Promise<{ papers: ResearchPaperData[]; total: number }> {
+export async function fetchResearchPapers(
+  projectId: string,
+  q?: string,
+  opts?: { limit?: number; offset?: number },
+): Promise<{ papers: ResearchPaperData[]; total: number }> {
   const url = new URL(`${API_BASE}/api/projects/${projectId}/research/papers`);
   if (q) url.searchParams.set("q", q);
+  if (opts?.limit != null) url.searchParams.set("limit", String(opts.limit));
+  if (opts?.offset != null) url.searchParams.set("offset", String(opts.offset));
   const res = await fetch(url.toString(), { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to fetch papers");
   return res.json();
+}
+
+// Page through the full collection. Used by the research UI (PaperLibrary,
+// ReadMode) which client-side filters / sorts the entire library — so it
+// needs every paper in memory, not just the first 500. Loop terminates when
+// we've received at least `total` rows or a chunk comes back short (which
+// also covers the case where a concurrent insert grew `total` mid-fetch).
+export async function fetchAllResearchPapers(
+  projectId: string,
+  q?: string,
+): Promise<{ papers: ResearchPaperData[]; total: number }> {
+  const CHUNK = 500; // matches backend per-request ceiling (le=1000, default=500)
+  const all: ResearchPaperData[] = [];
+  let total = 0;
+  for (let offset = 0; ; offset += CHUNK) {
+    const page = await fetchResearchPapers(projectId, q, { limit: CHUNK, offset });
+    all.push(...page.papers);
+    total = page.total;
+    if (page.papers.length < CHUNK || all.length >= total) break;
+  }
+  return { papers: all, total };
 }
 
 export interface ResearchProjectSummary {
@@ -800,6 +849,7 @@ export async function* askPaperQuestion(
     body: JSON.stringify({ question, selected_text: selectedText, page, abstract, model }),
   });
   check401(res);
+  await check402(res);
   if (!res.ok) throw new Error("Ask failed");
 
   const reader = res.body!.getReader();
