@@ -6,25 +6,6 @@ import { useEditorStore } from "@/store/editorStore";
 import { getToken, getStoredUser } from "@/lib/auth";
 import { fetchMe } from "@/lib/api";
 
-// Paths exempt from the "free + signup_bonus → /billing" redirect. The
-// billing page itself is the destination, invite landing pages need to be
-// reachable so invited users can accept their invitation before being
-// pushed to billing (invited users don't get the bonus anyway), and login
-// is needed for sign-out flows. Static + onboarding pages also bypass.
-const BILLING_EXEMPT_PREFIXES = [
-  "/billing",
-  "/invite",
-  "/login",
-  "/verify",
-  "/onboarding",
-  "/docs",
-  "/demo",
-];
-
-function isBillingExempt(pathname: string): boolean {
-  return BILLING_EXEMPT_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + "/"));
-}
-
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -79,23 +60,10 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       });
   }, [user, token, setAuth]);
 
-  // Force direct-signup free users to /billing until they pick a plan or
-  // redeem a coupon. Two-condition gate:
-  //   - plan === "free" (still hasn't paid or redeemed)
-  //   - signup_bonus_granted === true (proves they came via direct signup,
-  //     not an invite — invited users get signup_bonus_granted=false and
-  //     are allowed to roam the dashboard normally)
-  // We exempt the billing page itself and the invite-acceptance pages so
-  // the user can actually GET to billing and so invited users can land
-  // on their invite without being bounced. The /billing page has its own
-  // `?force=true` UX (no back button).
-  useEffect(() => {
-    if (!user) return;
-    if (user.plan !== "free") return;
-    if (!user.signup_bonus_granted) return;
-    if (isBillingExempt(pathname)) return;
-    router.replace("/billing?force=true");
-  }, [user, pathname, router]);
+  // Billing wall removed: AI access is purely credit-based now. Free users
+  // with credits use AI normally; users at 0 credits are redirected to
+  // /billing at the moment they actually try to spend (handled in
+  // useWebSocket + lib/api on backend rejection with code="out_of_credits").
 
   if (!checked) return null;
 

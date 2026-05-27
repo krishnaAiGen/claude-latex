@@ -282,6 +282,43 @@ export function useWebSocket() {
           break;
 
         case "error": {
+          // Credit exhaustion → hard redirect to /billing. The caller can fix
+          // it (themselves or via coupon). window.location.assign forces a
+          // fresh page load which also re-fetches /auth/me so the new balance
+          // (if any) is reflected immediately.
+          if (data.code === "out_of_credits") {
+            store.setAgentProcessing(false);
+            store.setResearchProcessing(false);
+            if (typeof window !== "undefined") window.location.assign("/billing");
+            break;
+          }
+          // owner_no_credits → collaborator can't fix it. Surface the
+          // backend message so they know to ask the owner to top up. No
+          // redirect — billing isn't actionable for them.
+          if (data.code === "owner_no_credits") {
+            const msg = data.message || "Project owner is out of credits.";
+            if (store.appMode === "research") {
+              store.clearResearchStreaming();
+              store.addResearchChatMessage({
+                id: crypto.randomUUID(),
+                role: "assistant",
+                content: msg,
+                timestamp: new Date(),
+              });
+              store.setResearchProcessing(false);
+            } else {
+              store.clearStreamingContent();
+              store.clearToolSteps();
+              store.addMessage({
+                id: crypto.randomUUID(),
+                role: "assistant",
+                content: msg,
+                timestamp: new Date(),
+              });
+              store.setAgentProcessing(false);
+            }
+            break;
+          }
           // research_in_progress is a rejection, not a failure. The previous
           // run is still streaming (typically a ghost from before a page
           // reload); surface the backend's actionable message and keep the

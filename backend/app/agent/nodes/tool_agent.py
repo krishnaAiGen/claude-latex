@@ -23,6 +23,21 @@ from app.agent.tool_logger import ToolLogger
 
 logger = logging.getLogger("agent.tool_agent")
 
+# See research_agent for the full rationale. LangGraph's create_react_agent
+# silently returns this exact AIMessage when remaining_steps < 2 and the
+# model wants another tool call — no GraphRecursionError is raised, so our
+# Step 3c recursion-limit handler at line ~739 never fires. Detect the
+# message in the on_chain_end branch and raise a synthetic exception whose
+# class name matches the string check the handler uses.
+_SOFT_LIMIT_MSG = "Sorry, need more steps to process this request."
+
+
+class GraphRecursionError(Exception):
+    """Synthetic stand-in matched by the existing `type(exc).__name__ ==
+    'GraphRecursionError'` check in the recursion-limit handler. Lets us
+    raise from inside _run_react without importing the real langgraph class
+    (the IDE's python resolver can't see langgraph in some setups)."""
+
 # Pause context keyed by project_id. Populated when the ReAct loop hits
 # recursion_limit; injected & cleared on the next tool_agent invocation
 # so the agent resumes with full prior-session awareness instead of
@@ -699,6 +714,14 @@ async def tool_agent(state: AgentState) -> dict:
                 output = event.get("data", {}).get("output")
                 if isinstance(output, dict) and "messages" in output:
                     collected_messages = output["messages"]
+                    # LangGraph soft-limit fallback (see module-level comment).
+                    # Re-raise so Step 3c's recursion-limit handler runs and
+                    # builds the rich A/B/C pause card instead of letting the
+                    # bare apology text reach the user.
+                    if collected_messages:
+                        last = collected_messages[-1]
+                        if getattr(last, "content", "") == _SOFT_LIMIT_MSG:
+                            raise GraphRecursionError("LangGraph soft step limit")
 
         return collected_messages
 
@@ -848,6 +871,16 @@ async def tool_agent(state: AgentState) -> dict:
         if hasattr(m, "type") and m.type == "ai" and m.content:
             final_content = m.content
             break
+
+    # Safety net for the LangGraph soft-limit fallback. The detection in
+    # _run_react should have rerouted this through the pause-card handler;
+    # if a future LangGraph version changes the string and our detection
+    # misses, at least tell the user how to keep going.
+    if final_content == _SOFT_LIMIT_MSG:
+        final_content = (
+            f"{_SOFT_LIMIT_MSG} Type **continue** to keep going, or tell me "
+            f"what to focus on next."
+        )
 
     # Collect all papers from tool results
     all_papers = []

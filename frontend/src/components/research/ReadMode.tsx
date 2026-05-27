@@ -6,7 +6,7 @@ import { Panel, Group, Separator } from "react-resizable-panels";
 import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { fetchResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
+import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
 import PaperPdfViewer from "./PaperPdfViewer";
 import AskWithAIPanel from "./AskWithAIPanel";
@@ -62,7 +62,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   // Load papers if store is empty (e.g. navigated directly to Read mode)
   useEffect(() => {
     if (researchPapers.length === 0 && projectId) {
-      fetchResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
+      fetchAllResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
     }
   }, [projectId, researchPapers.length, setResearchPapers]);
 
@@ -122,7 +122,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     try {
       await uploadPaperPdf(projectId, paper.id, file);
       // Refresh paper list so has_pdf becomes true
-      const refreshed = await fetchResearchPapers(projectId);
+      const refreshed = await fetchAllResearchPapers(projectId);
       setResearchPapers(refreshed.papers);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed");

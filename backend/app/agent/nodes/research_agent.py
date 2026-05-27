@@ -52,6 +52,23 @@ _cancel_flags: dict[str, _asyncio.Event] = {}
 # aborting the run with no answer.
 _answer_now_flags: dict[str, _asyncio.Event] = {}
 
+# LangGraph's create_react_agent has TWO recursion-limit behaviors:
+#   1. Hard limit hit → raises GraphRecursionError (caught at line ~688)
+#   2. Soft limit (remaining_steps < 2 AND model wants a tool call) → it
+#      silently returns an AIMessage with the exact content below and NO
+#      exception is raised. Our pause-card flow never sees it.
+# We detect (2) in the on_chain_end branch and raise a synthetic exception
+# whose __name__ matches the existing string check, routing it through the
+# same handler as the hard-limit case.
+_SOFT_LIMIT_MSG = "Sorry, need more steps to process this request."
+
+
+class GraphRecursionError(Exception):
+    """Synthetic stand-in for langgraph.errors.GraphRecursionError so we can
+    raise from inside on_chain_end and reuse the existing handler that keys
+    off type(exc).__name__ == 'GraphRecursionError'."""
+
+
 # Rich pause summaries stored when GraphRecursionError is caught. Injected into the
 # next agent call so the agent resumes with full context instead of re-searching from scratch.
 _pause_context: dict[str, str] = {}
@@ -663,6 +680,16 @@ async def run_research_agent(
                 output = event.get("data", {}).get("output")
                 if isinstance(output, dict) and "messages" in output:
                     messages = output["messages"]
+                    # LangGraph soft-limit detection. When remaining_steps < 2
+                    # and the model wants another tool call, LangGraph injects
+                    # a canned AIMessage instead of letting the loop continue
+                    # or raising GraphRecursionError. Catch it here and re-raise
+                    # so the same handler that builds the rich A/B pause card
+                    # (below) takes over.
+                    if messages:
+                        last = messages[-1]
+                        if getattr(last, "content", "") == _SOFT_LIMIT_MSG:
+                            raise GraphRecursionError("LangGraph soft step limit")
     except _asyncio.CancelledError:
         # User pressed Stop. Bill every AI message that already ran before
         # propagating the cancel — we have already been charged by OpenRouter
@@ -965,6 +992,16 @@ async def run_research_agent(
         for m in messages:
             if hasattr(m, "type") and m.type == "ai":
                 await track_llm_response("research", "research_agent", model_name, m)
+
+    # Safety net: the soft-limit detection above should route this through
+    # the pause-card handler. If it leaks here (e.g., detection missed the
+    # exact string in a future LangGraph version), at least tell the user
+    # what to type instead of leaving them staring at the bare apology.
+    if final_content == _SOFT_LIMIT_MSG:
+        final_content = (
+            f"{_SOFT_LIMIT_MSG} Type **continue** to keep going, or tell me "
+            f"what to focus on next."
+        )
 
     rlog.log_final(len(final_content), len(messages), tool_call_count, llm_call_count)
     rlog.close()
