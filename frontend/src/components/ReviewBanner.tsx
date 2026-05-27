@@ -1,10 +1,11 @@
 "use client";
 
 import { Check, X, Sparkles } from "lucide-react";
+import * as Y from "yjs";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { compileDocument, getPdfUrl } from "@/lib/api";
-import { activeCollabProviders, DOC_ROOT_KEY } from "@/hooks/useCollab";
+import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 
 export default function ReviewBanner() {
   const {
@@ -14,6 +15,7 @@ export default function ReviewBanner() {
     acceptReview,
     rejectReview,
     currentProjectId,
+    activeFilePath,
     setCompilationStatus,
     setPdfUrl,
     refreshPdf,
@@ -36,11 +38,14 @@ export default function ReviewBanner() {
     // the server's `materialize_text()` (used by future compiles) is correct.
     const provider = activeCollabProviders.latex;
     if (provider && pendingLatex !== null) {
-      const ytext = provider.doc.getText(DOC_ROOT_KEY);
-      provider.doc.transact(() => {
-        ytext.delete(0, ytext.length);
-        ytext.insert(0, pendingLatex);
-      });
+      const filesMap = provider.doc.getMap<Y.Text>(DOC_FILES_KEY);
+      const ytext = filesMap.get(activeFilePath);
+      if (ytext) {
+        provider.doc.transact(() => {
+          ytext.delete(0, ytext.length);
+          ytext.insert(0, pendingLatex);
+        });
+      }
     }
     acceptReview();
     // Trigger compile after accepting
