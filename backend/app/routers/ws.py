@@ -679,6 +679,35 @@ async def websocket_endpoint(
 
                 print(f"[DONE] {time.strftime('%H:%M:%S')}")
 
+                # Push the AI's modified text into the live Y.Doc so every
+                # connected editor sees it immediately via the Yjs broadcast.
+                # Without this, the PDF would update (compile_pdf writes to the
+                # local cache) while CodeMirror — bound to Y.Text via yCollab —
+                # stays at the old content until the user reloads the page and
+                # re-hydrates the session from Postgres / S3.
+                #
+                # No-op short-circuit inside replace_text() when the agent
+                # returned the same text (e.g. answer_question, clarifications).
+                modified_latex_out = final_state.get("modified_latex")
+                if modified_latex_out:
+                    try:
+                        sess = get_session(project_id)
+                        if sess is not None:
+                            update_bytes = sess.replace_text(modified_latex_out)
+                            if update_bytes:
+                                # Broadcast to ALL clients including the one
+                                # that triggered the edit (exclude_ws=None) —
+                                # their local Y.Doc has no record of this
+                                # update because the mutation happened server-
+                                # side, so they need the delta too.
+                                await sess.broadcast_update(update_bytes, exclude_ws=None)
+                                sess.schedule_snapshot()
+                                print(f"[AI-SYNC] Broadcast {len(update_bytes)}B update to {len(sess.clients)} client(s)")
+                    except Exception as e:
+                        # Don't fail the user's request because of a sync hiccup;
+                        # the chat response still arrives and a reload recovers.
+                        print(f"[AI-SYNC] replace_text failed: {e!r}")
+
                 response = {
                     "type": "agent_response",
                     "message": final_state.get("response_message", ""),
