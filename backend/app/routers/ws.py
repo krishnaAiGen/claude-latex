@@ -19,10 +19,11 @@ from app.services.document_store import read_document
 from app.services.auth import decode_token
 from app.services.collab_session import (
     get_or_create_session,
-    get_session,
     schedule_eviction,
     CollabClient,
+    CollabSession,
     MAX_CLIENTS_PER_PROJECT,
+    COLLAB_KINDS,
 )
 from app.services.collaboration import get_member_role
 
@@ -181,15 +182,28 @@ async def websocket_endpoint(
         user_name = (user_row.name if user_row and user_row.name else
                      user_row.email if user_row and user_row.email else user_id)
 
-    # Lazy-create the collaborative editing session (shared Y.Doc). Cap room size.
-    session = await get_or_create_session(project_id, owner_id)
-    if len(session.clients) >= MAX_CLIENTS_PER_PROJECT:
+    # Lazy-create the collaborative editing session (shared Y.Doc). Cap room
+    # size on the LaTeX session as the canonical room — if it's full we
+    # reject before paying for any research-side bookkeeping.
+    latex_session = await get_or_create_session(project_id, owner_id, kind="latex")
+    if len(latex_session.clients) >= MAX_CLIENTS_PER_PROJECT:
         await ws.close(code=4003, reason="session_full")
         return
-    collab_client = CollabClient(
+    latex_client = CollabClient(
         ws=ws, user_id=user_id, user_name=user_name, user_role=user_role
     )
-    session.add_client(collab_client)
+    latex_session.add_client(latex_client)
+
+    # Per-connection registry of (kind → session) so binary frames and
+    # awareness JSON can be dispatched to the right Y.Doc. The 'latex'
+    # session is always active; 'research' is created lazily when the client
+    # sends a `subscribe_collab` message (research-mode tab opened).
+    sessions_by_kind: dict[str, CollabSession] = {"latex": latex_session}
+
+    # Keep `session` as a back-compat alias for the legacy LaTeX code paths
+    # below that still reference it by that name (compile, sync_step_1/update,
+    # finally-block cleanup). Anywhere new should read from sessions_by_kind.
+    session = latex_session
 
     _project_rooms[project_id].add(ws)
 
@@ -243,9 +257,12 @@ async def websocket_endpoint(
 
             # ── Binary frames: Yjs sync protocol ─────────────────────────
             # Frame layout: first byte is the message type tag, remainder is
-            # the Yjs payload. Tags:
-            #   0x01 = sync_update      (client → server: apply + broadcast)
-            #   0x03 = sync_step_1      (client → server: state_vector → reply diff)
+            # the Yjs payload. Tag ranges are per-kind so a single byte routes
+            # to the right Y.Doc:
+            #   0x01 = latex sync_update      0x11 = research sync_update
+            #   0x03 = latex sync_step_1      0x13 = research sync_step_1
+            # (0x02 / 0x12 are server→client sync_step_2 replies; never
+            # received here.)
             if "bytes" in message and message["bytes"] is not None:
                 raw_bytes = message["bytes"]
                 if not raw_bytes:
@@ -253,26 +270,43 @@ async def websocket_endpoint(
                 tag = raw_bytes[0]
                 payload_bytes = raw_bytes[1:]
 
-                if tag == 0x03:  # sync_step_1
-                    print(f"[COLLAB] sync_step_1 from {user_id[:8]} vec={len(payload_bytes)}B role={user_role}")
-                    await session.send_sync_step_2(ws, payload_bytes)
+                # Map tag to (kind, op). Unknown tags fall through and are
+                # silently dropped — matches the legacy behaviour.
+                if tag in (0x01, 0x03):
+                    target_kind = "latex"
+                elif tag in (0x11, 0x13):
+                    target_kind = "research"
+                else:
                     continue
 
-                if tag == 0x01:  # sync_update
-                    # Viewers/commenters cannot write to the doc — drop silently.
+                target_session = sessions_by_kind.get(target_kind)
+                if target_session is None:
+                    # Client sent a research frame before subscribing.
+                    # Skip — the client will retry after subscribe.
+                    continue
+
+                # sync_step_1 (state vector → server replies with diff)
+                if tag in (0x03, 0x13):
+                    print(f"[COLLAB] sync_step_1[{target_kind}] from {user_id[:8]} vec={len(payload_bytes)}B role={user_role}")
+                    await target_session.send_sync_step_2(ws, payload_bytes)
+                    continue
+
+                # sync_update (apply + broadcast)
+                if tag in (0x01, 0x11):
+                    # Viewers/commenters cannot write to either doc — same
+                    # gate as before, applied per session.
                     if user_role in ("viewer", "commenter"):
                         continue
                     try:
-                        session.apply_update(payload_bytes)
+                        target_session.apply_update(payload_bytes)
                     except Exception as e:
                         # Malformed CRDT update — log and drop, don't propagate.
-                        print(f"[COLLAB] bad sync_update from {user_id[:8]}: {e!r}")
+                        print(f"[COLLAB] bad sync_update[{target_kind}] from {user_id[:8]}: {e!r}")
                         continue
-                    await session.broadcast_update(payload_bytes, exclude_ws=ws)
-                    session.schedule_snapshot()
+                    await target_session.broadcast_update(payload_bytes, exclude_ws=ws)
+                    target_session.schedule_snapshot()
                     continue
 
-                # Unknown binary tag — ignore.
                 continue
 
             # ── Text frames: existing JSON protocol ──────────────────────
@@ -284,12 +318,60 @@ async def websocket_endpoint(
 
             msg_type = data.get("type", "")
 
+            # ── Subscribe to an additional collab kind (e.g. research) ───
+            # The latex session is created at connect time. Research is
+            # opt-in — the client sends this when the user opens the
+            # research-notes tab. Idempotent; safe to call repeatedly.
+            if msg_type == "subscribe_collab":
+                sub_kind = data.get("kind", "latex")
+                if sub_kind not in COLLAB_KINDS:
+                    continue
+                if sub_kind in sessions_by_kind:
+                    continue  # already subscribed
+                sub_session = await get_or_create_session(project_id, owner_id, kind=sub_kind)
+                if len(sub_session.clients) >= MAX_CLIENTS_PER_PROJECT:
+                    # Soft-fail; the user can still use the latex session.
+                    await ws.send_text(json.dumps({
+                        "type": "error",
+                        "code": "collab_full",
+                        "kind": sub_kind,
+                        "message": f"Too many collaborators on the {sub_kind} doc.",
+                    }))
+                    continue
+                sub_client = CollabClient(
+                    ws=ws, user_id=user_id, user_name=user_name, user_role=user_role
+                )
+                sub_session.add_client(sub_client)
+                sessions_by_kind[sub_kind] = sub_session
+                # Replay existing peers' awareness on this kind so the
+                # newcomer sees their cursors immediately. (Presence join is
+                # global, already broadcast at connect.)
+                for c in sub_session.clients:
+                    if c.ws is ws or not c.awareness:
+                        continue
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "awareness_update",
+                            "kind": sub_kind,
+                            "user_id": c.user_id,
+                            "state": c.awareness,
+                        }))
+                    except Exception:
+                        pass
+                continue
+
             # ── Yjs awareness (cursors / selections / colors) ────────────
             if msg_type == "awareness_update":
                 # Even viewers can broadcast their cursor — others see them
-                # reading. State is ephemeral (never persisted).
+                # reading. State is ephemeral (never persisted). `kind`
+                # selects which Y.Doc this cursor belongs to; missing field
+                # defaults to latex for backward compat.
                 state = data.get("state") or {}
-                await session.set_awareness(ws, state)
+                aware_kind = data.get("kind", "latex")
+                target = sessions_by_kind.get(aware_kind)
+                if target is None:
+                    continue
+                await target.set_awareness(ws, state)
                 continue
 
             # ── Compile request (broadcast result to all collaborators) ──
@@ -303,6 +385,10 @@ async def websocket_endpoint(
                     except Exception:
                         pass
                     continue
+                # file_path selects which file in the latex Y.Map to compile —
+                # the triggering client's active editor file. Missing or empty
+                # falls back to main.tex on the backend (legacy clients).
+                req_file_path = data.get("file_path") or None
                 # Import lazily to avoid a circular import (compile.py imports
                 # from collab_session, which is fine; but compile.py also wants
                 # broadcast_to_project from this module).
@@ -313,6 +399,7 @@ async def websocket_endpoint(
                         owner_id=owner_id,
                         triggered_by=user_id,
                         triggered_by_name=user_name,
+                        file_path=req_file_path,
                     )
                 )
                 continue
@@ -661,18 +748,24 @@ async def websocket_endpoint(
         _project_rooms[project_id].discard(ws)
 
         # Collab cleanup: clear this user's awareness from peers, drop from
-        # the session, and schedule eviction if the room is now empty.
+        # every session they were in (latex always; research only if they
+        # subscribed), and schedule eviction on whichever rooms are now
+        # empty. Use sessions_by_kind from this connection so we touch only
+        # the sessions this WS actually joined.
         # Only broadcast presence_leave if THIS user_id has no other active
-        # connections — otherwise a strict-mode double-mount or a second tab
-        # would cause a transient leave that erases the user from peers'
-        # presence stacks even though they're still here.
+        # connections to the LATEX session — that's the canonical room used
+        # for presence. A strict-mode double-mount or a second tab keeps
+        # the user in presence until their last connection closes.
         user_has_other_sessions = False
         try:
-            sess = get_session(project_id)
-            if sess is not None:
-                await sess.clear_awareness(ws)
+            for sess in sessions_by_kind.values():
+                try:
+                    await sess.clear_awareness(ws)
+                except Exception:
+                    pass
                 remaining = sess.remove_client(ws)
-                user_has_other_sessions = any(c.user_id == user_id for c in sess.clients)
+                if sess.kind == "latex":
+                    user_has_other_sessions = any(c.user_id == user_id for c in sess.clients)
                 if remaining == 0:
                     schedule_eviction(sess)
         except Exception:

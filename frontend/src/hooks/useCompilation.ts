@@ -44,7 +44,11 @@ export function useCompilation() {
       ]);
       return;
     }
-    ws.send(JSON.stringify({ type: "compile_request" }));
+    // Include the active file path so the backend compiles the file the
+    // user is actually editing (not always main.tex). Falls back to
+    // main.tex on the backend when omitted, for legacy compatibility.
+    const filePath = useEditorStore.getState().activeFilePath;
+    ws.send(JSON.stringify({ type: "compile_request", file_path: filePath }));
   }, [setCompilationStatus, setCompilationErrors]);
 
   const stopCompile = useCallback(() => {

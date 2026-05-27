@@ -20,21 +20,34 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pycrdt import Doc, Text
+from pycrdt import Doc, Map, Text
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db import AsyncSessionLocal
 from app.models.collab import CollabDocument
-from app.services.document_store import read_document
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
 
-# Document root key — every Y.Doc holds a single Y.Text under this name.
-# The frontend must use the same key (`source`) when binding to CodeMirror.
-DOC_ROOT_KEY = "source"
+# Document root keys per kind.
+#   latex    — Y.Map under "files" keyed by file path → Y.Text per file. The
+#              CodeMirror binding picks the Y.Text matching the active file,
+#              and the compile pipeline reads the same Y.Text via file_path.
+#              (Legacy snapshots may carry a single Y.Text under "source";
+#              get_or_create_session migrates that into files["main.tex"]
+#              on first hydration.)
+#   research — Tiptap's Collaboration extension defaults to a Y.XmlFragment
+#              under "default". We don't materialize it server-side; the
+#              binary CRDT state in `yjs_state` is the source of truth.
+DOC_ROOT_KEY = "source"  # legacy LaTeX-only constant — kept for external imports
+LATEX_ROOT_KEY = "source"  # legacy — see migration in get_or_create_session
+LATEX_FILES_KEY = "files"
+RESEARCH_ROOT_KEY = "default"
+
+# Kinds we accept. Anything else is rejected at session-creation time.
+COLLAB_KINDS = ("latex", "research")
 
 # Snapshot cadence: write to Postgres at most this often, or after this many
 # applied updates, whichever fires first. CRDT semantics tolerate large gaps;
@@ -67,6 +80,7 @@ class CollabSession:
     project_id: str
     owner_id: str
     ydoc: Doc
+    kind: str = "latex"
     clients: list[CollabClient] = field(default_factory=list)
     compile_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -78,10 +92,25 @@ class CollabSession:
 
     # ─── Text materialization ───────────────────────────────────────────
 
+    def materialize_file_text(self, file_path: str) -> str:
+        """Return current text for a single file in the latex Y.Map. Empty
+        string when the file isn't in the map yet (a client hasn't opened it
+        in this session) or for non-latex kinds. The compile path uses this
+        instead of materialize_text() so the correct file's CRDT contents
+        get written to disk before pdflatex runs."""
+        if self.kind != "latex" or not file_path:
+            return ""
+        files = self.ydoc.get(LATEX_FILES_KEY, type=Map)
+        if file_path not in files:
+            return ""
+        return str(files[file_path])
+
     def materialize_text(self) -> str:
-        """Return current document text. Cheap — reads from the in-memory Y.Doc."""
-        ytext = self.ydoc.get(DOC_ROOT_KEY, type=Text)
-        return str(ytext)
+        """Back-compat shim: return main.tex's text from the latex Y.Map.
+        Older callers (snapshot.content column, diagnostics) used to call
+        this without knowing about file paths. New code paths should call
+        materialize_file_text(path) explicitly."""
+        return self.materialize_file_text("main.tex")
 
     # ─── State sync (Yjs protocol step 1 / 2) ───────────────────────────
 
@@ -105,14 +134,28 @@ class CollabSession:
 
     # ─── Broadcasting ───────────────────────────────────────────────────
 
+    @property
+    def _tag_sync_update(self) -> int:
+        """Outbound sync_update tag for this session's kind. Mirrors the
+        client-side range in lib/yjs-provider.ts:
+          latex    → 0x01
+          research → 0x11
+        """
+        return 0x11 if self.kind == "research" else 0x01
+
+    @property
+    def _tag_sync_step_2(self) -> int:
+        """Outbound sync_step_2 tag for this session's kind."""
+        return 0x12 if self.kind == "research" else 0x02
+
     async def broadcast_update(self, update_bytes: bytes, exclude_ws: "WebSocket | None" = None) -> None:
-        """Send a Yjs update as a BINARY WS frame to every other client.
-        Binary is ~25% smaller than base64 and matches the y-websocket wire
-        format. We frame with a 1-byte type prefix so the JSON message loop
-        can branch cleanly: 0x01 = sync_update, 0x02 = sync_step_2."""
+        """Send a Yjs update as a BINARY WS frame to every other client in
+        this session. Binary is ~25% smaller than base64 and matches the
+        y-websocket wire format. The 1-byte type prefix is per-kind so the
+        client dispatcher routes the frame to the right Y.Doc."""
         if not self.clients:
             return
-        frame = b"\x01" + update_bytes
+        frame = bytes([self._tag_sync_update]) + update_bytes
         await self._broadcast_bytes(frame, exclude_ws)
 
     async def send_sync_step_2(self, ws: "WebSocket", state_vector_from_peer: bytes) -> None:
@@ -124,10 +167,12 @@ class CollabSession:
             # to know about this — silently swallowing was masking the bug.
             print(f"[COLLAB] sync_step_2 encode failed: {e!r} (peer_vec={state_vector_from_peer.hex() if state_vector_from_peer else None})")
             return
+        # For research the doc isn't plaintext; materialize_text() returns ""
+        # in that branch. Logging the length is purely diagnostic.
         text_len = len(self.materialize_text())
-        print(f"[COLLAB] sync_step_2 → diff={len(diff)}B text_len={text_len}")
+        print(f"[COLLAB] sync_step_2[{self.kind}] → diff={len(diff)}B text_len={text_len}")
         try:
-            await ws.send_bytes(b"\x02" + diff)
+            await ws.send_bytes(bytes([self._tag_sync_step_2]) + diff)
         except Exception as e:
             print(f"[COLLAB] sync_step_2 send failed: {e!r}")
 
@@ -159,13 +204,21 @@ class CollabSession:
     # ─── Awareness (cursors / selections) ───────────────────────────────
 
     async def set_awareness(self, ws: "WebSocket", payload: dict) -> None:
-        """Update one client's awareness state and fan out to peers."""
+        """Update one client's awareness state and fan out to peers. The
+        outbound message carries `kind` so peer clients route the awareness
+        update to the right CollabProvider (latex vs research). Older
+        clients that don't know about `kind` treat it as latex by default."""
         client = self._find_client(ws)
         if client is None:
             return
         client.awareness = payload
         await self.broadcast_json(
-            {"type": "awareness_update", "user_id": client.user_id, "state": payload},
+            {
+                "type": "awareness_update",
+                "kind": self.kind,
+                "user_id": client.user_id,
+                "state": payload,
+            },
             exclude_ws=ws,
         )
 
@@ -174,7 +227,7 @@ class CollabSession:
         if client is None:
             return
         await self.broadcast_json(
-            {"type": "awareness_leave", "user_id": client.user_id},
+            {"type": "awareness_leave", "kind": self.kind, "user_id": client.user_id},
             exclude_ws=ws,
         )
 
@@ -222,21 +275,28 @@ class CollabSession:
             print(f"[COLLAB] Snapshot failed for {self.project_id}: {e!r}")
 
     async def snapshot_now(self) -> None:
-        """Flush current Y.Doc state to Postgres."""
+        """Flush current Y.Doc state to Postgres.
+
+        For LaTeX, `content` holds the materialized plaintext so non-CRDT
+        consumers (compile, AI agent, search) keep reading TEXT. For research,
+        the Tiptap doc has no useful plaintext projection so we store an
+        empty string — the binary `yjs_state` is the source of truth.
+        """
         state = self.ydoc.get_update(b"\x00")
         vector = self.ydoc.get_state()
-        text = self.materialize_text()
+        text = self.materialize_text()  # "" for non-latex kinds
 
         async with AsyncSessionLocal() as db:
-            # UPSERT on project_id PK
+            # UPSERT on composite PK (project_id, kind)
             stmt = pg_insert(CollabDocument).values(
                 project_id=self.project_id,
+                kind=self.kind,
                 yjs_state=state,
                 yjs_state_vector=vector,
                 content=text,
                 snapshot_seq=1,
             ).on_conflict_do_update(
-                index_elements=["project_id"],
+                index_elements=["project_id", "kind"],
                 set_={
                     "yjs_state": state,
                     "yjs_state_vector": vector,
@@ -253,60 +313,98 @@ class CollabSession:
 
 # ─── Registry ───────────────────────────────────────────────────────────
 
-_sessions: dict[str, CollabSession] = {}
-_loading_locks: dict[str, asyncio.Lock] = {}
+# Registry key is (project_id, kind). Same project can have multiple sessions
+# (one per Y.Doc — currently 'latex' and 'research').
+_sessions: dict[tuple[str, str], CollabSession] = {}
+_loading_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 
-async def get_or_create_session(project_id: str, owner_id: str) -> CollabSession:
-    """Lazily build a CollabSession from the DB snapshot or, if none exists,
-    seed from the S3 `main.tex`. Subsequent calls return the in-memory
-    instance."""
-    existing = _sessions.get(project_id)
+async def get_or_create_session(
+    project_id: str,
+    owner_id: str,
+    kind: str = "latex",
+) -> CollabSession:
+    """Lazily build a CollabSession from the DB snapshot, or seed a fresh
+    Y.Doc for first-ever use. Subsequent calls return the in-memory instance.
+
+    kind:
+      - "latex"    — provision an empty Y.Map under "files"; clients lazily
+                     seed each path's Y.Text from S3 when they first open
+                     the file in this session. Legacy snapshots with a
+                     single Y.Text under "source" are migrated in-place
+                     into files["main.tex"] on first hydration.
+      - "research" — start empty; the first connecting client pushes initial
+                     content from S3 via a Y.XmlFragment transaction. We don't
+                     hydrate server-side because converting Tiptap JSON to a
+                     ProseMirror XmlFragment is non-trivial in Python.
+    """
+    if kind not in COLLAB_KINDS:
+        raise ValueError(f"Unsupported collab kind: {kind!r}")
+
+    reg_key = (project_id, kind)
+    existing = _sessions.get(reg_key)
     if existing is not None:
         return existing
 
-    lock = _loading_locks.setdefault(project_id, asyncio.Lock())
+    lock = _loading_locks.setdefault(reg_key, asyncio.Lock())
     async with lock:
         # Double-checked: another coroutine may have built it while we waited
-        existing = _sessions.get(project_id)
+        existing = _sessions.get(reg_key)
         if existing is not None:
             return existing
 
         ydoc = Doc()
-        ytext = Text()
-        ydoc[DOC_ROOT_KEY] = ytext
+        # For research, no pre-bound shared type — Tiptap's Collaboration
+        # extension creates the Y.XmlFragment lazily on first client mutation.
 
         async with AsyncSessionLocal() as db:
             result = await db.execute(
-                select(CollabDocument).where(CollabDocument.project_id == project_id)
+                select(CollabDocument).where(
+                    CollabDocument.project_id == project_id,
+                    CollabDocument.kind == kind,
+                )
             )
             row = result.scalar_one_or_none()
 
         if row is not None and row.yjs_state:
-            # Hydrate from previous snapshot
+            # Hydrate from previous snapshot — same path for both kinds.
             ydoc.apply_update(row.yjs_state)
-        else:
-            # Seed from S3 main.tex so first-ever session starts from the
-            # canonical text. Empty string if the file doesn't exist yet.
-            try:
-                main_text, _ = read_document(owner_id, project_id)
-            except Exception:
-                main_text = ""
-            if main_text:
-                ytext += main_text
+
+        if kind == "latex":
+            # Ensure the files Y.Map exists. `doc.get(key, type=Map)` is a
+            # no-op when the snapshot already populated it; on a fresh doc
+            # it materializes an empty Y.Map under "files".
+            files_map = ydoc.get(LATEX_FILES_KEY, type=Map)
+            # Legacy migration: a snapshot from before per-file storage will
+            # have a non-empty Y.Text at "source" and an empty files map.
+            # Move that text into files["main.tex"] so the new code path
+            # finds it. We don't delete "source" — keeping it empty-friendly
+            # for any straggler tooling, and it costs ~0 bytes once empty.
+            legacy = ydoc.get(LATEX_ROOT_KEY, type=Text)
+            legacy_str = str(legacy)
+            if legacy_str and "main.tex" not in files_map:
+                migrated = Text()
+                files_map["main.tex"] = migrated
+                migrated += legacy_str
+                print(
+                    f"[COLLAB] migrated legacy 'source' Y.Text "
+                    f"({len(legacy_str)} chars) into files['main.tex'] "
+                    f"for project {project_id}"
+                )
 
         session = CollabSession(
             project_id=project_id,
             owner_id=owner_id,
             ydoc=ydoc,
+            kind=kind,
             last_snapshot_at=time.monotonic(),
         )
-        _sessions[project_id] = session
+        _sessions[reg_key] = session
         return session
 
 
-def get_session(project_id: str) -> CollabSession | None:
-    return _sessions.get(project_id)
+def get_session(project_id: str, kind: str = "latex") -> CollabSession | None:
+    return _sessions.get((project_id, kind))
 
 
 def schedule_eviction(session: CollabSession) -> None:
@@ -321,7 +419,7 @@ def schedule_eviction(session: CollabSession) -> None:
                     await session.snapshot_now()
                 except Exception:
                     pass
-            _sessions.pop(session.project_id, None)
+            _sessions.pop((session.project_id, session.kind), None)
         except asyncio.CancelledError:
             pass
 

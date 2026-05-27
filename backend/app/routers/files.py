@@ -56,12 +56,17 @@ async def _get_owner_id(db: AsyncSession, project_id: str, user_id: str) -> str:
 
 
 def _sync_to_cache(owner_id: str, project_id: str, rel_path: str, data: bytes):
-    """Write a file to local cache so it's available for compilation."""
+    """Write a file to local cache so it's available for compilation, and
+    stamp the cache manifest with the same bytes' ETag so the next
+    sync_to_cache sees "hash matched" instead of re-pulling bytes we
+    already have on disk."""
+    from app.services.s3_store import set_manifest_entry, _etag_for_bytes
     cache_dir = get_cache_dir(owner_id, project_id)
     local_path = os.path.join(cache_dir, rel_path)
     os.makedirs(os.path.dirname(local_path), exist_ok=True)
     with open(local_path, "wb") as f:
         f.write(data)
+    set_manifest_entry(cache_dir, rel_path, _etag_for_bytes(data))
 
 
 def _delete_from_cache(owner_id: str, project_id: str, rel_path: str):
@@ -107,7 +112,22 @@ async def read_file(project_id: str, file_path: str, user: dict = Depends(get_cu
             return {"content": content, "path": file_path}
         else:
             data = file_store.read_file_bytes(owner_id, project_id, file_path)
-            return Response(content=data, media_type="application/octet-stream")
+            # Map common asset extensions to real MIME types so the frontend
+            # can pass the bytes straight to <img> / <iframe> via a blob URL
+            # instead of having to introspect a generic octet-stream.
+            binary_media_types = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".gif": "image/gif",
+                ".webp": "image/webp",
+                ".svg": "image/svg+xml",
+                ".bmp": "image/bmp",
+                ".ico": "image/x-icon",
+                ".pdf": "application/pdf",
+            }
+            media_type = binary_media_types.get(ext.lower(), "application/octet-stream")
+            return Response(content=data, media_type=media_type)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="File not found")
     except ValueError as e:

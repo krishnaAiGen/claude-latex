@@ -241,13 +241,21 @@ export async function synctexLookup(
 // this endpoint must send the JWT in the `Authorization: Bearer` header.
 // react-pdf accepts a `{ url, httpHeaders }` object on its <Document file=…>
 // prop; use `getPdfFile` below for that path.
-export function getPdfUrl(projectId: string): string {
-  return `${API_BASE}/api/projects/${projectId}/pdf`;
+//
+// `filePath` selects which compiled PDF to serve when the project has more
+// than one .tex file (e.g. chapters/intro.tex → chapters/intro.pdf). Omit
+// to serve main.pdf — the legacy default the backend already honors.
+export function getPdfUrl(projectId: string, filePath?: string | null): string {
+  const base = `${API_BASE}/api/projects/${projectId}/pdf`;
+  if (filePath && filePath.toLowerCase().endsWith(".tex") && filePath !== "main.tex") {
+    return `${base}?file_path=${encodeURIComponent(filePath)}`;
+  }
+  return base;
 }
 
-export function getPdfFile(projectId: string): { url: string; httpHeaders: Record<string, string> } {
+export function getPdfFile(projectId: string, filePath?: string | null): { url: string; httpHeaders: Record<string, string> } {
   return {
-    url: getPdfUrl(projectId),
+    url: getPdfUrl(projectId, filePath),
     httpHeaders: authHeaders() as Record<string, string>,
   };
 }
@@ -255,8 +263,8 @@ export function getPdfFile(projectId: string): { url: string; httpHeaders: Recor
 // Fetch the PDF as a Blob (for downloads / new-tab opens, which can't send
 // Authorization headers via a plain <a href>). Caller is responsible for
 // revoking the resulting object URL when it's done.
-export async function fetchPdfBlobUrl(projectId: string): Promise<string> {
-  const res = await fetch(getPdfUrl(projectId), { headers: authHeaders() });
+export async function fetchPdfBlobUrl(projectId: string, filePath?: string | null): Promise<string> {
+  const res = await fetch(getPdfUrl(projectId, filePath), { headers: authHeaders() });
   check401(res);
   if (!res.ok) throw new Error("Failed to fetch PDF");
   const blob = await res.blob();
@@ -278,6 +286,29 @@ export async function readFile(projectId: string, path: string): Promise<string>
   check401(res); if (!res.ok) throw new Error("Failed to read file");
   const data = await res.json();
   return data.content;
+}
+
+/**
+ * Fetch a project file (image, PDF, anything binary) as a blob URL. Caller
+ * must `URL.revokeObjectURL` when the view unmounts or the path changes,
+ * otherwise the browser leaks bytes. Returns both the URL and the MIME
+ * type the server set, so the caller can branch render (img vs iframe).
+ */
+export async function readFileAsBlobUrl(
+  projectId: string,
+  path: string,
+): Promise<{ url: string; contentType: string }> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/files/${encodeURIComponent(path)}`,
+    { headers: authHeaders() },
+  );
+  check401(res);
+  if (!res.ok) throw new Error("Failed to read file");
+  const blob = await res.blob();
+  return {
+    url: URL.createObjectURL(blob),
+    contentType: res.headers.get("Content-Type") || blob.type || "application/octet-stream",
+  };
 }
 
 export async function writeFile(projectId: string, path: string, content: string): Promise<void> {

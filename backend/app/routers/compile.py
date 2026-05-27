@@ -20,9 +20,13 @@ from app.models.user import Project
 from app.models.collaboration import ProjectMember
 from app.models.collab import CompileJob
 from app.services.compiler import compile_latex, get_cache_dir, _find_main_tex, _run_pdflatex
-from app.services.s3_store import write_file_text as s3_write, upload_from_dir as s3_upload
+from app.services.s3_store import (
+    write_file_text as s3_write,
+    upload_from_dir as s3_upload,
+    set_manifest_entry as s3_set_manifest_entry,
+    _etag_for_bytes as s3_etag_for_bytes,
+)
 from app.services.collab_session import get_session
-from app.services.document_store import read_document
 from app.middleware.auth import get_current_user
 
 router = APIRouter()
@@ -71,15 +75,33 @@ async def _assert_can_compile(db: AsyncSession, project_id: str, user_id: str) -
     return str(project.user_id)
 
 
-def _bg_sync_to_s3(owner_id: str, project_id: str, cache_dir: str, latex_content: str | None):
-    """Background task: sync tex and pdf to S3."""
+def _bg_sync_to_s3(
+    owner_id: str,
+    project_id: str,
+    cache_dir: str,
+    latex_content: str | None,
+    file_path: str | None = None,
+):
+    """Background task: sync the compiled .tex source and its .pdf back to S3.
+
+    When `file_path` is provided we sync that exact file (e.g. chapters/intro.tex
+    and chapters/intro.pdf). Without it we fall back to the project's main .tex.
+    """
     try:
-        tex_path = _find_main_tex(cache_dir)
-        tex_name = os.path.basename(tex_path)
-        pdf_name = os.path.splitext(tex_name)[0] + ".pdf"
+        from app.services.compiler import _resolve_compile_target
+        tex_path = _resolve_compile_target(cache_dir, file_path)
+        # Relative path within the project (preserves subdirs for non-main files).
+        rel_tex = os.path.relpath(tex_path, cache_dir)
+        pdf_rel = os.path.splitext(rel_tex)[0] + ".pdf"
         if latex_content:
-            s3_write(owner_id, project_id, tex_name, latex_content)
-        s3_upload(owner_id, project_id, cache_dir, pdf_name)
+            s3_write(owner_id, project_id, rel_tex, latex_content)
+            # Stamp the cache manifest with the bytes we just uploaded so
+            # the next sync_to_cache sees "hash matched" and skips this
+            # file. s3_upload below already does the same for the PDF.
+            s3_set_manifest_entry(
+                cache_dir, rel_tex, s3_etag_for_bytes(latex_content.encode("utf-8"))
+            )
+        s3_upload(owner_id, project_id, cache_dir, pdf_rel)
     except Exception:
         pass  # S3 sync failure shouldn't break anything
 
@@ -91,9 +113,15 @@ async def run_collab_compile(
     owner_id: str,
     triggered_by: str,
     triggered_by_name: str,
+    file_path: str | None = None,
 ) -> None:
-    """Materialize the live Y.Doc text and run pdflatex, then broadcast the
-    result to every collaborator on this project.
+    """Materialize the live Y.Doc text for `file_path` and run pdflatex, then
+    broadcast the result to every collaborator on this project.
+
+    `file_path` is the file the triggering client is currently editing. It
+    selects which entry in the latex Y.Map gets materialized and which file
+    on disk receives the live text before pdflatex runs. When omitted
+    (legacy clients, S3-fallback path), the project's main.tex is used.
 
     Compiles are serialized per-project via `CollabSession.compile_lock`. If a
     second compile arrives while one is already running, the queued one
@@ -108,14 +136,34 @@ async def run_collab_compile(
     # compile.py and vice versa via the WS handler entry point).
     from app.routers.ws import broadcast_to_project
 
+    # Normalize: an empty string is the same as "not provided" for our purposes.
+    if not file_path:
+        file_path = None
+
+    from app.services.s3_store import read_file_text as s3_read_text
+
+    target_file = file_path or "main.tex"
     session = get_session(project_id)
     if session is None:
-        # No active CRDT session — fall back to reading from S3 main.tex.
-        # This is rare (e.g. someone calls compile via WS without ever
-        # opening the editor) but harmless.
-        latex_content, _ = read_document(owner_id, project_id)
+        # No active CRDT session — fall back to reading from S3. Without an
+        # active session we don't have per-file CRDT state to consult, so
+        # honor the requested file_path by reading it directly from S3.
+        try:
+            latex_content = s3_read_text(owner_id, project_id, target_file)
+        except Exception:
+            latex_content = ""
     else:
-        latex_content = session.materialize_text()
+        latex_content = session.materialize_file_text(target_file)
+        # Cold-start fallback: when the active client just opened this file
+        # the per-file Y.Text exists in the Y.Map but may still be empty —
+        # its seed-from-S3 update hasn't synced to the server yet. Read S3
+        # directly so the very first compile has real content instead of
+        # blanking main.tex with an empty string.
+        if not latex_content:
+            try:
+                latex_content = s3_read_text(owner_id, project_id, target_file)
+            except Exception:
+                latex_content = ""
 
     job_id = str(uuid.uuid4())
 
@@ -159,22 +207,30 @@ async def run_collab_compile(
         })
 
         # Persist the live text to S3 first so the compiler reads the right thing.
-        # compile_latex() writes main.tex into the local cache_dir itself.
-        result = await compile_latex(owner_id, project_id, latex_content)
+        # compile_latex() writes the target .tex into the local cache_dir itself.
+        result = await compile_latex(owner_id, project_id, latex_content, file_path=file_path)
 
         if result.success:
             cache_dir = get_cache_dir(owner_id, project_id)
             try:
                 # Sync inline so the broadcast PDF URL is hot in S3 for any
                 # client that loads via the S3-fallback path.
-                _bg_sync_to_s3(owner_id, project_id, cache_dir, latex_content)
+                _bg_sync_to_s3(owner_id, project_id, cache_dir, latex_content, file_path=file_path)
             except Exception:
                 pass
 
-        # Bare PDF URL. The FE's `refreshPdf()` already appends `?t=<ts>` for
-        # cache-busting; if we put `?v=<job_id>` here too the FE produces
-        # `?v=...?t=...` (two `?`s) and pdfjs 404s.
-        pdf_url = f"/api/projects/{project_id}/pdf" if result.success else None
+        # PDF URL — include file_path so the GET /pdf endpoint serves the right
+        # output (e.g. chapters/intro.pdf for chapters/intro.tex). The FE's
+        # `refreshPdf()` already appends `?t=<ts>` for cache-busting; we use
+        # `&` here so the resulting URL is well-formed when `?t=` is appended.
+        if result.success:
+            if file_path:
+                from urllib.parse import quote
+                pdf_url = f"/api/projects/{project_id}/pdf?file_path={quote(file_path, safe='')}"
+            else:
+                pdf_url = f"/api/projects/{project_id}/pdf"
+        else:
+            pdf_url = None
         new_status = "success" if result.success else "error"
 
         async with AsyncSessionLocal() as db:
@@ -213,16 +269,28 @@ async def compile_document(
 ):
     owner_id = await _assert_can_compile(db, project_id, user["id"])
     latex_content = body.latex_content if body else None
+    file_path = body.file_path if body else None
 
-    result = await compile_latex(owner_id, project_id, latex_content)
+    result = await compile_latex(owner_id, project_id, latex_content, file_path=file_path)
 
     if result.success:
         cache_dir = get_cache_dir(owner_id, project_id)
-        background_tasks.add_task(_bg_sync_to_s3, owner_id, project_id, cache_dir, latex_content)
+        background_tasks.add_task(
+            _bg_sync_to_s3, owner_id, project_id, cache_dir, latex_content, file_path
+        )
+
+    if result.success:
+        if file_path:
+            from urllib.parse import quote
+            pdf_url = f"/api/projects/{project_id}/pdf?file_path={quote(file_path, safe='')}"
+        else:
+            pdf_url = f"/api/projects/{project_id}/pdf"
+    else:
+        pdf_url = None
 
     return {
         "success": result.success,
-        "pdf_url": f"/api/projects/{project_id}/pdf" if result.success else None,
+        "pdf_url": pdf_url,
         "log": result.log,
         "errors": [asdict(e) for e in result.errors],
         "warnings": result.warnings,
@@ -321,12 +389,16 @@ async def synctex_lookup(
 @router.get("/projects/{project_id}/pdf")
 async def get_pdf(
     project_id: str,
+    file_path: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Serve PDF from local cache, falling back to S3 on cache miss (e.g. after server restart).
 
-    Auth moved off the URL (audit C4): clients now send `Authorization: Bearer <jwt>`
+    `file_path` selects which compiled PDF to serve (e.g. chapters/intro.tex → chapters/intro.pdf).
+    Without it we serve main.pdf — the legacy behavior.
+
+    Auth moved off the URL (audit C4): clients send `Authorization: Bearer <jwt>`
     via the standard middleware. The previous `?token=…` query param leaked the JWT
     into browser history, Referer, proxy logs, and Sentry breadcrumbs. The frontend's
     react-pdf <Document> passes the same JWT via httpHeaders.
@@ -336,12 +408,26 @@ async def get_pdf(
     user_id = user["id"]
     owner_id = await _get_owner_id(db, project_id, user_id)
     cache_dir = get_cache_dir(owner_id, project_id)
-    pdf_path = os.path.join(cache_dir, "main.pdf")
+
+    # Resolve which PDF to serve. Path-traversal guard: candidate must live
+    # under the project's cache directory.
+    abs_cache = os.path.abspath(cache_dir)
+    if file_path and file_path.lower().endswith(".tex"):
+        candidate = os.path.abspath(os.path.join(abs_cache, os.path.splitext(file_path)[0] + ".pdf"))
+        if not (candidate == abs_cache or candidate.startswith(abs_cache + os.sep)):
+            raise HTTPException(status_code=400, detail="Invalid file_path")
+        pdf_path = candidate
+        # S3 key uses the same relative layout as the cache.
+        s3_key = os.path.relpath(candidate, abs_cache)
+    else:
+        pdf_path = os.path.join(abs_cache, "main.pdf")
+        s3_key = "main.pdf"
 
     if not os.path.exists(pdf_path):
         # Cache miss — try S3 (covers server restarts, new replicas, etc.)
         try:
-            pdf_bytes = s3_read_file(owner_id, project_id, "main.pdf")
+            pdf_bytes = s3_read_file(owner_id, project_id, s3_key)
+            os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
             with open(pdf_path, "wb") as f:
                 f.write(pdf_bytes)
         except Exception:

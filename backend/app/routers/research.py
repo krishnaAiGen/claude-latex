@@ -508,13 +508,18 @@ async def ask_paper(
     from openai import AsyncOpenAI
     from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
 
-    # Check quota before answering paper questions (RAG + LLM call below)
+    # Check quota before answering paper questions (RAG + LLM call below).
+    # Pass project_id so the project owner is billed, and stash the billed
+    # user id in the context var so record_usage attributes correctly.
     from app.services.usage_tracker import (
         check_quota,
         void_reservation,
         record_usage,
+        usage_billed_user_id_ctx,
     )
-    allowed, _, reason, reservation_id = await check_quota(user["id"])
+    allowed, _, reason, reservation_id, billed_uid = await check_quota(
+        user["id"], project_id=project_id
+    )
     if not allowed:
         code = "out_of_credits"
         msg = (
@@ -523,6 +528,7 @@ async def ask_paper(
             else "No credits remaining. Top up or add a coupon to continue."
         )
         raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
+    usage_billed_user_id_ctx.set(billed_uid)
 
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:

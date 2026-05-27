@@ -156,14 +156,19 @@ async def generate_summary(
 ):
     await _require_role(db, project_id, user["id"], "owner")
 
-    # Check quota before generating AI summary
+    # Check quota before generating AI summary. Pass project_id so the
+    # owner is billed (consistent with the WS chat path), and stash the
+    # billed user in the context var so record_usage attributes correctly.
     from app.services.usage_tracker import (
         check_quota,
         void_reservation,
         usage_user_id_ctx,
         usage_project_id_ctx,
+        usage_billed_user_id_ctx,
     )
-    allowed, _, reason, reservation_id = await check_quota(user["id"])
+    allowed, _, reason, reservation_id, billed_uid = await check_quota(
+        user["id"], project_id=project_id
+    )
     if not allowed:
         code = "out_of_credits"
         msg = (
@@ -175,6 +180,7 @@ async def generate_summary(
 
     usage_user_id_ctx.set(user["id"])
     usage_project_id_ctx.set(project_id)
+    usage_billed_user_id_ctx.set(billed_uid)
 
     try:
         diff_stats = compute_diff_stats(body.main_content, body.draft_content)
