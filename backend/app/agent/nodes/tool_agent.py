@@ -267,15 +267,17 @@ AVAILABLE REFERENCES — the full content of a referenced collection. Pick the r
 
 Rules:
 - NEVER call `paper_search` (the global Semantic Scholar tool) on this turn. It is available only as a last resort and only if the user explicitly authorizes widening.
-- If nothing in the referenced collection fits the user's request, reply with EXACTLY this sentence and stop — do NOT emit \\cite{} or SEARCH/REPLACE blocks:
+- If nothing in the referenced collection fits the user's request, reply with EXACTLY this sentence and stop — do NOT emit \\cite{} or unified diff blocks:
   "I couldn't find a fit in your referenced collection. Should I widen the search to Semantic Scholar?"
 - Multiple referenced collections are one combined pool. Dedupe by paper title.
-- Generate LaTeX modifications with SEARCH/REPLACE blocks (same format as normal):
-  <<<SEARCH
-  exact lines from document
-  >>>REPLACE
-  replacement lines with \\cite{} added
-  <<<END
+- Generate LaTeX modifications as unified diffs:
+  --- main.tex
+  +++ main.tex
+  @@ ... @@
+   context line above
+  -line to remove
+  +replacement line with \\cite{} added
+   context line below
 - Use \\cite{key} with authorYear keys (e.g., \\cite{smith2023}). Generate BibTeX entries directly from the metadata in the references block — do NOT re-search for them.
 
 CRITICAL — Anti-hallucination:
@@ -293,12 +295,14 @@ You decide the search strategy based on the user's request:
 
 You decide when you have enough results. Keep searching only until you've found what's needed.
 
-After collecting papers, generate LaTeX modifications using SEARCH/REPLACE blocks:
-<<<SEARCH
-exact lines from document
->>>REPLACE
-replacement lines with \\cite{} added
-<<<END
+After collecting papers, generate LaTeX modifications as unified diffs:
+--- main.tex
++++ main.tex
+@@ ... @@
+ context line above
+-line to remove
++replacement line with \\cite{} added
+ context line below
 
 Rules:
 - Use \\cite{key} where key is authorYear format (e.g., \\cite{smith2023})
@@ -645,6 +649,14 @@ async def tool_agent(state: AgentState) -> dict:
     tlog.log_llm_call(1, model)
     tlog.log_llm_prompt(active_system, user_content)
 
+    from app.agent.editor_logger import EditorLogger
+    elog = EditorLogger(
+        project_id=state.get("project_id") or "unknown",
+        instruction=instruction,
+        model=model,
+    )
+    elog.log_react_input(active_system, user_content)
+
     if refs:
         await _send_tool_status(
             "Init",
@@ -833,6 +845,8 @@ async def tool_agent(state: AgentState) -> dict:
                 f"{len(partial_papers)} papers, {len(partial_queries)} queries, "
                 f"verdict={assessment['verdict']}"
             )
+            elog.log_react_messages(messages_so_far)
+            elog.close()
             tlog.log_final_output(len(partial_papers), False, len(card_md))
             tlog.close()
             _active_collection_ctx.reset(_collection_token)
@@ -864,6 +878,8 @@ async def tool_agent(state: AgentState) -> dict:
             prompt=SystemMessage(content=active_system),
         )
         messages = await _run_react(react_fallback, [HumanMessage(content=user_content)])
+
+    elog.log_react_messages(messages)
 
     # Extract final response from the last AI message
     final_content = ""
@@ -912,7 +928,7 @@ async def tool_agent(state: AgentState) -> dict:
             print(f"[TOOL_AGENT]   • {p.get('title', '?')[:60]} ({p.get('year', '?')})")
         if len(all_papers) > 5:
             print(f"[TOOL_AGENT]   ... and {len(all_papers) - 5} more")
-    has_patches = "<<<SEARCH" in final_content
+    has_patches = ("--- " in final_content and "+++ " in final_content and "@@ " in final_content)
     print(f"[TOOL_AGENT] Has patches: {has_patches} | Response: {len(final_content)} chars")
     print(f"{'='*60}\n")
 
@@ -956,7 +972,7 @@ async def tool_agent(state: AgentState) -> dict:
     # a small light-model assessment and emit the same A/B/C pause card the
     # recursion-limit branch uses (Step 3c). Both branches share helpers.
     no_papers = len(all_papers) == 0
-    no_patches = "<<<SEARCH" not in final_content
+    no_patches = not ("--- " in final_content and "+++ " in final_content and "@@ " in final_content)
     llm_signalled = bool(_INSUFFICIENT_PHRASES.search(final_content or ""))
     should_pause = (
         not was_truncated
@@ -987,6 +1003,7 @@ async def tool_agent(state: AgentState) -> dict:
             f"papers={len(all_papers)}, no_patches={no_patches}, "
             f"llm_signalled={llm_signalled}"
         )
+        elog.close()
         tlog.log_final_output(len(all_papers), False, len(card_md))
         tlog.close()
         _active_collection_ctx.reset(_collection_token)
@@ -1001,29 +1018,34 @@ async def tool_agent(state: AgentState) -> dict:
             "messages": [AIMessage(content=card_md)],
         }
 
-    # Apply SEARCH/REPLACE patches if present
+    # Apply udiff patches if present
     modified_latex = None
     raw_patches = None
     diff = None
 
-    if "<<<SEARCH" in final_content:
-        from app.agent.nodes.modify_latex import apply_patches
+    _has_udiff = "--- " in final_content and "+++ " in final_content and "@@ " in final_content
+    if _has_udiff:
+        from app.agent.nodes.modify_latex import apply_response
         from app.services.diff import compute_diff
 
-        patched = apply_patches(state["latex_content"], final_content)
+        apply_result, all_hunks = apply_response(state["latex_content"], final_content)
+        elog.log_parsed_hunks(all_hunks)
+        elog.log_apply_result(apply_result, pass_name="tool_agent_udiff")
+        patched = apply_result.document
         if patched != state["latex_content"]:
             modified_latex = patched
             raw_patches = final_content
             diff = compute_diff(state["latex_content"], patched)
 
+    elog.close()
     tlog.close()
     _active_collection_ctx.reset(_collection_token)
 
     # Truncation path: emit a "reply continue" notice and persist the partial
-    # output. Any complete SEARCH/REPLACE blocks already applied via the block
-    # above; the rest will be generated on the next turn (Step 6).
+    # output. Any complete udiff hunks already applied via the block above;
+    # the rest will be generated on the next turn (Step 6).
     if was_truncated:
-        patches_extracted = final_content.count("<<<END")
+        patches_extracted = final_content.count("\n--- ")
         applied_str = (
             f"Applied **{patches_extracted}** complete edit(s) so far. "
             if patches_extracted > 0

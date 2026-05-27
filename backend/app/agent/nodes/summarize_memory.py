@@ -22,7 +22,7 @@ Capture:
 - Any pending tasks the user mentioned but weren't completed yet
 
 Do NOT include:
-- Raw LaTeX code or SEARCH/REPLACE patches
+- Raw LaTeX code or diff patches
 - Technical details of how changes were applied
 - Repetitive information already in the previous summary
 

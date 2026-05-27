@@ -17,10 +17,17 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # Model tiers — light (router/keywords) < medium (review, chat) < heavy (LaTeX edits, research_agent fallback)
-    heavy_model: str = "anthropic/claude-sonnet-4-6"       # Chat agent (LaTeX editing, AI assistant) — Sonnet 4.6 (reverted from Gemini 3.5 Flash; Flash's SEARCH/REPLACE format adherence was unreliable, will revisit after migrating to structured output)
+    heavy_model: str = "anthropic/claude-sonnet-4-6"       # Chat agent default — Sonnet 4.6. Editor mode now uses `editor_model` (cheap-first) with Sonnet 4.6 as the apply-failure fallback; tolerant udiff matcher absorbs the whitespace drift that broke the prior Gemini 3.5 Flash attempt.
     medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
     synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
     research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
+
+    # Editor mode — udiff format with 4-tier tolerant matcher. Primary model
+    # emits unified diffs; on any hunk-apply failure, the partially-applied doc
+    # plus the failed hunks are sent to editor_fallback_model for regeneration
+    # against the current state (Strategy 2 per-hunk fallback).
+    editor_model: str = ""                                  # blank → resolves to heavy_model. Set EDITOR_MODEL=deepseek/deepseek-v4-flash to activate cheap-first editing.
+    editor_fallback_model: str = "anthropic/claude-sonnet-4-6"  # Sonnet retry when the udiff cascade refuses one or more hunks
 
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
@@ -99,8 +106,9 @@ class Settings(BaseSettings):
     # Review chatbot — model assignments
     chat_router_model: str = "google/gemini-3-flash-preview"   # Query classifier (general vs review) — cheap, fast
     chat_answer_model: str = "deepseek/deepseek-v4-pro"        # Chat response generation — was V3.2
-    review_log: bool = False  # Set REVIEW_LOG=true in .env to enable per-review log files
-    tool_log: bool = False    # Set TOOL_LOG=true in .env to enable per-tool-invocation log files
+    review_log: bool = False   # Set REVIEW_LOG=true in .env to enable per-review log files
+    tool_log: bool = False     # Set TOOL_LOG=true in .env to enable per-tool-invocation log files
+    editor_log: bool = False   # Set EDITOR_LOG=true in .env to enable per-project editor log files (logs/editor/{project_id}.log)
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
     openalex_api_key: str = ""         # Optional: get free key from openalex.org
 
