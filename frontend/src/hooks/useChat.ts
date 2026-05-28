@@ -13,6 +13,7 @@ export function useChat() {
     addMessage,
     setMessages,
     setAgentProcessing,
+    setPendingResponseStartedAt,
     clearStreamingContent,
     clearToolSteps,
     token,
@@ -70,6 +71,7 @@ export function useChat() {
 
       addMessage(userMsg);
       setAgentProcessing(true);
+      setPendingResponseStartedAt(Date.now());
       clearStreamingContent();
       clearToolSteps();
 
@@ -92,6 +94,7 @@ export function useChat() {
       selectionRange,
       addMessage,
       setAgentProcessing,
+      setPendingResponseStartedAt,
       clearStreamingContent,
       clearToolSteps,
       wsSend,

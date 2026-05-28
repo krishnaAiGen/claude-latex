@@ -23,6 +23,21 @@ from app.agent.tool_logger import ToolLogger
 
 logger = logging.getLogger("agent.tool_agent")
 
+# See research_agent for the full rationale. LangGraph's create_react_agent
+# silently returns this exact AIMessage when remaining_steps < 2 and the
+# model wants another tool call — no GraphRecursionError is raised, so our
+# Step 3c recursion-limit handler at line ~739 never fires. Detect the
+# message in the on_chain_end branch and raise a synthetic exception whose
+# class name matches the string check the handler uses.
+_SOFT_LIMIT_MSG = "Sorry, need more steps to process this request."
+
+
+class GraphRecursionError(Exception):
+    """Synthetic stand-in matched by the existing `type(exc).__name__ ==
+    'GraphRecursionError'` check in the recursion-limit handler. Lets us
+    raise from inside _run_react without importing the real langgraph class
+    (the IDE's python resolver can't see langgraph in some setups)."""
+
 # Pause context keyed by project_id. Populated when the ReAct loop hits
 # recursion_limit; injected & cleared on the next tool_agent invocation
 # so the agent resumes with full prior-session awareness instead of
@@ -252,15 +267,17 @@ AVAILABLE REFERENCES — the full content of a referenced collection. Pick the r
 
 Rules:
 - NEVER call `paper_search` (the global Semantic Scholar tool) on this turn. It is available only as a last resort and only if the user explicitly authorizes widening.
-- If nothing in the referenced collection fits the user's request, reply with EXACTLY this sentence and stop — do NOT emit \\cite{} or SEARCH/REPLACE blocks:
+- If nothing in the referenced collection fits the user's request, reply with EXACTLY this sentence and stop — do NOT emit \\cite{} or unified diff blocks:
   "I couldn't find a fit in your referenced collection. Should I widen the search to Semantic Scholar?"
 - Multiple referenced collections are one combined pool. Dedupe by paper title.
-- Generate LaTeX modifications with SEARCH/REPLACE blocks (same format as normal):
-  <<<SEARCH
-  exact lines from document
-  >>>REPLACE
-  replacement lines with \\cite{} added
-  <<<END
+- Generate LaTeX modifications as unified diffs:
+  --- main.tex
+  +++ main.tex
+  @@ ... @@
+   context line above
+  -line to remove
+  +replacement line with \\cite{} added
+   context line below
 - Use \\cite{key} with authorYear keys (e.g., \\cite{smith2023}). Generate BibTeX entries directly from the metadata in the references block — do NOT re-search for them.
 
 CRITICAL — Anti-hallucination:
@@ -278,12 +295,14 @@ You decide the search strategy based on the user's request:
 
 You decide when you have enough results. Keep searching only until you've found what's needed.
 
-After collecting papers, generate LaTeX modifications using SEARCH/REPLACE blocks:
-<<<SEARCH
-exact lines from document
->>>REPLACE
-replacement lines with \\cite{} added
-<<<END
+After collecting papers, generate LaTeX modifications as unified diffs:
+--- main.tex
++++ main.tex
+@@ ... @@
+ context line above
+-line to remove
++replacement line with \\cite{} added
+ context line below
 
 Rules:
 - Use \\cite{key} where key is authorYear format (e.g., \\cite{smith2023})
@@ -528,11 +547,11 @@ async def tool_agent(state: AgentState) -> dict:
     set_tool_logger(tlog)
 
     model = state.get("model") or settings.heavy_model
+    from app.services.openrouter_extras import openrouter_extra_body
+    extras = openrouter_extra_body(model)
     extra_kwargs: dict = {}
-    # Enable reasoning for DeepSeek V4 Pro, Gemini 3.1 Pro Preview, and Gemini 3.5 Flash
-    ml = model.lower()
-    if ("v4" in ml and "deepseek" in ml) or "gemini-3.1-pro" in ml or "gemini-3.5-flash" in ml:
-        extra_kwargs["model_kwargs"] = {"extra_body": {"reasoning": {"enabled": True}}}
+    if extras:
+        extra_kwargs["extra_body"] = extras
 
     llm = ChatOpenAI(
         model=model,
@@ -630,6 +649,14 @@ async def tool_agent(state: AgentState) -> dict:
     tlog.log_llm_call(1, model)
     tlog.log_llm_prompt(active_system, user_content)
 
+    from app.agent.editor_logger import EditorLogger
+    elog = EditorLogger(
+        project_id=state.get("project_id") or "unknown",
+        instruction=instruction,
+        model=model,
+    )
+    elog.log_react_input(active_system, user_content)
+
     if refs:
         await _send_tool_status(
             "Init",
@@ -699,6 +726,14 @@ async def tool_agent(state: AgentState) -> dict:
                 output = event.get("data", {}).get("output")
                 if isinstance(output, dict) and "messages" in output:
                     collected_messages = output["messages"]
+                    # LangGraph soft-limit fallback (see module-level comment).
+                    # Re-raise so Step 3c's recursion-limit handler runs and
+                    # builds the rich A/B/C pause card instead of letting the
+                    # bare apology text reach the user.
+                    if collected_messages:
+                        last = collected_messages[-1]
+                        if getattr(last, "content", "") == _SOFT_LIMIT_MSG:
+                            raise GraphRecursionError("LangGraph soft step limit")
 
         return collected_messages
 
@@ -810,6 +845,8 @@ async def tool_agent(state: AgentState) -> dict:
                 f"{len(partial_papers)} papers, {len(partial_queries)} queries, "
                 f"verdict={assessment['verdict']}"
             )
+            elog.log_react_messages(messages_so_far)
+            elog.close()
             tlog.log_final_output(len(partial_papers), False, len(card_md))
             tlog.close()
             _active_collection_ctx.reset(_collection_token)
@@ -842,12 +879,24 @@ async def tool_agent(state: AgentState) -> dict:
         )
         messages = await _run_react(react_fallback, [HumanMessage(content=user_content)])
 
+    elog.log_react_messages(messages)
+
     # Extract final response from the last AI message
     final_content = ""
     for m in reversed(messages):
         if hasattr(m, "type") and m.type == "ai" and m.content:
             final_content = m.content
             break
+
+    # Safety net for the LangGraph soft-limit fallback. The detection in
+    # _run_react should have rerouted this through the pause-card handler;
+    # if a future LangGraph version changes the string and our detection
+    # misses, at least tell the user how to keep going.
+    if final_content == _SOFT_LIMIT_MSG:
+        final_content = (
+            f"{_SOFT_LIMIT_MSG} Type **continue** to keep going, or tell me "
+            f"what to focus on next."
+        )
 
     # Collect all papers from tool results
     all_papers = []
@@ -879,7 +928,7 @@ async def tool_agent(state: AgentState) -> dict:
             print(f"[TOOL_AGENT]   • {p.get('title', '?')[:60]} ({p.get('year', '?')})")
         if len(all_papers) > 5:
             print(f"[TOOL_AGENT]   ... and {len(all_papers) - 5} more")
-    has_patches = "<<<SEARCH" in final_content
+    has_patches = ("--- " in final_content and "+++ " in final_content and "@@ " in final_content)
     print(f"[TOOL_AGENT] Has patches: {has_patches} | Response: {len(final_content)} chars")
     print(f"{'='*60}\n")
 
@@ -923,7 +972,7 @@ async def tool_agent(state: AgentState) -> dict:
     # a small light-model assessment and emit the same A/B/C pause card the
     # recursion-limit branch uses (Step 3c). Both branches share helpers.
     no_papers = len(all_papers) == 0
-    no_patches = "<<<SEARCH" not in final_content
+    no_patches = not ("--- " in final_content and "+++ " in final_content and "@@ " in final_content)
     llm_signalled = bool(_INSUFFICIENT_PHRASES.search(final_content or ""))
     should_pause = (
         not was_truncated
@@ -954,6 +1003,7 @@ async def tool_agent(state: AgentState) -> dict:
             f"papers={len(all_papers)}, no_patches={no_patches}, "
             f"llm_signalled={llm_signalled}"
         )
+        elog.close()
         tlog.log_final_output(len(all_papers), False, len(card_md))
         tlog.close()
         _active_collection_ctx.reset(_collection_token)
@@ -968,29 +1018,34 @@ async def tool_agent(state: AgentState) -> dict:
             "messages": [AIMessage(content=card_md)],
         }
 
-    # Apply SEARCH/REPLACE patches if present
+    # Apply udiff patches if present
     modified_latex = None
     raw_patches = None
     diff = None
 
-    if "<<<SEARCH" in final_content:
-        from app.agent.nodes.modify_latex import apply_patches
+    _has_udiff = "--- " in final_content and "+++ " in final_content and "@@ " in final_content
+    if _has_udiff:
+        from app.agent.nodes.modify_latex import apply_response
         from app.services.diff import compute_diff
 
-        patched = apply_patches(state["latex_content"], final_content)
+        apply_result, all_hunks = apply_response(state["latex_content"], final_content)
+        elog.log_parsed_hunks(all_hunks)
+        elog.log_apply_result(apply_result, pass_name="tool_agent_udiff")
+        patched = apply_result.document
         if patched != state["latex_content"]:
             modified_latex = patched
             raw_patches = final_content
             diff = compute_diff(state["latex_content"], patched)
 
+    elog.close()
     tlog.close()
     _active_collection_ctx.reset(_collection_token)
 
     # Truncation path: emit a "reply continue" notice and persist the partial
-    # output. Any complete SEARCH/REPLACE blocks already applied via the block
-    # above; the rest will be generated on the next turn (Step 6).
+    # output. Any complete udiff hunks already applied via the block above;
+    # the rest will be generated on the next turn (Step 6).
     if was_truncated:
-        patches_extracted = final_content.count("<<<END")
+        patches_extracted = final_content.count("\n--- ")
         applied_str = (
             f"Applied **{patches_extracted}** complete edit(s) so far. "
             if patches_extracted > 0

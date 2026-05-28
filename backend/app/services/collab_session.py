@@ -112,6 +112,28 @@ class CollabSession:
         materialize_file_text(path) explicitly."""
         return self.materialize_file_text("main.tex")
 
+    def replace_text(self, new_text: str) -> bytes | None:
+        """Atomically replace the entire Y.Text content and return the CRDT update.
+
+        Used to apply server-side AI edits to the live doc so every connected
+        editor sees the change immediately via the Yjs broadcast (no reload, no
+        manual Accept). Returns the update bytes the caller should broadcast,
+        or None if `new_text` already matches the current materialized text
+        (no-op short-circuit avoids spamming peers with empty deltas).
+        """
+        ytext = self.ydoc.get(DOC_ROOT_KEY, type=Text)
+        current = str(ytext)
+        if current == new_text:
+            return None
+        state_before = self.ydoc.get_state()
+        with self.ydoc.transaction():
+            if len(current) > 0:
+                del ytext[0 : len(current)]
+            if new_text:
+                ytext.insert(0, new_text)
+        self.pending_updates += 1
+        return self.ydoc.get_update(state_before)
+
     # ─── State sync (Yjs protocol step 1 / 2) ───────────────────────────
 
     def encode_state_vector(self) -> bytes:

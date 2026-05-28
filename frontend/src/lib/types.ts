@@ -5,8 +5,20 @@ export interface ModelOption {
   inputPrice: string;
   outputPrice: string;
   reasoning?: boolean;
+  // `disabled: true` and `disabledInModes` keep the entry visible-but-greyed
+  // (sorted to bottom of the dropdown). `hideInModes` is stronger — the entry
+  // is filtered out entirely for that mode. Use hideInModes when the model
+  // shouldn't be offered at all (e.g. unsupported in research), reserve the
+  // disabled variants for "coming soon" / "not yet enabled here" affordances.
   disabled?: boolean;
   disabledInModes?: AppMode[];
+  hideInModes?: AppMode[];
+  // 1-3 signal bars (network-strength style). Lets users pick by trade-off
+  // instead of by tier+price alone. Rankings the dropdown reflects today:
+  //   Reasoning: V4 Pro ≈ Sonnet 4.6 > V4 Flash > Gemini 3 Flash
+  //   Speed:    Gemini 3 Flash > Sonnet 4.6 ≈ V4 Flash > V4 Pro
+  reasoningScore?: 1 | 2 | 3;
+  speedScore?: 1 | 2 | 3;
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
@@ -147,6 +159,9 @@ export interface ChatMessageData {
   // Snapshot of tool-step timeline frozen into a stopped/paused assistant message.
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
   kind?: "divider";
+  // Wall-clock ms from user-message send → assistant-message finalize. Surfaced as
+  // a subtle footer chip so model-vs-model latency is visible while benchmarking.
+  durationMs?: number;
 }
 
 export interface AgentResponse {
@@ -315,7 +330,7 @@ export type WSMessage =
       errors?: CompilationError[];
       warnings?: string[];
     }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; code?: string }
   | { type: "main_updated"; version_number: number; pushed_by: string; ai_summary: string }
   | { type: "presence_join"; user_id: string; name: string; role: string }
   | { type: "presence_leave"; user_id: string }
@@ -327,6 +342,7 @@ export type WSMessage =
   | { type: "research_chat_response"; message: string }
   | { type: "research_stopped"; message: string }
   | { type: "research_paused"; message: string }
+  | { type: "research_status"; in_progress: boolean }
   // Yjs collab — awareness (cursors / selections / colors) over JSON. Yjs
   // sync deltas themselves travel as binary frames and are handled outside
   // this discriminated union.

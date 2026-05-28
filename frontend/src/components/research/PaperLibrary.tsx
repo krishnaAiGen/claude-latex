@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { fetchResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
+import { fetchAllResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
 import PaperRow from "./PaperRow";
 import type { ResearchPaperData } from "@/lib/types";
 
@@ -49,7 +49,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   }, [highlightPaperId, setResearchLibraryFilters]);
 
   const loadPapers = useCallback(() => {
-    fetchResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
+    fetchAllResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
   }, [projectId, setResearchPapers]);
 
   useEffect(() => { loadPapers(); }, [loadPapers]);

@@ -21,7 +21,8 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { latex } from "codemirror-lang-latex";
 import { Decoration, type DecorationSet } from "@codemirror/view";
 import { MergeView, goToNextChunk } from "@codemirror/merge";
-import { yCollab } from "y-codemirror.next";
+import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+import * as Y from "yjs";
 
 // ── Compartments for dynamic reconfiguration ────────────────────────────────
 const themeCompartment = new Compartment();
@@ -225,8 +226,13 @@ export default function EditorPanel() {
     // in its dep array), rebuilding the editor bound to the correct
     // shared Y.Text.
     const fileYText = latexCollab ? latexCollab.getOrCreateFileText(activeFilePath) : null;
+    // UndoManager must be created before yCollab so it's wired in from the
+    // first keystroke. Without it, yCollab has no undo history and Ctrl+Z
+    // silently no-ops (the standalone `history()` extension is intentionally
+    // excluded in collab mode to avoid double-tracking).
+    const undoManager = fileYText ? new Y.UndoManager(fileYText) : null;
     const collabExtensions = latexCollab && fileYText
-      ? [yCollab(fileYText, latexCollab.provider.awareness)]
+      ? [yCollab(fileYText, latexCollab.provider.awareness, { undoManager: undoManager ?? false })]
       : [];
     const initialDoc = fileYText ? fileYText.toString() : latexContent;
 
@@ -252,7 +258,9 @@ export default function EditorPanel() {
         EditorState.tabSize.of(2),
         keymap.of([
           ...defaultKeymap,
-          ...historyKeymap,
+          // yUndoManagerKeymap maps Ctrl-z/Ctrl-y to the Y.UndoManager.
+          // In standalone mode fall back to the standard historyKeymap.
+          ...(undoManager ? yUndoManagerKeymap : historyKeymap),
           ...searchKeymap,
           ...foldKeymap,
           ...completionKeymap,
@@ -342,6 +350,7 @@ export default function EditorPanel() {
 
     return () => {
       view.destroy();
+      undoManager?.destroy();
       viewRef.current = null;
       editorViewRef.current = null;
     };

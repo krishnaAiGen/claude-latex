@@ -8,6 +8,8 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp } from "lucide-react";
 import type { ChatMessageData } from "@/lib/types";
+import { preprocessLatex } from "@/lib/preprocessLatex";
+import { formatDuration } from "@/lib/formatDuration";
 import FeedbackButtons from "./FeedbackButtons";
 
 // Highlight /research[/<proj>[/<paper>]] tokens inline. Used in the plain-text user
@@ -145,70 +147,120 @@ function LaTeXPreview({ code }: { code: string }) {
  * Pre-process content to convert LaTeX environments to KaTeX-compatible format.
  * Converts \begin{equation}...\end{equation} to $$...$$ so remark-math can parse them.
  */
-function preprocessLatex(content: string): string {
-  let r = content;
-
-  // Convert LaTeX math environments to $$ blocks
-  r = r.replace(
-    /\\begin\{(equation|align|gather|multline)\*?\}([\s\S]*?)\\end\{\1\*?\}/g,
-    (_m, _e, inner) => `\n$$\n${inner.trim()}\n$$\n`
-  );
-
-  // Convert \[ ... \] to $$
-  r = r.replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner) => `\n$$\n${inner.trim()}\n$$\n`);
-
-  // Convert LaTeX text commands to markdown equivalents
-  r = r.replace(/\\textbf\{([^}]*)\}/g, "**$1**");
-  r = r.replace(/\\textit\{([^}]*)\}/g, "*$1*");
-  r = r.replace(/\\emph\{([^}]*)\}/g, "*$1*");
-  r = r.replace(/\\underline\{([^}]*)\}/g, "<u>$1</u>");
-  r = r.replace(/\\paragraph\{([^}]*)\}/g, "\n\n**$1**\n\n");
-  r = r.replace(/\\subparagraph\{([^}]*)\}/g, "\n\n*$1*\n\n");
-  r = r.replace(/\\section\*?\{([^}]*)\}/g, "\n\n## $1\n\n");
-  r = r.replace(/\\subsection\*?\{([^}]*)\}/g, "\n\n### $1\n\n");
-  r = r.replace(/\\subsubsection\*?\{([^}]*)\}/g, "\n\n#### $1\n\n");
-
-  // Convert \cite{...} to readable format
-  r = r.replace(/\\cite[pt]?\{([^}]*)\}/g, "[$1]");
-
-  // Convert \label{...} and \ref{...}
-  r = r.replace(/\\label\{([^}]*)\}/g, "");
-  r = r.replace(/\\(?:eq)?ref\{([^}]*)\}/g, "($1)");
-
-  // Convert itemize/enumerate to markdown lists
-  r = r.replace(/\\begin\{itemize\}/g, "");
-  r = r.replace(/\\end\{itemize\}/g, "");
-  r = r.replace(/\\begin\{enumerate\}/g, "");
-  r = r.replace(/\\end\{enumerate\}/g, "");
-  r = r.replace(/\\item\s*/g, "- ");
-
-  // Clean up remaining LaTeX commands that don't render
-  r = r.replace(/\\qed/g, "\\square");
-  r = r.replace(/\\quad/g, "  ");
-  r = r.replace(/\\qquad/g, "    ");
-  r = r.replace(/\\noindent\s*/g, "");
-  r = r.replace(/\\hfill/g, "");
-  r = r.replace(/\\\\(?!\n)/g, "\n");
-
-  // Clean up excessive newlines
-  r = r.replace(/\n{4,}/g, "\n\n\n");
-
-  return r;
-}
 
 interface Patch { search: string; replace: string; }
 
-function extractPatches(content: string): { text: string; patches: Patch[] } {
+// Parse a single unified-diff block into one Patch per hunk. Each hunk becomes
+// a before/after pair so the existing DiffCard (with LaTeX preview) can render
+// it without modification.
+function parseDiffBlock(block: string): Patch[] {
   const patches: Patch[] = [];
-  const text = content.replace(
+  const lines = block.split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    if (!lines[i].startsWith("@@")) {
+      i++;
+      continue;
+    }
+    i++;
+    const pre: string[] = [];
+    const post: string[] = [];
+    while (i < lines.length) {
+      const l = lines[i];
+      if (l.startsWith("@@") || l.startsWith("--- ") || l.startsWith("+++ ")) break;
+      if (l.startsWith("+")) post.push(l.substring(1));
+      else if (l.startsWith("-")) pre.push(l.substring(1));
+      else if (l.startsWith(" ")) {
+        pre.push(l.substring(1));
+        post.push(l.substring(1));
+      }
+      // Blank lines (l === "") are skipped — they're either trailing or
+      // between-hunk separators that have already been consumed by the @@ check.
+      i++;
+    }
+    // Strip trailing blank context lines that snuck in.
+    while (pre.length > 0 && post.length > 0 && pre[pre.length - 1] === "" && post[post.length - 1] === "") {
+      pre.pop();
+      post.pop();
+    }
+    if (pre.length || post.length) {
+      patches.push({ search: pre.join("\n"), replace: post.join("\n") });
+    }
+  }
+  return patches;
+}
+
+// Walk the message body, replace each unified-diff block with placeholder tokens
+// that the renderer turns into DiffCard components. Tolerates an optional
+// ```diff fence wrapping the block. Old SEARCH/REPLACE-format messages in chat
+// history are still rendered via the legacy extractor below for backward compat.
+function extractDiffs(content: string): { text: string; patches: Patch[] } {
+  const patches: Patch[] = [];
+  const lines = content.split("\n");
+  const out: string[] = [];
+
+  const isDiffContentLine = (l: string) =>
+    l.startsWith("@@") ||
+    l.startsWith("+") ||
+    l.startsWith("-") ||
+    l.startsWith(" ") ||
+    l === "";
+
+  let i = 0;
+  while (i < lines.length) {
+    // Optional ```diff (or bare ```) fence preceding a diff header.
+    let fenceConsumed = false;
+    let scan = i;
+    const fenceLine = lines[scan]?.trim();
+    if ((fenceLine === "```diff" || fenceLine === "```") &&
+        lines[scan + 1]?.startsWith("--- ") &&
+        lines[scan + 2]?.startsWith("+++ ")) {
+      fenceConsumed = true;
+      scan++;
+    }
+
+    if (lines[scan]?.startsWith("--- ") && lines[scan + 1]?.startsWith("+++ ")) {
+      const block: string[] = [lines[scan], lines[scan + 1]];
+      let j = scan + 2;
+      while (j < lines.length) {
+        const l = lines[j];
+        if (fenceConsumed && l.trim() === "```") { j++; break; }
+        if (l.startsWith("--- ") && lines[j + 1]?.startsWith("+++ ")) break;
+        if (!isDiffContentLine(l)) break;
+        block.push(l);
+        j++;
+      }
+      const blockPatches = parseDiffBlock(block.join("\n"));
+      if (blockPatches.length > 0) {
+        const startIdx = patches.length;
+        patches.push(...blockPatches);
+        out.push(
+          Array.from({ length: blockPatches.length }, (_, k) => `%%PATCH_${startIdx + k}%%`).join("\n")
+        );
+        i = j;
+        continue;
+      }
+    }
+    out.push(lines[i]);
+    i++;
+  }
+
+  let text = out.join("\n");
+
+  // Legacy SEARCH/REPLACE format — keeps historical chat messages rendering.
+  text = text.replace(
     /<<<SEARCH\n([\s\S]*?)>>>REPLACE\n([\s\S]*?)<<<END/g,
     (_m, search, replace) => {
       patches.push({ search: search.trimEnd(), replace: replace.trimEnd() });
       return `%%PATCH_${patches.length - 1}%%`;
     }
   );
+
   return { text, patches };
 }
+
+// Kept as an alias so existing call sites continue to work.
+const extractPatches = extractDiffs;
 
 /** Render LaTeX diff content as real math. Wraps bare math in $$ if no delimiters present. */
 function renderDiffContent(text: string) {
@@ -218,7 +270,7 @@ function renderDiffContent(text: string) {
     processed = `$$\n${processed.trim()}\n$$`;
   }
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}>
       {processed}
     </ReactMarkdown>
   );
@@ -433,7 +485,7 @@ export default function ChatMessage({ message, priorMessages, model, projectId }
                 }
                 if (!part.trim()) return null;
                 return (
-                  <ReactMarkdown key={i} remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={ASSISTANT_MD_COMPONENTS}>
+                  <ReactMarkdown key={i} remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={ASSISTANT_MD_COMPONENTS}>
                     {preprocessLatex(part)}
                   </ReactMarkdown>
                 );
@@ -452,6 +504,14 @@ export default function ChatMessage({ message, priorMessages, model, projectId }
           }}
         >
           <span>{message.timestamp.toLocaleTimeString()}</span>
+          {!isUser && typeof message.durationMs === "number" && (
+            <span
+              title="LLM response time"
+              style={{ color: "var(--ink-4)", fontFamily: "var(--font-mono)", fontSize: 10.5 }}
+            >
+              · {formatDuration(message.durationMs)}
+            </span>
+          )}
           {message.content?.trim() && (
             <button
               onClick={handleCopyMessage}

@@ -163,7 +163,8 @@ async def verify_otp(body: VerifyOtpRequest, db: AsyncSession = Depends(get_db))
             logger.warning("Invite token rejected during verify-otp for %s: %r", body.email, e)
 
     if not user.signup_bonus_granted and not body.invite_token:
-        user.credits_limit = 1000
+        from app.services.entitlements import signup_bonus_credits
+        user.credits_limit = signup_bonus_credits()
         user.signup_bonus_granted = True
 
     await db.commit()
@@ -276,7 +277,8 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
             logger.warning("Invite token rejected during google_auth for %s: %r", email, e)
 
     if is_new_account and not user.signup_bonus_granted and not body.invite_token:
-        user.credits_limit = 1000
+        from app.services.entitlements import signup_bonus_credits
+        user.credits_limit = signup_bonus_credits()
         user.signup_bonus_granted = True
         await db.commit()
         await db.refresh(user)

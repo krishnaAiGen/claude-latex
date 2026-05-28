@@ -13,6 +13,7 @@ import { useWebSocket } from "@/hooks/useWebSocket";
 import ToolTimeline from "@/components/ToolTimeline";
 import FeedbackButtons from "@/components/FeedbackButtons";
 import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
+import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
 import type { ChatMessageData } from "@/lib/types";
 
@@ -130,6 +131,8 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     setSelectedModel,
     lockedPaper,
     setLockedPaper,
+    setPendingResponseStartedAt,
+    wsConnected,
   } = useEditorStore();
   // canUseAI is false for viewers in research mode and for owners whose
   // biller is exhausted / unpaid. We disable the textarea + send button
@@ -148,7 +151,17 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     [onCitationClick]
   );
 
-  const { sendResearchMessage, sendStopResearch, sendAnswerNow } = useWebSocket();
+  const { sendResearchMessage, sendStopResearch, sendAnswerNow, sendGetResearchStatus } = useWebSocket();
+
+  // On mount (and after each reconnect), ask the backend whether a research
+  // task is still running for this project. If yes, the WS handler flips
+  // isResearchProcessing back to true so the Stop button reappears — the
+  // user can then cancel the ghost run instead of being locked out by the
+  // research_in_progress guard with no visible affordance.
+  useEffect(() => {
+    if (!wsConnected) return;
+    sendGetResearchStatus();
+  }, [wsConnected, sendGetResearchStatus]);
 
   const handleStop = useCallback(() => {
     // Freeze whatever was in progress (tool steps + partial tokens) into one assistant message
@@ -156,9 +169,11 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     const state = useEditorStore.getState();
     const partial = state.researchStreaming;
     const steps = state.researchToolSteps;
+    const startedAt = state.pendingResponseStartedAt;
 
     sendStopResearch();
     setResearchProcessing(false);   // gate: any further deltas/tool_status from the backend will be dropped
+    setPendingResponseStartedAt(null);
     clearResearchStreaming();
     clearResearchToolSteps();
 
@@ -172,8 +187,9 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
       content,
       timestamp: new Date(),
       toolSteps: steps.length > 0 ? [...steps] : undefined,
+      durationMs: startedAt ? Date.now() - startedAt : undefined,
     });
-  }, [sendStopResearch, setResearchProcessing, clearResearchStreaming, clearResearchToolSteps, addResearchChatMessage]);
+  }, [sendStopResearch, setResearchProcessing, setPendingResponseStartedAt, clearResearchStreaming, clearResearchToolSteps, addResearchChatMessage]);
 
   // Answer Now: signal the backend to stop tool-calling and synthesise from the
   // currently-indexed papers. Unlike Stop, we keep isResearchProcessing=true so the
@@ -290,13 +306,14 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     };
     addResearchChatMessage(userMsg);
     setResearchProcessing(true);
+    setPendingResponseStartedAt(Date.now());
     clearResearchStreaming();
 
     sendResearchMessage(question, undefined, undefined, activePaper?.id ?? lockedPaper?.id);
     setInput("");
     setActivePaper(null);
     setSlashPicker(null);
-  }, [input, activePaper, lockedPaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, clearResearchStreaming, sendResearchMessage]);
+  }, [input, activePaper, lockedPaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, setPendingResponseStartedAt, clearResearchStreaming, sendResearchMessage]);
 
   const userInitial = (user?.name || user?.email || "U")[0].toUpperCase();
 
@@ -405,7 +422,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
                     <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(msg.content, researchPapers)}</ReactMarkdown>
                   </div>
-                  <div style={{ display: "flex", gap: 4, marginTop: 2 }}>
+                  <div style={{ display: "flex", gap: 4, marginTop: 2, alignItems: "center" }}>
                     <button
                       onClick={() => handleCopy(msg.id, msg.content)}
                       title="Copy"
@@ -422,6 +439,14 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                       {copiedEditorId === msg.id ? <Check size={11} /> : <FileText size={11} />}
                       {copiedEditorId === msg.id ? "Added" : "Copy to editor"}
                     </button>
+                    {typeof msg.durationMs === "number" && (
+                      <span
+                        title="LLM response time"
+                        style={{ marginLeft: 4, color: "var(--ink-4)", fontFamily: "var(--font-mono)", fontSize: 10.5 }}
+                      >
+                        {formatDuration(msg.durationMs)}
+                      </span>
+                    )}
                   </div>
                   {msg.content?.trim() && (
                     <FeedbackButtons

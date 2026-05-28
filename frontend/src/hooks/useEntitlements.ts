@@ -16,11 +16,12 @@
  *      "commenter" | "viewer")
  *
  * `lockReason` is the string the UI uses to pick tooltip wording:
- *   "upgrade"           — user is on a plan that doesn't include this feature
- *   "role"              — user's role doesn't include this feature
- *   "owner_no_credits"  — project owner is out of credits, AI paused for all
- *   "owner_not_paid"    — project owner is on free plan; collaborators can't
- *                         use AI (free owners have no credit pool to spend)
+ *   "role"              — user's role (viewer / commenter in review|research)
+ *                         doesn't include AI. This is the ONLY lock the hook
+ *                         pre-computes — credit exhaustion is handled
+ *                         reactively: the user clicks, the backend rejects
+ *                         with code="out_of_credits", and useWebSocket /
+ *                         lib/api redirect to /billing.
  *   null                — no lock; feature is available
  */
 import { useEditorStore } from "@/store/editorStore";
@@ -28,7 +29,7 @@ import { useEditorStore } from "@/store/editorStore";
 type Plan = "free" | "plus" | "pro" | "unlimited";
 type Role = "owner" | "editor" | "commenter" | "viewer" | null;
 type Mode = "writing" | "review" | "research" | string | null;
-export type LockReason = "upgrade" | "role" | "owner_no_credits" | "owner_not_paid" | null;
+export type LockReason = "role" | null;
 
 // Mirror of backend PRO_FEATURES set.
 const PRO_FEATURES = new Set([
@@ -59,11 +60,17 @@ function isProTier(plan: Plan | undefined): boolean {
   return plan === "pro" || plan === "unlimited";
 }
 
-function hasFeatureFor(plan: Plan | undefined, feature: string): boolean {
-  if (plan === "unlimited") return true;
-  if (PRO_FEATURES.has(feature)) return isProTier(plan);
-  if (PAID_FEATURES.has(feature)) return isPaid(plan);
-  return false;
+function hasFeatureFor(_plan: Plan | undefined, feature: string): boolean {
+  // Credit-only model: any feature that ultimately calls an LLM is gated
+  // server-side by check_quota, not by plan tier. We return true here so
+  // the UI doesn't pre-emptively disable buttons; the click goes to the
+  // backend, which either accepts (credits > 0) or rejects with
+  // code="out_of_credits" (frontend then redirects to /billing).
+  //
+  // Caller can keep using `hasFeature("...")` calls — they just always
+  // pass now. PAID_FEATURES / PRO_FEATURES sets are retained for any
+  // analytics or future re-tiering, but they're not consulted here.
+  return PAID_FEATURES.has(feature) || PRO_FEATURES.has(feature);
 }
 
 /**
@@ -113,78 +120,29 @@ export function useEntitlements(): Entitlements {
   const user = useEditorStore((s) => s.user);
   const myRole = useEditorStore((s) => s.myRole);
   const projectSource = useEditorStore((s) => s.currentProjectSource);
-  const ownerPlan = useEditorStore((s) => s.currentProjectOwnerPlan);
-  const ownerHasCredits = useEditorStore((s) => s.currentProjectOwnerHasCredits);
-  const projectId = useEditorStore((s) => s.currentProjectId);
 
   const plan = (user?.plan ?? "free") as Plan;
   const paid = isPaid(plan);
   const pro = isProTier(plan);
   const effectiveRole = normalizeRole((myRole as Role) ?? null, projectSource);
 
-  // AI access — the most consequential check, because the entire chat
-  // sidebar + comment-AI buttons + fix-with-AI button + research mode
-  // depend on it. Three independent gates:
+  // AI access is now purely role-based on the frontend. The credit gate
+  // moved server-side: every AI endpoint checks credits in check_quota and
+  // rejects with code="out_of_credits" if the biller can't pay. The
+  // useWebSocket hook + lib/api intercept that code and redirect to /billing.
   //
-  //   1. Role: viewers and commenters can NEVER use AI, regardless of plan.
-  //   2. Biller has budget: the owning user (whoever pays for the AI) must
-  //      either be on a paid plan (plus/pro/unlimited) OR have a positive
-  //      credit balance from a coupon. Pre-migration coupon-holders fall
-  //      into the second bucket — `plan="free"` but `credits_limit > 0` —
-  //      and the backend would happily accept their AI calls, so the UI
-  //      must too.
-  //   3. Credits not yet exhausted: surfaced reactively via WS errors when
-  //      the per-call quota fails; we don't pre-compute it here.
-  //
-  // We compute the role + biller-has-budget gates here (deterministic from
-  // store state). The exhaustion gate flips on via WS error path.
-
-  // Determine who pays for AI in this project.
-  // In a shared project (myRole != "owner"), the owner pays — use the
-  // ownerPlan / ownerHasCredits flags pulled from the project response.
-  // For solo (or no project loaded), use the caller's plan + credits_limit
-  // from the auth payload.
-  const inSharedProject = projectId !== null && myRole !== "owner" && myRole !== null;
-  const billerPlan = (inSharedProject ? (ownerPlan as Plan) : plan) ?? "free";
-  const callerHasCredits = (user?.credits_limit ?? 0) > 0;
-  // "Can the biller pay?" — paid plan OR positive credit balance (coupon).
-  const billerCanPay = inSharedProject
-    ? isPaid(billerPlan) || ownerHasCredits
-    : isPaid(billerPlan) || callerHasCredits;
-
-  // Role-side AI gate. effectiveRole is the post-degradation role.
+  // Why role still lives here: viewers and commenters can NEVER use AI
+  // regardless of credits (a viewer with 1M credits still has no AI
+  // affordance). This is a permanent UI lock the components should reflect
+  // with `disabled` + tooltip.
   const roleAllowsAI = effectiveRole === "owner" || effectiveRole === "editor";
+  const canUseAI = roleAllowsAI;
 
-  // canUseAI requires BOTH role permission AND a paying biller.
-  const canUseAI = roleAllowsAI && billerCanPay;
+  const lockReason: LockReason = roleAllowsAI ? null : "role";
 
-  // Determine lock reason in priority order: role first (most specific),
-  // then biller-can't-pay. owner_not_paid only fires when I'm a collaborator
-  // and the owner is genuinely unable to pay (free plan AND no credits).
-  let lockReason: LockReason = null;
-  if (!roleAllowsAI) {
-    lockReason = "role";
-  } else if (!billerCanPay) {
-    // If I'm the owner → it's me who needs to upgrade or redeem a coupon.
-    // If I'm a collaborator → owner is on free + has no credits.
-    lockReason = inSharedProject ? "owner_not_paid" : "upgrade";
-  }
-
-  const aiTooltip = (() => {
-    if (lockReason === "role") {
-      return "Your role on this project doesn't include AI. Ask the project owner for editor access.";
-    }
-    if (lockReason === "owner_not_paid") {
-      return "Project owner is on the free plan. They need to upgrade for AI features to work here.";
-    }
-    if (lockReason === "upgrade") {
-      return "AI features require Plus or Pro. Click here to upgrade.";
-    }
-    if (lockReason === "owner_no_credits") {
-      return "Project owner is out of credits. They need to top up before AI works here.";
-    }
-    return "";
-  })();
+  const aiTooltip = lockReason === "role"
+    ? "Your role on this project doesn't include AI. Ask the project owner for editor access."
+    : "";
 
   // Compile + edit + comment gates are PURELY role-based — no plan involvement.
   // The backend enforces the same (ws.py line ~264 for edit, ~298 for compile).

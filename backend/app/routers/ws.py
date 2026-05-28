@@ -435,6 +435,20 @@ async def websocket_endpoint(
                 await _handle_research_chat(ws, data, user_id, project_id)
                 continue
 
+            # ── Research status query (used by ResearchChat on mount to
+            #    re-surface a ghost run after a page reload — the new WS has
+            #    no awareness of a task that's still streaming against the
+            #    old socket, so the user would be locked out by the
+            #    research_in_progress guard with no visible Stop button.) ──
+            if msg_type == "get_research_status":
+                task = _active_research_tasks.get(project_id)
+                in_progress = bool(task and not task.done())
+                await ws.send_text(json.dumps({
+                    "type": "research_status",
+                    "in_progress": in_progress,
+                }))
+                continue
+
             # ── Stop research agent ───────────────────────────────────────
             if msg_type == "stop_research":
                 from app.agent.nodes.research_agent import set_cancel_flag
@@ -507,13 +521,20 @@ async def websocket_endpoint(
             # so editors invited to A's project consume A's credits.
             allowed, remaining, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
             if not allowed:
+                # `code` is the stable, machine-readable trigger the frontend
+                # branches on. `reason` is preserved for telemetry. Self-payable
+                # rejections (no_coupon/exhausted) flow to /billing; owner_not_paid
+                # surfaces as a toast to the collaborator who can't fix it.
                 if reason == "owner_not_paid":
+                    code = "owner_no_credits"
                     msg = "Project owner is out of credits — they need to top up. AI is paused for everyone in this project."
                 elif reason == "no_coupon":
-                    msg = "Please redeem a coupon or pick a plan in Account Settings to start using AI tools."
+                    code = "out_of_credits"
+                    msg = "You're out of credits. Redeem a coupon or pick a plan to keep using AI."
                 else:
-                    msg = "You've used all your credits. Top up or enter a new coupon code in Account Settings to continue."
-                await ws.send_text(json.dumps({"type": "error", "code": reason, "message": msg}))
+                    code = "out_of_credits"
+                    msg = "You've used all your credits. Top up or enter a new coupon code to continue."
+                await ws.send_text(json.dumps({"type": "error", "code": code, "reason": reason, "message": msg}))
                 continue
 
             # Set context vars for usage tracking in agent nodes. `billed_user_id`
@@ -657,6 +678,35 @@ async def websocket_endpoint(
                     final_state = dict(state_snapshot.values) if state_snapshot else initial_state
 
                 print(f"[DONE] {time.strftime('%H:%M:%S')}")
+
+                # Push the AI's modified text into the live Y.Doc so every
+                # connected editor sees it immediately via the Yjs broadcast.
+                # Without this, the PDF would update (compile_pdf writes to the
+                # local cache) while CodeMirror — bound to Y.Text via yCollab —
+                # stays at the old content until the user reloads the page and
+                # re-hydrates the session from Postgres / S3.
+                #
+                # No-op short-circuit inside replace_text() when the agent
+                # returned the same text (e.g. answer_question, clarifications).
+                modified_latex_out = final_state.get("modified_latex")
+                if modified_latex_out:
+                    try:
+                        sess = get_session(project_id)
+                        if sess is not None:
+                            update_bytes = sess.replace_text(modified_latex_out)
+                            if update_bytes:
+                                # Broadcast to ALL clients including the one
+                                # that triggered the edit (exclude_ws=None) —
+                                # their local Y.Doc has no record of this
+                                # update because the mutation happened server-
+                                # side, so they need the delta too.
+                                await sess.broadcast_update(update_bytes, exclude_ws=None)
+                                sess.schedule_snapshot()
+                                print(f"[AI-SYNC] Broadcast {len(update_bytes)}B update to {len(sess.clients)} client(s)")
+                    except Exception as e:
+                        # Don't fail the user's request because of a sync hiccup;
+                        # the chat response still arrives and a reload recovers.
+                        print(f"[AI-SYNC] replace_text failed: {e!r}")
 
                 response = {
                     "type": "agent_response",
@@ -909,11 +959,19 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             await ws.send_text(json.dumps({"type": "tool_status", "step": label, "message": message, "color": color}))
 
         async def stream_answer(messages: list) -> str:
+            from app.services.openrouter_extras import openrouter_extra_body
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
             full = ""
-            stream = await client.chat.completions.create(
-                model=model, messages=messages, stream=True, max_tokens=settings.research_max_tokens
-            )
+            extras = openrouter_extra_body(model)
+            create_kwargs: dict = {
+                "model": model,
+                "messages": messages,
+                "stream": True,
+                "max_tokens": settings.research_max_tokens,
+            }
+            if extras:
+                create_kwargs["extra_body"] = extras
+            stream = await client.chat.completions.create(**create_kwargs)
             async for chunk in stream:
                 delta = chunk.choices[0].delta.content if chunk.choices else None
                 if delta:
@@ -1002,18 +1060,34 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     if not content:
         return
 
+    # Reject if an agent run is already in flight for this project. Without
+    # this, two rapid messages spawn parallel agent runs that race on
+    # research_papers inserts (deadlock). `task.done()` covers crashed/cancelled
+    # prior tasks, so the guard self-heals.
+    existing_task = _active_research_tasks.get(project_id)
+    if existing_task and not existing_task.done():
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "code": "research_in_progress",
+            "message": "A research run is already in progress on this project. Stop it first to start a new one.",
+        }))
+        return
+
     # Quota check — bills the project owner (research project owner pays for
     # invited researchers' AI calls). Holds a worst-case reservation while
     # the agent runs.
     allowed, _, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
     if not allowed:
         if reason == "owner_not_paid":
+            code = "owner_no_credits"
             msg = "Project owner is out of credits — they need to top up. Research AI is paused."
         elif reason == "no_coupon":
-            msg = "Please redeem a coupon or pick a plan to use research tools."
+            code = "out_of_credits"
+            msg = "You're out of credits. Redeem a coupon or pick a plan to keep using research."
         else:
-            msg = "No credits remaining."
-        await ws.send_text(json.dumps({"type": "error", "code": reason, "message": msg}))
+            code = "out_of_credits"
+            msg = "You've used all your credits. Top up or enter a new coupon code to continue."
+        await ws.send_text(json.dumps({"type": "error", "code": code, "reason": reason, "message": msg}))
         return
 
     print(f"\n[research-chat] User: {user_id[:8]}... | Project: {project_id[:8]}...")

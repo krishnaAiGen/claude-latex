@@ -50,10 +50,17 @@ class PlanLimits:
 PLAN_LIMITS: dict[str, PlanLimits] = {
     "free": PlanLimits(
         monthly_credits=0,
-        max_projects=None,          # free users can create projects, but…
-        seats_per_project=1,        # …with seats=1 they can't invite collaborators
-        speed_reviews_per_month=0,  # locked
-        deep_reviews_per_month=0,   # locked
+        max_projects=None,
+        # Owner + 1 invitee (editor / commenter / viewer). Enough to try
+        # collaboration; real teams upgrade to Plus (3) or Pro (6). AI inside
+        # the project still bills the owner, so an invitee on a broke owner's
+        # project sees `owner_no_credits` rather than a hard cap surprise.
+        seats_per_project=2,
+        # Review counts stay 0 here, but they're not the gate anymore — the AI
+        # quota check at start-review is what actually decides. These exist for
+        # any analytics that still slices by plan tier.
+        speed_reviews_per_month=0,
+        deep_reviews_per_month=0,
     ),
     "plus": PlanLimits(
         monthly_credits=7000,
@@ -163,7 +170,7 @@ def can_create_project(plan: str, current_project_count: int) -> bool:
 def signup_bonus_credits() -> int:
     """One-time grant on direct (non-invited) signup. Picked off the plan table
     intentionally — it doesn't belong to any plan, it's a trial."""
-    return 1000
+    return 500
 
 
 # ─── Role × Mode access matrix ─────────────────────────────────────────────

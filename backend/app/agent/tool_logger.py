@@ -141,7 +141,7 @@ class ToolLogger:
     def log_final_output(self, papers_count: int, has_patches: bool, response_len: int):
         self._write(f"\n[{self._ts()}] FINAL_OUTPUT")
         self._write(f"  Papers collected: {papers_count}")
-        self._write(f"  Has SEARCH/REPLACE patches: {has_patches}")
+        self._write(f"  Has udiff patches: {has_patches}")
         self._write(f"  Response length: {response_len} chars")
 
     def log_patches(self, patches: str):

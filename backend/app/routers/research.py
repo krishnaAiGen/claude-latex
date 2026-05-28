@@ -8,9 +8,10 @@ import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel
 from sqlalchemy import select, func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_db
+from app.db import get_db, with_deadlock_retry
 from app.middleware.auth import get_current_user
 from app.models.research import ResearchPaper
 from app.models.user import Project
@@ -66,7 +67,11 @@ async def _require_research_editor(
 async def list_papers(
     project_id: str,
     q: str = Query(default="", description="Search within titles/abstracts"),
-    limit: int = Query(default=200, le=500),
+    # Per-request cap raised to 1000 so small/medium libraries fetch in one
+    # round-trip. Frontend uses fetchAllResearchPapers which loops with offset
+    # until `received.length >= total` — so the real "all papers" guarantee
+    # comes from the client loop, not from a single huge response.
+    limit: int = Query(default=500, le=1000),
     offset: int = Query(default=0, ge=0),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -142,33 +147,38 @@ async def add_paper(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_research_editor(db, project_id, user["id"])
-    # Check for duplicate (same title + project)
-    existing = await db.execute(
-        select(ResearchPaper).where(
-            ResearchPaper.project_id == project_id,
-            ResearchPaper.title == body.title,
-        )
-    )
-    if existing.scalar_one_or_none():
-        return {"status": "duplicate", "message": "Paper already in collection"}
+    new_id = uuid4()
 
-    paper = ResearchPaper(
-        id=uuid4(),
-        project_id=project_id,
-        title=body.title,
-        authors=body.authors,
-        year=body.year,
-        venue=body.venue,
-        abstract=body.abstract,
-        abstract_source=body.abstract_source,
-        link=body.link,
-        doi=body.doi,
-        citations=body.citations,
-        added_by="manual",
-    )
-    db.add(paper)
-    await db.commit()
-    return {"status": "added", "paper_id": str(paper.id)}
+    # Single upsert — collisions with a concurrent agent insert resolve via
+    # ON CONFLICT instead of raising IntegrityError, and rare deadlocks (40P01)
+    # are retried by with_deadlock_retry.
+    async def _do_insert() -> int:
+        stmt = (
+            pg_insert(ResearchPaper)
+            .values(
+                id=new_id,
+                project_id=project_id,
+                title=body.title,
+                authors=body.authors,
+                year=body.year,
+                venue=body.venue,
+                abstract=body.abstract,
+                abstract_source=body.abstract_source,
+                link=body.link,
+                doi=body.doi,
+                citations=body.citations,
+                added_by="manual",
+            )
+            .on_conflict_do_nothing(index_elements=["project_id", "title"])
+        )
+        res = await db.execute(stmt)
+        await db.commit()
+        return res.rowcount or 0
+
+    inserted = await with_deadlock_retry(_do_insert)
+    if inserted == 0:
+        return {"status": "duplicate", "message": "Paper already in collection"}
+    return {"status": "added", "paper_id": str(new_id)}
 
 
 @router.delete("/projects/{project_id}/research/papers/{paper_id}")
@@ -476,6 +486,7 @@ class AskPaperRequest(BaseModel):
 ALLOWED_ASK_MODELS: set[str] = {
     "anthropic/claude-sonnet-4.6",
     "deepseek/deepseek-v4-pro",
+    "deepseek/deepseek-v4-flash",
     "moonshotai/kimi-k2.6",
     "google/gemini-3-flash-preview",
 }
@@ -510,8 +521,13 @@ async def ask_paper(
         user["id"], project_id=project_id
     )
     if not allowed:
-        msg = "Please redeem a coupon in Account Settings first." if reason == "no_coupon" else "No credits remaining. Please add a coupon."
-        raise HTTPException(status_code=403, detail=msg)
+        code = "out_of_credits"
+        msg = (
+            "You're out of credits. Redeem a coupon or pick a plan to keep using research."
+            if reason == "no_coupon"
+            else "No credits remaining. Top up or add a coupon to continue."
+        )
+        raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
     usage_billed_user_id_ctx.set(billed_uid)
 
     paper = await db.get(ResearchPaper, paper_id)
@@ -634,14 +650,19 @@ async def ask_paper(
                 logger.info("[ASK] %s", content)
             logger.info("[ASK] === prompt total_chars=%d ===", prompt_chars)
 
+            from app.services.openrouter_extras import openrouter_extra_body
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
-            stream = await client.chat.completions.create(
-                model=model_used,
-                messages=messages,
-                stream=True,
-                max_tokens=settings.research_max_tokens,
-                stream_options={"include_usage": True},
-            )
+            extras = openrouter_extra_body(model_used)
+            create_kwargs: dict = {
+                "model": model_used,
+                "messages": messages,
+                "stream": True,
+                "max_tokens": settings.research_max_tokens,
+                "stream_options": {"include_usage": True},
+            }
+            if extras:
+                create_kwargs["extra_body"] = extras
+            stream = await client.chat.completions.create(**create_kwargs)
             usage_obj = None
             full_output = ""
             async for chunk in stream:

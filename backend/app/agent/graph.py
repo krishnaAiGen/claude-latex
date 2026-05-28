@@ -52,11 +52,17 @@ async def answer_question(state: AgentState) -> dict:
     from app.utils.section_extractor import extract_comment_context
 
     model = state.get("model") or settings.heavy_model
+    from app.services.openrouter_extras import openrouter_extra_body
+    extras = openrouter_extra_body(model)
+    llm_kwargs: dict = {}
+    if extras:
+        llm_kwargs["extra_body"] = extras
     llm = ChatOpenAI(
         model=model,
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
         max_tokens=32_768,
+        **llm_kwargs,
     )
     # Build conversation context from summary + recent full messages
     conv_ctx = _build_conv_context(state, max_messages=5)
