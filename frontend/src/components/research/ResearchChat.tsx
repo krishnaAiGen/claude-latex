@@ -140,7 +140,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
 
   const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
   const toggleDeepResearch = useCallback(() => {
-    setSelectedModel(isDeepResearch ? "google/gemini-3-flash-preview" : "deepseek/deepseek-v4-pro");
+    setSelectedModel(isDeepResearch ? "deepseek/deepseek-v4-flash" : "deepseek/deepseek-v4-pro");
   }, [isDeepResearch, setSelectedModel]);
 
   const mdComponents = useMemo(

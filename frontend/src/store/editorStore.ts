@@ -400,7 +400,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   appMode: "writing",
   setAppMode: (mode) => set((state) => ({
     appMode: mode,
-    selectedModel: mode === "research" ? "google/gemini-3-flash-preview" : "anthropic/claude-sonnet-4.6",
+    selectedModel: "deepseek/deepseek-v4-flash",
     // Switch to appropriate sidebar tab when entering review mode
     leftTab: mode === "review" ? "review-agents" : state.leftTab === "review-agents" || state.leftTab === "review-findings" || state.leftTab === "review-benchmarks" ? "files" : state.leftTab,
     reviewPhase: mode === "review" ? state.reviewPhase : "history",
@@ -531,7 +531,7 @@ export const useEditorStore = create<EditorStore>((set) => ({
   setShowShareModal: (show) => set({ showShareModal: show }),
   setShowPushModal: (show) => set({ showPushModal: show }),
 
-  selectedModel: "anthropic/claude-sonnet-4.6",
+  selectedModel: "deepseek/deepseek-v4-flash",
   setSelectedModel: (model) => set({ selectedModel: model }),
 
   sidebarOpen: true,
