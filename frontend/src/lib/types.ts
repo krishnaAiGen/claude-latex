@@ -162,6 +162,7 @@ export interface ChatMessageData {
   // Wall-clock ms from user-message send → assistant-message finalize. Surfaced as
   // a subtle footer chip so model-vs-model latency is visible while benchmarking.
   durationMs?: number;
+  hasSnapshot?: boolean;
 }
 
 export interface AgentResponse {

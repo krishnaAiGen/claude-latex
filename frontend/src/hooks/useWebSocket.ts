@@ -181,7 +181,15 @@ export function useWebSocket() {
           store.addMessage(assistantMsg);
 
           const pid = store.currentProjectId;
-          if (pid) saveChatMessage(pid, "assistant", data.message).catch(console.error);
+          if (pid) {
+            saveChatMessage(pid, "assistant", data.message)
+              .then(({ id: serverMsgId }) => {
+                if (data.latex_content) {
+                  store.setPendingSnapshotIds(serverMsgId, assistantMsg.id);
+                }
+              })
+              .catch(console.error);
+          }
 
           if (data.latex_content) {
             const currentLatex = store.latexContent;

@@ -28,12 +28,13 @@ export function useChat() {
 
     fetchChatMessages(currentProjectId)
       .then((data) => {
-        const msgs: ChatMessageData[] = data.messages.map((m: { id: string; role: "user" | "assistant"; content: string; created_at: string; context?: object }) => ({
+        const msgs: ChatMessageData[] = data.messages.map((m: { id: string; role: "user" | "assistant"; content: string; created_at: string; context?: object; has_snapshot?: boolean }) => ({
           id: m.id,
           role: m.role,
           content: m.content,
           timestamp: new Date(m.created_at),
           context: m.context || undefined,
+          hasSnapshot: m.has_snapshot ?? false,
         }));
         setMessages(msgs);
       })
