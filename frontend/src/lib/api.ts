@@ -567,13 +567,53 @@ export async function fetchChatMessages(projectId: string) {
   return res.json();
 }
 
-export async function saveChatMessage(projectId: string, role: string, content: string, context?: object) {
-  await fetch(`${API_BASE}/api/projects/${projectId}/chat/messages`, {
+export async function saveChatMessage(
+  projectId: string,
+  role: string,
+  content: string,
+  context?: object,
+): Promise<{ id: string }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/messages`, {
     method: "POST",
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ role, content, context }),
   });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to save chat message");
+  const data = await res.json();
   invalidateChatMessages(projectId);
+  return data;
+}
+
+export async function saveSnapshot(
+  projectId: string,
+  messageId: string,
+  content: string,
+  filePath = "main.tex",
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/chat/messages/${messageId}/snapshot`,
+    {
+      method: "POST",
+      headers: jsonAuthHeaders(),
+      body: JSON.stringify({ content, file_path: filePath }),
+    },
+  );
+  check401(res);
+  if (!res.ok) throw new Error("Failed to save snapshot");
+}
+
+export async function getSnapshot(
+  projectId: string,
+  messageId: string,
+): Promise<{ content: string; file_path: string }> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/chat/messages/${messageId}/snapshot`,
+    { headers: authHeaders() },
+  );
+  check401(res);
+  if (!res.ok) throw new Error("Snapshot not found");
+  return res.json();
 }
 
 export async function clearChatMessages(projectId: string) {

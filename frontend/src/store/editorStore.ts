@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import * as Sentry from "@sentry/nextjs";
-import { startReview as startReviewApi } from "@/lib/api";
+import { startReview as startReviewApi, saveSnapshot } from "@/lib/api";
 import type { Editor } from "@tiptap/react";
 import type {
   ChatMessageData,
@@ -107,9 +107,17 @@ interface EditorStore {
   pendingLatex: string | null;   // Full proposed document
   originalLatex: string | null;  // Doc before AI change (for reject)
   pendingPdfUrl: string | null;  // PDF URL from agent response
+  // Server UUID of the assistant message whose accepted content should be snapshotted.
+  pendingSnapshotMessageId: string | null;
+  // Client-side UUID of the same message (for updating hasSnapshot in messages[]).
+  pendingSnapshotClientId: string | null;
+  // Maps client-side message UUID → server DB UUID (needed by ChatPanel rewind).
+  messageServerIds: Record<string, string>;
   startReview: (proposed: string, pdfUrl: string | null) => void;
   acceptReview: () => void;
   rejectReview: () => void;
+  setPendingSnapshotIds: (serverId: string, clientId: string) => void;
+  markMessageHasSnapshot: (clientId: string) => void;
 
   // Collaboration
   myRole: "owner" | "editor" | "commenter" | "viewer" | null;
@@ -278,7 +286,7 @@ interface EditorStore {
   ) => void;
 }
 
-export const useEditorStore = create<EditorStore>((set) => ({
+export const useEditorStore = create<EditorStore>((set, get) => ({
   // Auth
   user: null,
   token: typeof window !== "undefined" ? localStorage.getItem("academic_os_token") : null,
@@ -329,6 +337,9 @@ export const useEditorStore = create<EditorStore>((set) => ({
     reviewMode: false,
     pendingLatex: null,
     originalLatex: null,
+    pendingSnapshotMessageId: null,
+    pendingSnapshotClientId: null,
+    messageServerIds: {},
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
   setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>
@@ -365,6 +376,9 @@ export const useEditorStore = create<EditorStore>((set) => ({
   pendingLatex: null,
   originalLatex: null,
   pendingPdfUrl: null,
+  pendingSnapshotMessageId: null,
+  pendingSnapshotClientId: null,
+  messageServerIds: {},
 
   startReview: (proposed, pdfUrl) =>
     set((state) => ({
@@ -375,12 +389,20 @@ export const useEditorStore = create<EditorStore>((set) => ({
       editorReadOnly: true,  // lock editor during review
     })),
 
-  acceptReview: () =>
-    set((state) => ({
-      latexContent: state.pendingLatex || state.latexContent,
-      savedContent: state.pendingLatex || state.latexContent,
+  acceptReview: () => {
+    const {
+      pendingLatex,
+      pendingPdfUrl,
+      latexContent,
+      pendingSnapshotMessageId,
+      pendingSnapshotClientId,
+      currentProjectId,
+    } = get();
+    set({
+      latexContent: pendingLatex || latexContent,
+      savedContent: pendingLatex || latexContent,
       isDirty: false,
-      pdfUrl: state.pendingPdfUrl,
+      pdfUrl: pendingPdfUrl,
       pdfTimestamp: Date.now(),
       reviewMode: false,
       pendingLatex: null,
@@ -388,8 +410,24 @@ export const useEditorStore = create<EditorStore>((set) => ({
       pendingPdfUrl: null,
       editorReadOnly: false,
       isAgentProcessing: false,
-      compilationStatus: state.pendingPdfUrl ? "success" : "idle",
-    })),
+      compilationStatus: pendingPdfUrl ? "success" : "idle",
+      pendingSnapshotMessageId: null,
+      pendingSnapshotClientId: null,
+    });
+    if (pendingSnapshotMessageId && currentProjectId && pendingLatex) {
+      saveSnapshot(currentProjectId, pendingSnapshotMessageId, pendingLatex)
+        .then(() => {
+          if (pendingSnapshotClientId) {
+            set((s) => ({
+              messages: s.messages.map((m) =>
+                m.id === pendingSnapshotClientId ? { ...m, hasSnapshot: true } : m,
+              ),
+            }));
+          }
+        })
+        .catch(console.error);
+    }
+  },
 
   rejectReview: () =>
     set({
@@ -400,7 +438,23 @@ export const useEditorStore = create<EditorStore>((set) => ({
       editorReadOnly: false,
       isAgentProcessing: false,
       compilationStatus: "idle",
+      pendingSnapshotMessageId: null,
+      pendingSnapshotClientId: null,
     }),
+
+  setPendingSnapshotIds: (serverId, clientId) =>
+    set({
+      pendingSnapshotMessageId: serverId,
+      pendingSnapshotClientId: clientId,
+      messageServerIds: { ...get().messageServerIds, [clientId]: serverId },
+    }),
+
+  markMessageHasSnapshot: (clientId) =>
+    set((s) => ({
+      messages: s.messages.map((m) =>
+        m.id === clientId ? { ...m, hasSnapshot: true } : m,
+      ),
+    })),
 
   // App mode
   appMode: "writing",

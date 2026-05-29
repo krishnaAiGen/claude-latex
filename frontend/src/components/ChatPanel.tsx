@@ -8,6 +8,7 @@ import { useEntitlements } from "@/hooks/useEntitlements";
 import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
 import ToolTimeline from "./ToolTimeline";
+import { getSnapshot } from "@/lib/api";
 
 const SUGGESTIONS = [
   "Write introduction section on federated learning with citations @scholar",
@@ -17,7 +18,7 @@ const SUGGESTIONS = [
 ];
 
 export default function ChatPanel() {
-  const { messages, isAgentProcessing, streamingContent, toolSteps, selectedModel, currentProjectId } = useEditorStore();
+  const { messages, isAgentProcessing, streamingContent, toolSteps, selectedModel, currentProjectId, messageServerIds, startReview } = useEditorStore();
   const { sendMessage, stopStream } = useChat();
   // canUseAI = role allows AI AND owner pays (paid plan). aiTooltip is the
   // user-facing reason — populated only when canUseAI is false, so we wire
@@ -27,6 +28,18 @@ export default function ChatPanel() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const userScrolledUp = useRef(false);
+
+  const handleRewind = useCallback(async (clientMsgId: string) => {
+    if (!currentProjectId) return;
+    // For history-loaded messages, id IS the DB UUID. For session messages, look up the mapping.
+    const serverId = messageServerIds[clientMsgId] ?? clientMsgId;
+    try {
+      const snap = await getSnapshot(currentProjectId, serverId);
+      startReview(snap.content, null);
+    } catch {
+      console.error("Failed to load snapshot for message", serverId);
+    }
+  }, [currentProjectId, messageServerIds, startReview]);
 
   // Track if user scrolled up (to prevent forced auto-scroll)
   const handleScroll = useCallback(() => {
@@ -130,6 +143,7 @@ export default function ChatPanel() {
             priorMessages={messages.slice(0, i)}
             model={selectedModel}
             projectId={currentProjectId}
+            onRewind={handleRewind}
           />
         ))}
 

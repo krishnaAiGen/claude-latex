@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
-import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp } from "lucide-react";
+import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import type { ChatMessageData } from "@/lib/types";
 import { preprocessLatex } from "@/lib/preprocessLatex";
 import { formatDuration } from "@/lib/formatDuration";
@@ -311,6 +311,8 @@ interface ChatMessageProps {
   model?: string | null;
   /** Current project id — attached to feedback rows for admin filtering. */
   projectId?: string | null;
+  /** Called when the user clicks the rewind button on an assistant message with a snapshot. */
+  onRewind?: (messageId: string) => void;
 }
 
 // Markdown component map for assistant messages — extracted so we don't recompute on each render.
@@ -378,7 +380,7 @@ const ASSISTANT_MD_COMPONENTS = {
   ),
 };
 
-export default function ChatMessage({ message, priorMessages, model, projectId }: ChatMessageProps) {
+export default function ChatMessage({ message, priorMessages, model, projectId, onRewind }: ChatMessageProps) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
 
@@ -511,6 +513,29 @@ export default function ChatMessage({ message, priorMessages, model, projectId }
             >
               · {formatDuration(message.durationMs)}
             </span>
+          )}
+          {!isUser && message.hasSnapshot && onRewind && (
+            <button
+              onClick={() => onRewind(message.id)}
+              title="Rewind editor to this point"
+              style={{
+                appearance: "none",
+                border: "1px solid var(--rule)",
+                borderRadius: 6,
+                background: "var(--paper)",
+                cursor: "pointer",
+                padding: "2px 6px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                fontSize: 11,
+                color: "var(--accent)",
+                transition: "color .15s",
+              }}
+            >
+              <RotateCcw size={11} />
+              Rewind
+            </button>
           )}
           {message.content?.trim() && (
             <button
