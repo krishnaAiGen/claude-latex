@@ -4,7 +4,7 @@ import { Check, X, Sparkles } from "lucide-react";
 import * as Y from "yjs";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { compileDocument, getPdfUrl } from "@/lib/api";
+import { compileDocument, getPdfUrl, saveSnapshot } from "@/lib/api";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 
 export default function ReviewBanner() {
@@ -47,6 +47,18 @@ export default function ReviewBanner() {
         });
       }
     }
+
+    // Save snapshot against the last assistant message at click-time.
+    // Read fresh store state via getState() to avoid stale closure on messageServerIds.
+    const { messages: currentMsgs, messageServerIds: serverIds, markMessageHasSnapshot } = useEditorStore.getState();
+    const lastAssistantMsg = [...currentMsgs].reverse().find((m) => m.role === "assistant");
+    const serverId = lastAssistantMsg ? serverIds[lastAssistantMsg.id] : undefined;
+    if (serverId && currentProjectId && pendingLatex) {
+      saveSnapshot(currentProjectId, serverId, pendingLatex)
+        .then(() => markMessageHasSnapshot(lastAssistantMsg!.id))
+        .catch(console.error);
+    }
+
     acceptReview();
     // Trigger compile after accepting
     if (currentProjectId && pendingLatex) {

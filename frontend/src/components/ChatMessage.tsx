@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
-import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
+import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp, RotateCcw, Loader2 } from "lucide-react";
 import type { ChatMessageData } from "@/lib/types";
 import { preprocessLatex } from "@/lib/preprocessLatex";
 import { formatDuration } from "@/lib/formatDuration";
@@ -312,7 +312,7 @@ interface ChatMessageProps {
   /** Current project id — attached to feedback rows for admin filtering. */
   projectId?: string | null;
   /** Called when the user clicks the rewind button on an assistant message with a snapshot. */
-  onRewind?: (messageId: string) => void;
+  onRewind?: (messageId: string) => Promise<void>;
 }
 
 // Markdown component map for assistant messages — extracted so we don't recompute on each render.
@@ -383,6 +383,7 @@ const ASSISTANT_MD_COMPONENTS = {
 export default function ChatMessage({ message, priorMessages, model, projectId, onRewind }: ChatMessageProps) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
+  const [isRewinding, setIsRewinding] = useState(false);
 
   const handleCopyMessage = () => {
     navigator.clipboard.writeText(message.content).then(() => {
@@ -516,14 +517,18 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
           )}
           {!isUser && message.hasSnapshot && onRewind && (
             <button
-              onClick={() => onRewind(message.id)}
+              disabled={isRewinding}
+              onClick={async () => {
+                setIsRewinding(true);
+                try { await onRewind(message.id); } finally { setIsRewinding(false); }
+              }}
               title="Rewind editor to this point"
               style={{
                 appearance: "none",
                 border: "1px solid var(--rule)",
                 borderRadius: 6,
                 background: "var(--paper)",
-                cursor: "pointer",
+                cursor: isRewinding ? "default" : "pointer",
                 padding: "2px 6px",
                 display: "inline-flex",
                 alignItems: "center",
@@ -531,10 +536,12 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
                 fontSize: 11,
                 color: "var(--accent)",
                 transition: "color .15s",
+                opacity: isRewinding ? 0.7 : 1,
               }}
             >
-              <RotateCcw size={11} />
-              Rewind
+              {isRewinding
+                ? <><Loader2 size={11} className="animate-spin" />Rewinding…</>
+                : <><RotateCcw size={11} />Rewind</>}
             </button>
           )}
           {message.content?.trim() && (
