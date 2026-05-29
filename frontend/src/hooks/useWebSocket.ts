@@ -197,8 +197,9 @@ export function useWebSocket() {
             }
             store.setAgentProcessing(false);
           } else {
-            store.setAgentProcessing(false);
-            store.setCompilationStatus("idle");
+            // No LaTeX change — clear any pending review from a previous response
+            // so the diff banner doesn't linger when the user sends a follow-up.
+            store.rejectReview();
           }
           break;
         }
