@@ -9,6 +9,8 @@ import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
 import ToolTimeline from "./ToolTimeline";
 import { getSnapshot } from "@/lib/api";
+import * as Y from "yjs";
+import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 
 const SUGGESTIONS = [
   "Write introduction section on federated learning with citations @scholar",
@@ -35,7 +37,14 @@ export default function ChatPanel() {
     const serverId = messageServerIds[clientMsgId] ?? clientMsgId;
     try {
       const snap = await getSnapshot(currentProjectId, serverId);
-      startReview(snap.content, null);
+      let currentContent: string | undefined;
+      const provider = activeCollabProviders.latex;
+      if (provider) {
+        const filesMap = provider.doc.getMap<Y.Text>(DOC_FILES_KEY);
+        const ytext = filesMap.get(useEditorStore.getState().activeFilePath);
+        if (ytext) currentContent = ytext.toString();
+      }
+      startReview(snap.content, null, currentContent);
     } catch {
       console.error("Failed to load snapshot for message", serverId);
     }

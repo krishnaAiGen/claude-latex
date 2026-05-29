@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import * as Sentry from "@sentry/nextjs";
-import { startReview as startReviewApi, saveSnapshot } from "@/lib/api";
+import { startReview as startReviewApi } from "@/lib/api";
 import type { Editor } from "@tiptap/react";
 import type {
   ChatMessageData,
@@ -107,16 +107,12 @@ interface EditorStore {
   pendingLatex: string | null;   // Full proposed document
   originalLatex: string | null;  // Doc before AI change (for reject)
   pendingPdfUrl: string | null;  // PDF URL from agent response
-  // Server UUID of the assistant message whose accepted content should be snapshotted.
-  pendingSnapshotMessageId: string | null;
-  // Client-side UUID of the same message (for updating hasSnapshot in messages[]).
-  pendingSnapshotClientId: string | null;
   // Maps client-side message UUID → server DB UUID (needed by ChatPanel rewind).
   messageServerIds: Record<string, string>;
-  startReview: (proposed: string, pdfUrl: string | null) => void;
+  startReview: (proposed: string, pdfUrl: string | null, currentContent?: string) => void;
   acceptReview: () => void;
   rejectReview: () => void;
-  setPendingSnapshotIds: (serverId: string, clientId: string) => void;
+  setMessageServerId: (clientId: string, serverId: string) => void;
   markMessageHasSnapshot: (clientId: string) => void;
 
   // Collaboration
@@ -337,8 +333,6 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     reviewMode: false,
     pendingLatex: null,
     originalLatex: null,
-    pendingSnapshotMessageId: null,
-    pendingSnapshotClientId: null,
     messageServerIds: {},
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
@@ -376,28 +370,19 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   pendingLatex: null,
   originalLatex: null,
   pendingPdfUrl: null,
-  pendingSnapshotMessageId: null,
-  pendingSnapshotClientId: null,
   messageServerIds: {},
 
-  startReview: (proposed, pdfUrl) =>
+  startReview: (proposed, pdfUrl, currentContent) =>
     set((state) => ({
       reviewMode: true,
       pendingLatex: proposed,
-      originalLatex: state.latexContent,
+      originalLatex: currentContent ?? state.latexContent,
       pendingPdfUrl: pdfUrl,
-      editorReadOnly: true,  // lock editor during review
+      editorReadOnly: true,
     })),
 
   acceptReview: () => {
-    const {
-      pendingLatex,
-      pendingPdfUrl,
-      latexContent,
-      pendingSnapshotMessageId,
-      pendingSnapshotClientId,
-      currentProjectId,
-    } = get();
+    const { pendingLatex, pendingPdfUrl, latexContent } = get();
     set({
       latexContent: pendingLatex || latexContent,
       savedContent: pendingLatex || latexContent,
@@ -411,22 +396,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       editorReadOnly: false,
       isAgentProcessing: false,
       compilationStatus: pendingPdfUrl ? "success" : "idle",
-      pendingSnapshotMessageId: null,
-      pendingSnapshotClientId: null,
     });
-    if (pendingSnapshotMessageId && currentProjectId && pendingLatex) {
-      saveSnapshot(currentProjectId, pendingSnapshotMessageId, pendingLatex)
-        .then(() => {
-          if (pendingSnapshotClientId) {
-            set((s) => ({
-              messages: s.messages.map((m) =>
-                m.id === pendingSnapshotClientId ? { ...m, hasSnapshot: true } : m,
-              ),
-            }));
-          }
-        })
-        .catch(console.error);
-    }
   },
 
   rejectReview: () =>
@@ -438,16 +408,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       editorReadOnly: false,
       isAgentProcessing: false,
       compilationStatus: "idle",
-      pendingSnapshotMessageId: null,
-      pendingSnapshotClientId: null,
     }),
 
-  setPendingSnapshotIds: (serverId, clientId) =>
-    set({
-      pendingSnapshotMessageId: serverId,
-      pendingSnapshotClientId: clientId,
-      messageServerIds: { ...get().messageServerIds, [clientId]: serverId },
-    }),
+  setMessageServerId: (clientId, serverId) =>
+    set((s) => ({ messageServerIds: { ...s.messageServerIds, [clientId]: serverId } })),
 
   markMessageHasSnapshot: (clientId) =>
     set((s) => ({

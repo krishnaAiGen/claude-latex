@@ -184,9 +184,7 @@ export function useWebSocket() {
           if (pid) {
             saveChatMessage(pid, "assistant", data.message)
               .then(({ id: serverMsgId }) => {
-                if (data.latex_content) {
-                  store.setPendingSnapshotIds(serverMsgId, assistantMsg.id);
-                }
+                store.setMessageServerId(assistantMsg.id, serverMsgId);
               })
               .catch(console.error);
           }
