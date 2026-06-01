@@ -63,6 +63,12 @@ _active_collection_ctx: contextvars.ContextVar[list[dict]] = contextvars.Context
     "_active_collection_ctx", default=[]
 )
 
+# Project ID for the paper index — set at the top of tool_agent() so paper_search
+# can read/write the project's research_papers table without touching AgentState.
+_index_project_id_ctx: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_index_project_id", default=None
+)
+
 
 async def _send_tool_status(step: str, message: str, color: str = "var(--accent-2)", is_sub_item: bool = False):
     """Send a tool_status event to the frontend via the WebSocket context var."""
@@ -79,6 +85,107 @@ async def _send_tool_status(step: str, message: str, color: str = "var(--accent-
             }))
     except Exception:
         pass
+
+
+# ─── Paper Index Helpers ─────────────────────────────────────────────────────
+
+_STOPWORDS = {
+    "with", "from", "that", "this", "have", "for", "are", "was", "were",
+    "been", "has", "had", "not", "but", "and", "the", "using", "based",
+    "through", "their", "into", "also", "they", "about", "which", "than",
+}
+
+
+async def _search_paper_index(query: str, project_id: str) -> list[dict]:
+    """Query this project's local paper index.
+
+    Splits the query into significant keywords (≥4 chars, non-stopword) and
+    requires each to appear in title OR abstract (AND-joined, capped at 4
+    keywords). Returns ≥3 matching papers if available.
+    """
+    import re
+    from app.db import AsyncSessionLocal
+    from app.models.research import ResearchPaper
+    from sqlalchemy import select, or_
+
+    words = [
+        w for w in re.findall(r"[a-z]+", query.lower())
+        if len(w) >= 4 and w not in _STOPWORDS
+    ]
+    if not words:
+        return []
+
+    async with AsyncSessionLocal() as db:
+        q = select(ResearchPaper).where(ResearchPaper.project_id == project_id)
+        for word in words[:4]:
+            pattern = f"%{word}%"
+            q = q.where(
+                or_(
+                    ResearchPaper.title.ilike(pattern),
+                    ResearchPaper.abstract.ilike(pattern),
+                )
+            )
+        result = await db.execute(q.limit(20))
+        rows = result.scalars().all()
+
+    return [
+        {
+            "id": f"P{i + 1}",
+            "title": r.title,
+            "authors": r.authors or "",
+            "year": r.year or 0,
+            "venue": r.venue or "",
+            "citations": r.citations or 0,
+            "abstract": r.abstract or "",
+            "abstract_source": "full" if r.abstract else "none",
+            "link": r.link or "",
+        }
+        for i, r in enumerate(rows)
+    ]
+
+
+async def _save_papers_to_index(project_id: str, papers: list[dict]) -> None:
+    """Upsert Semantic Scholar results into the project's research_papers table.
+
+    Uses ON CONFLICT DO NOTHING on the unique (project_id, title) constraint so
+    re-runs of the same query are idempotent.
+    """
+    from datetime import datetime, timezone
+    from app.db import AsyncSessionLocal
+    from app.models.research import ResearchPaper
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    rows = [
+        {
+            "project_id": project_id,
+            "title": p.get("title", ""),
+            "authors": p.get("authors", ""),
+            "year": p.get("year") or None,
+            "venue": p.get("venue") or None,
+            "abstract": p.get("abstract") or None,
+            "abstract_source": p.get("abstract_source", "none"),
+            "link": p.get("link") or None,
+            "citations": p.get("citations") or 0,
+            "added_by": "ai",
+            "created_at": datetime.now(timezone.utc),
+        }
+        for p in papers
+        if p.get("title")
+    ]
+    if not rows:
+        return
+    try:
+        async with AsyncSessionLocal() as db:
+            stmt = (
+                pg_insert(ResearchPaper)
+                .values(rows)
+                .on_conflict_do_nothing(index_elements=["project_id", "title"])
+            )
+            await db.execute(stmt)
+            await db.commit()
+        print(f"[INDEX] Saved {len(rows)} paper(s) to project {project_id[:8]}")
+    except Exception as e:
+        print(f"[INDEX] Failed to save papers: {e!r}")
 
 
 # ─── Tool Definitions ────────────────────────────────────────────────────────
@@ -130,6 +237,28 @@ async def paper_search(
     print(f"[TOOL]   Max results: {num_results}")
     print(f"{'─'*50}")
 
+    # ── Index-first: check local paper index before hitting Semantic Scholar ──
+    # Skip index check when filters are active (venue/year/citations restrict the
+    # result set in ways the local index can't replicate cheaply).
+    project_id = _index_project_id_ctx.get()
+    if project_id and not venue and not min_year and not max_year and not min_citations:
+        indexed = await _search_paper_index(query, project_id)
+        if len(indexed) >= 3:
+            print(f"[INDEX] ✓ Serving {len(indexed)} papers from local index (skipping web search)")
+            await _send_tool_status(
+                "Index",
+                f"Found {len(indexed)} papers in your index (skipping web search)",
+                "var(--ok)",
+            )
+            for p in indexed[:3]:
+                await _send_tool_status(
+                    "Paper",
+                    f"{p['title'][:60]} ({p['year']})",
+                    "var(--ink-3)",
+                    is_sub_item=True,
+                )
+            return json.dumps({"papers": indexed, "source": "index"})
+
     status = f'Searching: "{query[:50]}{"…" if len(query)>50 else ""}"'
     if venue:
         status += f" in {venue}"
@@ -175,6 +304,12 @@ async def paper_search(
             "abstract_source": "full" if abstract else "none",
             "link": p.get("link", ""),
         })
+
+    # Save results to the project's paper index in the background so future
+    # searches on the same topics skip Semantic Scholar.
+    if project_id and formatted:
+        import asyncio as _asyncio
+        _asyncio.create_task(_save_papers_to_index(project_id, formatted))
 
     return json.dumps({"papers": formatted})
 
@@ -675,6 +810,8 @@ async def tool_agent(state: AgentState) -> dict:
 
     # Make the collection pool visible to collection_search for this run only.
     _collection_token = _active_collection_ctx.set(collection_pool)
+    # Make project_id visible to paper_search for index-first lookup and saving.
+    _index_project_id_ctx.set(state.get("project_id"))
 
     # Get WebSocket for real-time streaming
     ws = None

@@ -56,6 +56,7 @@ export default function FileSidebar() {
   const [newName, setNewName] = useState("");
   const [creatingFile, setCreatingFile] = useState(false);
   const [upload, setUpload] = useState<UploadProgress | null>(null);
+  const [pendingAiFiles, setPendingAiFiles] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
 
@@ -74,6 +75,23 @@ export default function FileSidebar() {
   useEffect(() => {
     if (creating) inputRef.current?.focus();
   }, [creating]);
+
+  // Listen for AI-created files and show a ghost row while the tree reloads.
+  useEffect(() => {
+    if (!currentProjectId) return;
+    const handler = (e: Event) => {
+      const path = (e as CustomEvent<{ path: string }>).detail.path;
+      setPendingAiFiles((prev) => [...prev, path]);
+      fetchFileTree(currentProjectId)
+        .then((data) => {
+          setFileTree(data.files);
+          setPendingAiFiles((prev) => prev.filter((p) => p !== path));
+        })
+        .catch(console.error);
+    };
+    window.addEventListener("project-files-changed", handler);
+    return () => window.removeEventListener("project-files-changed", handler);
+  }, [currentProjectId, setFileTree]);
 
   // Auto-hide the "done" banner after 2s
   useEffect(() => {
@@ -443,6 +461,20 @@ export default function FileSidebar() {
             onRefresh={loadTree}
           />
         ))}
+        {pendingAiFiles.map((path) => {
+          const name = path.split("/").pop() ?? path;
+          return (
+            <div
+              key={path}
+              className="flex items-center gap-2 px-3 py-1.5 animate-pulse"
+              style={{ color: "var(--ink-3)", fontSize: 12 }}
+            >
+              <Loader2 size={12} className="animate-spin flex-shrink-0" style={{ color: "var(--accent)" }} />
+              <span className="truncate">{name}</span>
+              <span style={{ color: "var(--ink-4)", fontSize: 10, marginLeft: 2 }}>creating…</span>
+            </div>
+          );
+        })}
       </div>
 
       {/* Drop zone hint */}

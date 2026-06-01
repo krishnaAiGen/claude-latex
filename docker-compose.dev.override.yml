@@ -1,0 +1,7 @@
+services:
+  redis:
+    ports:
+      - "6380:6379"
+  backend:
+    ports:
+      - "8001:8000"

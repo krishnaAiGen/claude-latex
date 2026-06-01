@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Folder, MessageSquare, AlignLeft, GitBranch, Clock, BarChart2, List, BookOpen } from "lucide-react";
+import { Folder, MessageSquare, AlignLeft, GitBranch, Clock, BarChart2, List, BookOpen, BookMarked } from "lucide-react";
 import type { AppMode } from "@/lib/types";
 
-type WritingTabId = "files" | "comments" | "outline" | "source" | "history";
+type WritingTabId = "files" | "comments" | "outline" | "source" | "history" | "papers";
 type ReviewTabId = "review-agents" | "review-findings" | "review-benchmarks";
 export type TabId = WritingTabId | ReviewTabId;
 
@@ -24,6 +24,7 @@ const WRITING_TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [
   { id: "outline", label: "Outline", Icon: AlignLeft },
   { id: "source", label: "Source Control", Icon: GitBranch },
   { id: "history", label: "History", Icon: Clock },
+  { id: "papers", label: "Paper Index", Icon: BookMarked },
 ];
 
 const REVIEW_TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [

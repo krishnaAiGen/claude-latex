@@ -133,6 +133,13 @@ export interface DiffEntry {
   content: string;
 }
 
+export interface FileDiffEntry {
+  file_path: string;
+  original: string;
+  diff: DiffEntry[];
+  is_new: boolean;
+}
+
 export interface SelectionContext {
   selected_text: string;
   selection_range: {
@@ -172,6 +179,7 @@ export interface AgentResponse {
   diff: DiffEntry[] | null;
   pdf_url: string | null;
   compilation: CompilationResult | null;
+  file_edits_diff: FileDiffEntry[] | null;
 }
 
 // ─── Review Mode ───────────────────────────────────────────────────────────────
@@ -344,6 +352,7 @@ export type WSMessage =
   | { type: "research_stopped"; message: string }
   | { type: "research_paused"; message: string }
   | { type: "research_status"; in_progress: boolean }
+  | { type: "file_created"; path: string }
   // Yjs collab — awareness (cursors / selections / colors) over JSON. Yjs
   // sync deltas themselves travel as binary frames and are handled outside
   // this discriminated union.

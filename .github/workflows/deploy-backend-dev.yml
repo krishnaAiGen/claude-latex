@@ -1,0 +1,25 @@
+name: Deploy Backend (Dev)
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'backend/**'
+      - 'docker-compose.yml'
+      - 'docker-compose.dev.override.yml'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to EC2 (dev)
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            cd /home/ubuntu/claude-latex-dev
+            git pull origin develop
+            docker compose -p claude-latex-dev -f docker-compose.yml -f docker-compose.dev.override.yml up --build -d
+            echo "Dev backend deployed at $(date)"

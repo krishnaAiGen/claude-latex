@@ -9,6 +9,7 @@ from app.agent.nodes.modify_latex import modify_latex
 from app.agent.nodes.validate_latex import validate_latex
 from app.agent.nodes.compile_pdf import compile_pdf
 from app.agent.nodes.tool_agent import tool_agent
+from app.agent.nodes.file_editor_agent import file_editor_agent
 from app.config import settings
 
 
@@ -212,6 +213,16 @@ def route_after_parse(state: AgentState) -> str:
             return "answer_then_modify"
         return "answer_question"
 
+    # Multi-file path: route to file_editor_agent when a non-main file is active
+    # or the instruction implies bib/citation work.
+    active_path = state.get("active_file_path") or ""
+    instruction_lower = state.get("user_instruction", "").lower()
+    _BIB_KEYWORDS = ("bib", "reference", "citation", "bibliography")
+    is_non_main = bool(active_path and active_path != "main.tex")
+    is_bib_intent = any(k in instruction_lower for k in _BIB_KEYWORDS)
+    if is_non_main or is_bib_intent:
+        return "file_editor_agent"
+
     return "modify_latex"
 
 
@@ -256,6 +267,7 @@ def build_graph() -> StateGraph:
     graph.add_node("respond_to_user", respond_to_user)
     graph.add_node("handle_clarification", handle_clarification)
     graph.add_node("tool_agent", tool_agent)
+    graph.add_node("file_editor_agent", file_editor_agent)
 
     # Entry: analyze first (build skeleton + ref map), then classify
     graph.set_entry_point("analyze_latex")
@@ -271,6 +283,7 @@ def build_graph() -> StateGraph:
             "answer_then_modify": "answer_then_modify",
             "handle_clarification": "handle_clarification",
             "tool_agent": "tool_agent",
+            "file_editor_agent": "file_editor_agent",
         },
     )
 
@@ -303,6 +316,8 @@ def build_graph() -> StateGraph:
     graph.add_edge("answer_question", END)
     graph.add_edge("respond_to_user", END)
     graph.add_edge("handle_clarification", END)
+    # file_editor_agent applies edits directly via replace_file_text — no ReviewBanner
+    graph.add_edge("file_editor_agent", END)
 
     return graph
 

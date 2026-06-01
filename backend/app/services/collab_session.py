@@ -134,6 +134,32 @@ class CollabSession:
         self.pending_updates += 1
         return self.ydoc.get_update(state_before)
 
+    def replace_file_text(self, file_path: str, new_text: str) -> bytes | None:
+        """Replace (or create) a file's Y.Text in the LATEX_FILES_KEY map.
+
+        Returns the CRDT update bytes to broadcast, or None if no-op.
+        Works for both existing files (in-place update) and new files (inserts
+        into the Y.Map so all connected clients see the new entry immediately).
+        """
+        if self.kind != "latex":
+            return None
+        files = self.ydoc.get(LATEX_FILES_KEY, type=Map)
+        current = self.materialize_file_text(file_path)
+        if current == new_text:
+            return None
+        state_before = self.ydoc.get_state()
+        with self.ydoc.transaction():
+            if file_path in files:
+                ytext = files[file_path]
+                if len(current) > 0:
+                    del ytext[0:len(current)]
+                if new_text:
+                    ytext.insert(0, new_text)
+            else:
+                files[file_path] = Text(new_text)
+        self.pending_updates += 1
+        return self.ydoc.get_update(state_before)
+
     # ─── State sync (Yjs protocol step 1 / 2) ───────────────────────────
 
     def encode_state_vector(self) -> bytes:
