@@ -1,4 +1,0 @@
-services:
-  backend:
-    ports:
-      - "8001:8000"

@@ -153,6 +153,9 @@ class Settings(BaseSettings):
         "http://localhost:3001",
         "http://localhost:3002",
         "https://claude-latex.vercel.app",
+        "https://scholarsk.com",
+        "https://www.scholarsk.com",
+        "https://test.scholarsk.com",
     ]
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
