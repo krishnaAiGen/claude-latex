@@ -5,8 +5,7 @@ on:
     branches: [develop]
     paths:
       - 'backend/**'
-      - 'docker-compose.yml'
-      - 'docker-compose.dev.override.yml'
+      - 'docker-compose.dev.yml'
 
 jobs:
   deploy:
@@ -21,5 +20,5 @@ jobs:
           script: |
             cd /home/ubuntu/claude-latex-dev
             git pull origin develop
-            docker compose -p claude-latex-dev -f docker-compose.yml -f docker-compose.dev.override.yml up --build -d
+            docker compose -p claude-latex-dev -f docker-compose.dev.yml up --build -d
             echo "Dev backend deployed at $(date)"
