@@ -18,7 +18,7 @@ jobs:
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
-            cd /home/ubuntu/claude-latex-dev
+            cd /home/ubuntu/claude-latex-dev/claude-latex
             git pull origin develop
             docker compose -p claude-latex-dev -f docker-compose.dev.yml up --build -d
             echo "Dev backend deployed at $(date)"
