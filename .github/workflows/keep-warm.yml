@@ -11,3 +11,6 @@ jobs:
       - name: Ping health endpoint
         run: |
           curl -sf ${{ secrets.BACKEND_URL }}/health || echo "Backend unreachable"
+      - name: Ping dev health endpoint
+        run: |
+          curl -sf ${{ secrets.DEV_BACKEND_URL }}/health || echo "Dev backend unreachable"

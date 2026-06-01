@@ -60,3 +60,8 @@ class AgentState(TypedDict):
     compilation_result: dict | None
     response_message: str | None
     retry_count: int
+
+    # Multi-file editing (file_editor_agent path)
+    active_file_path: str | None      # open file in the editor at send time
+    pending_file_edits: dict | None   # {file_path: new_full_content} — applied post-run
+    created_files: list[str] | None   # newly created file paths — triggers file_created events

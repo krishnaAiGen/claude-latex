@@ -196,10 +196,14 @@ export function useWebSocket() {
               store.startReview(data.latex_content, fullPdfUrl);
             }
             store.setAgentProcessing(false);
-          } else {
-            // No LaTeX change — clear any pending review from a previous response
-            // so the diff banner doesn't linger when the user sends a follow-up.
+          } else if (!data.file_edits_diff?.length) {
+            // No LaTeX change and no file edits — clear any pending review from
+            // a previous response so the diff banner doesn't linger.
             store.rejectReview();
+          }
+
+          if (data.file_edits_diff?.length) {
+            store.startFileReview(data.file_edits_diff);
           }
           break;
         }
@@ -402,6 +406,13 @@ export function useWebSocket() {
           break;
         }
 
+        case "file_created":
+          // Trigger file tree refresh so newly created files appear in the sidebar.
+          window.dispatchEvent(new CustomEvent("project-files-changed", {
+            detail: { path: data.path },
+          }));
+          break;
+
         case "comment_added":
           store.addComment(data.comment);
           break;
@@ -485,13 +496,15 @@ export function useWebSocket() {
     ) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
 
-      const model = useEditorStore.getState().selectedModel;
+      const { selectedModel, activeFilePath } = useEditorStore.getState();
       const { collection_refs, ...ctx } = context || {};
+      // Include active file path so the backend routes non-main edits to file_editor_agent.
+      (ctx as Record<string, unknown>).active_file_path = activeFilePath;
       const payload: Record<string, unknown> = {
         type: "chat_message",
         content,
         context: ctx,
-        model,
+        model: selectedModel,
       };
       if (collection_refs && collection_refs.length > 0) {
         // Server only needs {project_id, paper_id?}; token is for client display.

@@ -7,6 +7,7 @@ import type {
   Comment,
   CompilationError,
   DiffEntry,
+  FileDiffEntry,
   FileNode,
   PresenceUser,
   SelectionContext,
@@ -112,6 +113,13 @@ interface EditorStore {
   startReview: (proposed: string, pdfUrl: string | null, currentContent?: string) => void;
   acceptReview: () => void;
   rejectReview: () => void;
+
+  // Multi-file review (file_editor_agent path)
+  pendingFileEdits: FileDiffEntry[] | null;
+  startFileReview: (fileDiffs: FileDiffEntry[]) => void;
+  acceptFileReview: () => void;
+  rejectFileReview: () => void;
+
   setMessageServerId: (clientId: string, serverId: string) => void;
   markMessageHasSnapshot: (clientId: string) => void;
 
@@ -210,8 +218,8 @@ interface EditorStore {
   setLockedPaper: (paper: { id: string; title: string } | null) => void;
 
   // Left sidebar
-  leftTab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks";
-  setLeftTab: (tab: "files" | "comments" | "outline" | "source" | "history" | "review-agents" | "review-findings" | "review-benchmarks") => void;
+  leftTab: "files" | "comments" | "outline" | "source" | "history" | "papers" | "review-agents" | "review-findings" | "review-benchmarks";
+  setLeftTab: (tab: "files" | "comments" | "outline" | "source" | "history" | "papers" | "review-agents" | "review-findings" | "review-benchmarks") => void;
   setSidebarOpen: (open: boolean) => void;
 
   // Model
@@ -334,6 +342,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     pendingLatex: null,
     originalLatex: null,
     messageServerIds: {},
+    pendingFileEdits: null,
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
   setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>
@@ -371,6 +380,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   originalLatex: null,
   pendingPdfUrl: null,
   messageServerIds: {},
+  pendingFileEdits: null,
 
   startReview: (proposed, pdfUrl, currentContent) =>
     set((state) => ({
@@ -409,6 +419,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       isAgentProcessing: false,
       compilationStatus: "idle",
     }),
+
+  startFileReview: (fileDiffs) => set({ pendingFileEdits: fileDiffs }),
+
+  acceptFileReview: () => set({ pendingFileEdits: null, isAgentProcessing: false }),
+
+  rejectFileReview: () => set({ pendingFileEdits: null, isAgentProcessing: false }),
 
   setMessageServerId: (clientId, serverId) =>
     set((s) => ({ messageServerIds: { ...s.messageServerIds, [clientId]: serverId } })),

@@ -19,6 +19,7 @@ from app.services.document_store import read_document
 from app.services.auth import decode_token
 from app.services.collab_session import (
     get_or_create_session,
+    get_session,
     schedule_eviction,
     CollabClient,
     CollabSession,
@@ -26,6 +27,7 @@ from app.services.collab_session import (
     COLLAB_KINDS,
 )
 from app.services.collaboration import get_member_role
+from app.services.diff import compute_diff
 
 # Context var for passing WebSocket to tool_agent (so it can send progress events)
 ws_ctx: contextvars.ContextVar[WebSocket | None] = contextvars.ContextVar("ws_ctx", default=None)
@@ -586,6 +588,10 @@ async def websocket_endpoint(
                 "compilation_result": None,
                 "response_message": None,
                 "retry_count": 0,
+                # Multi-file editing
+                "active_file_path": context.get("active_file_path"),
+                "pending_file_edits": None,
+                "created_files": None,
             }
 
             thread_id = f"{user_id}_{project_id}"
@@ -708,13 +714,58 @@ async def websocket_endpoint(
                         # the chat response still arrives and a reload recovers.
                         print(f"[AI-SYNC] replace_text failed: {e!r}")
 
+                # Apply multi-file edits from file_editor_agent. Each entry in
+                # pending_file_edits is pushed into the Yjs Y.Map so all connected
+                # editors converge immediately — same broadcast pattern as replace_text.
+                # We also capture originals + compute per-file diffs so the frontend
+                # can show a review banner (accept / reject) for each changed file.
+                pending_edits = final_state.get("pending_file_edits") or {}
+                file_edits_diff: list[dict] = []
+                if pending_edits:
+                    try:
+                        sess = get_session(project_id)
+                        if sess is not None:
+                            created_files = set(final_state.get("created_files") or [])
+                            for fpath, new_content in pending_edits.items():
+                                original = sess.materialize_file_text(fpath)
+                                update_bytes = sess.replace_file_text(fpath, new_content)
+                                if update_bytes:
+                                    await sess.broadcast_update(update_bytes, exclude_ws=None)
+                                    diff = compute_diff(original, new_content)
+                                    file_edits_diff.append({
+                                        "file_path": fpath,
+                                        "original": original,
+                                        "diff": diff,
+                                        "is_new": fpath in created_files,
+                                    })
+                            sess.schedule_snapshot()
+                            print(f"[AI-SYNC] Applied file edits to: {list(pending_edits.keys())}")
+                    except Exception as e:
+                        print(f"[AI-SYNC] replace_file_text failed: {e!r}")
+
+                # Notify all clients of newly created files so the file tree refreshes.
+                for fpath in (final_state.get("created_files") or []):
+                    await broadcast_to_project(project_id, {
+                        "type": "file_created",
+                        "path": fpath,
+                    })
+
                 response = {
                     "type": "agent_response",
                     "message": final_state.get("response_message", ""),
-                    "latex_content": final_state.get("modified_latex") or final_state.get("latex_content"),
+                    # Only include latex_content when the agent actually modified main.tex
+                    # (modified_latex is set). Sending the original latex_content for
+                    # non-modifying paths (file_editor_agent, answer_question) causes
+                    # the frontend to trigger review mode with the wrong content when
+                    # the user has a non-main.tex file open (store.latexContent is
+                    # the active file's content, not main.tex).
+                    "latex_content": final_state.get("modified_latex"),
                     "diff": final_state.get("diff"),
                     "pdf_url": (final_state.get("compilation_result") or {}).get("pdf_url"),
                     "compilation": final_state.get("compilation_result"),
+                    # Per-file diffs for file_editor_agent edits (non-empty only).
+                    # Frontend uses this to show a per-file review banner.
+                    "file_edits_diff": file_edits_diff if file_edits_diff else None,
                 }
 
                 try:

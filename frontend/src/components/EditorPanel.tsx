@@ -7,6 +7,7 @@ import { useCollab } from "@/hooks/useCollab";
 import { activeWebSocket } from "@/hooks/useWebSocket";
 import { readFile } from "@/lib/api";
 import ReviewBanner from "./ReviewBanner";
+import FileEditReviewBanner from "./FileEditReviewBanner";
 import SelectionToolbar from "./SelectionToolbar";
 import MediaViewer from "./MediaViewer";
 import { isOpenableTextFile, isPreviewableMedia } from "./FileTreeItem";
@@ -538,6 +539,7 @@ export default function EditorPanel() {
       </div>
 
       <ReviewBanner />
+      <FileEditReviewBanner />
 
       {!reviewMode && currentProjectId && isPreviewableMedia(activeFilePath) ? (
         // Read-only preview for images / PDFs. We still render this inside
