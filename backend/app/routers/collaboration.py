@@ -560,9 +560,13 @@ async def accept_invitation(
         sentry_sdk.capture_exception(e)
         logger.warning("accept_invitation failed for user %s: %r", user.get("id"), e)
         raise HTTPException(status_code=400, detail="This invitation link is invalid or has expired")
+    # Include the project's mode so the frontend can open it directly in the
+    # right editor (writing / research / review) without a load-order race.
+    project = await db.get(Project, member.project_id)
     return {
         "project_id": str(member.project_id),
         "role": member.role,
+        "source": project.source if project else "writing",
     }
 
 

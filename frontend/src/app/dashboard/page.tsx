@@ -403,8 +403,13 @@ export default function DashboardPage() {
         ["Reviewed", dash ? fmt(dash.review.reviewed) : "—", "by agent"],
       ];
 
-  // Writing shows projects, Research is separate (coming soon), Review shows review projects + writing projects
-  const rawList = activeMode === "writing" ? projects.filter(p => !p.source || p.source === "writing") : [];
+  // Writing shows writing projects, Research shows research collections, Review shows review projects + writing projects
+  const researchProjects = projects.filter(p => p.source === "research");
+  const rawList = activeMode === "writing"
+    ? projects.filter(p => !p.source || p.source === "writing")
+    : activeMode === "research"
+    ? researchProjects
+    : [];
   const visible = rawList.filter(p => p.name.toLowerCase().includes(filter.toLowerCase()));
   const visibleReviewProjects = reviewProjects.filter((rp: ReviewProject) =>
     rp.name.toLowerCase().includes(filter.toLowerCase()) ||
@@ -416,7 +421,7 @@ export default function DashboardPage() {
 
   const tabCounts: Record<DashMode, number> = {
     writing: projects.length,
-    research: 0,
+    research: researchProjects.length,
     review: reviewProjects.length + projects.length,
   };
 
@@ -859,8 +864,7 @@ export default function DashboardPage() {
 
           {/* Research projects */}
           {!loading && activeMode === "research" && (() => {
-            const researchProjects = projects.filter((p) => p.source === "research");
-            if (researchProjects.length === 0) return (
+            if (visible.length === 0) return (
               <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
                 <div style={{
                   width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
@@ -875,7 +879,7 @@ export default function DashboardPage() {
             );
             return (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 12 }}>
-                {researchProjects.map((p) => (
+                {visible.map((p) => (
                   <div
                     key={p.id}
                     className="card"

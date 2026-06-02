@@ -33,9 +33,11 @@ export default function InvitePage() {
 
     acceptInvitation(token)
       .then((data) => {
+        // Consume the saved token so a post-signup redirect here doesn't loop.
+        if (typeof window !== "undefined") sessionStorage.removeItem("pending_invite");
         setStatus("done");
         setMessage(`You've joined the project as ${data.role}.`);
-        setTimeout(() => router.push(`/editor/${data.project_id}`), 1500);
+        setTimeout(() => router.push(`/editor/${data.project_id}?mode=${data.source}`), 1500);
       })
       .catch((e) => {
         setStatus("error");

@@ -481,7 +481,7 @@ export async function revokeInvitation(projectId: string, invitationId: string):
   invalidateProjectInvitations(projectId);
 }
 
-export async function acceptInvitation(token: string): Promise<{ project_id: string; role: string }> {
+export async function acceptInvitation(token: string): Promise<{ project_id: string; role: string; source: string }> {
   const res = await fetch(`${API_BASE}/api/invitations/accept?token=${encodeURIComponent(token)}`, {
     headers: authHeaders(),
   });
