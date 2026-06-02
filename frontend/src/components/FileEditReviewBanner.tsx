@@ -22,6 +22,34 @@ export default function FileEditReviewBanner() {
 
   const [activeTab, setActiveTab] = useState(0);
 
+  // Defined before the early return below so the Hook order stays stable across
+  // renders. When `pendingFileEdits` is empty the component returns null, but
+  // this callback must still be created on every render — otherwise the render
+  // that first populates pendingFileEdits would call one more Hook than the
+  // previous (idle) render and React throws "Rendered more hooks than during
+  // the previous render" (error #310).
+  const handleReject = useCallback(() => {
+    const provider = activeCollabProviders.latex;
+    if (provider) {
+      const filesMap = provider.doc.getMap<Y.Text>(DOC_FILES_KEY);
+      provider.doc.transact(() => {
+        for (const entry of pendingFileEdits ?? []) {
+          if (entry.is_new) {
+            // New file — remove it from the Y.Map entirely
+            filesMap.delete(entry.file_path);
+          } else {
+            const ytext = filesMap.get(entry.file_path);
+            if (ytext) {
+              ytext.delete(0, ytext.length);
+              ytext.insert(0, entry.original);
+            }
+          }
+        }
+      });
+    }
+    rejectFileReview();
+  }, [pendingFileEdits, rejectFileReview]);
+
   if (!pendingFileEdits?.length) return null;
 
   const activeEntry = pendingFileEdits[activeTab] ?? pendingFileEdits[0];
@@ -59,28 +87,6 @@ export default function FileEditReviewBanner() {
     }
     compile();
   };
-
-  const handleReject = useCallback(() => {
-    const provider = activeCollabProviders.latex;
-    if (provider) {
-      const filesMap = provider.doc.getMap<Y.Text>(DOC_FILES_KEY);
-      provider.doc.transact(() => {
-        for (const entry of pendingFileEdits) {
-          if (entry.is_new) {
-            // New file — remove it from the Y.Map entirely
-            filesMap.delete(entry.file_path);
-          } else {
-            const ytext = filesMap.get(entry.file_path);
-            if (ytext) {
-              ytext.delete(0, ytext.length);
-              ytext.insert(0, entry.original);
-            }
-          }
-        }
-      });
-    }
-    rejectFileReview();
-  }, [pendingFileEdits, rejectFileReview]);
 
   const totalChanges = pendingFileEdits.reduce(
     (sum, e) => sum + e.diff.length,
