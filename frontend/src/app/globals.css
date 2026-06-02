@@ -526,6 +526,71 @@ body {
   color: var(--ink);
 }
 
+/* Dark themes must re-map the scoped landing palette, otherwise the hard-coded
+   light values above override [data-theme] and the login/landing page stays light. */
+[data-theme="dark"] .login-hero-scope,
+[data-theme="obsidian"] .login-hero-scope {
+  --bg: #12110f;
+  --surface: #1a1815;
+  --surface-2: #22201c;
+  --ink: #f3ece0;
+  --ink-2: #d8d1c3;
+  --ink-3: #a39c8d;
+  --ink-4: #6e6858;
+  --muted: #a39c8d;
+  --line: #2e2b25;
+  --rule: #2e2b25;
+  --rule-2: #26231e;
+  --paper: #1a1815;
+  --paper-hi: #211e1a;
+  --bg-2: #1a1815;
+  --bg-3: #22201c;
+  --accent: oklch(70% 0.13 175);
+  --accent-ink: oklch(80% 0.11 175);
+  --accent-soft: color-mix(in oklab, var(--accent) 18%, var(--bg));
+  --accent-soft-2: color-mix(in oklab, var(--accent) 10%, var(--bg));
+  --accent-2: oklch(72% 0.13 200);
+  --amber: oklch(74% 0.13 70);
+  --slate: oklch(68% 0.07 250);
+  --warn: oklch(64% 0.17 30);
+  --ok: oklch(64% 0.15 150);
+  --err: oklch(62% 0.18 30);
+  --shadow-1: 0 1px 0 rgba(0,0,0,.4), 0 2px 6px rgba(0,0,0,.5);
+  --shadow-2: 0 8px 24px rgba(0,0,0,.5);
+  --shadow-3: 0 24px 60px rgba(0,0,0,.7);
+}
+
+[data-theme="dusk"] .login-hero-scope {
+  --bg: #0d0f1c;
+  --surface: #141728;
+  --surface-2: #1c2034;
+  --ink: #eef0ff;
+  --ink-2: #c0c6e8;
+  --ink-3: #7880aa;
+  --ink-4: #484e72;
+  --muted: #7880aa;
+  --line: #232740;
+  --rule: #232740;
+  --rule-2: #1c2038;
+  --paper: #141728;
+  --paper-hi: #1c2034;
+  --bg-2: #141728;
+  --bg-3: #1c2034;
+  --accent: oklch(70% 0.17 22);
+  --accent-ink: oklch(80% 0.14 22);
+  --accent-soft: color-mix(in oklab, var(--accent) 18%, var(--bg));
+  --accent-soft-2: color-mix(in oklab, var(--accent) 10%, var(--bg));
+  --accent-2: oklch(72% 0.14 195);
+  --amber: oklch(74% 0.14 70);
+  --slate: oklch(72% 0.10 250);
+  --warn: oklch(68% 0.16 70);
+  --ok: oklch(65% 0.15 150);
+  --err: oklch(62% 0.2 25);
+  --shadow-1: 0 1px 0 rgba(0,0,0,.45), 0 2px 6px rgba(0,0,0,.55);
+  --shadow-2: 0 8px 24px rgba(0,0,0,.55);
+  --shadow-3: 0 24px 60px rgba(0,0,0,.75);
+}
+
 /* multi-color italic spans in headlines */
 .login-hero-scope .ital { font-style: italic; color: var(--slate); }
 .login-hero-scope .amber-ital { color: var(--amber); font-style: italic; }

@@ -123,30 +123,6 @@ export async function fetchMe() {
   return res.json();
 }
 
-// Waitlist APIs
-
-export async function waitlistApi(body: {
-  name: string;
-  email: string;
-  institution: string;
-  referrer: string;
-  position: string;
-  other_info?: string;
-}) {
-  const res = await fetch(`${API_BASE}/api/waitlist`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({ detail: "Submission failed" }));
-  if (!res.ok) {
-    const err = new Error(data.detail || "Submission failed") as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-  return data;
-}
-
 // Project APIs
 
 export async function listProjects(): Promise<{ projects: Project[] }> {
@@ -161,7 +137,13 @@ export async function createProject(name: string, description?: string, source?:
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ name, description, source }),
   });
-  check401(res); if (!res.ok) throw new Error("Failed to create project");
+  check401(res);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ detail: "Failed to create project" }));
+    const err = new Error(body.detail || "Failed to create project") as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
   const data = await res.json();
   invalidateProjects();
   return data;

@@ -20,7 +20,7 @@ class User(Base):
     plan: Mapped[str] = mapped_column(String(20), nullable=False, default="free")  # free | plus | pro | unlimited
     credits_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # current balance — refilled on billing rollover or coupon redemption
     # Credits granted on each billing cycle rollover. 0 for free (no recurring),
-    # 7000 for plus, 15000 for pro, 0 for unlimited (no refill needed).
+    # 7000 for plus, 13000 for pro, 0 for unlimited (no refill needed).
     monthly_credit_grant: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # When the current billing cycle's credits expire. Null = no recurring grant
     # (free, or unlimited). Stripe webhook sets this to checkout-time + 1 month/year.

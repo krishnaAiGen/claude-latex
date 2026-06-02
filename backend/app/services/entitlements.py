@@ -7,16 +7,17 @@ Why centralize here:
     new gate added later. Without a single module they drift.
 
 Pricing today (subject to Stripe integration):
-    free       — invited-only or freshly-signed-up; 1000 one-time signup credits,
-                 no monthly grant, can create projects but with 1 seat each
+    free       — invited-only or freshly-signed-up; 500 one-time signup credits,
+                 no monthly grant; up to 4 projects, 1 seat each;
+                 1 Speed Review/month (Deep Review is paid-only)
     plus       — $12/mo or $120/yr; 7,000 credits/mo; 10 projects; 3 seats/project;
-                 3 Speed Reviews/project/month; no Deep Review
-    pro        — $25/mo or $250/yr; 15,000 credits/mo; unlimited projects;
-                 6 seats/project; 7 Speed Reviews/project/month; 5 Deep Reviews/project/month
+                 full feature set; up to 5 reviews/project/month (Speed + Deep combined)
+    pro        — $25/mo or $250/yr; 13,000 credits/mo; unlimited projects;
+                 6 seats/project; same features as Plus, with unlimited reviews
     unlimited  — coupon-granted; skip all caps (no quota check, no review counter)
 
 A "free" user with `signup_bonus_granted=true` and `credits_limit=0` has spent their
-1000 trial credits and must pick a plan (or redeem another coupon) to continue using
+500 trial credits and must pick a plan (or redeem another coupon) to continue using
 AI in their *own* projects. AI inside *invited* projects always bills the project
 owner — see `check_quota(user_id, project_id)`.
 """
@@ -41,56 +42,59 @@ class PlanLimits:
     # Total seats per project, including the owner. So plus=3 means owner + 2 others.
     # None = unlimited.
     seats_per_project: int | None
-    # Per-project per-month Speed Review cap. None = unlimited.
-    speed_reviews_per_month: int | None
-    # Per-project per-month Deep Review cap. None = unlimited. 0 = feature locked.
-    deep_reviews_per_month: int | None
+    # Per-project per-month review cap, counting Speed + Deep together.
+    # None = unlimited; 0 = no reviews (free is gated out by feature flag anyway).
+    reviews_per_month: int | None
 
 
 PLAN_LIMITS: dict[str, PlanLimits] = {
     "free": PlanLimits(
         monthly_credits=0,
-        max_projects=None,
+        max_projects=4,
         # Owner + 1 invitee (editor / commenter / viewer). Enough to try
         # collaboration; real teams upgrade to Plus (3) or Pro (6). AI inside
         # the project still bills the owner, so an invitee on a broke owner's
         # project sees `owner_no_credits` rather than a hard cap surprise.
         seats_per_project=2,
-        # Review counts stay 0 here, but they're not the gate anymore — the AI
-        # quota check at start-review is what actually decides. These exist for
-        # any analytics that still slices by plan tier.
-        speed_reviews_per_month=0,
-        deep_reviews_per_month=0,
+        # Free gets 1 Speed Review/month as a trial (Deep stays a paid feature).
+        # Still credit-gated — runs only while the 500 trial credits last.
+        reviews_per_month=1,
     ),
     "plus": PlanLimits(
         monthly_credits=7000,
         max_projects=10,
         seats_per_project=3,
-        speed_reviews_per_month=3,
-        deep_reviews_per_month=0,   # Plus does not include Deep Review
+        reviews_per_month=5,   # Speed + Deep combined, per project per month
     ),
     "pro": PlanLimits(
-        monthly_credits=15000,
+        monthly_credits=13000,
         max_projects=None,
         seats_per_project=6,
-        speed_reviews_per_month=7,
-        deep_reviews_per_month=5,
+        reviews_per_month=None,   # unlimited Speed + Deep
     ),
     "unlimited": PlanLimits(
         monthly_credits=None,
         max_projects=None,
         seats_per_project=None,
-        speed_reviews_per_month=None,
-        deep_reviews_per_month=None,
+        reviews_per_month=None,
     ),
 }
 
 
 # Feature flag sets keyed by plan tier.
 #
-# Pro-only features the user listed (Pro is the highest paid tier; unlimited
-# inherits everything):
-PRO_FEATURES: frozenset[str] = frozenset({
+# Plus now includes the full feature set — it differs from Pro only by caps
+# (credits, projects, seats, reviews/month), not by features. So PRO_FEATURES
+# is empty: nothing is Pro-exclusive anymore. `is_pro_tier` is still defined
+# (and surfaced to the client) but no longer gates any feature here.
+PRO_FEATURES: frozenset[str] = frozenset()
+
+# Available to Plus and above (Free is blocked):
+PAID_FEATURES: frozenset[str] = frozenset({
+    "ai_chat",
+    "speed_review",
+    "threaded_comments",
+    "research_search_basic",
     "deep_review",
     "ocr_handwriting",
     "research_filters_advanced",   # Q1/A*/SJR filters
@@ -99,14 +103,6 @@ PRO_FEATURES: frozenset[str] = frozenset({
     "version_history",
     "draft_system",
     "export_review_pdf",
-})
-
-# Available to Plus and above:
-PAID_FEATURES: frozenset[str] = frozenset({
-    "ai_chat",
-    "speed_review",
-    "threaded_comments",
-    "research_search_basic",
 }) | PRO_FEATURES
 
 

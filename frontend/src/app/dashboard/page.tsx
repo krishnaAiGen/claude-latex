@@ -248,13 +248,12 @@ function WritingRow({
 export default function DashboardPage() {
   const router = useRouter();
   const { user, logout, theme, toggleTheme, token } = useEditorStore();
-  // Plan limits for the "New Project" button. Plus: 10 projects.
-  // Pro/Unlimited: no cap. Free: no recurring cap, but seats=1 (can't invite).
-  // Backend enforces all of these; the dashboard just surfaces the limit
-  // visually so users don't get a 403 surprise when they click.
+  // Plan limits for the "New Project" button. Free: 4, Plus: 10 (total owned
+  // across all modes). Pro/Unlimited: no cap. Backend enforces all of these;
+  // the dashboard surfaces the limit visually so users don't get a 403 surprise.
   const { plan } = useEntitlements();
   const projectCaps: Record<string, number | null> = {
-    free: null,    // unlimited create on free; the gate is seat-limit elsewhere
+    free: 4,
     plus: 10,
     pro: null,
     unlimited: null,
@@ -350,7 +349,11 @@ export default function DashboardPage() {
       await createProject(name, undefined, activeMode === "research" ? "research" : "writing");
       setNewName(""); setCreating(false);
       showToast(`"${name}" created`);
-    } catch { showToast("Failed to create"); }
+    } catch (e) {
+      const err = e as Error & { status?: number };
+      // 403 = project cap hit (Free: 4, Plus: 10). Surface the backend message.
+      showToast(err.status === 403 ? "You've hit your max projects — upgrade to add more." : "Failed to create");
+    }
     finally { setCreatingLoading(false); }
   }, [newName, activeMode]);
 
@@ -730,23 +733,30 @@ export default function DashboardPage() {
                 ? `Your ${plan.charAt(0).toUpperCase() + plan.slice(1)} plan allows ${projectCap} projects. Upgrade to Pro for unlimited.`
                 : undefined;
               return (
-                <button
-                  className="btn sm"
-                  data-tour-id="new-project-cta"
-                  disabled={atCap}
-                  title={tooltip}
-                  onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
-                  style={{
-                    background: meta.accent,
-                    borderColor: meta.accent,
-                    color: "white",
-                    gap: 5,
-                    opacity: atCap ? 0.5 : 1,
-                    cursor: atCap ? "not-allowed" : "pointer",
-                  }}
-                >
-                  <Plus size={13} /> New {meta.noun}
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  {atCap && (
+                    <span style={{ fontSize: 12, color: "var(--danger, #c0392b)", fontWeight: 600 }}>
+                      You&apos;ve hit your max projects ({projectCap}) — upgrade to add more.
+                    </span>
+                  )}
+                  <button
+                    className="btn sm"
+                    data-tour-id="new-project-cta"
+                    disabled={atCap}
+                    title={tooltip}
+                    onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
+                    style={{
+                      background: meta.accent,
+                      borderColor: meta.accent,
+                      color: "white",
+                      gap: 5,
+                      opacity: atCap ? 0.5 : 1,
+                      cursor: atCap ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    <Plus size={13} /> New {meta.noun}
+                  </button>
+                </div>
               );
             })()}
           </div>

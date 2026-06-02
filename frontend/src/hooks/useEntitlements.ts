@@ -31,8 +31,17 @@ type Role = "owner" | "editor" | "commenter" | "viewer" | null;
 type Mode = "writing" | "review" | "research" | string | null;
 export type LockReason = "role" | null;
 
-// Mirror of backend PRO_FEATURES set.
-const PRO_FEATURES = new Set([
+// Mirror of backend PRO_FEATURES set. Plus now includes the full feature set
+// (it differs from Pro only by caps), so nothing is Pro-exclusive — this is
+// empty, kept for parity with the backend.
+const PRO_FEATURES = new Set<string>([]);
+
+// Available to Plus and above (Free is blocked).
+const PAID_FEATURES = new Set([
+  "ai_chat",
+  "speed_review",
+  "threaded_comments",
+  "research_search_basic",
   "deep_review",
   "ocr_handwriting",
   "research_filters_advanced",
@@ -41,14 +50,6 @@ const PRO_FEATURES = new Set([
   "version_history",
   "draft_system",
   "export_review_pdf",
-]);
-
-// Available to Plus and above (Pro features are also in here implicitly).
-const PAID_FEATURES = new Set([
-  "ai_chat",
-  "speed_review",
-  "threaded_comments",
-  "research_search_basic",
   ...PRO_FEATURES,
 ]);
 

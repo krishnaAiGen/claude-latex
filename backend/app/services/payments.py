@@ -54,8 +54,8 @@ class PlanPricing:
 PLANS: dict[tuple[str, str], PlanPricing] = {
     ("plus", "monthly"): PlanPricing("plus", "monthly", amount_usd_cents=1_200,  monthly_credits=7_000,  cycle_days=30),
     ("plus", "annual"):  PlanPricing("plus", "annual",  amount_usd_cents=12_000, monthly_credits=7_000,  cycle_days=365),
-    ("pro",  "monthly"): PlanPricing("pro",  "monthly", amount_usd_cents=2_500,  monthly_credits=15_000, cycle_days=30),
-    ("pro",  "annual"):  PlanPricing("pro",  "annual",  amount_usd_cents=25_000, monthly_credits=15_000, cycle_days=365),
+    ("pro",  "monthly"): PlanPricing("pro",  "monthly", amount_usd_cents=2_500,  monthly_credits=13_000, cycle_days=30),
+    ("pro",  "annual"):  PlanPricing("pro",  "annual",  amount_usd_cents=25_000, monthly_credits=13_000, cycle_days=365),
 }
 
 
