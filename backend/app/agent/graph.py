@@ -213,14 +213,16 @@ def route_after_parse(state: AgentState) -> str:
             return "answer_then_modify"
         return "answer_question"
 
-    # Multi-file path: route to file_editor_agent when a non-main file is active
-    # or the instruction implies bib/citation work.
+    # Multi-file path: route to file_editor_agent when a non-main file is active,
+    # the instruction names a specific project file, or it implies bib/citation work.
     active_path = state.get("active_file_path") or ""
+    mentioned_path = state.get("mentioned_file_path") or ""
     instruction_lower = state.get("user_instruction", "").lower()
     _BIB_KEYWORDS = ("bib", "reference", "citation", "bibliography")
     is_non_main = bool(active_path and active_path != "main.tex")
+    is_mentioned = bool(mentioned_path and mentioned_path != "main.tex")
     is_bib_intent = any(k in instruction_lower for k in _BIB_KEYWORDS)
-    if is_non_main or is_bib_intent:
+    if is_non_main or is_mentioned or is_bib_intent:
         return "file_editor_agent"
 
     return "modify_latex"

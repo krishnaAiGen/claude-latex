@@ -116,8 +116,10 @@ async def file_editor_agent(state: AgentState) -> dict:
     _tools = [list_project_files, read_file, apply_edit, create_file]
     react = create_react_agent(llm, tools=_tools)
 
-    # Build user message — include active file hint if available
-    active_path = state.get("active_file_path") or ""
+    # Build user message — include active file hint if available. A file named
+    # in the instruction (e.g. "edit conference.tex") takes precedence over the
+    # editor's active file, so the agent targets the file the user asked for.
+    active_path = state.get("mentioned_file_path") or state.get("active_file_path") or ""
     instruction = state.get("user_instruction", "")
     if active_path:
         human_text = f"Active file: {active_path}\n\n{instruction}"

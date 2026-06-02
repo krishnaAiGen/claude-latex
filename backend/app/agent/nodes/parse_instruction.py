@@ -22,6 +22,37 @@ _PAUSE_B_KEYWORDS = {"b", "continue", "keep searching", "more", "search more"}
 # state.truncated_response is set AND the instruction is ≤ 3 words.
 _CONTINUE_KEYWORDS = {"continue", "keep going", "go on", "resume", "finish it", "next"}
 
+
+def _detect_mentioned_file(instruction: str, state: AgentState) -> str | None:
+    """Return the project file whose path/basename is named in the instruction.
+
+    Lets a user say "edit conference.tex" while a different file is active and
+    still target the named file. Matching requires the extension (e.g.
+    "conference.tex"), so a bare word like "references" won't match
+    "references.bib" by accident. Longest match wins so a full relative path
+    ("chapters/intro.tex") beats a basename ("intro.tex").
+    """
+    instr = (instruction or "").lower()
+    if not instr:
+        return None
+    from app.services import file_store
+    try:
+        files = file_store.list_files(state["user_id"], state["project_id"])
+    except Exception:
+        return None
+
+    best: str | None = None
+    best_len = 0
+    for f in files:
+        path = f.get("path") if isinstance(f, dict) else None
+        if not path:
+            continue
+        basename = path.rsplit("/", 1)[-1]
+        for candidate in (path, basename):
+            if candidate.lower() in instr and len(candidate) > best_len:
+                best, best_len = path, len(candidate)
+    return best
+
 SYSTEM_PROMPT = """You are a LaTeX document editor assistant. Given a user instruction and the document's structure, classify the request.
 
 Respond with ONLY a JSON object (no markdown, no explanation):
@@ -228,6 +259,9 @@ async def parse_instruction(state: AgentState) -> dict:
     result: dict = {
         "classification": classification,
         "parsed_intent": intent,
+        # A filename named in the instruction (e.g. "edit conference.tex") steers
+        # routing + the file editor agent even when a different file is active.
+        "mentioned_file_path": _detect_mentioned_file(instruction, state),
     }
     # C-path cleanup: if we were in a pause and the user typed free-text, clear
     # the summary so subsequent unrelated turns don't keep seeing it.

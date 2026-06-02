@@ -5,7 +5,8 @@ import { Check, X, Sparkles, FileText } from "lucide-react";
 import * as Y from "yjs";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { compileDocument, getPdfUrl, saveSnapshot } from "@/lib/api";
+import { useCompilation } from "@/hooks/useCompilation";
+import { saveSnapshot } from "@/lib/api";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 import type { FileDiffEntry } from "@/lib/types";
 
@@ -15,10 +16,9 @@ export default function FileEditReviewBanner() {
     acceptFileReview,
     rejectFileReview,
     currentProjectId,
-    setCompilationStatus,
-    setPdfUrl,
-    refreshPdf,
+    setActiveFile,
   } = useEditorStore();
+  const { compile } = useCompilation();
 
   const [activeTab, setActiveTab] = useState(0);
 
@@ -29,7 +29,7 @@ export default function FileEditReviewBanner() {
   const handleAccept = async () => {
     // Y.Doc already has the proposed content (backend applied it before sending
     // agent_response). Accept just clears the review state, saves a snapshot,
-    // and triggers a compile if main.tex was among the edited files.
+    // then redirects the editor to the reviewed file and recompiles it.
     const { messages: currentMsgs, messageServerIds: serverIds, markMessageHasSnapshot } =
       useEditorStore.getState();
     const lastAssistantMsg = [...currentMsgs].reverse().find((m) => m.role === "assistant");
@@ -38,11 +38,11 @@ export default function FileEditReviewBanner() {
     const provider = activeCollabProviders.latex;
     const filesMap = provider?.doc.getMap<Y.Text>(DOC_FILES_KEY);
 
+    // The file shown in the active review tab is the one we redirect to & compile.
+    const reviewedPath = activeEntry.file_path;
+
     if (serverId && currentProjectId && filesMap) {
-      const mainEntry = pendingFileEdits.find((e) => e.file_path === "main.tex");
-      const snapshotContent = mainEntry
-        ? String(filesMap.get("main.tex") ?? "")
-        : String(filesMap.get(pendingFileEdits[0].file_path) ?? "");
+      const snapshotContent = String(filesMap.get(reviewedPath) ?? "");
       saveSnapshot(currentProjectId, serverId, snapshotContent)
         .then(() => markMessageHasSnapshot(lastAssistantMsg!.id))
         .catch(console.error);
@@ -50,24 +50,14 @@ export default function FileEditReviewBanner() {
 
     acceptFileReview();
 
-    // Compile if main.tex was touched
-    const touchedMain = pendingFileEdits.some((e) => e.file_path === "main.tex");
-    if (touchedMain && currentProjectId && filesMap) {
-      const mainContent = String(filesMap.get("main.tex") ?? "");
-      setCompilationStatus("compiling");
-      try {
-        const result = await compileDocument(currentProjectId, mainContent);
-        if (result.success) {
-          setCompilationStatus("success");
-          setPdfUrl(getPdfUrl(currentProjectId));
-          refreshPdf();
-        } else {
-          setCompilationStatus("error");
-        }
-      } catch {
-        setCompilationStatus("error");
-      }
+    // Redirect the editor to the reviewed .tex file so the user sees their change,
+    // then recompile it (compile() reads activeFilePath, which set() updates
+    // synchronously). For a non-.tex tab (e.g. a .bib) there's nothing to show —
+    // leave the editor put and recompile the current document instead.
+    if (reviewedPath.toLowerCase().endsWith(".tex")) {
+      setActiveFile(reviewedPath);
     }
+    compile();
   };
 
   const handleReject = useCallback(() => {
