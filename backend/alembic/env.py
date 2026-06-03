@@ -21,9 +21,10 @@ import app.models.review  # noqa: F401
 
 config = context.config
 
-# Set the database URL from our app config (sync driver for Alembic)
-sync_url = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
-config.set_main_option("sqlalchemy.url", sync_url)
+# Set the database URL from our app config. Use the psycopg v3 driver
+# (sync-capable) directly — do NOT strip to a bare postgresql:// URL, which
+# makes SQLAlchemy default to psycopg2 (not installed; we ship psycopg v3).
+config.set_main_option("sqlalchemy.url", settings.database_url)
 
 target_metadata = Base.metadata
 
