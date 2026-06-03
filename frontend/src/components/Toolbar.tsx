@@ -302,15 +302,6 @@ export default function Toolbar() {
         {/* Presence avatars + Invite */}
         <PresenceStack onInvite={() => setShowShareModal(true)} />
 
-        {/* Support */}
-        <button
-          className="btn icon ghost sm"
-          onClick={() => setShowSupport(true)}
-          title="Contact support"
-        >
-          <LifeBuoy size={14} />
-        </button>
-
         <div className="w-px h-4" style={{ background: "var(--rule)" }} />
 
         {/* Theme picker */}
@@ -460,6 +451,16 @@ export default function Toolbar() {
                   >
                     <Settings size={13} style={{ color: "var(--ink-3)" }} />
                     Account Settings
+                  </button>
+                  <button
+                    onClick={() => { setUserMenuOpen(false); setShowSupport(true); }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded"
+                    style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink)" }}
+                    onMouseEnter={e => e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)"}
+                    onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                  >
+                    <LifeBuoy size={13} style={{ color: "var(--ink-3)" }} />
+                    Support
                   </button>
                   <button
                     onClick={() => { setUserMenuOpen(false); logout(); router.push("/login"); }}
