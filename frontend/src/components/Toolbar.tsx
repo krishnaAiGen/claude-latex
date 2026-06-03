@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, LifeBuoy } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -16,6 +16,7 @@ import PeerCompileHint from "@/components/PeerCompileHint";
 import PresenceStack from "@/components/PresenceStack";
 import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
+import SupportModal from "@/components/SupportModal";
 import TokenUsageDropdown from "@/components/TokenUsageDropdown";
 
 // 3-bar network-strength indicator. Used twice per dropdown row (reasoning
@@ -47,6 +48,7 @@ export default function Toolbar() {
   } = useEditorStore();
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [showSupport, setShowSupport] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
@@ -300,6 +302,15 @@ export default function Toolbar() {
         {/* Presence avatars + Invite */}
         <PresenceStack onInvite={() => setShowShareModal(true)} />
 
+        {/* Support */}
+        <button
+          className="btn icon ghost sm"
+          onClick={() => setShowSupport(true)}
+          title="Contact support"
+        >
+          <LifeBuoy size={14} />
+        </button>
+
         <div className="w-px h-4" style={{ background: "var(--rule)" }} />
 
         {/* Theme picker */}
@@ -483,6 +494,7 @@ export default function Toolbar() {
         onClose={() => setShowShareModal(false)}
       />
     )}
+    {showSupport && <SupportModal onClose={() => setShowSupport(false)} />}
   </>
   );
 }

@@ -1070,3 +1070,27 @@ export async function uploadForReview(file: File): Promise<{ project_id: string 
   invalidateReviewProjects();
   return data;
 }
+
+// Support — submit a help request (title + message + optional screenshot/PDF).
+// Multipart so the optional attachment rides along in a single request.
+export async function submitSupportRequest(
+  title: string,
+  message: string,
+  file?: File | null,
+): Promise<{ request_id: string; created_at: string }> {
+  const formData = new FormData();
+  formData.append("title", title);
+  formData.append("message", message);
+  if (file) formData.append("file", file);
+  const res = await fetch(`${API_BASE}/api/support/requests`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: formData,
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to submit" }));
+    throw new Error(err.detail || "Failed to submit support request");
+  }
+  return res.json();
+}

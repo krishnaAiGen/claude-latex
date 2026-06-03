@@ -144,6 +144,9 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     app_url: str = "http://localhost:3000"
 
+    # Destination for in-app support submissions. Falls back to admin_email when unset.
+    support_email: str = ""
+
     # Razorpay — Standard Checkout. Test keys (rzp_test_*) are safe to leave
     # unset locally; the payments router refuses to create orders when either
     # value is empty so we fail loudly instead of hitting Razorpay with blanks.

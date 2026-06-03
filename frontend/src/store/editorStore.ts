@@ -30,6 +30,10 @@ interface AuthUser {
   onboarding_completed?: boolean;
   has_reviewed?: boolean;
   has_seen_tour?: boolean;
+  // Collected at signup, editable in account settings.
+  role?: string | null;
+  organization?: string | null;
+  institution?: string | null;
   // Billing — populated by /auth/me, /auth/verify-otp, /auth/google.
   // Used by useEntitlements to derive isPaid, isPro, canUseAI, etc.
   plan?: "free" | "plus" | "pro" | "unlimited";

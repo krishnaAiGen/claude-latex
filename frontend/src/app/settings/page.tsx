@@ -4,8 +4,20 @@ import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Ticket, Zap, User, Star } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { fetchUsage, redeemCoupon, getMyReview, submitUserReview } from "@/lib/api";
+import { fetchUsage, redeemCoupon, getMyReview, submitUserReview, submitOnboarding } from "@/lib/api";
 import type { UsageSummary } from "@/lib/types";
+
+// Mirror the role values collected at signup (HeroAuthCard) so existing data displays correctly.
+const ROLE_OPTIONS: { value: string; label: string }[] = [
+  { value: "phd", label: "PhD Student" },
+  { value: "postdoc", label: "Postdoc" },
+  { value: "faculty", label: "Faculty / PI" },
+  { value: "research-scientist", label: "Research Scientist" },
+  { value: "masters", label: "Master's Student" },
+  { value: "undergrad", label: "Undergraduate" },
+  { value: "industry", label: "Industry Researcher" },
+  { value: "other", label: "Other" },
+];
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -22,6 +34,18 @@ export default function SettingsPage() {
   const [reviewMessage, setReviewMessage] = useState<{ text: string; ok: boolean } | null>(null);
   const [existingReview, setExistingReview] = useState<{ rating: number; text: string | null } | null>(null);
   const [editingReview, setEditingReview] = useState(false);
+
+  // Editable profile fields (organization + role, collected at signup)
+  const [organization, setOrganization] = useState("");
+  const [role, setRole] = useState("");
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileMessage, setProfileMessage] = useState<{ text: string; ok: boolean } | null>(null);
+
+  // Seed/re-seed editable fields whenever the stored user changes.
+  useEffect(() => {
+    setOrganization(user?.organization || "");
+    setRole(user?.role || "");
+  }, [user]);
 
   const loadUsage = useCallback(() => {
     if (!token) return;
@@ -60,6 +84,26 @@ export default function SettingsPage() {
       setMessage({ text: (err as Error).message, ok: false });
     } finally {
       setRedeeming(false);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    if (!organization.trim() || !role) return;
+    setSavingProfile(true);
+    setProfileMessage(null);
+    try {
+      const res = await submitOnboarding({
+        role,
+        organization: organization.trim(),
+        institution: user?.institution ?? undefined,
+      });
+      // Persist the updated user (full dict incl. org/role) back to the store.
+      useEditorStore.getState().setAuth(res.user, token!);
+      setProfileMessage({ text: "Profile updated", ok: true });
+    } catch (err) {
+      setProfileMessage({ text: (err as Error).message, ok: false });
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -143,6 +187,55 @@ export default function SettingsPage() {
                 <div style={{ fontSize: 14, fontWeight: 500 }}>{user.name}</div>
               </>
             )}
+
+            {/* Editable: organization + role (collected at signup) */}
+            <label style={{ display: "block", marginTop: 16 }}>
+              <div style={{ fontSize: 13, color: "var(--ink-3)", marginBottom: 6 }}>Organization or University</div>
+              <input
+                type="text"
+                value={organization}
+                onChange={(e) => setOrganization(e.target.value)}
+                placeholder="e.g. Stanford University, DeepMind, MIT CSAIL"
+                className="textarea"
+                style={{ width: "100%", fontSize: 14, padding: "8px 12px" }}
+              />
+            </label>
+
+            <label style={{ display: "block", marginTop: 12 }}>
+              <div style={{ fontSize: 13, color: "var(--ink-3)", marginBottom: 6 }}>Role</div>
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                className="textarea"
+                style={{ width: "100%", fontSize: 14, padding: "8px 12px", appearance: "none", cursor: "pointer" }}
+              >
+                <option value="" disabled>Select your role…</option>
+                {ROLE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+            </label>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14 }}>
+              <button
+                onClick={handleSaveProfile}
+                disabled={savingProfile || !organization.trim() || !role}
+                className="btn accent sm"
+              >
+                {savingProfile ? "Saving..." : "Save"}
+              </button>
+              {profileMessage && (
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: profileMessage.ok ? "var(--ok)" : "var(--err)",
+                  }}
+                >
+                  {profileMessage.text}
+                </span>
+              )}
+            </div>
           </div>
         </section>
 
@@ -271,23 +364,32 @@ export default function SettingsPage() {
               Plan
             </h2>
           </div>
-          <div className="card" style={{ padding: "20px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div>
-              <div style={{ fontSize: 15, fontWeight: 600 }}>
-                {usage?.plan === "unlimited" ? "Developer" : usage?.plan === "pro" ? "Pro" : "Free"}
+          <div className="card" style={{ padding: "20px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <div style={{ fontSize: 15, fontWeight: 600 }}>
+                  {usage?.plan === "unlimited" ? "Developer" : usage?.plan === "pro" ? "Pro" : "Free"}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 2 }}>
+                  {usage?.plan === "unlimited" ? "Unlimited access" : "Coupon-based credits"}
+                </div>
               </div>
-              <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 2 }}>
-                {usage?.plan === "unlimited" ? "Unlimited access" : "Coupon-based credits"}
-              </div>
+              {usage?.plan === "free" && (
+                <button
+                  className="btn accent sm"
+                  onClick={() => router.push("/billing")}
+                >
+                  Upgrade to Pro
+                </button>
+              )}
             </div>
-            {usage?.plan === "free" && (
-              <button
-                className="btn accent sm"
-                onClick={() => router.push("/billing")}
-              >
-                Upgrade to Pro
-              </button>
-            )}
+            <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--rule)", lineHeight: 1.5 }}>
+              Trouble making a payment? Email{" "}
+              <a href="mailto:research.ykrishna@gmail.com" style={{ color: "var(--accent)" }}>
+                research.ykrishna@gmail.com
+              </a>{" "}
+              and we&apos;ll send you a custom invoice with a payment link.
+            </div>
           </div>
         </section>
         {/* Review Section */}
