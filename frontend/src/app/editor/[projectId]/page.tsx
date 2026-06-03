@@ -27,6 +27,7 @@ import ResearchModeWrapper from "@/components/research/ResearchModeWrapper";
 import ReviewChat from "@/components/review/ReviewChat";
 import { ReviewAgentsPanel, ReviewFindingsPanel, ReviewBenchmarksPanel } from "@/components/review/ReviewSidebarPanels";
 import { fetchDocument, fetchUsage } from "@/lib/api";
+import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
 
 // fetch project metadata including role, name, mode, owner plan, and a
 // boolean for whether the owner has spendable credits. Mode + owner_plan
@@ -208,8 +209,8 @@ export default function EditorPage() {
                 {appMode !== "review" && leftTab === "files"    && <FileSidebar />}
                 {appMode !== "review" && leftTab === "comments" && <CommentsPanel projectId={projectId} />}
                 {appMode !== "review" && leftTab === "outline"  && <OutlinePanel />}
-                {appMode !== "review" && leftTab === "source"   && <SourceControlPanel projectId={projectId} />}
-                {appMode !== "review" && leftTab === "history"  && <HistoryPanel projectId={projectId} />}
+                {SOURCE_CONTROL_ENABLED && appMode !== "review" && leftTab === "source"   && <SourceControlPanel projectId={projectId} />}
+                {SOURCE_CONTROL_ENABLED && appMode !== "review" && leftTab === "history"  && <HistoryPanel projectId={projectId} />}
                 {appMode !== "review" && leftTab === "papers"   && <WritingPaperIndexPanel projectId={projectId} />}
                 {/* Review mode panels */}
                 {appMode === "review" && leftTab === "review-agents"     && <ReviewAgentsPanel />}

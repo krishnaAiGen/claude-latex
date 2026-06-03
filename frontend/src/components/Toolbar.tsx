@@ -10,6 +10,7 @@ import { fetchPdfBlobUrl } from "@/lib/api";
 // useCompilation now sends compile_request via WS; result arrives via
 // compile_status broadcast handled in useWebSocket.ts.
 import { AVAILABLE_MODELS } from "@/lib/types";
+import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
 import DraftStatusChip from "@/components/DraftStatusChip";
 import PeerCompileHint from "@/components/PeerCompileHint";
 import PresenceStack from "@/components/PresenceStack";
@@ -176,7 +177,7 @@ export default function Toolbar() {
           </span>
         )}
 
-        {currentProjectId && (
+        {SOURCE_CONTROL_ENABLED && currentProjectId && (
           <DraftStatusChip
             onPush={() => setShowPushModal(true)}
           />
@@ -468,7 +469,7 @@ export default function Toolbar() {
     </div>
 
     {/* Modals */}
-    {showPushModal && currentProjectId && (
+    {SOURCE_CONTROL_ENABLED && showPushModal && currentProjectId && (
       <PushModal
         projectId={currentProjectId}
         onClose={() => setShowPushModal(false)}

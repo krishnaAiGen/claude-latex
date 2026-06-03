@@ -225,35 +225,25 @@ async def start_review(
     owner_plan = owner.plan if owner else "free"
     limits = entitlements.limits_for(owner_plan)
 
-    # Deep Review is Pro-only. Speed Review is Plus + Pro. Both have monthly
-    # per-project caps. `mode` values are "speed" | "depth" | "novelty" |
-    # "rebuttal"; we gate the first two and leave the rest unrestricted for
-    # now (user spec only covered Speed + Deep).
+    # Deep Review is a paid feature (Plus+). Speed Review is available to any
+    # plan with review budget — Free gets 1/month as a trial, so the combined
+    # cap below is the gate for Speed, not a feature flag. `mode` values are
+    # "speed" | "depth" | "novelty" | "rebuttal"; only speed/depth are capped,
+    # the rest are unrestricted.
     if body.mode == "depth":
         if not entitlements.has_feature(owner_plan, "deep_review"):
             raise HTTPException(
                 status_code=403,
-                detail="Deep Review is a Pro feature. Upgrade to Pro to unlock venue-specific RAG reviews.",
+                detail="Deep Review requires a paid plan. Upgrade to Plus or Pro to unlock venue-specific RAG reviews.",
             )
-        monthly_cap = limits.deep_reviews_per_month
-        cap_label = "Deep Review"
-    elif body.mode == "speed":
-        if not entitlements.has_feature(owner_plan, "speed_review"):
-            raise HTTPException(
-                status_code=403,
-                detail="Speed Review requires a paid plan. Upgrade to Plus or Pro.",
-            )
-        monthly_cap = limits.speed_reviews_per_month
-        cap_label = "Speed Review"
-    else:
-        monthly_cap = None
-        cap_label = None
 
-    # Per-project monthly cap. Counted from the 1st of the current calendar
-    # month — simple and predictable for users. Doesn't reset on Stripe
-    # billing-cycle rollover (the billing cycle is per-user; this cap is
-    # per-project, so calendar-month is the natural reset).
-    if monthly_cap is not None:
+    # Combined Speed + Deep monthly cap, per project. Counted from the 1st of the
+    # current calendar month — simple and predictable for users. Doesn't reset on
+    # Stripe billing-cycle rollover (the billing cycle is per-user; this cap is
+    # per-project, so calendar-month is the natural reset). novelty/rebuttal are
+    # uncapped, so only speed/depth are counted and gated.
+    monthly_cap = limits.reviews_per_month
+    if body.mode in ("speed", "depth") and monthly_cap is not None:
         from datetime import datetime, timezone
         month_start = datetime.now(timezone.utc).replace(
             day=1, hour=0, minute=0, second=0, microsecond=0
@@ -262,15 +252,16 @@ async def start_review(
             select(func.count())
             .select_from(Review)
             .where(Review.project_id == project_id)
-            .where(Review.mode == body.mode)
+            .where(Review.mode.in_(("speed", "depth")))
             .where(Review.created_at >= month_start)
         )
         used_this_month = int(count_row.scalar() or 0)
         if used_this_month >= monthly_cap:
+            noun = "review" if monthly_cap == 1 else "reviews"
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    f"This project has used its {monthly_cap} {cap_label}s for the month. "
+                    f"This project has used its {monthly_cap} {noun} for the month. "
                     f"The counter resets on the 1st."
                 ),
             )

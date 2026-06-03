@@ -30,6 +30,19 @@ router = APIRouter()
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _require_source_control_enabled() -> None:
+    """Guard for push-to-main / version-history endpoints.
+
+    Source control is disabled until S3 bucket versioning is wired up. Flip
+    SOURCE_CONTROL_ENABLED=true once the logic is built. See settings.source_control_enabled.
+    """
+    if not settings.source_control_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="Source control is temporarily disabled while we build versioning support.",
+        )
+
+
 async def _get_project_or_404(db: AsyncSession, project_id: str) -> Project:
     result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
@@ -154,6 +167,7 @@ async def generate_summary(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _require_source_control_enabled()
     await _require_role(db, project_id, user["id"], "owner")
 
     # Check quota before generating AI summary. Pass project_id so the
@@ -207,6 +221,7 @@ async def push_to_main(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _require_source_control_enabled()
     await _require_role(db, project_id, user["id"], "owner")
     project = await _get_project_or_404(db, project_id)
 
@@ -262,6 +277,7 @@ async def list_history(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _require_source_control_enabled()
     await _require_role(db, project_id, user["id"], "viewer")
     await _require_owner_feature(db, project_id, "version_history", "Version history")
     versions = await svc.get_version_history(db, project_id)
@@ -292,6 +308,7 @@ async def get_version(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _require_source_control_enabled()
     await _require_role(db, project_id, user["id"], "viewer")
     await _require_owner_feature(db, project_id, "version_history", "Version history")
     version = await svc.get_version(db, project_id, version_id)
@@ -321,6 +338,7 @@ async def restore_version(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _require_source_control_enabled()
     await _require_role(db, project_id, user["id"], "owner")
     await _require_owner_feature(db, project_id, "version_history", "Version history")
     project = await _get_project_or_404(db, project_id)
@@ -560,9 +578,13 @@ async def accept_invitation(
         sentry_sdk.capture_exception(e)
         logger.warning("accept_invitation failed for user %s: %r", user.get("id"), e)
         raise HTTPException(status_code=400, detail="This invitation link is invalid or has expired")
+    # Include the project's mode so the frontend can open it directly in the
+    # right editor (writing / research / review) without a load-order race.
+    project = await db.get(Project, member.project_id)
     return {
         "project_id": str(member.project_id),
         "role": member.role,
+        "source": project.source if project else "writing",
     }
 
 

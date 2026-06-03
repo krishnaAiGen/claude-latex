@@ -74,16 +74,18 @@ async def get_dashboard_stats(
         )
         papers = result.scalar() or 0
 
-    # ── Research: conversations (user messages in research projects) ─────────
+    # ── Research: conversations (user messages in S3 brainstorm threads) ─────
+    # Research chat is NOT stored in the ChatMessage table — it lives in S3 as
+    # research/{user}/{project}/chat_history.json (a shared owner+editor thread).
+    # Count the user-role turns there, mirroring how writing counts user messages.
     research_convos = 0
-    if research_uuids:
-        result = await db.execute(
-            select(func.count()).select_from(ChatMessage).where(
-                ChatMessage.project_id.in_(research_uuids),
-                ChatMessage.role == "user",
+    for pid in research_ids:
+        data = _s3_read_json(f"research/{user_id_str}/{pid}/chat_history.json")
+        if isinstance(data, dict):
+            research_convos += sum(
+                1 for m in data.get("messages", [])
+                if isinstance(m, dict) and m.get("role") == "user"
             )
-        )
-        research_convos = result.scalar() or 0
 
     # ── Writing: total conversations (all projects) ──────────────────────────
     result = await db.execute(

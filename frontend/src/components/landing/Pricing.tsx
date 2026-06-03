@@ -25,13 +25,13 @@ const PLANS: Plan[] = [
     period: "",
     cta: "Start free",
     features: [
-      "2,000 one-time credits",
+      "500 one-time credits",
       "All three modes — Research, Writing, Review",
-      "Full AI access while credits last (Speed + Deep Review)",
+      "AI access while credits last — 1 Speed Review/mo, Deep is paid",
+      "Latex editor and research editor are always free",
       "CodeMirror editor + Tiptap notes + PDF viewer",
       "Live compile + diff view",
-      "Sonnet 4.6 · @scholar",
-      "2 projects · 1 collaborator",
+      "4 projects across writing and research modes · 1 external collaborator",
     ],
   },
   {
@@ -44,11 +44,12 @@ const PLANS: Plan[] = [
     features: [
       "7,000 credits / month",
       "All three modes — full access",
-      "Speed Review — 4 agents + meta-reviewer, 3 / month",
-      "AI chat in writing + research modes",
-      "Threaded comments (no AI fix)",
-      "Research search — basic results, no quality filters",
-      "10 projects · 3 collaborators",
+      "Speed & Deep Review — up to 5 / month",
+      "AI chat + AI-assisted comment fixes",
+      "Parse handwritten notes & equations to LaTeX",
+      "Research filters — Q1/A* venues, SJR, publisher",
+      "Version history · Drafts · Export review as PDF",
+      "10 projects · 2 collaborators",
     ],
   },
   {
@@ -59,16 +60,14 @@ const PLANS: Plan[] = [
     cta: "Go Pro",
     badge: "Most popular",
     features: [
-      "15,000 credits / month",
-      "Everything in Plus, plus:",
-      "Deep Review — venue-specific RAG, 5 / month",
-      "Parse handwritten notes and equations to LaTeX",
-      "Research search with draft making and note taking",
+      "13,000 credits / month",
+      "All three modes — full access",
+      "Speed & Deep Review — unlimited",
+      "AI chat + AI-assisted comment fixes",
+      "Parse handwritten notes & equations to LaTeX",
       "Research filters — Q1/A* venues, SJR, publisher",
-      "Fix All comments with AI · Selection toolbar",
-      "Version history · Draft system",
-      "Export review as PDF",
-      "Unlimited projects · 10 collaborators",
+      "Version history · Drafts · Export review as PDF",
+      "Unlimited projects · 5 collaborators",
     ],
   },
 ];
@@ -115,7 +114,7 @@ export default function Pricing() {
             <em style={{ fontStyle: "italic", color: "var(--accent)" }}>no card required.</em>
           </h2>
           <p style={{ fontSize: 17, color: "var(--ink-3)", lineHeight: 1.6, margin: "16px 0 28px", maxWidth: 460 }}>
-            <strong style={{ color: "var(--ink)" }}>2,000 one-time credits</strong> on signup, no card required. All three modes, full AI access while credits last. Upgrade to Plus for 7,000/month or Pro for 15,000/month when you need more.
+            <strong style={{ color: "var(--ink)" }}>500 one-time credits</strong> on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 7,000/month or Pro for 13,000/month when you need more.
           </p>
           <button
             className="btn primary"

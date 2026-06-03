@@ -71,22 +71,50 @@ async def answer_question(state: AgentState) -> dict:
         conv_ctx += "\n\n"
 
     latex = state["latex_content"]
-    annotation = ""
+    selected_text = (state.get("selected_text") or "").strip()
+    selection_context = (state.get("selection_context") or "").strip()
+
+    system_prompt = (
+        "You are a helpful LaTeX expert. Answer the user's question about their "
+        "document concisely. Use conversation history for context when available."
+    )
+
     if state.get("comment_line"):
+        # Comment-targeted question — answer about the commented window.
         line_num = state["comment_line"]
         comment_txt = state.get("comment_text") or ""
         doc_context, win_start, win_end = extract_comment_context(latex, line_num)
         annotation = f'Comment on line {line_num}: "{comment_txt}"\n\n'
         context_note = f"(lines {win_start}–{win_end})"
+        user_text = (
+            f"{conv_ctx}{annotation}Document {context_note}:\n```latex\n{doc_context}\n```\n\n"
+            f"Question: {state['user_instruction']}"
+        )
+    elif selected_text:
+        # Selection-focused question — the user highlighted a passage (in the
+        # editor or the compiled PDF) and asked about it. Answer about THAT
+        # passage using the surrounding context; do NOT send the whole document.
+        system_prompt = (
+            "You are a helpful LaTeX expert. The user highlighted a specific passage "
+            "in their document (or its compiled PDF) and asked a question about it. "
+            "Answer the question specifically about the SELECTED TEXT, using the "
+            "surrounding context only to interpret it. Do not comment on unrelated "
+            "parts of the document. Be concise; use conversation history when relevant."
+        )
+        user_text = conv_ctx  # already ends with a blank line when present
+        user_text += f'Selected text:\n"""\n{selected_text}\n"""\n\n'
+        if selection_context and selection_context != selected_text:
+            user_text += (
+                "Surrounding context (≈50 words around the selection):\n"
+                f'"""\n{selection_context}\n"""\n\n'
+            )
+        user_text += f"Question: {state['user_instruction']}"
     else:
-        doc_context = latex
-        context_note = ""
-
-    # Build user content text
-    user_text = (
-        f"{conv_ctx}{annotation}Document {context_note}:\n```latex\n{doc_context}\n```\n\n"
-        f"Question: {state['user_instruction']}"
-    )
+        # No selection — answer against the full document.
+        user_text = (
+            f"{conv_ctx}Document:\n```latex\n{latex}\n```\n\n"
+            f"Question: {state['user_instruction']}"
+        )
 
     # Inject attachment content
     attachments = state.get("attachments") or []
@@ -105,9 +133,7 @@ async def answer_question(state: AgentState) -> dict:
         human_msg = HumanMessage(content=user_text)
 
     msgs = [
-        SystemMessage(
-            content="You are a helpful LaTeX expert. Answer the user's question about their document concisely. Use conversation history for context when available."
-        ),
+        SystemMessage(content=system_prompt),
         human_msg,
     ]
 
@@ -213,14 +239,16 @@ def route_after_parse(state: AgentState) -> str:
             return "answer_then_modify"
         return "answer_question"
 
-    # Multi-file path: route to file_editor_agent when a non-main file is active
-    # or the instruction implies bib/citation work.
+    # Multi-file path: route to file_editor_agent when a non-main file is active,
+    # the instruction names a specific project file, or it implies bib/citation work.
     active_path = state.get("active_file_path") or ""
+    mentioned_path = state.get("mentioned_file_path") or ""
     instruction_lower = state.get("user_instruction", "").lower()
     _BIB_KEYWORDS = ("bib", "reference", "citation", "bibliography")
     is_non_main = bool(active_path and active_path != "main.tex")
+    is_mentioned = bool(mentioned_path and mentioned_path != "main.tex")
     is_bib_intent = any(k in instruction_lower for k in _BIB_KEYWORDS)
-    if is_non_main or is_bib_intent:
+    if is_non_main or is_mentioned or is_bib_intent:
         return "file_editor_agent"
 
     return "modify_latex"

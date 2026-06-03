@@ -417,7 +417,7 @@ function DocCard({ section }: { section: DocSection }) {
       </p>
 
       {/* Animation */}
-      <div style={{ maxWidth: 520, marginBottom: 28, borderRadius: 10, overflow: "hidden", border: "1px solid var(--rule)", boxShadow: "var(--shadow-1)" }}>
+      <div style={{ maxWidth: 520, zoom: 1.5, marginBottom: 28, borderRadius: 10, overflow: "hidden", border: "1px solid var(--rule)", boxShadow: "var(--shadow-1)" }}>
         <FeatureAnim kind={section.animKind} color={meta.color} />
       </div>
 

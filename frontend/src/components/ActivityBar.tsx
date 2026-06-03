@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Folder, MessageSquare, AlignLeft, GitBranch, Clock, BarChart2, List, BookOpen, BookMarked } from "lucide-react";
 import type { AppMode } from "@/lib/types";
+import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
 
 type WritingTabId = "files" | "comments" | "outline" | "source" | "history" | "papers";
 type ReviewTabId = "review-agents" | "review-findings" | "review-benchmarks";
@@ -22,8 +23,14 @@ const WRITING_TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [
   { id: "files", label: "Files", Icon: Folder },
   { id: "comments", label: "Comments", Icon: MessageSquare },
   { id: "outline", label: "Outline", Icon: AlignLeft },
-  { id: "source", label: "Source Control", Icon: GitBranch },
-  { id: "history", label: "History", Icon: Clock },
+  // Source Control + History are gated behind SOURCE_CONTROL_ENABLED (needs S3
+  // bucket versioning before it can ship).
+  ...(SOURCE_CONTROL_ENABLED
+    ? ([
+        { id: "source", label: "Source Control", Icon: GitBranch },
+        { id: "history", label: "History", Icon: Clock },
+      ] as { id: TabId; label: string; Icon: React.ElementType }[])
+    : []),
   { id: "papers", label: "Paper Index", Icon: BookMarked },
 ];
 

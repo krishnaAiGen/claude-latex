@@ -128,6 +128,12 @@ class Settings(BaseSettings):
     # Review caching
     use_existing_cache: bool = True      # Reuse cached review results for same paper+venue
 
+    # Source control (push-to-main / version history) — temporarily disabled.
+    # The feature needs S3 bucket versioning before it can ship; until then the
+    # endpoints return 503 and the UI entry points are hidden. Set
+    # SOURCE_CONTROL_ENABLED=true in .env to re-enable once the logic is built.
+    source_control_enabled: bool = False
+
     # Observability — Sentry (errors) + LangSmith (LLM traces)
     sentry_dsn: str = ""
     sentry_environment: str = "development"

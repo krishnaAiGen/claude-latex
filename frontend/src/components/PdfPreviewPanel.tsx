@@ -1,12 +1,13 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
-import { ZoomIn, ZoomOut, FileCode, Copy, Check } from "lucide-react";
+import { ZoomIn, ZoomOut, FileCode, Copy, Check, Sparkles } from "lucide-react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
+import { expandWithContext } from "@/lib/selectionContext";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
@@ -47,28 +48,6 @@ function stripLatex(s: string): string {
     .replace(/[{}~$\\]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-/** Expand selected text with ±N words of surrounding context from the page text */
-function expandWithContext(selected: string, pageText: string, extraWords = 5): string {
-  const normPage = pageText.replace(/\s+/g, " ");
-  const normSel = selected.replace(/\s+/g, " ").trim();
-  const idx = normPage.indexOf(normSel);
-  if (idx < 0) return normSel;
-
-  // Get text before and after the selection
-  const before = normPage.slice(0, idx);
-  const after = normPage.slice(idx + normSel.length);
-
-  // Grab N words before
-  const wordsBefore = before.trim().split(/\s+/);
-  const prefix = wordsBefore.slice(-extraWords).join(" ");
-
-  // Grab N words after
-  const wordsAfter = after.trim().split(/\s+/);
-  const suffix = wordsAfter.slice(0, extraWords).join(" ");
-
-  return [prefix, normSel, suffix].filter(Boolean).join(" ").trim();
 }
 
 /** Find the best matching source line using sentence context */
@@ -136,7 +115,7 @@ export default function PdfPreviewPanel() {
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Context menu state
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string; sentence: string } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string; sentence: string; context: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
   // Build the file descriptor react-pdf consumes. Audit C4: the JWT used to
@@ -211,8 +190,10 @@ export default function PdfPreviewPanel() {
       : anchorNode?.parentElement?.closest(".react-pdf__Page__textContent");
     const pageText = textLayerDiv?.textContent ?? "";
     const sentence = expandWithContext(text, pageText, 5);
+    // Wider window (±50 words) sent to the AI as surrounding context.
+    const context = expandWithContext(text, pageText, 50);
 
-    setCtxMenu({ x: e.clientX, y: e.clientY, text, sentence });
+    setCtxMenu({ x: e.clientX, y: e.clientY, text, sentence, context });
   }, []);
 
   // "Go to source" action
@@ -225,6 +206,16 @@ export default function PdfPreviewPanel() {
         detail: { line, word: ctxMenu.text.split(" ")[0] },
       }));
     }
+    setCtxMenu(null);
+  }, [ctxMenu]);
+
+  // "Ask with AI" action — mirrors the .tex editor's Ask AI (SelectionToolbar):
+  // stash the selection in the store and focus the chat input. The PDF has no
+  // source line range, so pass null — useChat falls back to {0,0}.
+  const askWithAI = useCallback(() => {
+    if (!ctxMenu) return;
+    useEditorStore.getState().setSelectedText(ctxMenu.text, null, ctxMenu.context);
+    window.dispatchEvent(new CustomEvent("focus-chat", { detail: { text: ctxMenu.text } }));
     setCtxMenu(null);
   }, [ctxMenu]);
 
@@ -367,6 +358,28 @@ export default function PdfPreviewPanel() {
               minWidth: 160,
             }}
           >
+            <button
+              onClick={askWithAI}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                width: "100%",
+                padding: "7px 12px",
+                fontSize: 13,
+                color: "var(--ink)",
+                background: "transparent",
+                border: "none",
+                borderRadius: 6,
+                cursor: "pointer",
+                textAlign: "left",
+              }}
+              onMouseEnter={e => { e.currentTarget.style.background = "var(--bg-2)"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
+            >
+              <Sparkles size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
+              Ask with AI
+            </button>
             <button
               onClick={goToSource}
               style={{

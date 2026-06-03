@@ -69,6 +69,14 @@ _index_project_id_ctx: contextvars.ContextVar[str | None] = contextvars.ContextV
     "_index_project_id", default=None
 )
 
+# Whether collection_search may tell the agent to widen to paper_search on a miss.
+# True in writing-mode "index-first" runs (the Paper Index is a starting point, not
+# a hard boundary), False for explicit /research/... mentions (those are a closed
+# corpus — the agent must stop and ask before widening). Read by collection_search.
+_collection_widen_allowed: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_collection_widen_allowed", default=False
+)
+
 
 async def _send_tool_status(step: str, message: str, color: str = "var(--accent-2)", is_sub_item: bool = False):
     """Send a tool_status event to the frontend via the WebSocket context var."""
@@ -135,6 +143,46 @@ async def _search_paper_index(query: str, project_id: str) -> list[dict]:
             "authors": r.authors or "",
             "year": r.year or 0,
             "venue": r.venue or "",
+            "citations": r.citations or 0,
+            "abstract": r.abstract or "",
+            "abstract_source": "full" if r.abstract else "none",
+            "link": r.link or "",
+        }
+        for i, r in enumerate(rows)
+    ]
+
+
+async def _load_project_index(project_id: str, limit: int = 200) -> list[dict]:
+    """Load this project's entire Paper Index into a collection pool.
+
+    Unlike `_search_paper_index` (which AND-filters by query keywords), this pulls
+    the whole index so it can seed `collection_search` for index-first citation in
+    writing mode. Pinned papers first, then most-cited. Returns dicts in the shape
+    `collection_search` / `_active_collection_ctx` expect (paper_id included so the
+    agent can reference the stored row).
+    """
+    from app.db import AsyncSessionLocal
+    from app.models.research import ResearchPaper
+    from sqlalchemy import select
+
+    async with AsyncSessionLocal() as db:
+        q = (
+            select(ResearchPaper)
+            .where(ResearchPaper.project_id == project_id)
+            .order_by(ResearchPaper.pinned.desc(), ResearchPaper.citations.desc())
+            .limit(limit)
+        )
+        rows = (await db.execute(q)).scalars().all()
+
+    return [
+        {
+            "id": f"C{i + 1}",
+            "paper_id": str(r.id),
+            "title": r.title,
+            "authors": r.authors or "",
+            "year": r.year or 0,
+            "venue": r.venue or "",
+            "doi": r.doi or "",
             "citations": r.citations or 0,
             "abstract": r.abstract or "",
             "abstract_source": "full" if r.abstract else "none",
@@ -357,13 +405,20 @@ async def collection_search(query: str, num_results: int = 5) -> str:
 
     if not top:
         await _send_tool_status("Collection", "No matches in the referenced collection", "var(--err)")
-        return json.dumps({
-            "papers": [],
-            "message": (
+        if _collection_widen_allowed.get():
+            # Index-first (writing) mode: the Paper Index is a starting point, so the
+            # agent may widen to the web on a miss without asking.
+            widen_msg = (
+                "No matches in your Paper Index for this query. "
+                "You may now call paper_search (Semantic Scholar) to widen the search."
+            )
+        else:
+            # /research/... closed-corpus mode: do not widen silently.
+            widen_msg = (
                 "No matches in the referenced collection. "
                 "Tell the user and ask whether to widen to Semantic Scholar — do not call paper_search yourself."
-            ),
-        })
+            )
+        return json.dumps({"papers": [], "message": widen_msg})
 
     await _send_tool_status("Collection", f"Matched {len(top)} paper(s) in collection", "var(--ok)")
 
@@ -449,6 +504,37 @@ CRITICAL — Anti-hallucination rules:
 - Every claim you write about a paper MUST come from the abstract text returned by the tool. Do NOT use training knowledge to add details.
 - Each paper in the results has an "abstract_source" field:
   - "full": Use the abstract content. Be specific about methods, datasets, and quantitative results explicitly stated. Instead of "proposed a novel approach", write "proposed a lexical-feature-based approach using 9 URL features to detect phishing in IoT and cloud devices".
+  - "none": No abstract available. ONLY mention the paper's title, authors, year, and venue. Do NOT describe its content.
+- NEVER fabricate specific numbers (accuracy percentages, dataset sizes, speedups) unless they appear verbatim in the abstract.
+- When in doubt, write less. A correct 1-sentence summary beats a hallucinated 3-sentence one.
+- If any paper has abstract_source "none", end your response with: "⚠️ Note: Full details unavailable for [paper titles]. Please verify from the original papers."
+"""
+
+TOOL_AGENT_SYSTEM_INDEX_FIRST = """You are a LaTeX document editing assistant. This project has a curated Paper Index — the user's own collection of papers — which is your PRIMARY source for citations.
+
+Citation workflow:
+1. ALWAYS call `collection_search` FIRST to find relevant papers in the user's Paper Index. Run it once per distinct topic/claim you need a citation for.
+2. Cite from those results with \\cite{key} (authorYear keys) and generate BibTeX entries directly from the returned metadata — do NOT re-search for them.
+3. ONLY if `collection_search` returns no relevant paper for a given need may you then call `paper_search` (the global Semantic Scholar tool) to widen the search for that need. Prefer the index; reach for the web only to fill genuine gaps.
+
+After collecting papers, generate LaTeX modifications as unified diffs:
+--- main.tex
++++ main.tex
+@@ ... @@
+ context line above
+-line to remove
++replacement line with \\cite{} added
+ context line below
+
+Rules:
+- Use \\cite{key} where key is authorYear format (e.g., \\cite{smith2023}).
+- Include BibTeX entries so the user can add them to their .bib file.
+- NEVER generate citations from memory — every citation must come from a tool result (collection_search or, as a fallback, paper_search).
+
+CRITICAL — Anti-hallucination rules:
+- Every claim you write about a paper MUST come from the abstract text returned by the tool. Do NOT use training knowledge to add details.
+- Each paper has an "abstract_source" field:
+  - "full": Use the abstract content. Be specific about methods, datasets, and quantitative results explicitly stated.
   - "none": No abstract available. ONLY mention the paper's title, authors, year, and venue. Do NOT describe its content.
 - NEVER fabricate specific numbers (accuracy percentages, dataset sizes, speedups) unless they appear verbatim in the abstract.
 - When in doubt, write less. A correct 1-sentence summary beats a hallucinated 3-sentence one.
@@ -729,12 +815,32 @@ async def tool_agent(state: AgentState) -> dict:
         user_content = f"{block}\n\n---\n{user_content}"
         active_system = TOOL_AGENT_SYSTEM_COLLECTION
         active_tools = TOOLS_WITH_COLLECTION
+        # Closed corpus: the agent must stop and ask before widening to the web.
+        widen_allowed = False
         names = ", ".join(f'"{r.get("project_name","?")}"' for r in refs)
         print(f"[TOOL_AGENT] Collection mode — refs={len(refs)} ({names}) pool={len(collection_pool)}")
     else:
-        collection_pool = []
-        active_system = TOOL_AGENT_SYSTEM
-        active_tools = TOOLS
+        # No /research mention → writing mode. The project's own Paper Index IS the
+        # user's collection, so search it FIRST (index-first) via collection_search and
+        # only widen to Semantic Scholar when nothing in the index fits. If the index
+        # is empty there's nothing to search first, so fall back to web-search as before.
+        index_pool = (
+            await _load_project_index(state.get("project_id"))
+            if state.get("project_id")
+            else []
+        )
+        if index_pool:
+            collection_pool = index_pool
+            active_system = TOOL_AGENT_SYSTEM_INDEX_FIRST
+            active_tools = TOOLS_WITH_COLLECTION
+            widen_allowed = True
+            print(f"[TOOL_AGENT] Index-first mode — paper index pool={len(index_pool)}")
+        else:
+            collection_pool = []
+            active_system = TOOL_AGENT_SYSTEM
+            active_tools = TOOLS
+            widen_allowed = False
+            print("[TOOL_AGENT] Web-search mode — empty paper index")
 
     # ── Step 2: surface prior-turn search context (Goal A) ─────────────────
     # Hydrated from the checkpoint via the WS handler omitting these keys from
@@ -798,6 +904,12 @@ async def tool_agent(state: AgentState) -> dict:
             f"Restricted to your collection ({sum(len(r.get('papers') or []) for r in refs)} paper(s))…",
             "var(--accent-3)",
         )
+    elif collection_pool:
+        await _send_tool_status(
+            "Init",
+            f"Checking your Paper Index ({len(collection_pool)} paper(s))…",
+            "var(--accent-3)",
+        )
     else:
         await _send_tool_status("Init", "Starting citation search…", "var(--accent-3)")
 
@@ -810,6 +922,8 @@ async def tool_agent(state: AgentState) -> dict:
 
     # Make the collection pool visible to collection_search for this run only.
     _collection_token = _active_collection_ctx.set(collection_pool)
+    # Whether collection_search may suggest widening to the web on a miss.
+    _widen_token = _collection_widen_allowed.set(widen_allowed)
     # Make project_id visible to paper_search for index-first lookup and saving.
     _index_project_id_ctx.set(state.get("project_id"))
 
@@ -902,6 +1016,7 @@ async def tool_agent(state: AgentState) -> dict:
                 except Exception:
                     logger.warning("partial track_llm_response on cancel failed", exc_info=True)
         _active_collection_ctx.reset(_collection_token)
+        _collection_widen_allowed.reset(_widen_token)
         raise
     except Exception as exc:
         # ── Step 3c: Recursion-limit pause (Goal B) ────────────────────────
@@ -987,6 +1102,7 @@ async def tool_agent(state: AgentState) -> dict:
             tlog.log_final_output(len(partial_papers), False, len(card_md))
             tlog.close()
             _active_collection_ctx.reset(_collection_token)
+            _collection_widen_allowed.reset(_widen_token)
             # modified_latex=None tells the graph to skip validate_latex/compile_pdf;
             # respond_to_user forwards card_md to the user.
             return {
@@ -1144,6 +1260,7 @@ async def tool_agent(state: AgentState) -> dict:
         tlog.log_final_output(len(all_papers), False, len(card_md))
         tlog.close()
         _active_collection_ctx.reset(_collection_token)
+        _collection_widen_allowed.reset(_widen_token)
         return {
             "response_message": card_md,
             "modified_latex": None,
@@ -1177,6 +1294,7 @@ async def tool_agent(state: AgentState) -> dict:
     elog.close()
     tlog.close()
     _active_collection_ctx.reset(_collection_token)
+    _collection_widen_allowed.reset(_widen_token)
 
     # Truncation path: emit a "reply continue" notice and persist the partial
     # output. Any complete udiff hunks already applied via the block above;

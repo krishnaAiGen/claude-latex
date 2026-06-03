@@ -199,13 +199,21 @@ export default function HeroAuthCard() {
     setInfo("");
   }, []);
 
+  // If the user arrived via an invite link, the token was stashed in
+  // sessionStorage by /invite. Route them back there so the invitation is
+  // accepted and they land directly on the project; otherwise the dashboard.
+  const goAfterAuth = useCallback(() => {
+    const pending = typeof window !== "undefined" ? sessionStorage.getItem("pending_invite") : null;
+    router.push(pending ? `/invite?token=${encodeURIComponent(pending)}` : "/dashboard");
+  }, [router]);
+
   const redirectAfterAuth = useCallback((authUser?: AuthUser) => {
     if (authUser && !authUser.onboarding_completed) {
       enterCompleteProfileMode(authUser);
       return;
     }
-    router.push("/dashboard");
-  }, [router, enterCompleteProfileMode]);
+    goAfterAuth();
+  }, [goAfterAuth, enterCompleteProfileMode]);
 
   const submit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
@@ -251,7 +259,7 @@ export default function HeroAuthCard() {
             setAuth({ ...stored.user, ...result.user }, stored.token);
           }
           setCompleteProfile(false);
-          router.push("/dashboard");
+          goAfterAuth();
         } else {
           await signupApi({
             email,
@@ -282,7 +290,7 @@ export default function HeroAuthCard() {
         setErr(e instanceof Error ? e.message : "Verification failed");
       } finally { setLoading(false); }
     }
-  }, [mode, authStep, email, password, name, org, orgRole, institution, otp, completeProfile, setAuth, redirectAfterAuth, router]);
+  }, [mode, authStep, email, password, name, org, orgRole, institution, otp, completeProfile, setAuth, redirectAfterAuth, goAfterAuth, router]);
 
   // Skip the "Welcome back" short-circuit when we're mid-completion: a Google OAuth
   // user is technically logged in (setAuth already fired) but still owes us their org

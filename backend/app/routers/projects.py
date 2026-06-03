@@ -132,9 +132,8 @@ async def create_project(
 ):
     source = body.source or "writing"
 
-    # Plan-based project cap. Free users have project_limit=None (unlimited
-    # creation; they're constrained by seats=1 instead — they just can't invite
-    # anyone). Plus = 10. Pro = unlimited. See entitlements.PLAN_LIMITS.
+    # Plan-based project cap (total owned across all modes). Free = 4, Plus = 10,
+    # Pro/Unlimited = unlimited. See entitlements.PLAN_LIMITS.
     me = await db.get(User, user["id"])
     if me is None:
         raise HTTPException(status_code=401, detail="User not found")

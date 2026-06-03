@@ -10,6 +10,7 @@ class AgentState(TypedDict):
     user_instruction: str
     selected_text: str | None
     selection_range: dict | None
+    selection_context: str | None  # ±N words around the selection (PDF page text or .tex source)
     user_id: str
     project_id: str
     model: str | None
@@ -63,5 +64,6 @@ class AgentState(TypedDict):
 
     # Multi-file editing (file_editor_agent path)
     active_file_path: str | None      # open file in the editor at send time
+    mentioned_file_path: str | None   # project file named in the instruction, if any
     pending_file_edits: dict | None   # {file_path: new_full_content} — applied post-run
     created_files: list[str] | None   # newly created file paths — triggers file_created events
