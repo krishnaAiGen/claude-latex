@@ -6,6 +6,7 @@ import { useDocument, editorViewRef } from "@/hooks/useDocument";
 import { useCollab } from "@/hooks/useCollab";
 import { activeWebSocket } from "@/hooks/useWebSocket";
 import { readFile } from "@/lib/api";
+import { expandWithOffsets } from "@/lib/selectionContext";
 import ReviewBanner from "./ReviewBanner";
 import FileEditReviewBanner from "./FileEditReviewBanner";
 import SelectionToolbar from "./SelectionToolbar";
@@ -311,7 +312,8 @@ export default function EditorPanel() {
               const text = update.state.sliceDoc(sel.from, sel.to);
               const startLine = update.state.doc.lineAt(sel.from).number;
               const endLine = update.state.doc.lineAt(sel.to).number;
-              useEditorStore.getState().setSelectedText(text, { startLine, endLine });
+              const context = expandWithOffsets(update.state.doc.toString(), sel.from, sel.to, 50);
+              useEditorStore.getState().setSelectedText(text, { startLine, endLine }, context);
             }, 120);
           }
         }),
@@ -334,7 +336,8 @@ export default function EditorPanel() {
             const text = view.state.sliceDoc(sel.from, sel.to);
             const startLine = view.state.doc.lineAt(sel.from).number;
             const endLine = view.state.doc.lineAt(sel.to).number;
-            useEditorStore.getState().setSelectedText(text, { startLine, endLine });
+            const context = expandWithOffsets(view.state.doc.toString(), sel.from, sel.to, 50);
+            useEditorStore.getState().setSelectedText(text, { startLine, endLine }, context);
             window.dispatchEvent(new CustomEvent("focus-chat", { detail: { text } }));
             return true;
           },

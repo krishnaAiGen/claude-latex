@@ -10,6 +10,7 @@ export function useChat() {
   const {
     selectedText,
     selectionRange,
+    selectionContext,
     addMessage,
     setMessages,
     setAgentProcessing,
@@ -47,6 +48,7 @@ export function useChat() {
       overrideContext?: {
         selected_text?: string;
         selection_range?: { start_line: number; end_line: number };
+        selection_context?: string;
         comment_line?: number;
         comment_text?: string;
         attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
@@ -56,9 +58,14 @@ export function useChat() {
       const resolvedSelectedText = overrideContext?.selected_text ?? selectedText ?? null;
       const resolvedRange = overrideContext?.selection_range
         ?? (selectionRange ? { start_line: selectionRange.startLine, end_line: selectionRange.endLine } : null);
+      const resolvedSelectionContext = overrideContext?.selection_context ?? selectionContext ?? undefined;
 
       const context = resolvedSelectedText
-        ? { selected_text: resolvedSelectedText, selection_range: resolvedRange ?? { start_line: 0, end_line: 0 } }
+        ? {
+            selected_text: resolvedSelectedText,
+            selection_range: resolvedRange ?? { start_line: 0, end_line: 0 },
+            ...(resolvedSelectionContext ? { selection_context: resolvedSelectionContext } : {}),
+          }
         : undefined;
 
       // Add user message to store
@@ -84,6 +91,7 @@ export function useChat() {
       wsSend(content, {
         selected_text: context?.selected_text || undefined,
         selection_range: context?.selection_range ?? undefined,
+        selection_context: context?.selection_context ?? undefined,
         comment_line: overrideContext?.comment_line,
         comment_text: overrideContext?.comment_text,
         attachments: overrideContext?.attachments,
@@ -93,6 +101,7 @@ export function useChat() {
     [
       selectedText,
       selectionRange,
+      selectionContext,
       addMessage,
       setAgentProcessing,
       setPendingResponseStartedAt,

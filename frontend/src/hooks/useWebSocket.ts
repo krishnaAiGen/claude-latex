@@ -486,6 +486,7 @@ export function useWebSocket() {
       context?: {
         selected_text?: string;
         selection_range?: { start_line: number; end_line: number };
+        selection_context?: string;
         comment_line?: number;
         comment_text?: string;
         attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];

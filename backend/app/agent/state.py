@@ -10,6 +10,7 @@ class AgentState(TypedDict):
     user_instruction: str
     selected_text: str | None
     selection_range: dict | None
+    selection_context: str | None  # ±N words around the selection (PDF page text or .tex source)
     user_id: str
     project_id: str
     model: str | None

@@ -98,6 +98,10 @@ interface EditorStore {
   // Editor selection
   selectedText: string | null;
   selectionRange: { startLine: number; endLine: number } | null;
+  // ±N words of text surrounding the selection, captured at selection time
+  // (from the PDF page text or the .tex source). Sent with question-mode chat
+  // so the AI answers about the selected passage in context.
+  selectionContext: string | null;
   editorReadOnly: boolean;
 
   // Diff
@@ -247,7 +251,8 @@ interface EditorStore {
   setSavedContent: (content: string) => void;
   setSelectedText: (
     text: string | null,
-    range: { startLine: number; endLine: number } | null
+    range: { startLine: number; endLine: number } | null,
+    context?: string | null
   ) => void;
   addMessage: (message: ChatMessageData) => void;
   setMessages: (messages: ChatMessageData[]) => void;
@@ -370,6 +375,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   selectedText: null,
   selectionRange: null,
+  selectionContext: null,
   editorReadOnly: false,
 
   activeDiff: null,
@@ -623,8 +629,14 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setSavedContent: (content) =>
     set({ savedContent: content, isDirty: false }),
 
-  setSelectedText: (text, range) =>
-    set({ selectedText: text, selectionRange: range }),
+  setSelectedText: (text, range, context) =>
+    set({
+      selectedText: text,
+      selectionRange: range,
+      // Clear context when the selection is cleared so a stale window can't
+      // leak into a later non-selection question.
+      selectionContext: text ? (context ?? null) : null,
+    }),
 
   addMessage: (message) =>
     set((state) => ({ messages: [...state.messages, message] })),

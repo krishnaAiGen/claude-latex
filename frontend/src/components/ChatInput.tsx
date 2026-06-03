@@ -741,8 +741,9 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
           <div className="flex items-center gap-1.5">
             <Code size={12} style={{ color: "var(--accent)" }} />
             <span style={{ color: "var(--accent)" }}>
-              Selection attached (lines {selectionRange?.startLine}-
-              {selectionRange?.endLine})
+              {selectionRange
+                ? `Selection attached (lines ${selectionRange.startLine}-${selectionRange.endLine})`
+                : "Selection attached"}
             </span>
           </div>
           <button

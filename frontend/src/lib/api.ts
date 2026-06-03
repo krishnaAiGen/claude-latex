@@ -824,6 +824,37 @@ export async function updatePaper(projectId: string, paperId: string, data: { us
   check401(res); if (!res.ok) throw new Error("Failed to update paper");
 }
 
+export interface AddPaperInput {
+  title: string;
+  authors?: string;
+  year?: number | null;
+  venue?: string | null;
+  abstract?: string | null;
+  abstract_source?: string;   // "full" if abstract present, else "none"
+  link?: string | null;
+  doi?: string | null;
+  citations?: number;
+}
+
+export type AddPaperResult =
+  | { status: "added"; paper_id: string }
+  | { status: "duplicate"; message: string };
+
+// Manually add a paper to a research collection. The backend dedups on
+// (project_id, title) and returns the "duplicate" case as a 200 — so we parse
+// the JSON body rather than throwing on it; only non-ok HTTP statuses throw.
+export async function addPaper(projectId: string, data: AddPaperInput): Promise<AddPaperResult> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers`, {
+    method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify(data),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to add paper" }));
+    throw new Error(err.detail || "Failed to add paper");
+  }
+  return res.json();
+}
+
 export async function fetchResearchContent(projectId: string): Promise<{ content: object | null }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/content`, { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to fetch content");

@@ -6,6 +6,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchAllResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
 import PaperRow from "./PaperRow";
+import UploadPaperModal from "./UploadPaperModal";
 import type { ResearchPaperData } from "@/lib/types";
 
 interface Props {
@@ -27,6 +28,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   const setAdvMinCitations = (v: string) => setResearchLibraryFilters({ advMinCitations: v });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showUpload, setShowUpload] = useState(false);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   // Viewers can browse + filter the paper collection but can't add / delete /
   // pin / edit. Backend already returns 403 for those mutations; this gates
@@ -150,6 +152,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
           <button
             className="btn icon ghost sm"
             disabled={!canMutate}
+            onClick={() => setShowUpload(true)}
             title={canMutate ? "Manual upload" : mutateTooltip}
           >
             <Upload size={12} />
@@ -391,6 +394,14 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
         <span>{pinnedCount} pinned · {pdfCount} with PDF</span>
         <button className="btn ghost sm" onClick={loadPapers}><RefreshCw size={11} /> Refresh</button>
       </div>
+
+      {showUpload && (
+        <UploadPaperModal
+          projectId={projectId}
+          onClose={() => setShowUpload(false)}
+          onAdded={loadPapers}
+        />
+      )}
     </div>
   );
 }
