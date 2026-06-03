@@ -887,7 +887,7 @@ export default function DashboardPage() {
               </div>
             );
             return (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 12 }}>
+              <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(240px, 1fr))" : "1fr", gap: 12 }}>
                 {visible.map((p) => (
                   <div
                     key={p.id}
