@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, LifeBuoy } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -16,7 +16,6 @@ import PeerCompileHint from "@/components/PeerCompileHint";
 import PresenceStack from "@/components/PresenceStack";
 import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
-import SupportModal from "@/components/SupportModal";
 import TokenUsageDropdown from "@/components/TokenUsageDropdown";
 
 // 3-bar network-strength indicator. Used twice per dropdown row (reasoning
@@ -48,7 +47,6 @@ export default function Toolbar() {
   } = useEditorStore();
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [showSupport, setShowSupport] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
@@ -453,16 +451,6 @@ export default function Toolbar() {
                     Account Settings
                   </button>
                   <button
-                    onClick={() => { setUserMenuOpen(false); setShowSupport(true); }}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded"
-                    style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--ink)" }}
-                    onMouseEnter={e => e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)"}
-                    onMouseLeave={e => e.currentTarget.style.background = "transparent"}
-                  >
-                    <LifeBuoy size={13} style={{ color: "var(--ink-3)" }} />
-                    Support
-                  </button>
-                  <button
                     onClick={() => { setUserMenuOpen(false); logout(); router.push("/login"); }}
                     className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded"
                     style={{ background: "transparent", border: "none", cursor: "pointer", color: "var(--err)" }}
@@ -495,7 +483,6 @@ export default function Toolbar() {
         onClose={() => setShowShareModal(false)}
       />
     )}
-    {showSupport && <SupportModal onClose={() => setShowSupport(false)} />}
   </>
   );
 }
