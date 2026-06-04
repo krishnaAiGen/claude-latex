@@ -1224,13 +1224,17 @@ async def tool_agent(state: AgentState) -> dict:
     # papers but no patches, or LLM signalled "couldn't find anything"), run
     # a small light-model assessment and emit the same A/B/C pause card the
     # recursion-limit branch uses (Step 3c). Both branches share helpers.
-    no_papers = len(all_papers) == 0
     no_patches = not ("--- " in final_content and "+++ " in final_content and "@@ " in final_content)
     llm_signalled = bool(_INSUFFICIENT_PHRASES.search(final_content or ""))
-    should_pause = (
-        not was_truncated
-        and (no_papers or (len(all_papers) > 0 and no_patches) or llm_signalled)
-    )
+    # A substantive answer — a udiff patch OR prose like "your \cite{McMahan2016}
+    # is already correct, here's the BibTeX" — is a VALID result and must NOT be
+    # discarded for the A/B/C pause card. The old gate paused on "papers found but
+    # no patch", which conflated "search failed" with "model chose to answer in
+    # prose" and kept turning good citation answers into "Search checkpoint…".
+    # Pause only when the result is genuinely thin: nothing was produced, or the
+    # model explicitly signalled it couldn't find a fit.
+    has_real_answer = bool((final_content or "").strip()) and not llm_signalled
+    should_pause = not was_truncated and not has_real_answer
 
     if should_pause:
         assessment = await _assess_sufficiency(
