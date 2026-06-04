@@ -88,8 +88,10 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
   const [highlightPending, setHighlightPending] = useState<string | null>(null);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [downloadingHl, setDownloadingHl] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [overlayRects, setOverlayRects] = useState<{ left: number; top: number; width: number; height: number; color: string; id: string }[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
+  const downloadWrapRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef(page);
   const lastSelectionRef = useRef<{ text: string } | null>(null);
   pageRef.current = page;
@@ -126,9 +128,18 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightTarget]);
 
-  // Dismiss popups on outside click
+  // Dismiss popups on outside click. The download menu must only close on a
+  // genuine outside click (ref contains-check) — closing it on every mousedown
+  // would unmount the menu items before their click fires, so the download
+  // handlers would never run.
   useEffect(() => {
-    const handler = () => { setSelectionPopup(null); setRemovePopup(null); setDownloadMenuOpen(false); };
+    const handler = (e: MouseEvent) => {
+      setSelectionPopup(null);
+      setRemovePopup(null);
+      if (downloadWrapRef.current && !downloadWrapRef.current.contains(e.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+    };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
@@ -247,8 +258,11 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
     setDownloadMenuOpen(false);
     if (!onDownloadHighlighted) return;
     setDownloadingHl(true);
+    setDownloadError(null);
     try {
       await onDownloadHighlighted();
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : "Couldn't generate the highlighted PDF.");
     } finally {
       setDownloadingHl(false);
     }
@@ -374,7 +388,7 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
           <ZoomIn size={13} />
         </button>
         <span style={{ width: 1, height: 16, background: "var(--rule)", margin: "0 2px" }} />
-        <div style={{ position: "relative" }} onMouseDown={(e) => e.stopPropagation()}>
+        <div style={{ position: "relative" }} ref={downloadWrapRef}>
           <button
             className="btn ghost sm icon"
             title="Download PDF"
@@ -408,6 +422,13 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
           )}
         </div>
       </div>
+
+      {downloadError && (
+        <div style={{ marginBottom: 10, padding: "6px 10px", borderRadius: 7, background: "color-mix(in oklab, var(--err) 10%, transparent)", border: "1px solid color-mix(in oklab, var(--err) 30%, transparent)", color: "var(--err)", fontSize: 11.5, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span>{downloadError}</span>
+          <button onClick={() => setDownloadError(null)} style={{ appearance: "none", border: "none", background: "transparent", color: "var(--err)", cursor: "pointer", fontSize: 15, lineHeight: 1, padding: 0 }}>×</button>
+        </div>
+      )}
 
       {/* PDF page — mouseup captures selection, right-click shows popup */}
       <div

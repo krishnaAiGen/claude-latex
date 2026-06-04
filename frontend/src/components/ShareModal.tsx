@@ -277,6 +277,27 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                 Send invite
               </button>
             </div>
+            {/* Editors (and only editors/owners) can use AI, which bills the
+                project owner's credits — surface that before the owner invites
+                so the credit drain isn't a surprise. Viewers/commenters can't
+                use AI, so the note is scoped to the editor role. */}
+            {role === "editor" && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  background: "color-mix(in oklab, var(--warn) 10%, var(--bg-2))",
+                  border: "1px dashed color-mix(in oklab, var(--warn) 40%, var(--rule))",
+                  fontSize: 11,
+                  color: "var(--ink-3)",
+                  fontFamily: "var(--font-mono)",
+                  lineHeight: 1.55,
+                }}
+              >
+                ⚠️ Editors can use AI (chat, research, reviews). Those calls draw from your credit balance, not theirs.
+              </div>
+            )}
             {degradeNotice ? (
               <div
                 style={{
