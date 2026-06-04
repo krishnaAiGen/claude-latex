@@ -157,12 +157,21 @@ export interface UsageSummary {
   has_credits: boolean;
 }
 
+// Stable number→paperId map shipped with a research assistant message so the
+// client resolves an inline [n] citation to the exact paper.
+export interface CitationRef {
+  n: number;
+  id: string;
+}
+
 export interface ChatMessageData {
   id: string;
   role: "user" | "assistant";
   content: string;
   timestamp: Date;
   context?: SelectionContext;
+  // Research mode: number→paperId map for resolving [n] citations in `content`.
+  citations?: CitationRef[];
   // Snapshot of tool-step timeline frozen into a stopped/paused assistant message.
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
   kind?: "divider";
@@ -348,7 +357,7 @@ export type WSMessage =
   | { type: "comment_added"; comment: Comment }
   | { type: "comment_resolved"; comment_id: string; resolved: boolean }
   | { type: "tool_status"; tool?: string; step?: string; message: string; color?: string; is_sub_item?: boolean; paper_count?: number }
-  | { type: "research_chat_response"; message: string }
+  | { type: "research_chat_response"; message: string; citations?: CitationRef[] }
   | { type: "research_stopped"; message: string }
   | { type: "research_paused"; message: string }
   | { type: "research_status"; in_progress: boolean }

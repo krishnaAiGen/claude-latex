@@ -432,6 +432,8 @@ export function useWebSocket() {
             role: "assistant",
             content: data.message,
             timestamp: new Date(),
+            // number→paperId map so inline [n] citations resolve to the exact paper.
+            citations: Array.isArray(data.citations) ? data.citations : undefined,
             durationMs: startedAt ? Date.now() - startedAt : undefined,
           });
           store.setResearchProcessing(false);

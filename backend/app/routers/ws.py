@@ -1172,6 +1172,9 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             await ws.send_text(json.dumps({
                 "type": "research_chat_response",
                 "message": result.get("response_message", ""),
+                # number→paper_id map so the client resolves [n] citations to the
+                # exact paper instead of fuzzy-matching author+year.
+                "citations": result.get("citations", []),
             }))
             print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
         except asyncio.CancelledError:

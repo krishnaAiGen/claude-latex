@@ -15,7 +15,7 @@ import FeedbackButtons from "@/components/FeedbackButtons";
 import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
-import type { ChatMessageData } from "@/lib/types";
+import type { ChatMessageData, CitationRef } from "@/lib/types";
 
 // Replace $$..$$ and $..$ math delimiters with the math-node HTML wrappers
 // that Tiptap's @tiptap/extension-mathematics recognizes via its parseHTML
@@ -54,25 +54,50 @@ interface Props {
   onCitationClick?: (paperId: string) => void;
 }
 
-// Pre-process markdown: replace [Author, Year] citation patterns with
-// markdown links pointing to matching papers — [text](#paper-id)
-function linkCitations(content: string, papers: ResearchPaperData[]): string {
-  return content.replace(/\[([^\]]{3,80})\]/g, (match, inner) => {
-    const yearMatch = inner.match(/\b(\d{4})\b/);
-    if (!yearMatch) return match; // no year → not a citation
-    const year = parseInt(yearMatch[1]);
+// Pre-process markdown: turn citation markers into links to the exact paper —
+// [text](#paper-id).
+//
+// Primary path: the backend now hands the model a STABLE [n] number per paper
+// and ships a number→paperId map with the message (`citations`). We resolve
+// [n] against that map, so a click always lands on the paper the model meant.
+//
+// Fallback: old messages (saved before this fix) have no map and only
+// [Author, Year] text. We still try to link those, but ONLY when exactly one
+// paper matches — an ambiguous surname+year (the original bug) stays plain
+// text. A missing link is acceptable; a wrong link is the bug we're fixing.
+function linkCitations(
+  content: string,
+  papers: ResearchPaperData[],
+  citations?: CitationRef[],
+): string {
+  const numToId = new Map<number, string>();
+  if (citations) for (const c of citations) numToId.set(c.n, c.id);
+  const validIds = new Set(papers.map((p) => p.id));
+
+  // `(?!\()` so we never corrupt a real markdown link [text](url).
+  return content.replace(/\[([^\]]{1,80})\](?!\()/g, (match, inner) => {
+    const trimmed = inner.trim();
+
+    // 1) Stable numbered citation [n] → resolve via the per-message map.
+    const numMatch = trimmed.match(/^(\d{1,4})$/);
+    if (numMatch) {
+      const id = numToId.get(parseInt(numMatch[1], 10));
+      if (id && validIds.has(id)) return `[${inner}](#paper-${id})`;
+      return match; // unknown number → plain text, never guess
+    }
+
+    // 2) Legacy [Author, Year] fallback — link only on a unique match.
+    const yearMatch = trimmed.match(/\b(\d{4})\b/);
+    if (!yearMatch) return match;
+    const year = parseInt(yearMatch[1], 10);
     if (year < 1990 || year > 2030) return match;
-
-    // Extract first "word" as the author surname guess
-    const authorPart = inner.split(/[,\s]/)[0].replace(/[^a-zA-Z]/g, "");
+    const authorPart = trimmed.split(/[,\s]/)[0].replace(/[^a-zA-Z]/g, "");
     if (authorPart.length < 2) return match;
-
-    const paper = papers.find((p) =>
-      p.year === year &&
-      p.authors.toLowerCase().includes(authorPart.toLowerCase())
+    const hits = papers.filter(
+      (p) => p.year === year && p.authors.toLowerCase().includes(authorPart.toLowerCase()),
     );
-    if (!paper) return match;
-    return `[${inner}](#paper-${paper.id})`;
+    if (hits.length === 1) return `[${inner}](#paper-${hits[0].id})`;
+    return match; // 0 or >1 candidates → no link
   });
 }
 
@@ -254,6 +279,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
           role: m.role as "user" | "assistant",
           content: m.content,
           timestamp: new Date(m.timestamp),
+          citations: m.citations,   // restore [n]→paperId map so old citations still resolve
           toolSteps: m.toolSteps,   // restore frozen timeline from stopped/paused messages
         })));
       }
@@ -270,6 +296,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
         role: m.role,
         content: m.content,
         timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
+        ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
       })));
     }, 1000);
@@ -420,7 +447,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                     </div>
                   )}
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(msg.content, researchPapers)}</ReactMarkdown>
+                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(msg.content, researchPapers, msg.citations)}</ReactMarkdown>
                   </div>
                   <div style={{ display: "flex", gap: 4, marginTop: 2, alignItems: "center" }}>
                     <button
@@ -478,7 +505,9 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
               <Sparkles size={12} />
             </div>
             <div style={{ flex: 1, fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)" }} className="research-md">
-              <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{researchStreaming}</ReactMarkdown>
+              {/* No citation map mid-stream — numbers render as plain [n] until the
+                  final message arrives with its map; the fail-safe never wrong-links. */}
+              <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(researchStreaming, researchPapers)}</ReactMarkdown>
             </div>
           </div>
         )}

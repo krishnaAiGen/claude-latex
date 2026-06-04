@@ -868,7 +868,14 @@ export async function saveResearchContent(projectId: string, content: object): P
   check401(res); if (!res.ok) throw new Error("Failed to save content");
 }
 
+// 50 MB — keep in sync with the proxy client_max_body_size and the editor
+// upload cap (backend MAX_UPLOAD_BYTES in app/routers/files.py).
+export const MAX_PDF_UPLOAD_BYTES = 50 * 1024 * 1024;
+
 export async function uploadPaperPdf(projectId: string, paperId: string, file: File): Promise<void> {
+  if (file.size > MAX_PDF_UPLOAD_BYTES) {
+    throw new Error("PDF is too large (max 50 MB).");
+  }
   const formData = new FormData();
   formData.append("file", file);
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`, {
@@ -891,6 +898,7 @@ type SavedChatMessage = {
   role: string;
   content: string;
   timestamp: string;
+  citations?: { n: number; id: string }[];
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
 };
 

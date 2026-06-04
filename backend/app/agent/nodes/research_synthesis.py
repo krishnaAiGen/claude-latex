@@ -77,12 +77,12 @@ When you've gathered enough, simply stop calling tools."""
 SYNTHESIS_SYSTEM_PROMPT = """You are the answer-writing half of a two-stage research assistant. Another model (Gemini Flash) just finished gathering papers using academic search tools. Write the user's final answer using only the gathered material below.
 
 Writing rules:
-- Reference papers by [Author, Year] format.
+- CITATIONS: Every paper below has a citation number shown as a leading [n]. ALWAYS cite using that exact bracketed number, e.g. "as shown in [12]". You may append author-year for readability — "[12] (Pham et al., 2025)" — but the [n] is required. Only cite numbers that actually appear in the material below; never invent a number.
 - For comparison tables, use markdown table syntax.
 - Use specific details from paper abstracts — never fabricate.
 - If a paper's abstract is unavailable, say so.
 - Write in well-formatted markdown.
-- When brainstorming, reference specific papers by title.
+- When brainstorming, reference specific papers by their [n].
 - Be honest about gaps — if the gathered set doesn't cover what the user asked for, say so explicitly and explain what's missing.
 - Do NOT propose further searches. The search phase is over."""
 
@@ -119,14 +119,18 @@ def build_synthesis_user_content(
         )
 
     if new_papers_summaries:
-        new_block = "\n".join(
-            f"- {p.get('title', '?')} ({p.get('authors', '?')}, {p.get('year', '?')}) — "
-            f"{p.get('venue', '?')}, {p.get('citations', 0)} citations\n"
-            f"  Abstract: {(p.get('abstract') or '')[:500]}"
-            for p in new_papers_summaries[:40]
-        )
+        def _fmt_new(p: dict) -> str:
+            n = p.get("n")
+            prefix = f"[{n}] " if n else "- "
+            return (
+                f"{prefix}{p.get('title', '?')} ({p.get('authors', '?')}, {p.get('year', '?')}) — "
+                f"{p.get('venue', '?')}, {p.get('citations', 0)} citations\n"
+                f"  Abstract: {(p.get('abstract') or '')[:500]}"
+            )
+        new_block = "\n".join(_fmt_new(p) for p in new_papers_summaries[:40])
         parts.append(
-            f"Newly added papers this turn ({len(new_papers_summaries)} total, top 40 shown):\n{new_block}"
+            f"Newly added papers this turn ({len(new_papers_summaries)} total, top 40 shown). "
+            f"The leading [n] is the citation number — cite with it:\n{new_block}"
         )
     else:
         parts.append(
