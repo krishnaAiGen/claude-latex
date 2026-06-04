@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     editor_model: str = "deepseek/deepseek-v4-flash"        # cheap-first editing; falls back to editor_fallback_model (Sonnet) on hunk apply failure
     editor_fallback_model: str = "anthropic/claude-sonnet-4-6"  # Sonnet retry when the udiff cascade refuses one or more hunks
 
+    # Unified editor agent — single Claude-Code-style ReAct loop where every
+    # capability (paper search, edit_file, create_file) is a tool, and each
+    # mutating tool SUSPENDS via LangGraph interrupt() for inline Accept/Reject
+    # before the loop continues. Off by default during rollout; when False the
+    # legacy modify_latex / tool_agent / file_editor_agent routing is used.
+    unified_agent: bool = False
+
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
     docker_latex_image: str = "texlive/texlive:latest"

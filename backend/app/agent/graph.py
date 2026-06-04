@@ -10,6 +10,7 @@ from app.agent.nodes.validate_latex import validate_latex
 from app.agent.nodes.compile_pdf import compile_pdf
 from app.agent.nodes.tool_agent import tool_agent
 from app.agent.nodes.file_editor_agent import file_editor_agent
+from app.agent.nodes.editor_agent import editor_agent
 from app.config import settings
 
 
@@ -202,6 +203,27 @@ async def handle_clarification(state: AgentState) -> dict:
 
 def route_after_parse(state: AgentState) -> str:
     """Route based on classification result."""
+    # Unified-agent rollout: a single tool-using loop handles every edit/cite/
+    # multi-file request. Pure questions still take the cheap answer node, and
+    # genuine ambiguity still asks for clarification.
+    if settings.unified_agent:
+        classification = state.get("classification") or {}
+        actions = classification.get("actions", [])
+        first_type = actions[0].get("type") if actions else "modify"
+        if state.get("collection_refs") or state.get("tool_shortcut"):
+            return "editor_agent"
+        # Pure question (no follow-on modify) → answer node.
+        if first_type == "question" and len(actions) <= 1:
+            return "answer_question"
+        # Low confidence with a clarifying question (and no attachment to lean on).
+        if (
+            classification.get("confidence") == "low"
+            and classification.get("clarification")
+            and not state.get("attachments")
+        ):
+            return "handle_clarification"
+        return "editor_agent"
+
     # /research/... mentions: citation intent is implicit; skip the classifier and go
     # straight to the tool agent so the collection-branch prompt + tools take over.
     if state.get("collection_refs"):
@@ -296,6 +318,7 @@ def build_graph() -> StateGraph:
     graph.add_node("handle_clarification", handle_clarification)
     graph.add_node("tool_agent", tool_agent)
     graph.add_node("file_editor_agent", file_editor_agent)
+    graph.add_node("editor_agent", editor_agent)
 
     # Entry: analyze first (build skeleton + ref map), then classify
     graph.set_entry_point("analyze_latex")
@@ -312,6 +335,7 @@ def build_graph() -> StateGraph:
             "handle_clarification": "handle_clarification",
             "tool_agent": "tool_agent",
             "file_editor_agent": "file_editor_agent",
+            "editor_agent": "editor_agent",
         },
     )
 
@@ -346,6 +370,10 @@ def build_graph() -> StateGraph:
     graph.add_edge("handle_clarification", END)
     # file_editor_agent applies edits directly via replace_file_text — no ReviewBanner
     graph.add_edge("file_editor_agent", END)
+    # editor_agent (unified): tools apply edits live on Accept; the node either
+    # completes (→ END) or suspends mid-run on an interrupt, which the ws.py
+    # driver surfaces as an edit-review card and resumes via Command(resume=...).
+    graph.add_edge("editor_agent", END)
 
     return graph
 

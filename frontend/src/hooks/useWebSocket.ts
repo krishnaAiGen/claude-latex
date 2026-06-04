@@ -13,6 +13,34 @@ import type { WSMessage, ChatMessageData } from "@/lib/types";
 // Single-writer (useWebSocket); multiple readers (CollabProvider via useCollab).
 export const activeWebSocket: { current: WebSocket | null } = { current: null };
 
+// edit_ids we've already sent a decision for. Module-level (survives the review
+// banner unmounting/remounting on reconnect), so a double-click, a re-render, or
+// a reconnect's get_chat_status re-surfacing the same card can't fire a second
+// decision for the same edit — the root cause of the "Something went wrong" flood.
+const _decidedEdits = new Set<string>();
+
+/**
+ * Send an Accept/Reject decision for the pending unified-agent edit, resuming the
+ * suspended run server-side. Idempotent per edit_id, and only marks an edit as
+ * decided once the frame is actually sent (so a send that fails on a closed socket
+ * can still be retried after reconnect re-surfaces the card).
+ */
+export function sendEditDecision(
+  editId: string,
+  decision: "accept" | "reject" | "accept_all",
+): void {
+  if (_decidedEdits.has(editId)) return;  // already decided this edit — ignore re-fire
+  const ws = activeWebSocket.current;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;  // not sent → allow retry later
+  try {
+    ws.send(JSON.stringify({ type: "edit_decision", edit_id: editId, decision }));
+    _decidedEdits.add(editId);
+    if (_decidedEdits.size > 100) _decidedEdits.clear();  // bound memory
+  } catch {
+    /* not marked decided; reconnect's get_chat_status re-surfaces the card */
+  }
+}
+
 export function useWebSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeout = useRef<NodeJS.Timeout>(undefined);
@@ -56,6 +84,14 @@ export function useWebSocket() {
         }
         activeCollabProviders[kind]?.requestSync();
       }
+      // Unified agent: after a reconnect, ask the server whether a mutating-tool
+      // proposal is still suspended for this thread so we can re-surface the
+      // inline review card the dropped socket lost.
+      try {
+        ws.send(JSON.stringify({ type: "get_chat_status" }));
+      } catch {
+        /* socket may have closed */
+      }
     };
 
     ws.onclose = (event) => {
@@ -75,6 +111,10 @@ export function useWebSocket() {
         window.location.href = "/login";
         return;
       }
+      // Clear any prior pending reconnect so rapid close events don't compound
+      // into multiple overlapping reconnect timers (each of which re-probes the
+      // suspended run via get_chat_status).
+      clearTimeout(reconnectTimeout.current);
       reconnectTimeout.current = setTimeout(() => {
         reconnectDelay.current = Math.min(reconnectDelay.current * 2, 30000);
         connect();
@@ -169,6 +209,7 @@ export function useWebSocket() {
         case "agent_response": {
           store.clearStreamingContent();
           store.clearToolSteps();
+          store.setUnifiedReview(null);  // unified run finished — drop any stale card
           const startedAt = store.pendingResponseStartedAt;
           store.setPendingResponseStartedAt(null);
           const assistantMsg: ChatMessageData = {
@@ -293,6 +334,14 @@ export function useWebSocket() {
           break;
 
         case "error": {
+          // Benign unified-agent races — a reconnect re-probe or a click on an
+          // already-resolved review card. These are EXPECTED and must NOT surface
+          // as an error (the generic branch below would otherwise show a scary
+          // "Something went wrong" bubble for each, which is the flood).
+          if (data.code === "stale_edit" || data.code === "no_pending_edit") {
+            store.setAgentProcessing(false);
+            break;
+          }
           // Credit exhaustion → hard redirect to /billing. The caller can fix
           // it (themselves or via coupon). window.location.assign forces a
           // fresh page load which also re-fetches /auth/me so the new balance
@@ -360,14 +409,22 @@ export function useWebSocket() {
           } else {
             store.clearStreamingContent();
             store.clearToolSteps();
-            const errorMsg: ChatMessageData = {
-              id: crypto.randomUUID(),
-              role: "assistant",
-              content: "Something went wrong. Please try again later.",
-              timestamp: new Date(),
-              durationMs,
-            };
-            store.addMessage(errorMsg);
+            const errText = "Something went wrong. Please try again later.";
+            // Dedupe: a reconnect/retry storm can emit the same error repeatedly.
+            // Collapse consecutive identical errors into a single bubble instead
+            // of flooding the chat.
+            const msgs = store.messages;
+            const last = msgs[msgs.length - 1];
+            const isDup = last && last.role === "assistant" && last.content === errText;
+            if (!isDup) {
+              store.addMessage({
+                id: crypto.randomUUID(),
+                role: "assistant",
+                content: errText,
+                timestamp: new Date(),
+                durationMs,
+              });
+            }
             store.setAgentProcessing(false);
           }
           break;
@@ -411,6 +468,42 @@ export function useWebSocket() {
           window.dispatchEvent(new CustomEvent("project-files-changed", {
             detail: { path: data.path },
           }));
+          break;
+
+        // ── Unified editor agent (Claude-Code-style interleaved approval) ──
+        case "edit_review": {
+          // A mutating tool paused for review. Show the diff inline; the user
+          // accepts/rejects via edit_decision. The agent spinner stops — the
+          // ball is in the user's court — but the run is still alive server-side.
+          store.clearStreamingContent();
+          store.setUnifiedReview({
+            editId: data.edit_id,
+            tool: data.tool,
+            filePath: data.file_path,
+            diff: data.diff || [],
+            original: data.original || "",
+            proposed: data.proposed || "",
+            isNew: !!data.is_new,
+            failedHunks: data.failed_hunks ?? null,
+          });
+          store.setAgentProcessing(false);
+          break;
+        }
+
+        case "edit_applied":
+        case "edit_rejected":
+          // The backend already converged the live Y.Doc (on accept) via its own
+          // broadcast — we only clear the card. The agent may immediately stream
+          // the next proposal, which arrives as a fresh edit_review.
+          store.setUnifiedReview(null);
+          if (data.type === "edit_applied" && data.file_path?.toLowerCase().endsWith(".tex")) {
+            store.setActiveFile(data.file_path);
+          }
+          break;
+
+        case "chat_status":
+          // Reconnect probe answer when nothing is pending. A pending proposal
+          // is re-surfaced by the server as a fresh edit_review, handled above.
           break;
 
         case "comment_added":

@@ -9,6 +9,7 @@ import { readFile } from "@/lib/api";
 import { expandWithOffsets } from "@/lib/selectionContext";
 import ReviewBanner from "./ReviewBanner";
 import FileEditReviewBanner from "./FileEditReviewBanner";
+import UnifiedReviewBanner from "./UnifiedReviewBanner";
 import SelectionToolbar from "./SelectionToolbar";
 import MediaViewer from "./MediaViewer";
 import { isOpenableTextFile, isPreviewableMedia } from "./FileTreeItem";
@@ -543,6 +544,7 @@ export default function EditorPanel() {
 
       <ReviewBanner />
       <FileEditReviewBanner />
+      <UnifiedReviewBanner />
 
       {!reviewMode && currentProjectId && isPreviewableMedia(activeFilePath) ? (
         // Read-only preview for images / PDFs. We still render this inside

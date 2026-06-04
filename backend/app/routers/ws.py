@@ -28,6 +28,8 @@ from app.services.collab_session import (
 )
 from app.services.collaboration import get_member_role
 from app.services.diff import compute_diff
+from app.config import settings
+from langgraph.types import Command
 
 # Context var for passing WebSocket to tool_agent (so it can send progress events)
 ws_ctx: contextvars.ContextVar[WebSocket | None] = contextvars.ContextVar("ws_ctx", default=None)
@@ -50,6 +52,174 @@ async def broadcast_to_project(project_id: str, payload: dict) -> None:
         except Exception:
             stale.add(ws)
     _project_rooms[project_id] -= stale
+
+
+# ── Unified editor-agent (Claude-Code-style HITL) plumbing ────────────────────
+# Nodes whose streamed tokens are user-facing chat content. Others (e.g. the
+# parse_instruction classifier) emit JSON that must never leak to the chat UI.
+_USER_FACING_NODES = {
+    "modify_latex", "tool_agent", "analyze_latex",
+    "answer_question", "respond_to_user", "editor_agent",
+}
+_NODE_STATUS_NAMES = {
+    "compile_pdf", "modify_latex", "parse_instruction", "analyze_latex",
+    "answer_question", "tool_agent", "editor_agent",
+}
+# Keys forwarded from an interrupt() payload to the frontend edit_review card.
+_REVIEW_FIELDS = (
+    "edit_id", "tool", "file_path", "udiff", "diff",
+    "original", "proposed", "is_new", "failed_hunks",
+)
+
+
+def _is_user_facing(meta: dict) -> bool:
+    """Whether a model-stream event's tokens are user-facing chat content.
+
+    editor_agent runs the model inside a nested ReAct subgraph, so its stream
+    events carry langgraph_node='agent' — but their checkpoint namespace is
+    'editor_agent:...|agent:...'. Match on the OUTER namespace segment so the
+    unified agent's narration streams while the parse_instruction classifier
+    (whose JSON must never leak) stays filtered out.
+    """
+    node = meta.get("langgraph_node", "")
+    if node in _USER_FACING_NODES:
+        return True
+    ns = meta.get("langgraph_checkpoint_ns", "") or ""
+    outer = ns.split(":", 1)[0] if ns else ""
+    return outer in _USER_FACING_NODES
+
+
+async def _stream_graph_events(ws: WebSocket, graph, stream_input, config) -> dict | None:
+    """Stream one astream_events pass to the client. Returns the captured
+    final_state (None/partial when the run suspends on an interrupt)."""
+    final_state = None
+    async for event in graph.astream_events(stream_input, config, version="v2"):
+        kind = event.get("event")
+        if kind == "on_chat_model_stream":
+            if not _is_user_facing(event.get("metadata", {})):
+                continue
+            chunk = event.get("data", {}).get("chunk")
+            if chunk:
+                reasoning = getattr(chunk, "reasoning_content", None) or getattr(chunk, "reasoning", None)
+                if reasoning:
+                    try:
+                        await ws.send_text(json.dumps({"type": "agent_reasoning_delta", "content": reasoning}))
+                    except Exception:
+                        return final_state
+                if hasattr(chunk, "content"):
+                    text = extract_chunk_text(chunk.content)
+                    if text:
+                        try:
+                            await ws.send_text(json.dumps({"type": "agent_message_delta", "content": text}))
+                        except Exception:
+                            return final_state
+        elif kind == "on_chain_start":
+            name = event.get("name", "")
+            if name in _NODE_STATUS_NAMES:
+                try:
+                    await ws.send_text(json.dumps({"type": "compile_status", "status": name}))
+                except Exception:
+                    return final_state
+        elif kind == "on_chain_end":
+            output = event.get("data", {}).get("output")
+            if isinstance(output, dict) and "response_message" in output:
+                final_state = output
+            elif isinstance(output, dict) and "modified_latex" in output:
+                if final_state is None:
+                    final_state = {}
+                final_state.update(output)
+            if isinstance(output, dict) and output.get("search_papers"):
+                papers = output["search_papers"]
+                try:
+                    await ws.send_text(json.dumps({
+                        "type": "tool_status", "tool": "scholar",
+                        "message": f"Found {len(papers)} relevant papers",
+                        "paper_count": len(papers),
+                    }))
+                except Exception:
+                    pass
+    return final_state
+
+
+async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str, auto_accept: bool = False):
+    """Run/resume the unified agent. Returns (suspended_payload, final_state):
+    on a mutating-tool interrupt → (payload, None); on completion → (None, values).
+    With auto_accept, interrupts are resumed automatically (still emitting
+    edit_applied) until the run finishes."""
+    while True:
+        await _stream_graph_events(ws, graph, stream_input, config)
+        snap = await graph.aget_state(config)
+        interrupts = getattr(snap, "interrupts", None) if snap else None
+        if interrupts:
+            payload = getattr(interrupts[0], "value", None) or {}
+            if auto_accept:
+                await broadcast_to_project(project_id, {
+                    "type": "edit_applied", "edit_id": payload.get("edit_id"),
+                    "file_path": payload.get("file_path"), "auto": True,
+                })
+                stream_input = Command(resume={"decision": "accept", "edit_id": payload.get("edit_id")})
+                continue
+            return payload, None
+        return None, (dict(snap.values) if snap else {})
+
+
+async def _send_edit_review(ws: WebSocket, payload: dict) -> None:
+    """Surface a pending mutating-tool proposal as an inline review card."""
+    msg = {"type": "edit_review"}
+    for k in _REVIEW_FIELDS:
+        msg[k] = payload.get(k)
+    try:
+        await ws.send_text(json.dumps(msg))
+    except Exception:
+        pass
+
+
+async def _finalize_unified(ws: WebSocket, graph, project_id: str, user_id: str, config, final_state: dict | None) -> None:
+    """Terminal handling for a COMPLETED unified run: the edits were already
+    applied live by the tools on Accept, so just send the summary, mark done,
+    and kick off background memory summarization."""
+    final_state = final_state or {}
+    try:
+        await ws.send_text(json.dumps({
+            "type": "agent_response",
+            "message": final_state.get("response_message", ""),
+            "latex_content": None,
+            "diff": None,
+            "pdf_url": None,
+            "compilation": None,
+            "file_edits_diff": None,
+        }))
+    except Exception:
+        return
+    await broadcast_to_project(project_id, {"type": "ai_done", "user_id": user_id})
+
+    from app.agent.nodes.summarize_memory import summarize_memory
+
+    async def _bg_summarize():
+        try:
+            snap = await graph.aget_state(config)
+            if snap and snap.values:
+                res = await summarize_memory(dict(snap.values))
+                if res.get("conversation_summary"):
+                    await graph.aupdate_state(config, res)
+        except Exception:
+            pass
+
+    asyncio.create_task(_bg_summarize())
+
+
+async def _drain_reject(ws: WebSocket, graph, config, edit_id: str) -> None:
+    """Abandon a pending proposal: resume with reject and run to a clean stop
+    (bounded — the reject instruction tells the agent not to retry)."""
+    stream_input = Command(resume={"decision": "reject", "edit_id": edit_id})
+    for _ in range(4):
+        await _stream_graph_events(ws, graph, stream_input, config)
+        snap = await graph.aget_state(config)
+        interrupts = getattr(snap, "interrupts", None) if snap else None
+        if not interrupts:
+            return
+        edit_id = (getattr(interrupts[0], "value", None) or {}).get("edit_id")
+        stream_input = Command(resume={"decision": "reject", "edit_id": edit_id})
 
 
 def _serialize_paper(p: ResearchPaper) -> dict:
@@ -206,6 +376,13 @@ async def websocket_endpoint(
     # below that still reference it by that name (compile, sync_step_1/update,
     # finally-block cleanup). Anywhere new should read from sessions_by_kind.
     session = latex_session
+
+    # Unified-agent HITL: handle to the run currently suspended awaiting an
+    # Accept/Reject. None when idle. The run itself lives in the Postgres
+    # checkpoint (keyed by thread_id); this is just how a later `edit_decision`
+    # frame finds and resumes it. Lifted to connection scope so it survives
+    # across receive-loop iterations.
+    pending_run: dict | None = None
 
     _project_rooms[project_id].add(ws)
 
@@ -467,6 +644,96 @@ async def websocket_endpoint(
                 # Don't cancel the outer task — the synthesis handler runs inside it.
                 continue
 
+            # ── Unified agent: Accept/Reject decision on a pending edit ───
+            # Resumes the suspended run via Command(resume=...). The run lives in
+            # the checkpoint; `pending_run` is the local handle.
+            if msg_type == "edit_decision":
+                if pending_run is None:
+                    await ws.send_text(json.dumps({
+                        "type": "error", "code": "no_pending_edit",
+                        "message": "No edit is awaiting review.",
+                    }))
+                    continue
+                if data.get("edit_id") != pending_run["edit_id"]:
+                    # Stale (multi-tab / double-click / already-resolved).
+                    await ws.send_text(json.dumps({
+                        "type": "error", "code": "stale_edit",
+                        "message": "That edit is no longer pending.",
+                    }))
+                    continue
+                from app.services.usage_tracker import void_reservation
+                decision = data.get("decision", "reject")
+                if decision == "accept_all":
+                    pending_run["auto_accept"] = True
+                    decision = "accept"
+                graph = agent_module.agent_graph
+                cfg = pending_run["config"]
+                pr_project = pending_run["project_id"]
+                pr_reservation = pending_run.get("reservation_id")
+                resolved_edit_id = pending_run["edit_id"]
+                ws_ctx.set(ws)
+                try:
+                    suspended, final_state = await _drive_run(
+                        ws, graph,
+                        Command(resume={"decision": decision, "edit_id": resolved_edit_id}),
+                        cfg, pr_project, auto_accept=pending_run.get("auto_accept", False),
+                    )
+                except WebSocketDisconnect:
+                    if pr_reservation:
+                        await void_reservation(pr_reservation)
+                    pending_run = None
+                    return
+                except Exception as e:
+                    sentry_sdk.capture_exception(e)
+                    traceback.print_exc()
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "error", "message": "Something went wrong applying the edit.",
+                        }))
+                    except Exception:
+                        pass
+                    if pr_reservation:
+                        await void_reservation(pr_reservation)
+                    pending_run = None
+                    continue
+                # Tell the client the card's outcome (Y.Doc already converged via
+                # the tool's own broadcast on accept).
+                await ws.send_text(json.dumps({
+                    "type": ("edit_applied" if decision != "reject" else "edit_rejected"),
+                    "edit_id": resolved_edit_id,
+                    "file_path": pending_run.get("file_path"),
+                }))
+                if suspended is not None:
+                    pending_run["edit_id"] = suspended.get("edit_id")
+                    pending_run["file_path"] = suspended.get("file_path")
+                    await _send_edit_review(ws, suspended)
+                    continue
+                await _finalize_unified(ws, graph, pr_project, user_id, cfg, final_state)
+                if pr_reservation:
+                    await void_reservation(pr_reservation)
+                pending_run = None
+                continue
+
+            # ── Unified agent: reconnect status (re-surface a pending card) ──
+            if msg_type == "get_chat_status":
+                graph = agent_module.agent_graph
+                cfg = {"configurable": {"thread_id": f"{user_id}_{project_id}"}}
+                snap = await graph.aget_state(cfg) if graph is not None else None
+                interrupts = getattr(snap, "interrupts", None) if snap else None
+                if interrupts:
+                    payload = getattr(interrupts[0], "value", None) or {}
+                    # Reservation was voided on disconnect; the resumed apply is
+                    # cheap, so re-attach without a new reservation.
+                    pending_run = {
+                        "config": cfg, "project_id": project_id, "reservation_id": None,
+                        "edit_id": payload.get("edit_id"), "file_path": payload.get("file_path"),
+                        "auto_accept": False,
+                    }
+                    await _send_edit_review(ws, payload)
+                else:
+                    await ws.send_text(json.dumps({"type": "chat_status", "in_progress": False}))
+                continue
+
             if msg_type != "chat_message":
                 continue
 
@@ -598,6 +865,73 @@ async def websocket_endpoint(
             thread_id = f"{user_id}_{project_id}"
             config = {"configurable": {"thread_id": thread_id}}
             print(f"[THREAD] {thread_id[:20]}...")
+
+            # ── Unified agent path (Claude-Code-style interrupt/resume loop) ──
+            if settings.unified_agent:
+                graph = agent_module.agent_graph
+                if graph is None:
+                    await ws.send_text(json.dumps({
+                        "type": "error",
+                        "message": "Agent not initialized yet. Please wait and try again.",
+                    }))
+                    await void_reservation(reservation_id)
+                    continue
+
+                # A new instruction abandons any pending proposal (reject + drain).
+                if pending_run is not None:
+                    try:
+                        await _drain_reject(ws, graph, pending_run["config"], pending_run["edit_id"])
+                    except Exception:
+                        pass
+                    await ws.send_text(json.dumps({
+                        "type": "edit_rejected", "edit_id": pending_run["edit_id"],
+                        "file_path": pending_run.get("file_path"),
+                    }))
+                    if pending_run.get("reservation_id"):
+                        await void_reservation(pending_run["reservation_id"])
+                    pending_run = None
+
+                await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Processing..."}))
+                ws_ctx.set(ws)
+                try:
+                    suspended, final_state = await _drive_run(
+                        ws, graph, initial_state, config, project_id,
+                        auto_accept=bool(data.get("auto_accept")),
+                    )
+                except WebSocketDisconnect:
+                    await void_reservation(reservation_id)
+                    return
+                except Exception as e:
+                    sentry_sdk.capture_exception(e)
+                    traceback.print_exc()
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "error", "message": "Something went wrong. Please try again later.",
+                        }))
+                    except Exception:
+                        pass
+                    await void_reservation(reservation_id)
+                    continue
+
+                if suspended is not None:
+                    # Suspended awaiting Accept/Reject. Release the concurrency
+                    # reservation during the (possibly long) human review wait —
+                    # token usage is billed separately by the agent on completion,
+                    # and holding the gate would block the user's next action.
+                    await void_reservation(reservation_id)
+                    pending_run = {
+                        "config": config, "project_id": project_id,
+                        "reservation_id": None,
+                        "edit_id": suspended.get("edit_id"),
+                        "file_path": suspended.get("file_path"),
+                        "auto_accept": bool(data.get("auto_accept")),
+                    }
+                    await _send_edit_review(ws, suspended)
+                    continue
+
+                await _finalize_unified(ws, graph, project_id, user_id, config, final_state)
+                await void_reservation(reservation_id)
+                continue
 
             try:
                 graph = agent_module.agent_graph
@@ -826,6 +1160,16 @@ async def websocket_endpoint(
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
+        # Disconnected with a unified-agent proposal still pending — void its
+        # held reservation (the suspended run stays in the checkpoint and can be
+        # re-surfaced via get_chat_status on reconnect).
+        if pending_run is not None and pending_run.get("reservation_id"):
+            try:
+                from app.services.usage_tracker import void_reservation as _void
+                await _void(pending_run["reservation_id"])
+            except Exception:
+                pass
+
         _project_rooms[project_id].discard(ws)
 
         # Collab cleanup: clear this user's awareness from peers, drop from

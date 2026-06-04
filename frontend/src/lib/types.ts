@@ -140,6 +140,18 @@ export interface FileDiffEntry {
   is_new: boolean;
 }
 
+// A single pending proposal from the unified editor agent, awaiting Accept/Reject.
+export interface UnifiedReview {
+  editId: string;
+  tool: string;
+  filePath: string;
+  diff: DiffEntry[];
+  original: string;
+  proposed: string;
+  isNew: boolean;
+  failedHunks: number | null;
+}
+
 export interface SelectionContext {
   selected_text: string;
   selection_range: {
@@ -362,6 +374,25 @@ export type WSMessage =
   | { type: "research_paused"; message: string }
   | { type: "research_status"; in_progress: boolean }
   | { type: "file_created"; path: string }
+  // Unified editor agent (Claude-Code-style interleaved approval). A mutating
+  // tool proposes a change and the run pauses on `edit_review` until the user
+  // sends an `edit_decision`; the backend then applies it live and emits
+  // `edit_applied` (or `edit_rejected`). `chat_status` answers get_chat_status.
+  | {
+      type: "edit_review";
+      edit_id: string;
+      tool: string;
+      file_path: string;
+      udiff: string | null;
+      diff: DiffEntry[];
+      original: string;
+      proposed: string;
+      is_new: boolean;
+      failed_hunks: number | null;
+    }
+  | { type: "edit_applied"; edit_id: string; file_path: string; auto?: boolean }
+  | { type: "edit_rejected"; edit_id: string; file_path: string }
+  | { type: "chat_status"; in_progress: boolean }
   // Yjs collab — awareness (cursors / selections / colors) over JSON. Yjs
   // sync deltas themselves travel as binary frames and are handled outside
   // this discriminated union.

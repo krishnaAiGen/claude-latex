@@ -8,6 +8,7 @@ import type {
   CompilationError,
   DiffEntry,
   FileDiffEntry,
+  UnifiedReview,
   FileNode,
   PresenceUser,
   SelectionContext,
@@ -127,6 +128,15 @@ interface EditorStore {
   startFileReview: (fileDiffs: FileDiffEntry[]) => void;
   acceptFileReview: () => void;
   rejectFileReview: () => void;
+
+  // Unified editor agent (Claude-Code-style): a single pending proposal shown
+  // inline. Unlike the banners above, the BACKEND applies the edit on Accept and
+  // broadcasts the Y.Doc update — so the frontend only renders the diff and sends
+  // an edit_decision; it never mutates the Y.Text itself.
+  unifiedReview: UnifiedReview | null;
+  autoAcceptEdits: boolean;
+  setUnifiedReview: (review: UnifiedReview | null) => void;
+  setAutoAcceptEdits: (on: boolean) => void;
 
   setMessageServerId: (clientId: string, serverId: string) => void;
   markMessageHasSnapshot: (clientId: string) => void;
@@ -352,6 +362,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     originalLatex: null,
     messageServerIds: {},
     pendingFileEdits: null,
+    unifiedReview: null,
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
   setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>
@@ -391,6 +402,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   pendingPdfUrl: null,
   messageServerIds: {},
   pendingFileEdits: null,
+  unifiedReview: null,
+  autoAcceptEdits: false,
 
   startReview: (proposed, pdfUrl, currentContent) =>
     set((state) => ({
@@ -429,6 +442,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       isAgentProcessing: false,
       compilationStatus: "idle",
     }),
+
+  setUnifiedReview: (review) => set({ unifiedReview: review }),
+  setAutoAcceptEdits: (on) => set({ autoAcceptEdits: on }),
 
   startFileReview: (fileDiffs) => set({ pendingFileEdits: fileDiffs }),
 
