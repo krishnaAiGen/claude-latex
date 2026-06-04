@@ -1,5 +1,6 @@
 """Research mode endpoints — paper collection CRUD + content storage."""
 
+import asyncio
 import json
 import logging
 from uuid import uuid4
@@ -285,6 +286,92 @@ async def stream_paper_pdf(
         _iter(),
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{paper_id}.pdf"'},
+    )
+
+
+# Approximate the frontend HL_COLORS pastels as PDF stroke colors (0..1 floats).
+_HL_RGB = {
+    "hl-y": (1.0, 0.91, 0.40),
+    "hl-p": (1.0, 0.74, 0.80),
+    "hl-b": (0.66, 0.83, 1.0),
+    "hl-g": (0.72, 0.93, 0.72),
+}
+
+
+def _render_highlighted_pdf(pdf_bytes: bytes, highlights: list[dict]) -> bytes:
+    """Bake text highlights into a PDF as native highlight annotations.
+
+    Each highlight's ``quote`` is located on its (1-indexed) page via PyMuPDF
+    text search; matches that can't be found are skipped — the same limitation
+    the browser overlay has. CPU-bound; call via ``asyncio.to_thread``.
+    """
+    import pymupdf
+
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        for hl in highlights:
+            try:
+                pno = int(hl.get("page", 0)) - 1
+            except (TypeError, ValueError):
+                continue
+            quote = (hl.get("quote") or "").strip()
+            if pno < 0 or pno >= doc.page_count or not quote:
+                continue
+            page = doc[pno]
+            quads = page.search_for(quote, quads=True)
+            if not quads:
+                continue
+            annot = page.add_highlight_annot(quads)
+            annot.set_colors(stroke=_HL_RGB.get(hl.get("color"), _HL_RGB["hl-y"]))
+            annot.update()
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+@router.get("/projects/{project_id}/research/papers/{paper_id}/pdf/highlighted")
+async def download_highlighted_pdf(
+    project_id: str,
+    paper_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the paper's PDF with the project's saved highlights baked in.
+
+    Read-only action — available to any role that can view the paper.
+    """
+    from fastapi.responses import Response
+
+    paper = await db.get(ResearchPaper, paper_id)
+    if not paper or str(paper.project_id) != project_id:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if not paper.has_pdf:
+        raise HTTPException(status_code=404, detail="No PDF uploaded for this paper")
+
+    s3 = get_s3()
+    obj = s3.get_object(Bucket=settings.s3_bucket, Key=_pdf_key(paper_id))
+    pdf_bytes = obj["Body"].read()
+
+    # Load the project's shared highlights from the owner's notes.json.
+    owner_id, _ = await _resolve_research_owner_and_role(db, project_id, user["id"])
+    highlights: list[dict] = []
+    try:
+        notes_obj = s3.get_object(Bucket=settings.s3_bucket, Key=_notes_key(owner_id, project_id))
+        notes_data = json.loads(notes_obj["Body"].read().decode("utf-8"))
+        highlights = [
+            h for h in notes_data.get("highlights", [])
+            if h.get("paper_id") == paper_id and int(h.get("page", 0) or 0) > 0
+        ]
+    except Exception:
+        highlights = []
+
+    if highlights:
+        pdf_bytes = await asyncio.to_thread(_render_highlighted_pdf, pdf_bytes, highlights)
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{paper_id}.pdf"'},
     )
 
 

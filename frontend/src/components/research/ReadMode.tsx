@@ -6,7 +6,7 @@ import { Panel, Group, Separator } from "react-resizable-panels";
 import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
+import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl, downloadHighlightedPdf } from "@/lib/api";
 import type { ResearchHighlight } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
 import PaperPdfViewer from "./PaperPdfViewer";
@@ -217,6 +217,19 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     setHighlights((hs) => hs.filter((h) => h.id !== id));
     setHlRemovePopup(null);
   }, []);
+
+  const handleDownloadHighlighted = useCallback(async () => {
+    if (!paper) return;
+    const blob = await downloadHighlightedPdf(projectId, paper.id);
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = `${paper.title || "paper"}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+  }, [projectId, paper]);
 
   const handleAbstractMouseUp = useCallback(() => {
     const text = window.getSelection()?.toString().trim() ?? "";
@@ -640,10 +653,12 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                   .map((h) => ({ id: h.id, quote: h.quote, page: h.page, color: HL_COLOR_MAP[h.color] ?? h.color }))}
                 colors={HL_COLORS}
                 canHighlight={canEditText}
+                hasHighlights={highlights.some((h) => h.paper_id === paper.id && h.page > 0)}
                 onTextSelect={handleTextSelect}
                 onAskWithAI={handleAskWithAI}
                 onHighlight={addHighlight}
                 onRemoveHighlight={removeHighlight}
+                onDownloadHighlighted={handleDownloadHighlighted}
               />
             ) : (
               <div style={{ fontSize: 13, color: "var(--ink-4)", fontStyle: "italic", textAlign: "center", padding: "40px 0", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>

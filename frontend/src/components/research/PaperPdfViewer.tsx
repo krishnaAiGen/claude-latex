@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, Loader2, StickyNote, Sparkles, Highlighter } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronDown, ZoomIn, ZoomOut, Download, Loader2, StickyNote, Sparkles, Highlighter } from "lucide-react";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
@@ -20,10 +20,31 @@ interface Props {
   highlights?: PdfHighlight[];
   colors?: { id: string; color: string; label: string }[];
   canHighlight?: boolean;
+  hasHighlights?: boolean;
   onTextSelect?: (quote: string, page: number) => void;
   onAskWithAI?: (quote: string, page: number) => void;
   onHighlight?: (quote: string, page: number, colorId: string) => void;
   onRemoveHighlight?: (id: string) => void;
+  onDownloadHighlighted?: () => Promise<void>;
+}
+
+const dlMenuItemStyle: React.CSSProperties = {
+  appearance: "none", border: "none", background: "transparent", width: "100%",
+  padding: "8px 12px", fontSize: 12, fontFamily: "var(--font-ui)", fontWeight: 600,
+  color: "var(--ink)", cursor: "pointer", display: "flex", alignItems: "center", gap: 7,
+  whiteSpace: "nowrap", textAlign: "left",
+};
+
+// Save a Blob to disk via a temporary object-URL anchor.
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
 }
 
 // Locate a quote within a rendered react-pdf text layer and return a DOM Range
@@ -56,7 +77,7 @@ function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
   return range;
 }
 
-export default function PaperPdfViewer({ url, token, title, highlightTarget, highlights = [], colors = [], canHighlight = false, onTextSelect, onAskWithAI, onHighlight, onRemoveHighlight }: Props) {
+export default function PaperPdfViewer({ url, token, title, highlightTarget, highlights = [], colors = [], canHighlight = false, hasHighlights = false, onTextSelect, onAskWithAI, onHighlight, onRemoveHighlight, onDownloadHighlighted }: Props) {
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
   const [scale, setScale] = useState(1.0);
@@ -65,6 +86,8 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
   const [selectionPopup, setSelectionPopup] = useState<{ x: number; y: number; text: string } | null>(null);
   const [removePopup, setRemovePopup] = useState<{ x: number; y: number; id: string } | null>(null);
   const [highlightPending, setHighlightPending] = useState<string | null>(null);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [downloadingHl, setDownloadingHl] = useState(false);
   const [overlayRects, setOverlayRects] = useState<{ left: number; top: number; width: number; height: number; color: string; id: string }[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef(page);
@@ -105,7 +128,7 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
 
   // Dismiss popups on outside click
   useEffect(() => {
-    const handler = () => { setSelectionPopup(null); setRemovePopup(null); };
+    const handler = () => { setSelectionPopup(null); setRemovePopup(null); setDownloadMenuOpen(false); };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
@@ -214,6 +237,22 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
     setSelectionPopup(null);
     window.getSelection()?.removeAllRanges();
   }, [selectionPopup, onHighlight]);
+
+  const handleDownloadOriginal = useCallback(() => {
+    setDownloadMenuOpen(false);
+    if (pdfBlob) triggerBlobDownload(pdfBlob, title ? `${title}.pdf` : "paper.pdf");
+  }, [pdfBlob, title]);
+
+  const handleDownloadHighlighted = useCallback(async () => {
+    setDownloadMenuOpen(false);
+    if (!onDownloadHighlighted) return;
+    setDownloadingHl(true);
+    try {
+      await onDownloadHighlighted();
+    } finally {
+      setDownloadingHl(false);
+    }
+  }, [onDownloadHighlighted]);
 
   const scaledWidth = Math.floor(pageWidth * scale);
 
@@ -335,9 +374,39 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
           <ZoomIn size={13} />
         </button>
         <span style={{ width: 1, height: 16, background: "var(--rule)", margin: "0 2px" }} />
-        <a href={url} download={title ? `${title}.pdf` : "paper.pdf"} className="btn ghost sm icon" title="Download PDF">
-          <Download size={13} />
-        </a>
+        <div style={{ position: "relative" }} onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className="btn ghost sm icon"
+            title="Download PDF"
+            disabled={!pdfBlob || downloadingHl}
+            onClick={() => setDownloadMenuOpen((o) => !o)}
+            style={{ display: "flex", alignItems: "center", gap: 2 }}
+          >
+            {downloadingHl ? <Loader2 size={13} style={{ animation: "spin .8s linear infinite" }} /> : <Download size={13} />}
+            <ChevronDown size={10} />
+          </button>
+          {downloadMenuOpen && (
+            <div style={{
+              position: "absolute", top: "calc(100% + 4px)", right: 0, zIndex: 6,
+              background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 8,
+              boxShadow: "var(--shadow-2)", overflow: "hidden", minWidth: 168,
+            }}>
+              <button onClick={handleDownloadOriginal} style={dlMenuItemStyle}>
+                <Download size={12} /> Original PDF
+              </button>
+              {onDownloadHighlighted && (
+                <button
+                  onClick={handleDownloadHighlighted}
+                  disabled={!hasHighlights}
+                  title={hasHighlights ? undefined : "No highlights on this PDF yet"}
+                  style={{ ...dlMenuItemStyle, opacity: hasHighlights ? 1 : 0.45, cursor: hasHighlights ? "pointer" : "not-allowed" }}
+                >
+                  <Highlighter size={12} /> With highlights
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* PDF page — mouseup captures selection, right-click shows popup */}

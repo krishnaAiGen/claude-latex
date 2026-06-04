@@ -894,6 +894,15 @@ export function getPaperStreamUrl(projectId: string, paperId: string): string {
   return `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`;
 }
 
+// Fetch the paper's PDF with saved highlights baked in as annotations. Uses a
+// fetch (not a plain <a download>) so the Bearer token is sent.
+export async function downloadHighlightedPdf(projectId: string, paperId: string): Promise<Blob> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf/highlighted`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to generate highlighted PDF");
+  return res.blob();
+}
+
 type SavedChatMessage = {
   role: string;
   content: string;
