@@ -17,6 +17,7 @@ dependencies = [
     "websockets>=13.0",
     "sentry-sdk[fastapi]>=2.18",
     "langsmith>=0.1.140",
+    "slowapi>=0.1.9",
 ]
 
 [build-system]

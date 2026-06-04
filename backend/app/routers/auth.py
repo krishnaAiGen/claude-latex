@@ -4,11 +4,13 @@ from datetime import datetime, timezone
 import sentry_sdk
 
 logger = logging.getLogger(__name__)
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.db import get_db
+from app.middleware.rate_limit import limiter
 from app.services.auth import (
     authenticate_user,
     create_token,
@@ -73,7 +75,8 @@ class SignupRequest(BaseModel):
 
 
 @router.post("/auth/signup")
-async def signup(body: SignupRequest, db: AsyncSession = Depends(get_db)):
+@limiter.limit(settings.rate_limit_signup)
+async def signup(request: Request, body: SignupRequest, db: AsyncSession = Depends(get_db)):
     if len(body.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
 
@@ -81,7 +84,15 @@ async def signup(body: SignupRequest, db: AsyncSession = Depends(get_db)):
     if existing:
         if existing.is_verified:
             raise HTTPException(status_code=409, detail="An account with this email already exists")
-        # Unverified account exists — resend OTP (treat as resend flow)
+        # Unverified account re-submitting signup. Only email a fresh code once the
+        # resend cooldown has elapsed; within the window the code we already sent is
+        # still valid, so repeated signup submits can't be used to spam the inbox
+        # (the dedicated /auth/resend-otp endpoint applies the same cooldown).
+        now = datetime.now(timezone.utc)
+        if existing.otp_last_sent_at and (
+            now - existing.otp_last_sent_at
+        ).total_seconds() < OTP_RESEND_COOLDOWN_SECONDS:
+            return {"message": "Verification code already sent — check your inbox", "email": body.email}
         otp = await set_otp(db, existing)
         send_otp_email(body.email, otp, existing.name)
         return {"message": "Verification code resent", "email": body.email}
@@ -109,7 +120,8 @@ class VerifyOtpRequest(BaseModel):
 
 
 @router.post("/auth/verify-otp")
-async def verify_otp(body: VerifyOtpRequest, db: AsyncSession = Depends(get_db)):
+@limiter.limit(settings.rate_limit_verify_otp)
+async def verify_otp(request: Request, body: VerifyOtpRequest, db: AsyncSession = Depends(get_db)):
     user = await get_user_by_email(db, body.email)
     if not user:
         raise HTTPException(status_code=404, detail="No account found for this email")

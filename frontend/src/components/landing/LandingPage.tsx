@@ -8,6 +8,7 @@ import ThreeModesIntro from "./ThreeModesIntro";
 import ModeSections from "./ModeSections";
 import KnowledgeLayer from "./KnowledgeLayer";
 import SocialProof from "./SocialProof";
+import FounderNote from "./FounderNote";
 import FinalCTA from "./FinalCTA";
 import Pricing from "./Pricing";
 import LandingFooter from "./LandingFooter";
@@ -35,6 +36,7 @@ export default function LandingPage() {
           <ModeSections />
           <KnowledgeLayer />
           <SocialProof />
+          <FounderNote />
           <FinalCTA />
         </main>
       </div>

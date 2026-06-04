@@ -96,6 +96,17 @@ class Settings(BaseSettings):
     # Redis / Celery
     redis_url: str = "redis://localhost:6379/0"
 
+    # Rate limiting (slowapi, Redis-backed so limits hold across workers/replicas).
+    # Values are slowapi limit strings; ";"-separate multiple windows. Tune via env.
+    # These guard the unauthenticated auth endpoints that send email / create rows,
+    # keyed per-IP — they stop signup-flood / OTP-spray abuse and Resend quota burn.
+    rate_limit_signup: str = "5/minute;20/hour"
+    rate_limit_verify_otp: str = "10/minute;60/hour"
+    # When the app runs behind a TLS-terminating proxy / load balancer (nginx,
+    # Cloudflare, ALB) the client IP is in X-Forwarded-For, not request.client.host.
+    # Set false only if the app is directly internet-exposed with no proxy.
+    trust_proxy_headers: bool = True
+
     # Review pipeline — model assignments per role
     agent_model: str = "deepseek/deepseek-v4-pro"        # 4 specialist agents (novelty, soundness, rigor, clarity) — was V3.2
     dedup_model: str = "anthropic/claude-sonnet-4-6"      # Deduplication of findings across agents (reliable JSON, ~30-45s)

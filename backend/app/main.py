@@ -36,7 +36,17 @@ import app.models.support  # noqa: F401 — registers support_requests table wit
 from app.services.venue_index import load_venues
 from app.services.usage_tracker import run_reservation_sweeper
 from app.agent.graph import init_agent, shutdown_agent
+from app.middleware.rate_limit import limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi import _rate_limit_exceeded_handler
 app = FastAPI(title="Academic OS Backend", version="0.1.0")
+
+# Rate limiting (slowapi). The limiter is looked up via app.state by the
+# @limiter.limit(...) decorators on individual routes; the handler turns a
+# tripped limit into a clean 429 instead of falling through to the catch-all
+# 500 handler below.
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 _reservation_sweeper_task = None
 

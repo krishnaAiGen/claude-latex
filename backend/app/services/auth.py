@@ -50,7 +50,15 @@ def send_otp_email(email: str, otp: str, name: str | None = None) -> None:
     <div style="background:#f3f0ff;border:2px solid #7c3aed;border-radius:10px;padding:24px;text-align:center;letter-spacing:14px;font-size:40px;font-weight:700;font-family:monospace;color:#5b21b6;">
       {otp}
     </div>
-    <p style="color:#aaa;font-size:12px;margin:24px 0 0;text-align:center;">
+    <p style="color:#999;font-size:12px;line-height:1.6;margin:28px 0 0;padding-top:20px;border-top:1px solid #eee;">
+      Built by Krishna Yadav — a researcher with 11 peer-reviewed papers (AAAI, INFOCOM, Computer &amp; Security)
+      and 550+ citations. ScholarSK is the tool I wish I&rsquo;d had while writing them. Reply to this email
+      anytime — I read every message.<br>
+      <a href="https://scholar.google.com/citations?user=y6-LtiIAAAAJ&amp;hl=en" style="color:#5b21b6;text-decoration:none;">Google Scholar</a>
+      &nbsp;·&nbsp;
+      <a href="https://www.linkedin.com/in/krishna-yadav-434324192/" style="color:#5b21b6;text-decoration:none;">LinkedIn</a>
+    </p>
+    <p style="color:#aaa;font-size:12px;margin:16px 0 0;text-align:center;">
       If you didn&rsquo;t create an account, you can ignore this email.
     </p>
   </div>
