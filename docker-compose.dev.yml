@@ -11,6 +11,10 @@ services:
       - STORAGE_DIR=/app/storage
       - DOCKER_LATEX_IMAGE=texlive/texlive:latest
       - REDIS_URL=redis://redis:6379/0
+      # Invite links (collaboration.py) are built from APP_URL. Pin it to the
+      # test domain here so it overrides any stale localhost value in ./.env —
+      # otherwise invites from the test environment point at localhost:3000.
+      - APP_URL=https://test.scholarsk.com
     volumes:
       - ./backend/storage:/app/storage
     depends_on:

@@ -914,15 +914,26 @@ export async function saveResearchChatHistory(projectId: string, messages: Saved
   }).catch(() => {});
 }
 
-export async function fetchResearchNotes(projectId: string): Promise<{ notes: Array<{ id: string; color: string; subject: string; text: string; time: string }> }> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, { headers: authHeaders() });
-  check401(res); if (!res.ok) return { notes: [] };
-  return res.json();
+export interface ResearchHighlight {
+  id: string;
+  paper_id: string;
+  color: string;   // HL_COLORS id, e.g. "hl-y"
+  quote: string;
+  page: number;    // PDF page; 0 = abstract
 }
 
-export async function saveResearchNotes(projectId: string, notes: Array<{ id: string; color: string; subject: string; text: string; time: string }>): Promise<void> {
+type ResearchNote = { id: string; color: string; subject: string; text: string; time: string };
+
+export async function fetchResearchNotes(projectId: string): Promise<{ notes: ResearchNote[]; highlights: ResearchHighlight[] }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, { headers: authHeaders() });
+  check401(res); if (!res.ok) return { notes: [], highlights: [] };
+  const data = await res.json();
+  return { notes: data.notes ?? [], highlights: data.highlights ?? [] };
+}
+
+export async function saveResearchNotes(projectId: string, notes: ResearchNote[], highlights: ResearchHighlight[] = []): Promise<void> {
   await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, {
-    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ notes }),
+    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ notes, highlights }),
   }).catch(() => {});
 }
 

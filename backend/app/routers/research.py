@@ -438,15 +438,16 @@ async def get_notes(
     try:
         obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
         data = json.loads(obj["Body"].read().decode("utf-8"))
-        return {"notes": data.get("notes", [])}
+        return {"notes": data.get("notes", []), "highlights": data.get("highlights", [])}
     except s3.exceptions.NoSuchKey:
-        return {"notes": []}
+        return {"notes": [], "highlights": []}
     except Exception:
-        return {"notes": []}
+        return {"notes": [], "highlights": []}
 
 
 class SaveNotesRequest(BaseModel):
     notes: list[dict]
+    highlights: list[dict] = []
 
 
 @router.put("/projects/{project_id}/research/notes")
@@ -465,7 +466,7 @@ async def save_notes(
     s3.put_object(
         Bucket=settings.s3_bucket,
         Key=key,
-        Body=json.dumps({"notes": body.notes}).encode("utf-8"),
+        Body=json.dumps({"notes": body.notes, "highlights": body.highlights}).encode("utf-8"),
         ContentType="application/json",
     )
     return {"status": "saved"}

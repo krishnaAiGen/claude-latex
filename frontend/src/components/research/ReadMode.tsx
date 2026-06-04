@@ -7,6 +7,7 @@ import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, 
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl } from "@/lib/api";
+import type { ResearchHighlight } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
 import PaperPdfViewer from "./PaperPdfViewer";
 import AskWithAIPanel from "./AskWithAIPanel";
@@ -18,6 +19,49 @@ const HL_COLORS = [
   { id: "hl-b", color: "oklch(90% 0.07 230)", label: "Blue" },
   { id: "hl-g", color: "oklch(91% 0.10 145)", label: "Green" },
 ];
+const HL_COLOR_MAP: Record<string, string> = Object.fromEntries(HL_COLORS.map((c) => [c.id, c.color]));
+
+// Render plain text with any saved highlight spans wrapped in colored <mark>s.
+// Matches are found by substring; overlapping matches keep the earliest one.
+// When onHlClick is provided the marks are clickable (used to remove them).
+function renderHighlightedText(
+  text: string,
+  hls: { id: string; quote: string; color: string }[],
+  onHlClick?: (id: string, e: React.MouseEvent) => void,
+): React.ReactNode {
+  if (!hls.length) return text;
+  const ranges: { start: number; end: number; color: string; id: string }[] = [];
+  for (const h of hls) {
+    let from = 0;
+    while (from <= text.length) {
+      const i = text.indexOf(h.quote, from);
+      if (i === -1 || !h.quote) break;
+      ranges.push({ start: i, end: i + h.quote.length, color: HL_COLOR_MAP[h.color] ?? h.color, id: h.id });
+      from = i + h.quote.length;
+    }
+  }
+  if (!ranges.length) return text;
+  ranges.sort((a, b) => a.start - b.start);
+  const out: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const r of ranges) {
+    if (r.start < cursor) continue; // overlaps an earlier highlight — skip
+    if (r.start > cursor) out.push(text.slice(cursor, r.start));
+    out.push(
+      <mark
+        key={r.start}
+        onClick={onHlClick ? (e) => onHlClick(r.id, e) : undefined}
+        title={onHlClick ? "Click to remove highlight" : undefined}
+        style={{ background: r.color, color: "inherit", borderRadius: 2, padding: "0 1px", cursor: onHlClick ? "pointer" : undefined }}
+      >
+        {text.slice(r.start, r.end)}
+      </mark>,
+    );
+    cursor = r.end;
+  }
+  if (cursor < text.length) out.push(text.slice(cursor));
+  return out;
+}
 
 interface Props {
   paperId: string | null;
@@ -47,6 +91,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     id: string; color: string; subject: string; text: string; time: string;
     paper_id?: string; paper_title?: string; quote?: string; page?: number;
   }[]>([]);
+  const [highlights, setHighlights] = useState<ResearchHighlight[]>([]);
   const [noteSubject, setNoteSubject] = useState("");
   const [noteText, setNoteText] = useState("");
   const notesLoadedRef = useRef(false);
@@ -57,6 +102,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [askAIContext, setAskAIContext] = useState<{ text: string; page: number } | null>(null);
   const [abstractPopup, setAbstractPopup] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [hlRemovePopup, setHlRemovePopup] = useState<{ x: number; y: number; id: string } | null>(null);
   const lastAbstractSelRef = useRef<string | null>(null);
 
   // Load papers if store is empty (e.g. navigated directly to Read mode)
@@ -72,18 +118,19 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     notesLoadedRef.current = true;
     fetchResearchNotes(projectId).then((r) => {
       if (r.notes.length > 0) setNotes(r.notes);
+      if (r.highlights.length > 0) setHighlights(r.highlights);
     }).catch(() => {});
   }, [projectId]);
 
-  // Persist notes whenever they change (debounced)
+  // Persist notes + highlights whenever they change (debounced, shared payload)
   useEffect(() => {
     if (!notesLoadedRef.current) return;
     if (saveNotesTimerRef.current) clearTimeout(saveNotesTimerRef.current);
     saveNotesTimerRef.current = setTimeout(() => {
-      saveResearchNotes(projectId, notes);
+      saveResearchNotes(projectId, notes, highlights);
     }, 800);
     return () => { if (saveNotesTimerRef.current) clearTimeout(saveNotesTimerRef.current); };
-  }, [projectId, notes]);
+  }, [projectId, notes, highlights]);
 
   const paper = researchPapers.find((p: ResearchPaperData) => p.id === paperId) || researchPapers[0];
   const queue = researchPapers;
@@ -160,6 +207,17 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     setAskAIContext({ text: quote, page });
   }, []);
 
+  // page > 0 → PDF page; page === 0 → abstract.
+  const addHighlight = useCallback((quote: string, page: number, color: string) => {
+    if (!paper || !quote) return;
+    setHighlights((hs) => [...hs, { id: crypto.randomUUID(), paper_id: paper.id, color, quote, page }]);
+  }, [paper]);
+
+  const removeHighlight = useCallback((id: string) => {
+    setHighlights((hs) => hs.filter((h) => h.id !== id));
+    setHlRemovePopup(null);
+  }, []);
+
   const handleAbstractMouseUp = useCallback(() => {
     const text = window.getSelection()?.toString().trim() ?? "";
     lastAbstractSelRef.current = text.length >= 4 ? text : null;
@@ -210,7 +268,46 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             >
               <Sparkles size={12} /> Ask with AI
             </button>
+            {canEditText && (
+              <>
+                <span style={{ width: 1, background: "color-mix(in oklab, var(--bg) 20%, transparent)", flexShrink: 0 }} />
+                <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 11px" }}>
+                  <Highlighter size={12} style={{ color: "var(--bg)" }} />
+                  {HL_COLORS.map((c) => (
+                    <button
+                      key={c.id}
+                      onClick={() => { addHighlight(abstractPopup.text, 0, c.id); setAbstractPopup(null); window.getSelection()?.removeAllRanges(); }}
+                      title={`Highlight — ${c.label}`}
+                      style={{ appearance: "none", border: "1px solid color-mix(in oklab, var(--bg) 30%, transparent)", width: 14, height: 14, borderRadius: 4, padding: 0, background: c.color, cursor: "pointer" }}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
           </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* Remove-highlight popup (abstract) */}
+      {hlRemovePopup && typeof document !== "undefined" && createPortal(
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={() => setHlRemovePopup(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 99998 }}
+        >
+          <button
+            onClick={(e) => { e.stopPropagation(); removeHighlight(hlRemovePopup.id); }}
+            style={{
+              position: "fixed", left: hlRemovePopup.x, top: hlRemovePopup.y - 42, zIndex: 99999,
+              appearance: "none", border: "none", background: "var(--ink)", color: "var(--bg)",
+              borderRadius: 8, padding: "6px 11px", fontSize: 11.5, fontFamily: "var(--font-ui)",
+              fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5,
+              whiteSpace: "nowrap", boxShadow: "var(--shadow-2)",
+            }}
+          >
+            <Highlighter size={12} /> Remove highlight
+          </button>
         </div>,
         document.body,
       )}
@@ -512,7 +609,17 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                 <strong style={{ fontFamily: "var(--font-ui)", fontSize: 11, color: "var(--ink-3)", letterSpacing: ".06em", textTransform: "uppercase", display: "block", marginBottom: 5 }}>
                   Abstract
                 </strong>
-                {paper.abstract}
+                {renderHighlightedText(
+                  paper.abstract,
+                  highlights.filter((h) => h.paper_id === paper.id && h.page === 0),
+                  canEditText
+                    ? (id, e) => {
+                        if ((window.getSelection()?.toString().trim().length ?? 0) > 0) return; // mid-selection, not a click
+                        e.stopPropagation();
+                        setHlRemovePopup({ x: e.clientX, y: e.clientY, id });
+                      }
+                    : undefined,
+                )}
               </div>
             )}
 
@@ -528,8 +635,15 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                 token={token ?? ""}
                 title={paper.title}
                 highlightTarget={highlightTarget}
+                highlights={highlights
+                  .filter((h) => h.paper_id === paper.id && h.page > 0)
+                  .map((h) => ({ id: h.id, quote: h.quote, page: h.page, color: HL_COLOR_MAP[h.color] ?? h.color }))}
+                colors={HL_COLORS}
+                canHighlight={canEditText}
                 onTextSelect={handleTextSelect}
                 onAskWithAI={handleAskWithAI}
+                onHighlight={addHighlight}
+                onRemoveHighlight={removeHighlight}
               />
             ) : (
               <div style={{ fontSize: 13, color: "var(--ink-4)", fontStyle: "italic", textAlign: "center", padding: "40px 0", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>

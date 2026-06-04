@@ -5,29 +5,67 @@ import { createPortal } from "react-dom";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
-import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, Loader2, StickyNote, Sparkles } from "lucide-react";
+import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, Loader2, StickyNote, Sparkles, Highlighter } from "lucide-react";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
 export interface HighlightTarget { quote: string; page: number; }
+export interface PdfHighlight { id: string; quote: string; page: number; color: string; }
 
 interface Props {
   url: string;
   token: string;
   title?: string;
   highlightTarget?: HighlightTarget | null;
+  highlights?: PdfHighlight[];
+  colors?: { id: string; color: string; label: string }[];
+  canHighlight?: boolean;
   onTextSelect?: (quote: string, page: number) => void;
   onAskWithAI?: (quote: string, page: number) => void;
+  onHighlight?: (quote: string, page: number, colorId: string) => void;
+  onRemoveHighlight?: (id: string) => void;
 }
 
-export default function PaperPdfViewer({ url, token, title, highlightTarget, onTextSelect, onAskWithAI }: Props) {
+// Locate a quote within a rendered react-pdf text layer and return a DOM Range
+// spanning it (or null). Shared by the jump-to-note selection and the persistent
+// highlight overlays — the text layer joins many <span>s, so we walk text nodes
+// and map a flat character index back to (node, offset) pairs.
+function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
+  const walker = document.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  let n: Node | null;
+  while ((n = walker.nextNode())) nodes.push(n as Text);
+
+  const full = nodes.map((nd) => nd.textContent ?? "").join("");
+  const idx = full.indexOf(quote);
+  if (idx === -1) return null;
+
+  let charCount = 0;
+  let startNode: Text | null = null, endNode: Text | null = null;
+  let startOffset = 0, endOffset = 0;
+  for (const nd of nodes) {
+    const len = nd.textContent?.length ?? 0;
+    if (!startNode && charCount + len > idx) { startNode = nd; startOffset = idx - charCount; }
+    if (startNode && charCount + len >= idx + quote.length) { endNode = nd; endOffset = idx + quote.length - charCount; break; }
+    charCount += len;
+  }
+  if (!startNode || !endNode) return null;
+  const range = document.createRange();
+  range.setStart(startNode, startOffset);
+  range.setEnd(endNode, endOffset);
+  return range;
+}
+
+export default function PaperPdfViewer({ url, token, title, highlightTarget, highlights = [], colors = [], canHighlight = false, onTextSelect, onAskWithAI, onHighlight, onRemoveHighlight }: Props) {
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
   const [scale, setScale] = useState(1.0);
   const [pageWidth, setPageWidth] = useState(640);
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [selectionPopup, setSelectionPopup] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [removePopup, setRemovePopup] = useState<{ x: number; y: number; id: string } | null>(null);
   const [highlightPending, setHighlightPending] = useState<string | null>(null);
+  const [overlayRects, setOverlayRects] = useState<{ left: number; top: number; width: number; height: number; color: string; id: string }[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef(page);
   const lastSelectionRef = useRef<{ text: string } | null>(null);
@@ -65,9 +103,9 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightTarget]);
 
-  // Dismiss selection popup on outside click
+  // Dismiss popups on outside click
   useEffect(() => {
-    const handler = () => setSelectionPopup(null);
+    const handler = () => { setSelectionPopup(null); setRemovePopup(null); };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
@@ -75,49 +113,56 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
   const doHighlight = useCallback((quote: string) => {
     const textLayer = containerRef.current?.querySelector(".react-pdf__Page__textContent");
     if (!textLayer || !quote) return;
+    const range = buildTextNodeRange(textLayer, quote);
+    if (!range) return;
 
-    const walker = document.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT);
-    const nodes: Text[] = [];
-    let n: Node | null;
-    while ((n = walker.nextNode())) nodes.push(n as Text);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
 
-    const full = nodes.map((nd) => nd.textContent ?? "").join("");
-    const idx = full.indexOf(quote);
-    if (idx === -1) return;
-
-    let charCount = 0;
-    let startNode: Text | null = null, endNode: Text | null = null;
-    let startOffset = 0, endOffset = 0;
-
-    for (const nd of nodes) {
-      const len = nd.textContent?.length ?? 0;
-      if (!startNode && charCount + len > idx) {
-        startNode = nd; startOffset = idx - charCount;
-      }
-      if (startNode && charCount + len >= idx + quote.length) {
-        endNode = nd; endOffset = idx + quote.length - charCount;
-        break;
-      }
-      charCount += len;
-    }
-
-    if (startNode && endNode) {
-      const range = document.createRange();
-      range.setStart(startNode, startOffset);
-      range.setEnd(endNode, endOffset);
-      window.getSelection()?.removeAllRanges();
-      window.getSelection()?.addRange(range);
-
-      // Scroll selection into view
-      const rect = range.getBoundingClientRect();
-      const scrollable = containerRef.current?.closest("[style*='overflow: auto']") ??
-                         containerRef.current?.parentElement?.parentElement;
-      if (scrollable) {
-        const parentRect = scrollable.getBoundingClientRect();
-        scrollable.scrollBy({ top: rect.top - parentRect.top - 120, behavior: "smooth" });
-      }
+    // Scroll selection into view
+    const rect = range.getBoundingClientRect();
+    const scrollable = containerRef.current?.closest("[style*='overflow: auto']") ??
+                       containerRef.current?.parentElement?.parentElement;
+    if (scrollable) {
+      const parentRect = scrollable.getBoundingClientRect();
+      scrollable.scrollBy({ top: rect.top - parentRect.top - 120, behavior: "smooth" });
     }
   }, []);
+
+  // Paint persistent highlight overlays for the current page. Each highlight's
+  // quote is located in the text layer; its client rects (one per visual line)
+  // are converted to coordinates relative to the page container and drawn as
+  // semi-transparent colored boxes under the (transparent) selectable text.
+  const computeOverlays = useCallback(() => {
+    const container = containerRef.current;
+    const textLayer = container?.querySelector(".react-pdf__Page__textContent");
+    if (!container || !textLayer) { setOverlayRects([]); return; }
+    const base = container.getBoundingClientRect();
+    const rects: { left: number; top: number; width: number; height: number; color: string; id: string }[] = [];
+    for (const hl of highlights) {
+      if (hl.page !== pageRef.current) continue;
+      const range = buildTextNodeRange(textLayer, hl.quote);
+      if (!range) continue;
+      for (const r of Array.from(range.getClientRects())) {
+        rects.push({ left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height, color: hl.color, id: hl.id });
+      }
+    }
+    setOverlayRects(rects);
+  }, [highlights]);
+
+  // Click (not a text selection) on an existing highlight → offer to remove it.
+  // We hit-test against the overlay rects so the highlight layer can stay
+  // pointer-events:none and never interfere with text selection.
+  const handleContainerClick = useCallback((e: React.MouseEvent) => {
+    if (!canHighlight || !onRemoveHighlight) return;
+    if ((window.getSelection()?.toString().trim().length ?? 0) > 0) return; // mid-selection
+    const container = containerRef.current;
+    if (!container) return;
+    const base = container.getBoundingClientRect();
+    const x = e.clientX - base.left, y = e.clientY - base.top;
+    const hit = overlayRects.find((r) => x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height);
+    if (hit) { e.stopPropagation(); setRemovePopup({ x: e.clientX, y: e.clientY, id: hit.id }); }
+  }, [canHighlight, onRemoveHighlight, overlayRects]);
 
   const handleRenderSuccess = useCallback(() => {
     if (highlightPending) {
@@ -126,7 +171,12 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
         setHighlightPending(null);
       }, 50);
     }
-  }, [highlightPending, doHighlight]);
+    setTimeout(computeOverlays, 30);
+  }, [highlightPending, doHighlight, computeOverlays]);
+
+  // Re-paint overlays when the highlight set or page changes without a re-render
+  // (e.g. a new highlight added while already on the page).
+  useEffect(() => { computeOverlays(); }, [highlights, page, scale, computeOverlays]);
 
   // Capture selection on mouseup (before Chrome can clear it on right-click)
   const handleMouseUp = useCallback(() => {
@@ -157,6 +207,13 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
     setSelectionPopup(null);
     window.getSelection()?.removeAllRanges();
   }, [selectionPopup, onAskWithAI]);
+
+  const handleHighlight = useCallback((colorId: string) => {
+    if (!selectionPopup || !onHighlight) return;
+    onHighlight(selectionPopup.text, pageRef.current, colorId);
+    setSelectionPopup(null);
+    window.getSelection()?.removeAllRanges();
+  }, [selectionPopup, onHighlight]);
 
   const scaledWidth = Math.floor(pageWidth * scale);
 
@@ -209,7 +266,44 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
               </button>
             </>
           )}
+          {canHighlight && onHighlight && colors.length > 0 && (
+            <>
+              <span style={{ width: 1, background: "color-mix(in oklab, var(--bg) 20%, transparent)", flexShrink: 0 }} />
+              <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 11px" }}>
+                <Highlighter size={12} style={{ color: "var(--bg)" }} />
+                {colors.map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => handleHighlight(c.id)}
+                    title={`Highlight — ${c.label}`}
+                    style={{
+                      appearance: "none", border: "1px solid color-mix(in oklab, var(--bg) 30%, transparent)",
+                      width: 14, height: 14, borderRadius: 4, padding: 0, background: c.color, cursor: "pointer",
+                    }}
+                  />
+                ))}
+              </div>
+            </>
+          )}
         </div>,
+        document.body
+      )}
+
+      {/* Remove-highlight popup */}
+      {removePopup && onRemoveHighlight && typeof document !== "undefined" && createPortal(
+        <button
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onRemoveHighlight(removePopup.id); setRemovePopup(null); }}
+          style={{
+            position: "fixed", left: removePopup.x, top: removePopup.y - 42, zIndex: 99999,
+            appearance: "none", border: "none", background: "var(--ink)", color: "var(--bg)",
+            borderRadius: 8, padding: "6px 11px", fontSize: 11.5, fontFamily: "var(--font-ui)",
+            fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5,
+            whiteSpace: "nowrap", boxShadow: "var(--shadow-2)", pointerEvents: "all",
+          }}
+        >
+          <Highlighter size={12} /> Remove highlight
+        </button>,
         document.body
       )}
 
@@ -251,7 +345,9 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
         ref={containerRef}
         onMouseUp={handleMouseUp}
         onContextMenu={handleContextMenu}
+        onClick={handleContainerClick}
         style={{
+          position: "relative",
           background: "var(--paper)",
           border: "1px solid var(--rule)",
           borderRadius: 10,
@@ -280,11 +376,23 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, onT
             />
           </Document>
         )}
+        {/* Persistent highlight overlays — painted under the transparent text layer */}
+        <div style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 1 }}>
+          {overlayRects.map((r, i) => (
+            <div
+              key={i}
+              style={{
+                position: "absolute", left: r.left, top: r.top, width: r.width, height: r.height,
+                background: r.color, opacity: 0.45, mixBlendMode: "multiply", borderRadius: 2,
+              }}
+            />
+          ))}
+        </div>
       </div>
 
       {numPages > 0 && (
         <div style={{ marginTop: 8, textAlign: "center", fontSize: 10.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
-          Select text · right-click to make a note or ask AI · {numPages} pages
+          Select text · right-click to {canHighlight ? "highlight, " : ""}make a note or ask AI · {numPages} pages
         </div>
       )}
     </div>
