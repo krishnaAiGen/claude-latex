@@ -97,6 +97,7 @@ function ReviewActions({
 }) {
   const { canEditText, effectiveRole } = useEntitlements();
   const setUnifiedReview = useEditorStore((s) => s.setUnifiedReview);
+  const setAgentProcessing = useEditorStore((s) => s.setAgentProcessing);
   // Guard keyed by edit_id: send EXACTLY ONE decision per card. This is what stops
   // the flood — a double-click, a re-render, or a reconnect's get_chat_status
   // re-surfacing the card can no longer fire a second decision for the same edit.
@@ -114,6 +115,10 @@ function ReviewActions({
     // Clear optimistically so the card can't be re-clicked / re-surfaced; the next
     // edit (if any) arrives as a fresh edit_review, and edit_applied confirms.
     setUnifiedReview(null);
+    // The run resumes server-side now — show the processing indicator + tool
+    // timeline again (the backend doesn't re-send agent_thinking on resume).
+    // The next edit_review or agent_response will flip it back off.
+    setAgentProcessing(true);
   };
   const reject = () => decide("reject");
   const accept = () => decide(autoAccept ? "accept_all" : "accept");

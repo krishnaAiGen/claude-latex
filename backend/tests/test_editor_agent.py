@@ -233,8 +233,10 @@ class _BatchedEditModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         n_tool = sum(1 for m in messages if isinstance(m, ToolMessage))
         if n_tool == 0:
-            ua = "--- main.tex\n+++ main.tex\n@@ @@\n \\section{Intro}\n-Line A original.\n+Line A edited."
-            ub = "--- main.tex\n+++ main.tex\n@@ @@\n+Line B edited.\n-Line B original.\n \\end{document}"
+            # Distinct replacement text from _MultiEditModel so the edit_ids never
+            # collide across tests (edit_id = hash(path, udiff)).
+            ua = "--- main.tex\n+++ main.tex\n@@ @@\n \\section{Intro}\n-Line A original.\n+Line A batched-edit."
+            ub = "--- main.tex\n+++ main.tex\n@@ @@\n+Line B batched-edit.\n-Line B original.\n \\end{document}"
             msg = AIMessage(content="Editing both.", tool_calls=[
                 {"name": "edit_file", "args": {"path": "main.tex", "udiff": ua}, "id": "a"},
                 {"name": "edit_file", "args": {"path": "main.tex", "udiff": ub}, "id": "b"},
@@ -281,8 +283,10 @@ class TestMultiEditResume(unittest.TestCase):
     def tearDown(self):
         import app.agent.nodes.editor_agent as ea
         import app.agent.nodes.tool_agent as ta
+        from app.agent.tools import approval
         ta._load_project_index = self._orig_index
         ea._build_llm = self._orig_llm
+        approval._resolved_edits.clear()  # module-level guard keyed by project — isolate
         self.cs._sessions.pop(("proj1", "latex"), None)
 
     def _init_state(self):
@@ -349,8 +353,8 @@ class TestMultiEditResume(unittest.TestCase):
 
         asyncio.run(run())
         final_doc = str(self.doc.get("files", type=__import__("pycrdt").Map)["main.tex"])
-        self.assertEqual(final_doc.count("Line A edited."), 1, "no double-apply of edit A")
-        self.assertEqual(final_doc.count("Line B edited."), 1, "no double-apply of edit B")
+        self.assertEqual(final_doc.count("Line A batched-edit."), 1, "no double-apply of edit A")
+        self.assertEqual(final_doc.count("Line B batched-edit."), 1, "no double-apply of edit B")
 
 
 class _FakeWS:
@@ -439,18 +443,23 @@ class TestReadSection(unittest.TestCase):
     def tearDown(self):
         self.cs._sessions.pop(("rsproj", "latex"), None)
 
+    def _read(self, title):
+        return asyncio.run(
+            self.approval.read_section.ainvoke({"path": "main.tex", "section_title": title})
+        )
+
     def test_reads_only_the_named_section_raw(self):
-        out = self.approval.read_section.invoke({"path": "main.tex", "section_title": "Introduction"})
+        out = self._read("Introduction")
         self.assertIn("Intro text about LLMs.", out)
         self.assertNotIn("Methods text here.", out)   # other sections excluded
         self.assertNotIn(" | ", out)                   # raw text, no line-number prefix
 
     def test_partial_case_insensitive_match(self):
-        out = self.approval.read_section.invoke({"path": "main.tex", "section_title": "method"})
+        out = self._read("method")
         self.assertIn("Methods text here.", out)
 
     def test_not_found_lists_available_sections(self):
-        out = self.approval.read_section.invoke({"path": "main.tex", "section_title": "Conclusion"})
+        out = self._read("Conclusion")
         self.assertIn("not found", out)
         self.assertIn("Introduction", out)
         self.assertIn("Methods", out)

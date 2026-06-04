@@ -167,23 +167,45 @@ async def _gated(review: dict, apply_fn) -> str:
     return await apply_fn()
 
 
+# ── Tool-activity streaming ───────────────────────────────────────────────────
+
+
+async def _emit_status(step: str, message: str, color: str = "var(--accent-2)") -> None:
+    """Push a tool_status frame to the chat's tool timeline (the dotted-line event
+    list), so the user SEES the agent reading/searching/editing in real time. Reads
+    the live WebSocket from the ws_ctx ContextVar set by the ws handler; a no-op if
+    there's no socket (e.g. in tests)."""
+    try:
+        from app.routers.ws import ws_ctx
+
+        ws = ws_ctx.get()
+        if ws is not None:
+            await ws.send_text(json.dumps({
+                "type": "tool_status", "step": step, "message": message, "color": color,
+            }))
+    except Exception:
+        pass
+
+
 # ── Read-only tools ───────────────────────────────────────────────────────────
 
 
 @tool
-def list_project_files() -> str:
+async def list_project_files() -> str:
     """List all files in the current LaTeX project. Returns a JSON array of
     objects with 'path' and 'size_bytes'. Use this to discover file names before
     reading or editing."""
+    await _emit_status("Files", "Scanning project files", "var(--accent-3)")
     files = file_store.list_files(_owner_id_ctx.get(), _project_id_ctx.get())
     return json.dumps(files)
 
 
 @tool
-def read_file(path: str) -> str:
+async def read_file(path: str) -> str:
     """Read the FULL current text of a project file. Use this for the preamble,
     edits spanning multiple sections, or small / unstructured files. For a
     targeted edit to one known section of a large file, prefer read_section."""
+    await _emit_status("Read", f"Reading {path}", "var(--accent-3)")
     try:
         return _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
     except Exception as e:  # pragma: no cover - defensive
@@ -191,12 +213,13 @@ def read_file(path: str) -> str:
 
 
 @tool
-def read_section(path: str, section_title: str) -> str:
+async def read_section(path: str, section_title: str) -> str:
     """Read just ONE section of a .tex file (cheaper than read_file for a targeted
     edit to a large document). Returns the verbatim section text — copy its lines
     into your unified diff so it anchors. `section_title` is matched
     case-insensitively against the document outline; on a miss you get the list of
     available sections so you can retry or fall back to read_file."""
+    await _emit_status("Read", f"Reading section “{section_title}” of {path}", "var(--accent-3)")
     try:
         content = _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
     except Exception as e:  # pragma: no cover - defensive
@@ -253,6 +276,10 @@ async def edit_file(path: str, udiff: str) -> str:
             "again with accurate context lines, or move on."
         )
 
+    # NOTE: no `await` may precede interrupt() here. An await yields control and
+    # lets the ToolNode start a second batched mutating call concurrently, creating
+    # two simultaneous interrupts whose single-value resume is fragile. Keep this
+    # tool's pre-interrupt prefix fully synchronous; the review card is the signal.
     review = {
         "kind": "edit_review",
         "tool": "edit_file",
@@ -287,6 +314,7 @@ async def create_file(path: str, content: str = "") -> str:
     owner_id = _owner_id_ctx.get()
     project_id = _project_id_ctx.get()
 
+    # No `await` before interrupt() (see edit_file note) — keep the prefix sync.
     review = {
         "kind": "edit_review",
         "tool": "create_file",

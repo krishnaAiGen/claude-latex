@@ -475,6 +475,21 @@ export function useWebSocket() {
           // A mutating tool paused for review. Show the diff inline; the user
           // accepts/rejects via edit_decision. The agent spinner stops — the
           // ball is in the user's court — but the run is still alive server-side.
+          //
+          // First persist any narration the agent streamed before this edit
+          // ("I'll update the \author field…") as a real chat message, so the
+          // flow reads naturally: explanation → edit card → (accept) → next.
+          // Without this the narration is wiped and only the final summary shows,
+          // which feels like "edit first, response after".
+          const narration = store.streamingContent?.trim();
+          if (narration) {
+            store.addMessage({
+              id: crypto.randomUUID(),
+              role: "assistant",
+              content: narration,
+              timestamp: new Date(),
+            });
+          }
           store.clearStreamingContent();
           store.setUnifiedReview({
             editId: data.edit_id,
