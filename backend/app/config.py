@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
     synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
     research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
+    vision_model: str = "google/gemini-3-flash-preview"     # Vision-capable override when an image is attached — the cheap editor models (deepseek-v4-flash) reject image input; Gemini Flash supports both image input and tool-calling for the ReAct loop.
 
     # Editor mode — udiff format with 4-tier tolerant matcher. Primary model
     # emits unified diffs; on any hunk-apply failure, the partially-applied doc

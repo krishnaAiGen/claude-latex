@@ -124,6 +124,19 @@ def _build_human_message(state: AgentState, corpus_block: str, active_file: str)
         )
 
     parts.append(f"Instruction: {state.get('user_instruction', '')}")
+
+    # Inject PDF attachment text so the loop can edit against the attached document.
+    # Reads only checkpointed state["attachments"], so the message stays deterministic
+    # across resumes (this node re-runs from the top on every Accept/Reject interrupt).
+    # Images are handled in editor_agent() as a multimodal HumanMessage. Mirrors the
+    # proven pattern in answer_question / modify_latex.
+    for att in (state.get("attachments") or []):
+        if att.get("file_type") == "pdf":
+            parts.append(
+                f"Attached PDF ({att.get('filename', 'document')}):\n"
+                f"```\n{att.get('content', '')[:8000]}\n```"
+            )
+
     return "\n\n".join(parts)
 
 
@@ -161,13 +174,37 @@ async def editor_agent(state: AgentState) -> dict:
             mode_note = _WEB_NOTE
     _ta._index_project_id_ctx.set(project_id)
 
-    model = state.get("model") or settings.heavy_model
+    # Detect image attachments BEFORE picking the model: the cheap editor models
+    # (e.g. deepseek-v4-flash) reject image input with a 404 "No endpoints found that
+    # support image input", so an image forces the whole loop onto a vision-capable
+    # model. Gemini Flash supports both image input and tool-calling for the ReAct loop.
+    image_attachments = [
+        a for a in (state.get("attachments") or [])
+        if a.get("file_type") == "image" and a.get("content")
+    ]
+    if image_attachments:
+        model = settings.vision_model
+    else:
+        model = state.get("model") or settings.heavy_model
     llm = _build_llm(model)
     tools = approval.FILE_TOOLS + cite_tools
     system = f"{EDITOR_SYSTEM}\n\n{mode_note}"
     react = create_react_agent(llm, tools=tools, prompt=SystemMessage(content=system))
 
     human = _build_human_message(state, corpus_block, active_file)
+
+    # Seed the loop with a multimodal message when images are attached (text PDF
+    # content is already folded into `human`). Same content shape ChatOpenAI already
+    # accepts in answer_question / modify_latex. With no image attachments this is
+    # exactly the prior HumanMessage(content=human), so non-attachment edits are
+    # unchanged. Rebuilt deterministically from checkpointed state on every resume.
+    if image_attachments:
+        content_parts: list = [{"type": "text", "text": human}]
+        for img in image_attachments:
+            content_parts.append({"type": "image_url", "image_url": {"url": img["content"]}})
+        human_message = HumanMessage(content=content_parts)
+    else:
+        human_message = HumanMessage(content=human)
 
     # Per-run trace → logs/editor/{project_id}.log (same file the legacy path used),
     # so the unified flow is debuggable: the react input, every message, and any
@@ -189,7 +226,7 @@ async def editor_agent(state: AgentState) -> dict:
     from langgraph.errors import GraphInterrupt
     try:
         result = await react.ainvoke(
-            {"messages": [HumanMessage(content=human)]},
+            {"messages": [human_message]},
             config={"recursion_limit": 50},
         )
     except GraphInterrupt:
