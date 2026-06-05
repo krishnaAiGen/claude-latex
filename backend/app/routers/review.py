@@ -200,6 +200,42 @@ async def list_project_reviews(
     ]
 
 
+# ── GET /api/projects/{project_id}/review-usage — monthly cap status ──────────
+
+@router.get("/projects/{project_id}/review-usage")
+async def get_review_usage(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Monthly Speed/Deep review usage for a project, so the client can disable
+    the Start button before the user clicks. Mirrors the cap logic in
+    start_review; the owner's plan sets the limit (project-owner-pays model)."""
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    owner = await db.get(User, project.user_id)
+    owner_plan = owner.plan if owner else "free"
+    limits = entitlements.limits_for(owner_plan)
+
+    from datetime import datetime, timezone
+    month_start = datetime.now(timezone.utc).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    count_row = await db.execute(
+        select(func.count())
+        .select_from(Review)
+        .where(Review.project_id == project_id)
+        .where(Review.mode.in_(("speed", "depth")))
+        .where(Review.created_at >= month_start)
+    )
+    return {
+        "reviews_used_this_month": int(count_row.scalar() or 0),
+        "reviews_per_month": limits.reviews_per_month,  # None = unlimited
+        "plan": owner_plan,
+    }
+
+
 # ── POST /api/projects/{project_id}/review ───────────────────────────────────
 
 @router.post("/projects/{project_id}/review")

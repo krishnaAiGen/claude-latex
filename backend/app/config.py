@@ -116,15 +116,15 @@ class Settings(BaseSettings):
     trust_proxy_headers: bool = True
 
     # Review pipeline — model assignments per role
-    agent_model: str = "deepseek/deepseek-v4-pro"        # 4 specialist agents (novelty, soundness, rigor, clarity) — was V3.2
+    agent_model: str = "deepseek/deepseek-v4-flash"      # 4 specialist agents (novelty, soundness, rigor, clarity) — V4 Flash (was V4 Pro)
     dedup_model: str = "anthropic/claude-sonnet-4-6"      # Deduplication of findings across agents (reliable JSON, ~30-45s)
     meta_model: str = "anthropic/claude-sonnet-4-6"        # Meta-reviewer synthesis + score calibrator
-    light_model: str = "google/gemini-3-flash-preview"     # Benchmark filtering, keywords, digest (cheap calls)
+    light_model: str = "deepseek/deepseek-v4-flash"        # Benchmark filtering, keywords, digest (cheap calls) — V4 Flash (was Gemini 3 Flash)
     fallback_model: str = "anthropic/claude-sonnet-4-6"    # Retry on any model failure
 
     # Review chatbot — model assignments
-    chat_router_model: str = "google/gemini-3-flash-preview"   # Query classifier (general vs review) — cheap, fast
-    chat_answer_model: str = "deepseek/deepseek-v4-pro"        # Chat response generation — was V3.2
+    chat_router_model: str = "deepseek/deepseek-v4-flash"      # Query classifier (general vs review) — V4 Flash (was Gemini 3 Flash)
+    chat_answer_model: str = "deepseek/deepseek-v4-flash"      # Chat response generation — V4 Flash (was V4 Pro)
     review_log: bool = False   # Set REVIEW_LOG=true in .env to enable per-review log files
     tool_log: bool = False     # Set TOOL_LOG=true in .env to enable per-tool-invocation log files
     editor_log: bool = False   # Set EDITOR_LOG=true in .env to enable per-project editor log files (logs/editor/{project_id}.log)

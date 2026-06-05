@@ -1006,12 +1006,21 @@ export async function fetchDashboardStats(): Promise<{
 
 // ─── Usage API ──────────────────────────────────────────────────────────────
 
-import type { UsageSummary } from "./types";
+import type { UsageSummary, ReviewUsage } from "./types";
 
 export async function fetchUsage(): Promise<UsageSummary> {
   const res = await fetch(`${API_BASE}/api/usage`, { headers: authHeaders() });
   check401(res);
   if (!res.ok) throw new Error("Failed to fetch usage");
+  return res.json();
+}
+
+// Monthly Speed/Deep review cap status for a project — used to disable the
+// Start button once the cap is hit.
+export async function fetchReviewUsage(projectId: string): Promise<ReviewUsage> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/review-usage`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to fetch review usage");
   return res.json();
 }
 

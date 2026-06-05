@@ -176,6 +176,15 @@ export interface UsageSummary {
   has_credits: boolean;
 }
 
+// Monthly Speed/Deep review cap status for a project. Lets the client disable
+// the Start button before the user clicks. `reviews_per_month` is null when the
+// owner's plan grants unlimited reviews.
+export interface ReviewUsage {
+  reviews_used_this_month: number;
+  reviews_per_month: number | null;
+  plan: string;
+}
+
 // Stable number→paperId map shipped with a research assistant message so the
 // client resolves an inline [n] citation to the exact paper.
 export interface CitationRef {

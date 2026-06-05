@@ -3,8 +3,8 @@
 import { Sparkles, ChevronLeft, Search, Globe, FileText, Clock, Loader2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { REVIEW_MODES } from "@/lib/reviewConstants";
-import type { ReviewConfig, VenueSearchResult, Project } from "@/lib/types";
-import { getVenueAreas, getVenueTypes, searchVenues, readFile, listProjects } from "@/lib/api";
+import type { ReviewConfig, VenueSearchResult, Project, ReviewUsage } from "@/lib/types";
+import { getVenueAreas, getVenueTypes, searchVenues, readFile, listProjects, fetchReviewUsage } from "@/lib/api";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 
 type SetupPhase = "project" | "venue";
@@ -95,6 +95,21 @@ export default function ReviewSetup() {
   const [showCustom, setShowCustom] = useState(false);
   const [startingReview, setStartingReview] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Monthly review-cap status — drives the disabled Start button + notice for
+  // plans with a finite cap (e.g. free = 1/month). Backend stays authoritative.
+  const [reviewUsage, setReviewUsage] = useState<ReviewUsage | null>(null);
+  useEffect(() => {
+    if (!selectedProjectId) { setReviewUsage(null); return; }
+    fetchReviewUsage(selectedProjectId).then(setReviewUsage).catch(() => setReviewUsage(null));
+  }, [selectedProjectId]);
+  // Only Speed/Deep are capped (matches backend); in this UI only Speed is
+  // selectable, the rest are "coming soon".
+  const reviewCap = reviewUsage?.reviews_per_month ?? null;
+  const limitReached =
+    reviewCap !== null &&
+    (reviewUsage?.reviews_used_this_month ?? 0) >= reviewCap &&
+    (cfg.mode === "speed" || cfg.mode === "depth");
 
   // Bug 2: Persist config to store whenever it changes (without starting pipeline)
   useEffect(() => {
@@ -570,6 +585,20 @@ export default function ReviewSetup() {
           </div>
         </div>
 
+        {limitReached && (
+          <div style={{
+            padding: "10px 14px", borderRadius: 8, marginBottom: 12,
+            background: "color-mix(in oklab, var(--accent-2) 8%, var(--bg-2))",
+            border: "1px solid color-mix(in oklab, var(--accent-2) 30%, var(--rule))",
+            fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5,
+          }}>
+            Your <b style={{ color: "var(--ink)", textTransform: "capitalize" }}>{reviewUsage?.plan ?? "free"}</b> plan includes{" "}
+            <b style={{ color: "var(--ink)" }}>{reviewCap} review{reviewCap === 1 ? "" : "s"}</b> per month — you've used{" "}
+            {reviewUsage?.reviews_used_this_month}. The counter resets on the 1st.
+            {reviewUsage?.plan === "free" && <> <a href="/billing" style={{ color: "var(--accent-3)", fontWeight: 600 }}>Upgrade</a> for more.</>}
+          </div>
+        )}
+
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
           <button
             className="btn ghost sm"
@@ -580,15 +609,16 @@ export default function ReviewSetup() {
           </button>
           <button
             className="btn accent sm"
-            disabled={!cfg.venue || !cfg.topic.trim() || !selectedProjectId || startingReview}
+            disabled={!cfg.venue || !cfg.topic.trim() || !selectedProjectId || startingReview || limitReached}
+            title={limitReached ? "Monthly review limit reached for this plan" : undefined}
             onClick={async () => {
               setStartingReview(true);
               await startReviewRun(selectedProjectId || currentProjectId || "", cfg);
             }}
             style={{
               background: "var(--accent-3)", borderColor: "var(--accent-3)", padding: "8px 18px", gap: 6,
-              opacity: (!cfg.venue || !cfg.topic.trim() || startingReview) ? 0.6 : 1,
-              cursor: (!cfg.venue || !cfg.topic.trim() || startingReview) ? "not-allowed" : "pointer",
+              opacity: (!cfg.venue || !cfg.topic.trim() || startingReview || limitReached) ? 0.6 : 1,
+              cursor: (!cfg.venue || !cfg.topic.trim() || startingReview || limitReached) ? "not-allowed" : "pointer",
             }}
           >
             {startingReview ? (
