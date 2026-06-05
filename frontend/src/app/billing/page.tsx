@@ -165,7 +165,12 @@ export default function BillingPage() {
   return (
     <div
       style={{
-        minHeight: "100vh",
+        // Body is `overflow-hidden` globally (the editor relies on that), so a
+        // tall page like this must own its own vertical scroll — otherwise the
+        // lower content (the coupon form) is clipped and becomes unreachable.
+        // Same pattern as /settings.
+        height: "100vh",
+        overflowY: "auto",
         background: "var(--bg)",
         padding: "40px 24px",
       }}
