@@ -147,9 +147,21 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
     With auto_accept, interrupts are resumed automatically (still emitting
     edit_applied) until the run finishes."""
     while True:
-        await _stream_graph_events(ws, graph, stream_input, config)
+        _t0 = time.monotonic()
+        final_state = await _stream_graph_events(ws, graph, stream_input, config)
+        _t1 = time.monotonic()
+        # Fast path: a completed run produced a terminal response_message, so it
+        # did NOT suspend on an interrupt. Return that captured output directly and
+        # SKIP the extra aget_state — re-reading the (often large) checkpointed
+        # state was adding a noticeable lag after simple answers before the spinner
+        # cleared.
+        if final_state and final_state.get("response_message") is not None:
+            print(f"[DRIVE] done in {_t1 - _t0:.2f}s (fast path, no aget_state)")
+            return None, final_state
         snap = await graph.aget_state(config)
+        _t2 = time.monotonic()
         interrupts = getattr(snap, "interrupts", None) if snap else None
+        print(f"[DRIVE] stream={_t1 - _t0:.2f}s aget_state={_t2 - _t1:.2f}s interrupt={bool(interrupts)}")
         if interrupts:
             payload = getattr(interrupts[0], "value", None) or {}
             if auto_accept:
