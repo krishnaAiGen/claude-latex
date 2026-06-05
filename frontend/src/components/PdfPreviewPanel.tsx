@@ -7,7 +7,7 @@ import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
-import { expandWithContext } from "@/lib/selectionContext";
+import { expandWithContext, expandWithOffsets } from "@/lib/selectionContext";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
@@ -23,9 +23,10 @@ function normalize(s: string): string {
     .replace(/\u00AD/g, "")                              // soft hyphen
     .replace(/[\u2018\u2019\u0060\u00B4]/g, "'")         // smart single quotes
     .replace(/[\u201C\u201D]/g, '"')                     // smart double quotes
-    .replace(/\u2013/g, "-").replace(/\u2014/g, "--")    // en/em dash
+    .replace(/\u2013/g, "-").replace(/\u2014/g, "--")    // en/em dash \u2192 hyphens
     .replace(/~|\u00A0/g, " ")                           // non-breaking space
     .replace(/\[[\d,\s\u2013-]+\]/g, "")                 // citation markers [1], [2,3], [1-3]
+    .replace(/-{2,}/g, "-")                              // unify dash widths: LaTeX `--`/`---` vs PDF \u2013/\u2014 all \u2192 `-`
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
@@ -50,21 +51,51 @@ function stripLatex(s: string): string {
     .trim();
 }
 
-/** Find the best matching source line using sentence context */
-function findSourceLine(selectedText: string, sentence: string, source: string): number | null {
+/** A located source span: the line, and (when pinned to a word) the 1-based column
+ *  and length so the editor can SELECT the exact word(s), not just the line. */
+interface SourceSpan {
+  line: number;
+  col: number | null;   // 1-based column of the word start (null = line-level only)
+  length: number;       // length of the matched word/phrase in chars (0 = line-level)
+  word: string;         // first/longest matched word — drift-safe fallback for the editor
+}
+
+/** Case-insensitively find `needle` in the ORIGINAL source lines [lo..hi] (1-based).
+ *  Returns the first hit's line + 1-based column + length. Searching the original
+ *  (not stripped) line keeps the offset exact, and still works for command-wrapped
+ *  words because the content text lives inside the braces (\textbf{word} contains
+ *  "word"). */
+function locateInLines(
+  lines: string[], lo: number, hi: number, needle: string,
+): { line: number; col: number; length: number } | null {
+  const n = needle.toLowerCase();
+  if (!n) return null;
+  for (let i = lo; i <= hi; i++) {
+    const idx = lines[i - 1]?.toLowerCase().indexOf(n) ?? -1;
+    if (idx >= 0) return { line: i, col: idx + 1, length: needle.length };
+  }
+  return null;
+}
+
+/**
+ * Two-phase "go to source": find the REGION via the ±5-word sentence context, then
+ * pinpoint the clicked WORD(s) inside that region for a precise selection.
+ *
+ * Phase A reuses the tolerant sentence cascade (most-unique → least) to land on the
+ * right paragraph even when the clicked word repeats elsewhere. Phase B then locates
+ * the actual word within a few lines of that region in the ORIGINAL source.
+ */
+function findSourceSpan(selectedText: string, sentence: string, source: string): SourceSpan | null {
   const lines = source.split("\n");
   const strippedLines = lines.map((l) => normalize(stripLatex(l)));
 
-  // Build a full stripped source for cross-line matching
-  // Track character offset → line number mapping
-  const offsets: number[] = []; // offsets[i] = start char offset of strippedLines[i] in fullText
+  // Build a full stripped source for cross-line matching + offset → line map.
+  const offsets: number[] = [];
   let fullText = "";
   for (let i = 0; i < strippedLines.length; i++) {
     offsets.push(fullText.length);
     fullText += strippedLines[i] + " ";
   }
-
-  // Helper: find which line a character offset falls in
   const offsetToLine = (offset: number): number => {
     for (let i = offsets.length - 1; i >= 0; i--) {
       if (offset >= offsets[i]) return i + 1;
@@ -72,37 +103,123 @@ function findSourceLine(selectedText: string, sentence: string, source: string):
     return 1;
   };
 
-  // Strategy 1: Search the full sentence (most unique, best match)
+  // ── Phase A: find the region line ──────────────────────────────────────────
+  let regionLine: number | null = null;
   const normSentence = normalize(sentence);
   if (normSentence.length >= 10) {
     const idx = fullText.indexOf(normSentence);
-    if (idx >= 0) return offsetToLine(idx);
+    if (idx >= 0) regionLine = offsetToLine(idx);
   }
-
-  // Strategy 2: Progressively shorten the sentence (remove words from edges)
-  const sentenceWords = normSentence.split(" ");
-  for (let drop = 1; drop < Math.min(5, sentenceWords.length - 3); drop++) {
-    const shorter = sentenceWords.slice(drop, sentenceWords.length - drop).join(" ");
-    if (shorter.length < 8) break;
-    const idx = fullText.indexOf(shorter);
-    if (idx >= 0) return offsetToLine(idx);
+  if (regionLine == null) {
+    const sentenceWords = normSentence.split(" ");
+    for (let drop = 1; drop < Math.min(5, sentenceWords.length - 3); drop++) {
+      const shorter = sentenceWords.slice(drop, sentenceWords.length - drop).join(" ");
+      if (shorter.length < 8) break;
+      const idx = fullText.indexOf(shorter);
+      if (idx >= 0) { regionLine = offsetToLine(idx); break; }
+    }
   }
-
-  // Strategy 3: Search just the selected text (fallback)
   const normSelected = normalize(selectedText);
-  if (normSelected.length >= 3) {
+  if (regionLine == null && normSelected.length >= 3) {
     const idx = fullText.indexOf(normSelected);
-    if (idx >= 0) return offsetToLine(idx);
+    if (idx >= 0) regionLine = offsetToLine(idx);
+  }
+  if (regionLine == null) {
+    for (const word of normSelected.split(" ").filter((w) => w.length > 5)) {
+      const idx = fullText.indexOf(word);
+      if (idx >= 0) { regionLine = offsetToLine(idx); break; }
+    }
+  }
+  if (regionLine == null) return null;
+
+  // ── Phase B: pinpoint the clicked word(s) inside the region ─────────────────
+  const phrase = selectedText.trim();
+  const firstWord = phrase.split(/\s+/)[0] || phrase;
+  const lo = Math.max(1, regionLine - 1);
+  const hi = Math.min(lines.length, regionLine + 3);  // sentence can span lines
+
+  // B1: the exact clicked phrase.
+  const exact = locateInLines(lines, lo, hi, phrase);
+  if (exact) return { ...exact, word: firstWord };
+
+  // B2: the longest word of the phrase (handles a \cmd{} between words, punctuation,
+  // or whitespace that differs between the PDF text layer and the source).
+  const longWord = phrase
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^\w\\]+|[^\w]+$/g, ""))  // strip surrounding punctuation
+    .filter((w) => w.length > 3)
+    .sort((a, b) => b.length - a.length)[0];
+  if (longWord) {
+    const wordSpan = locateInLines(lines, lo, hi, longWord);
+    if (wordSpan) return { ...wordSpan, word: longWord };
   }
 
-  // Strategy 4: Try individual long words from selection
-  const words = normSelected.split(" ").filter((w) => w.length > 5);
-  for (const word of words) {
-    const idx = fullText.indexOf(word);
-    if (idx >= 0) return offsetToLine(idx);
+  // B3: fall back to line-level (today's behavior).
+  return { line: regionLine, col: null, length: 0, word: firstWord };
+}
+
+/** Flat character offset of (node, offset) within `root`'s concatenated text — the
+ *  same indexing as `root.textContent` — by walking text nodes in document order.
+ *  Lets us anchor context to the ACTUAL clicked occurrence rather than the first
+ *  substring match (critical when the clicked word repeats on the page). */
+function flatOffset(root: Node, node: Node, offset: number): number {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let acc = 0;
+  let n: Node | null;
+  while ((n = walker.nextNode())) {
+    if (n === node) return acc + offset;
+    acc += (n.nodeValue ?? "").length;
+  }
+  return -1;
+}
+
+/** Read the clicked word + its ±5-word sentence context (and a wider ±50-word
+ *  window for AI) from the current PDF text-layer selection. Returns null when
+ *  there's no usable selection (e.g. a click on whitespace). */
+function captureSelectionContext(): { text: string; sentence: string; context: string } | null {
+  const selection = window.getSelection();
+  const text = selection?.toString().trim();
+  if (!text || text.length < 2 || !selection || selection.rangeCount === 0) return null;
+
+  const range = selection.getRangeAt(0);
+  const sc: Node = range.startContainer;
+  const textLayerDiv = (sc instanceof HTMLElement
+    ? sc.closest(".react-pdf__Page__textContent")
+    : sc.parentElement?.closest(".react-pdf__Page__textContent")) ?? null;
+  if (!textLayerDiv) return null;
+  const pageText = textLayerDiv.textContent ?? "";
+
+  // Anchor the context window to the EXACT clicked occurrence (offset-based), not
+  // the first substring match — otherwise clicking the 2nd/3rd "attention" builds
+  // context around the 1st and the lookup degrades to Ctrl+F.
+  const from = flatOffset(textLayerDiv, range.startContainer, range.startOffset);
+  const to = flatOffset(textLayerDiv, range.endContainer, range.endOffset);
+  if (from >= 0 && to > from) {
+    return {
+      text,
+      sentence: expandWithOffsets(pageText, from, to, 5),
+      context: expandWithOffsets(pageText, from, to, 50),
+    };
   }
 
-  return null;
+  // Fallback (offset couldn't be resolved): first-match expansion.
+  return {
+    text,
+    sentence: expandWithContext(text, pageText, 5),
+    context: expandWithContext(text, pageText, 50),
+  };
+}
+
+/** Locate `text` (using its ±5-word `sentence` context) in the active LaTeX source
+ *  and tell the editor to reveal + select the exact word(s). */
+function revealSourceFromSelection(text: string, sentence: string): void {
+  const source = useEditorStore.getState().latexContent;
+  const span = findSourceSpan(text, sentence, source);
+  if (!span) return;
+  window.dispatchEvent(new CustomEvent("reveal-comment-line", {
+    // col/length present → editor selects the exact word(s); absent → line-level.
+    detail: { line: span.line, col: span.col, length: span.length, word: span.word },
+  }));
 }
 
 export default function PdfPreviewPanel() {
@@ -177,35 +294,24 @@ export default function PdfPreviewPanel() {
 
   // Right-click handler: show context menu if text is selected
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const selection = window.getSelection();
-    const text = selection?.toString().trim();
-    if (!text || text.length < 2) return;
-
+    const cap = captureSelectionContext();
+    if (!cap) return;
     e.preventDefault();
-
-    // Grab surrounding page text for context
-    const anchorNode = selection?.anchorNode;
-    const textLayerDiv = anchorNode instanceof HTMLElement
-      ? anchorNode.closest(".react-pdf__Page__textContent")
-      : anchorNode?.parentElement?.closest(".react-pdf__Page__textContent");
-    const pageText = textLayerDiv?.textContent ?? "";
-    const sentence = expandWithContext(text, pageText, 5);
-    // Wider window (±50 words) sent to the AI as surrounding context.
-    const context = expandWithContext(text, pageText, 50);
-
-    setCtxMenu({ x: e.clientX, y: e.clientY, text, sentence, context });
+    setCtxMenu({ x: e.clientX, y: e.clientY, ...cap });
   }, []);
 
-  // "Go to source" action
+  // Overleaf-style: double-click a word in the PDF to jump straight to it in the
+  // source. The browser selects the word on double-click, so we read it (with its
+  // ±5-word context for disambiguation) and reveal it — no menu needed.
+  const handleDoubleClick = useCallback(() => {
+    const cap = captureSelectionContext();
+    if (cap) revealSourceFromSelection(cap.text, cap.sentence);
+  }, []);
+
+  // "Go to source" action (context-menu fallback)
   const goToSource = useCallback(() => {
     if (!ctxMenu) return;
-    const source = useEditorStore.getState().latexContent;
-    const line = findSourceLine(ctxMenu.text, ctxMenu.sentence, source);
-    if (line) {
-      window.dispatchEvent(new CustomEvent("reveal-comment-line", {
-        detail: { line, word: ctxMenu.text.split(" ")[0] },
-      }));
-    }
+    revealSourceFromSelection(ctxMenu.text, ctxMenu.sentence);
     setCtxMenu(null);
   }, [ctxMenu]);
 
@@ -285,6 +391,7 @@ export default function PdfPreviewPanel() {
         className="flex-1 overflow-auto"
         style={{ backgroundColor: "#525659", position: "relative" }}
         onContextMenu={handleContextMenu}
+        onDoubleClick={handleDoubleClick}
       >
         {compilationStatus === "compiling" && (
           <div className="flex items-center justify-center h-full">
