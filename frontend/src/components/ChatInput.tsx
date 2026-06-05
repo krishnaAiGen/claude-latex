@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2, BookOpen, Library } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import {
   uploadChatAttachment,
   fetchResearchProjects,
@@ -82,10 +83,14 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId } =
     useEditorStore();
+  // Collections (/research mentions) are editor+ only — commenters/viewers can't cite them.
+  const { canUseCollections } = useEntitlements();
 
   // Fetch the user's research projects once. The list rarely changes between sends,
-  // and reloading on every keystroke would thrash the API.
+  // and reloading on every keystroke would thrash the API. Skip entirely for roles
+  // that can't use collections — they never see the /research autocomplete.
   useEffect(() => {
+    if (!canUseCollections) return;
     let cancelled = false;
     fetchResearchProjects()
       .then((data) => {
@@ -98,7 +103,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [canUseCollections]);
 
   // Auto-resize textarea
   useEffect(() => {
@@ -163,8 +168,9 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     const textUpToCursor = value.slice(0, cursor);
 
     // /research/... slash mention takes priority over @ since both could match at the
-    // same cursor in pathological inputs.
-    const slashMatch = textUpToCursor.match(RESEARCH_RE);
+    // same cursor in pathological inputs. Only editors can cite collections, so for
+    // other roles we skip the mention entirely (it's treated as plain text).
+    const slashMatch = canUseCollections ? textUpToCursor.match(RESEARCH_RE) : null;
     if (slashMatch) {
       const cmdPart = slashMatch[1] ?? "";
       const projPart = slashMatch[2];
@@ -224,7 +230,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
       setShowTools(false);
       setToolFilter("");
     }
-  }, [researchProjects, activeProject, loadPapersForProject]);
+  }, [researchProjects, activeProject, loadPapersForProject, canUseCollections]);
 
   const insertTool = useCallback((tool: typeof AVAILABLE_TOOLS[0]) => {
     const cursor = textareaRef.current?.selectionStart ?? input.length;

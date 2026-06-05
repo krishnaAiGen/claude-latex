@@ -62,6 +62,22 @@ async def _require_research_editor(
         )
 
 
+async def _require_research_access(
+    db: AsyncSession,
+    project_id: str,
+    user_id: str,
+) -> None:
+    """Gate the research collection to owner/editor for READING too — commenters
+    and viewers can't see collections at all (papers, PDFs, content, notes, ask).
+    Raises 403. Mirrors the frontend `canUseCollections` (owner/editor only)."""
+    _, role = await _resolve_research_owner_and_role(db, project_id, user_id)
+    if role not in ("owner", "editor"):
+        raise HTTPException(
+            status_code=403,
+            detail="Only editors can view this project's research collection. Ask the project owner for editor access.",
+        )
+
+
 # ─── Paper Collection ────────────────────────────────────────────────────────
 
 @router.get("/projects/{project_id}/research/papers")
@@ -77,6 +93,7 @@ async def list_papers(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _require_research_access(db, project_id, user["id"])
     query = select(ResearchPaper).where(ResearchPaper.project_id == project_id)
     if q:
         pattern = f"%{q}%"
@@ -268,6 +285,7 @@ async def stream_paper_pdf(
 ):
     from fastapi.responses import StreamingResponse
 
+    await _require_research_access(db, project_id, user["id"])
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
@@ -338,10 +356,11 @@ async def download_highlighted_pdf(
 ):
     """Return the paper's PDF with the project's saved highlights baked in.
 
-    Read-only action — available to any role that can view the paper.
+    Read-only, but gated to owner/editor — viewing the collection is editor+ only.
     """
     from fastapi.responses import Response
 
+    await _require_research_access(db, project_id, user["id"])
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
@@ -394,6 +413,7 @@ async def get_content(
     this, an invited editor would open the project and see an empty editor
     (their per-user key would be empty).
     """
+    await _require_research_access(db, project_id, user["id"])
     owner_id, _ = await _resolve_research_owner_and_role(db, project_id, user["id"])
     s3 = get_s3()
     key = _content_key(owner_id, project_id)
@@ -519,6 +539,7 @@ async def get_notes(
     db: AsyncSession = Depends(get_db),
 ):
     """Read the project's shared notes from the owner's S3 key."""
+    await _require_research_access(db, project_id, user["id"])
     owner_id, _ = await _resolve_research_owner_and_role(db, project_id, user["id"])
     s3 = get_s3()
     key = _notes_key(owner_id, project_id)
@@ -595,6 +616,8 @@ async def ask_paper(
     from fastapi.responses import StreamingResponse
     from openai import AsyncOpenAI
     from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
+
+    await _require_research_access(db, project_id, user["id"])
 
     # Check quota before answering paper questions (RAG + LLM call below).
     # Pass project_id so the project owner is billed, and stash the billed

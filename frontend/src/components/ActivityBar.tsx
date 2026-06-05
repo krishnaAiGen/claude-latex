@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Folder, MessageSquare, AlignLeft, GitBranch, Clock, BarChart2, List, BookOpen, BookMarked } from "lucide-react";
 import type { AppMode } from "@/lib/types";
 import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
+import { useEntitlements } from "@/hooks/useEntitlements";
 
 type WritingTabId = "files" | "comments" | "outline" | "source" | "history" | "papers";
 type ReviewTabId = "review-agents" | "review-findings" | "review-benchmarks";
@@ -42,7 +43,10 @@ const REVIEW_TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [
 
 export default function ActivityBar({ tab, setTab, sidebarOpen, setSidebarOpen, unreadComments, uncommittedCount, appMode }: Props) {
   const [hovered, setHovered] = useState<TabId | null>(null);
-  const TABS = appMode === "review" ? REVIEW_TABS : WRITING_TABS;
+  const { canUseCollections } = useEntitlements();
+  // Paper Index is a collections surface — hide it from commenter/viewer roles.
+  const writingTabs = canUseCollections ? WRITING_TABS : WRITING_TABS.filter((t) => t.id !== "papers");
+  const TABS = appMode === "review" ? REVIEW_TABS : writingTabs;
   const accentVar = appMode === "review" ? "var(--accent-3)" : "var(--accent)";
 
   return (

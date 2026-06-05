@@ -596,6 +596,12 @@ class CommentRequest(BaseModel):
     content: str
     line_number: int | None = None
     parent_id: str | None = None
+    # Precise selection anchor (1-indexed; line_number is the start line). Optional —
+    # replies and legacy clients omit it and fall back to line-level highlighting.
+    start_col: int | None = None
+    end_line: int | None = None
+    end_col: int | None = None
+    selected_text: str | None = None
 
 
 class ResolveRequest(BaseModel):
@@ -628,6 +634,10 @@ async def add_comment(
         body.content,
         body.line_number,
         body.parent_id,
+        body.start_col,
+        body.end_line,
+        body.end_col,
+        body.selected_text,
     )
 
     comment_data = {
@@ -636,6 +646,10 @@ async def add_comment(
         "userName": user.get("name") or user["email"],
         "parentId": body.parent_id,
         "lineNumber": body.line_number,
+        "startCol": body.start_col,
+        "endLine": body.end_line,
+        "endCol": body.end_col,
+        "selectedText": body.selected_text,
         "content": body.content,
         "resolved": False,
         "replies": [],

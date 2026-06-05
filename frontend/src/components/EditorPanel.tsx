@@ -432,10 +432,17 @@ export default function EditorPanel() {
             if (selectionDebounceRef.current) clearTimeout(selectionDebounceRef.current);
             selectionDebounceRef.current = setTimeout(() => {
               const text = update.state.sliceDoc(sel.from, sel.to);
-              const startLine = update.state.doc.lineAt(sel.from).number;
-              const endLine = update.state.doc.lineAt(sel.to).number;
+              const startLineObj = update.state.doc.lineAt(sel.from);
+              const endLineObj = update.state.doc.lineAt(sel.to);
+              // 1-indexed columns within their lines — anchors a comment to the exact span.
+              const range = {
+                startLine: startLineObj.number,
+                endLine: endLineObj.number,
+                startCol: sel.from - startLineObj.from + 1,
+                endCol: sel.to - endLineObj.from + 1,
+              };
               const context = expandWithOffsets(update.state.doc.toString(), sel.from, sel.to, 50);
-              useEditorStore.getState().setSelectedText(text, { startLine, endLine }, context);
+              useEditorStore.getState().setSelectedText(text, range, context);
             }, 120);
           }
         }),
@@ -456,10 +463,16 @@ export default function EditorPanel() {
             const sel = view.state.selection.main;
             if (sel.empty) return false;
             const text = view.state.sliceDoc(sel.from, sel.to);
-            const startLine = view.state.doc.lineAt(sel.from).number;
-            const endLine = view.state.doc.lineAt(sel.to).number;
+            const startLineObj = view.state.doc.lineAt(sel.from);
+            const endLineObj = view.state.doc.lineAt(sel.to);
+            const range = {
+              startLine: startLineObj.number,
+              endLine: endLineObj.number,
+              startCol: sel.from - startLineObj.from + 1,
+              endCol: sel.to - endLineObj.from + 1,
+            };
             const context = expandWithOffsets(view.state.doc.toString(), sel.from, sel.to, 50);
-            useEditorStore.getState().setSelectedText(text, { startLine, endLine }, context);
+            useEditorStore.getState().setSelectedText(text, range, context);
             window.dispatchEvent(new CustomEvent("focus-chat", { detail: { text } }));
             return true;
           },
@@ -533,12 +546,14 @@ export default function EditorPanel() {
   // ── Scroll + flash on "reveal-comment-line" event ─────────────────────────
   useEffect(() => {
     const handler = (e: Event) => {
-      const { line, col, column, length, word } = (e as CustomEvent).detail as {
+      const { line, col, column, length, word, endLine, endCol } = (e as CustomEvent).detail as {
         line: number;
         col?: number | null;
         column?: number | null;  // legacy alias
         length?: number | null;
         word?: string | null;
+        endLine?: number | null;  // multi-line selection end (1-indexed line)
+        endCol?: number | null;   // 1-indexed column within endLine (exclusive end)
       };
       const view = viewRef.current;
       if (!view) return;
@@ -549,14 +564,20 @@ export default function EditorPanel() {
       let from = lineObj.from;
       let to: number | null = null;
 
-      // Word-level ("go to source"): prefer the precise column + length so we SELECT
-      // the exact word(s); fall back to locating the word in the LIVE doc line
-      // (drift-safe) so a stale column can't select the wrong span. With neither,
-      // it's a line-level reveal (e.g. the comments panel).
+      // Prefer the precise column range so we SELECT the exact span (a comment or
+      // "go to source" target). A selection may span multiple lines (endLine/endCol);
+      // otherwise use length within the start line. Fall back to locating `word` in the
+      // LIVE doc line (drift-safe) so a stale column can't select the wrong span. With
+      // none of these, it's a line-level reveal (e.g. an unanchored/legacy comment).
       const c = col ?? column ?? null;
       if (c != null && c > 0 && c - 1 <= lineObj.length) {
         from = lineObj.from + (c - 1);
-        if (length && length > 0) to = Math.min(from + length, lineObj.to);
+        if (endLine != null && endCol != null && endLine >= 1 && endLine <= doc.lines) {
+          const endObj = doc.line(endLine);
+          to = Math.min(endObj.from + (endCol - 1), endObj.to);
+        } else if (length && length > 0) {
+          to = Math.min(from + length, lineObj.to);
+        }
       } else if (word) {
         const idx = lineObj.text.indexOf(word);
         if (idx !== -1) {
@@ -564,6 +585,8 @@ export default function EditorPanel() {
           to = from + word.length;
         }
       }
+      // Drift guard: if the computed end fell at/before the start, treat as line-level.
+      if (to != null && to <= from) to = null;
 
       // Word-level reveal → flash just the WORD range; line-level → flash the line.
       const wordLevel = to != null;

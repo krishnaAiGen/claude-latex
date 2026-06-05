@@ -500,11 +500,20 @@ export async function createComment(
   content: string,
   lineNumber?: number,
   parentId?: string,
+  anchor?: { startCol?: number; endLine?: number; endCol?: number; selectedText?: string },
 ): Promise<Comment> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/comments`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ content, line_number: lineNumber, parent_id: parentId }),
+    body: JSON.stringify({
+      content,
+      line_number: lineNumber,
+      parent_id: parentId,
+      start_col: anchor?.startCol,
+      end_line: anchor?.endLine,
+      end_col: anchor?.endCol,
+      selected_text: anchor?.selectedText,
+    }),
   });
   check401(res); if (!res.ok) throw new Error("Failed to create comment");
   const data = await res.json();

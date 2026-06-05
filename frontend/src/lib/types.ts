@@ -13,24 +13,25 @@ export interface ModelOption {
   disabled?: boolean;
   disabledInModes?: AppMode[];
   hideInModes?: AppMode[];
-  // 1-3 signal bars (network-strength style). Lets users pick by trade-off
-  // instead of by tier+price alone. Rankings the dropdown reflects today:
-  //   Reasoning: V4 Pro ≈ Sonnet 4.6 > V4 Flash > Gemini 3 Flash
-  //   Speed:    Gemini 3 Flash > Sonnet 4.6 ≈ V4 Flash > V4 Pro
-  reasoningScore?: 1 | 2 | 3;
-  speedScore?: 1 | 2 | 3;
+  // 1-3 signal bars (network-strength style), surfaced in the model dropdown
+  // as a Brain (intelligence) gauge and a Zap (speed) gauge so users can pick
+  // by trade-off, not just tier+price. The dropdown's sort control reads these
+  // two scores: "Intelligence" sorts by reasoningScore, "Latency" by speedScore
+  // (higher = faster / lower latency), "Optimal" by the two combined.
+  reasoningScore?: 1 | 2 | 3; // intelligence
+  speedScore?: 1 | 2 | 3;     // speed — higher means lower latency
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
-  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15" },
+  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15", reasoningScore: 3, speedScore: 3 },
   { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true },
-  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true },
-  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80" },
+  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true, reasoningScore: 3, speedScore: 1 },
+  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80", reasoningScore: 2, speedScore: 2 },
   { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabledInModes: ["writing", "research"] },
-  { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true },
-  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"] },
-  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["research", "review"] },
-  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"] },
+  { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true, reasoningScore: 1, speedScore: 3 },
+  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"], reasoningScore: 1, speedScore: 3 },
+  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 3, speedScore: 2 },
+  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 2, speedScore: 3 },
 ];
 
 export interface Project {
@@ -83,6 +84,12 @@ export interface Comment {
   userName: string;
   parentId: string | null;
   lineNumber: number | null;
+  // Precise selection anchor (1-indexed; lineNumber is the start line). Optional —
+  // replies and pre-existing comments have no anchor and fall back to line highlight.
+  startCol?: number | null;
+  endLine?: number | null;
+  endCol?: number | null;
+  selectedText?: string | null;
   content: string;
   resolved: boolean;
   replies: Comment[];

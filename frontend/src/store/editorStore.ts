@@ -102,7 +102,9 @@ interface EditorStore {
 
   // Editor selection
   selectedText: string | null;
-  selectionRange: { startLine: number; endLine: number } | null;
+  // startCol/endCol are 1-indexed columns within startLine/endLine — used to anchor
+  // a comment to the EXACT selected span (not just the line).
+  selectionRange: { startLine: number; endLine: number; startCol: number; endCol: number } | null;
   // ±N words of text surrounding the selection, captured at selection time
   // (from the PDF page text or the .tex source). Sent with question-mode chat
   // so the AI answers about the selected passage in context.
@@ -265,7 +267,7 @@ interface EditorStore {
   setSavedContent: (content: string) => void;
   setSelectedText: (
     text: string | null,
-    range: { startLine: number; endLine: number } | null,
+    range: { startLine: number; endLine: number; startCol: number; endCol: number } | null,
     context?: string | null
   ) => void;
   addMessage: (message: ChatMessageData) => void;

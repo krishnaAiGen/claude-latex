@@ -289,8 +289,19 @@ function CommentCard({
       }}
       onClick={() => {
         if (comment.lineNumber != null) {
+          // Pass the precise anchor so the editor flashes the EXACT commented span,
+          // not the whole line. `word` (the original selected text) is a drift-safe
+          // fallback; older comments without an anchor fall back to a line highlight.
           window.dispatchEvent(
-            new CustomEvent("reveal-comment-line", { detail: { line: comment.lineNumber } })
+            new CustomEvent("reveal-comment-line", {
+              detail: {
+                line: comment.lineNumber,
+                col: comment.startCol ?? undefined,
+                endLine: comment.endLine ?? undefined,
+                endCol: comment.endCol ?? undefined,
+                word: comment.selectedText ?? undefined,
+              },
+            })
           );
         }
       }}
