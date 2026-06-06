@@ -45,6 +45,7 @@ backend/storage/
 /docs/
 security.md
 security_review_4_june.md
+editor_review.md
 
 # OS
 .DS_Store

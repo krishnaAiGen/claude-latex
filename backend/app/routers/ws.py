@@ -42,6 +42,13 @@ _project_rooms: dict[str, set[WebSocket]] = defaultdict(set)
 # Active research agent tasks — keyed by project_id for cancellation via stop_research
 _active_research_tasks: dict[str, asyncio.Task] = {}
 
+# Thread ids whose in-flight turn the user abandoned via Stop. Stop hard-cancels
+# by rolling the thread back to the last completed turn (see the cancel_chat
+# handler); this set is a belt-and-suspenders guard so a pending card can't
+# re-surface (via get_chat_status) in the window before the next instruction
+# reconciles. It self-clears on that next instruction.
+_cancelled_proposals: set[str] = set()
+
 
 class _MutedWS:
     """A no-op stand-in for a WebSocket. Lets a graph drain (resume-with-reject)
@@ -736,21 +743,41 @@ async def websocket_endpoint(
                 pending_run = None
                 continue
 
-            # ── Unified agent: user pressed Stop — discard any pending edit ──
-            # Stop closes the socket and reconnects; this fires on the reconnect
-            # instead of get_chat_status so a suspended interrupt is drained
-            # (resume-with-reject) and cleared from the checkpoint silently,
-            # rather than re-surfaced as an edit_review card.
+            # ── Unified agent: user pressed Stop — hard-cancel the aborted turn ──
+            # Stop closes the socket and reconnects; this fires on the reconnect.
+            # We do a full discard: roll the thread back to the end of the last
+            # COMPLETED turn and fork a fresh HEAD there. This drops the aborted
+            # turn entirely — no model re-run (the old resume-with-reject kept the
+            # agent working in the background and blocked compiles), no leftover
+            # proposal, and no half-finished node for the next instruction to trip
+            # over — while keeping every prior turn, so the next message is a clean,
+            # independent turn.
             if msg_type == "cancel_chat":
+                tid = f"{user_id}_{project_id}"
+                cfg = {"configurable": {"thread_id": tid}}
                 graph = agent_module.agent_graph
-                cfg = {"configurable": {"thread_id": f"{user_id}_{project_id}"}}
-                snap = await graph.aget_state(cfg) if graph is not None else None
-                interrupts = getattr(snap, "interrupts", None) if snap else None
-                if interrupts:
-                    edit_id = (getattr(interrupts[0], "value", None) or {}).get("edit_id")
+                # Safety net regardless of the rollback below: suppress any pending
+                # card from re-surfacing (get_chat_status) until the next instruction
+                # reconciles. Self-clears on that next instruction.
+                _cancelled_proposals.add(tid)
+                if graph is not None:
                     try:
-                        await _drain_reject(_MutedWS(), graph, cfg, edit_id)
+                        # Roll back to where the previous turn finished: newest-first,
+                        # the first checkpoint with next == () and no pending
+                        # interrupt. Fork a new HEAD there (empty update = no state
+                        # change; re-applying values would duplicate messages via the
+                        # add-reducer) so the aborted branch is orphaned and the next
+                        # instruction starts clean from the entry node.
+                        target = None
+                        async for snap in graph.aget_state_history(cfg, limit=25):
+                            if not getattr(snap, "interrupts", None) and snap.next == ():
+                                target = snap
+                                break
+                        if target is not None:
+                            await graph.aupdate_state(target.config, {})
                     except Exception:
+                        # Degrades gracefully: the flag above + the next instruction's
+                        # drain still clear any lingering interrupt.
                         traceback.print_exc()
                 pending_run = None
                 await ws.send_text(json.dumps({"type": "chat_status", "in_progress": False}))
@@ -759,10 +786,14 @@ async def websocket_endpoint(
             # ── Unified agent: reconnect status (re-surface a pending card) ──
             if msg_type == "get_chat_status":
                 graph = agent_module.agent_graph
-                cfg = {"configurable": {"thread_id": f"{user_id}_{project_id}"}}
+                tid = f"{user_id}_{project_id}"
+                cfg = {"configurable": {"thread_id": tid}}
                 snap = await graph.aget_state(cfg) if graph is not None else None
                 interrupts = getattr(snap, "interrupts", None) if snap else None
-                if interrupts:
+                # A proposal the user abandoned via Stop still lingers in the
+                # checkpoint until their next instruction drains it — don't
+                # resurrect its card on an unrelated (e.g. network-drop) reconnect.
+                if interrupts and tid not in _cancelled_proposals:
                     payload = getattr(interrupts[0], "value", None) or {}
                     # Reservation was voided on disconnect; the resumed apply is
                     # cheap, so re-attach without a new reservation.
@@ -919,18 +950,32 @@ async def websocket_endpoint(
                     await void_reservation(reservation_id)
                     continue
 
-                # A new instruction abandons any pending proposal (reject + drain).
-                if pending_run is not None:
+                # A new instruction abandons any pending proposal (reject + drain)
+                # so the graph starts from a clean state. This covers BOTH a card
+                # still live on this connection (pending_run) AND a proposal the
+                # user abandoned via Stop that only lingers in the checkpoint
+                # (pending_run is None after the reconnect). Draining here — at the
+                # start of the user's next request — is the right place to pay the
+                # cost, rather than silently re-running the agent on Stop.
+                _cancelled_proposals.discard(thread_id)
+                stale_snap = await graph.aget_state(config)
+                stale_interrupts = getattr(stale_snap, "interrupts", None) if stale_snap else None
+                if pending_run is not None or stale_interrupts:
+                    drain_edit_id = (
+                        pending_run["edit_id"] if pending_run is not None
+                        else (getattr(stale_interrupts[0], "value", None) or {}).get("edit_id")
+                    )
                     try:
-                        await _drain_reject(ws, graph, pending_run["config"], pending_run["edit_id"])
+                        await _drain_reject(_MutedWS(), graph, config, drain_edit_id)
                     except Exception:
-                        pass
-                    await ws.send_text(json.dumps({
-                        "type": "edit_rejected", "edit_id": pending_run["edit_id"],
-                        "file_path": pending_run.get("file_path"),
-                    }))
-                    if pending_run.get("reservation_id"):
-                        await void_reservation(pending_run["reservation_id"])
+                        traceback.print_exc()
+                    if pending_run is not None:
+                        await ws.send_text(json.dumps({
+                            "type": "edit_rejected", "edit_id": pending_run["edit_id"],
+                            "file_path": pending_run.get("file_path"),
+                        }))
+                        if pending_run.get("reservation_id"):
+                            await void_reservation(pending_run["reservation_id"])
                     pending_run = None
 
                 await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Processing..."}))
