@@ -45,6 +45,10 @@ export function useWebSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeout = useRef<NodeJS.Timeout>(undefined);
   const reconnectDelay = useRef(1000);
+  // Set by stopStream so the next reconnect drains any pending edit (cancel_chat)
+  // instead of re-surfacing it (get_chat_status). Network-drop reconnects leave
+  // this false, so they still re-surface a legitimately-pending card.
+  const pendingStopRef = useRef(false);
 
   // Use getState() inside handlers to avoid stale closures and dependency churn.
   // This keeps `connect` stable (no deps) so the useEffect doesn't re-run.
@@ -84,11 +88,17 @@ export function useWebSocket() {
         }
         activeCollabProviders[kind]?.requestSync();
       }
-      // Unified agent: after a reconnect, ask the server whether a mutating-tool
-      // proposal is still suspended for this thread so we can re-surface the
-      // inline review card the dropped socket lost.
+      // Unified agent: after a reconnect, reconcile any suspended mutating-tool
+      // proposal for this thread. If the user pressed Stop, drain it (cancel_chat)
+      // so the dropped card stays dropped; otherwise (network drop) re-surface it
+      // (get_chat_status).
       try {
-        ws.send(JSON.stringify({ type: "get_chat_status" }));
+        if (pendingStopRef.current) {
+          pendingStopRef.current = false;
+          ws.send(JSON.stringify({ type: "cancel_chat" }));
+        } else {
+          ws.send(JSON.stringify({ type: "get_chat_status" }));
+        }
       } catch {
         /* socket may have closed */
       }
@@ -656,6 +666,11 @@ export function useWebSocket() {
     store.clearStreamingContent();
     store.clearToolSteps();
     store.setCompilationStatus("idle");
+    // Drop any edit-review card already on screen, and tell the upcoming
+    // reconnect to drain (not re-surface) a pending proposal the agent may have
+    // suspended on server-side before we closed the socket.
+    store.setUnifiedReview(null);
+    pendingStopRef.current = true;
     setTimeout(() => connect(), 300);
   }, [connect]);
 

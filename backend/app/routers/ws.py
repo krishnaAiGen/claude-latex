@@ -43,6 +43,16 @@ _project_rooms: dict[str, set[WebSocket]] = defaultdict(set)
 _active_research_tasks: dict[str, asyncio.Task] = {}
 
 
+class _MutedWS:
+    """A no-op stand-in for a WebSocket. Lets a graph drain (resume-with-reject)
+    run to completion without streaming any tokens or cards to the real client —
+    used when the user pressed Stop and we just need to clear the suspended
+    interrupt from the checkpoint silently."""
+
+    async def send_text(self, *_args, **_kwargs) -> None:
+        return None
+
+
 async def broadcast_to_project(project_id: str, payload: dict) -> None:
     """Send a JSON message to every connected WebSocket in a project room."""
     stale = set()
@@ -724,6 +734,26 @@ async def websocket_endpoint(
                 if pr_reservation:
                     await void_reservation(pr_reservation)
                 pending_run = None
+                continue
+
+            # ── Unified agent: user pressed Stop — discard any pending edit ──
+            # Stop closes the socket and reconnects; this fires on the reconnect
+            # instead of get_chat_status so a suspended interrupt is drained
+            # (resume-with-reject) and cleared from the checkpoint silently,
+            # rather than re-surfaced as an edit_review card.
+            if msg_type == "cancel_chat":
+                graph = agent_module.agent_graph
+                cfg = {"configurable": {"thread_id": f"{user_id}_{project_id}"}}
+                snap = await graph.aget_state(cfg) if graph is not None else None
+                interrupts = getattr(snap, "interrupts", None) if snap else None
+                if interrupts:
+                    edit_id = (getattr(interrupts[0], "value", None) or {}).get("edit_id")
+                    try:
+                        await _drain_reject(_MutedWS(), graph, cfg, edit_id)
+                    except Exception:
+                        traceback.print_exc()
+                pending_run = None
+                await ws.send_text(json.dumps({"type": "chat_status", "in_progress": False}))
                 continue
 
             # ── Unified agent: reconnect status (re-surface a pending card) ──

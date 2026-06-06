@@ -317,7 +317,7 @@ export default function FileSidebar() {
           <button
             onClick={() => uploadRef.current?.click()}
             className="p-1 rounded hover:opacity-80"
-            title="Upload Files"
+            title="Upload Zip"
             disabled={!!upload && !upload.done}
           >
             <Upload size={14} />
