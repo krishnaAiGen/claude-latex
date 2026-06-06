@@ -1,0 +1,162 @@
+"use client";
+
+import { useRef } from "react";
+import { Check, X, Sparkles, FileText, Zap } from "lucide-react";
+import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
+import { sendEditDecision } from "@/hooks/useWebSocket";
+import type { UnifiedReview } from "@/lib/types";
+
+/**
+ * Inline review for the unified (Claude-Code-style) editor agent. One proposal
+ * at a time: the agent paused on a mutating tool and the run is suspended
+ * server-side until the user decides. Unlike the legacy banners, the BACKEND
+ * applies the edit on Accept and broadcasts the Y.Doc update — so this component
+ * never touches Y.Text; it only renders the diff and sends an edit_decision.
+ */
+export default function UnifiedReviewBanner() {
+  const { unifiedReview, autoAcceptEdits, setAutoAcceptEdits } = useEditorStore();
+
+  if (!unifiedReview) return null;
+
+  return (
+    <div
+      className="flex flex-col border-b"
+      style={{ borderColor: "var(--accent)", borderBottomWidth: "2px", backgroundColor: "var(--bg-3)" }}
+    >
+      <div className="flex items-center justify-between px-4 py-2">
+        <div className="flex items-center gap-2">
+          <Sparkles size={16} style={{ color: "var(--accent)" }} />
+          <span className="text-sm font-medium" style={{ color: "var(--ink)" }}>
+            AI proposes {unifiedReview.isNew ? "a new file" : "an edit"}
+          </span>
+          <span
+            className="flex items-center gap-1 text-xs px-2 py-0.5 rounded"
+            style={{ backgroundColor: "var(--bg-2)", color: "var(--ink-3)" }}
+          >
+            <FileText size={11} />
+            {unifiedReview.filePath}
+            {unifiedReview.isNew && <span className="ml-1 opacity-75">(new)</span>}
+          </span>
+          {unifiedReview.failedHunks ? (
+            <span className="text-xs px-2 py-0.5 rounded" style={{ backgroundColor: "color-mix(in oklab, #f59e0b 20%, transparent)", color: "#b45309" }}>
+              {unifiedReview.failedHunks} hunk(s) won&apos;t anchor
+            </span>
+          ) : null}
+        </div>
+        <ReviewActions review={unifiedReview} autoAccept={autoAcceptEdits} onToggleAuto={setAutoAcceptEdits} />
+      </div>
+
+      {unifiedReview.diff.length > 0 ? (
+        <DiffView review={unifiedReview} />
+      ) : (
+        <p className="px-4 pb-2 text-xs" style={{ color: "var(--ink-3)" }}>
+          No line-level changes detected.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DiffView({ review }: { review: UnifiedReview }) {
+  return (
+    <pre
+      className="px-4 pb-2 text-xs overflow-auto"
+      style={{ maxHeight: 200, fontFamily: "var(--font-mono, monospace)", color: "var(--ink)" }}
+    >
+      {review.diff.map((d, i) => (
+        <div
+          key={i}
+          style={{
+            backgroundColor: d.type === "insert" ? "color-mix(in oklab, #22c55e 15%, transparent)" : "color-mix(in oklab, #ef4444 15%, transparent)",
+            color: d.type === "insert" ? "#16a34a" : "#dc2626",
+            padding: "0 4px",
+            whiteSpace: "pre-wrap",
+            wordBreak: "break-all",
+          }}
+        >
+          <span style={{ opacity: 0.5, userSelect: "none", marginRight: 8 }}>
+            {String(d.line).padStart(4)}
+          </span>
+          {d.type === "insert" ? "+ " : "- "}
+          {d.content}
+        </div>
+      ))}
+    </pre>
+  );
+}
+
+function ReviewActions({
+  review,
+  autoAccept,
+  onToggleAuto,
+}: {
+  review: UnifiedReview;
+  autoAccept: boolean;
+  onToggleAuto: (on: boolean) => void;
+}) {
+  const { canEditText, effectiveRole } = useEntitlements();
+  const setUnifiedReview = useEditorStore((s) => s.setUnifiedReview);
+  const setAgentProcessing = useEditorStore((s) => s.setAgentProcessing);
+  // Guard keyed by edit_id: send EXACTLY ONE decision per card. This is what stops
+  // the flood — a double-click, a re-render, or a reconnect's get_chat_status
+  // re-surfacing the card can no longer fire a second decision for the same edit.
+  const decidedFor = useRef<string | null>(null);
+  const tooltip = canEditText
+    ? undefined
+    : effectiveRole === "viewer"
+    ? "Viewers can't apply AI edits."
+    : "Your role doesn't include editing.";
+
+  const decide = (decision: "accept" | "reject" | "accept_all") => {
+    if (decidedFor.current === review.editId) return;  // already decided this card
+    decidedFor.current = review.editId;
+    sendEditDecision(review.editId, decision);
+    // Clear optimistically so the card can't be re-clicked / re-surfaced; the next
+    // edit (if any) arrives as a fresh edit_review, and edit_applied confirms.
+    setUnifiedReview(null);
+    // The run resumes server-side now — show the processing indicator + tool
+    // timeline again (the backend doesn't re-send agent_thinking on resume).
+    // The next edit_review or agent_response will flip it back off.
+    setAgentProcessing(true);
+  };
+  const reject = () => decide("reject");
+  const accept = () => decide(autoAccept ? "accept_all" : "accept");
+
+  return (
+    <div className="flex items-center gap-2">
+      <button
+        onClick={() => onToggleAuto(!autoAccept)}
+        title="Auto-accept the rest of this run's edits without prompting"
+        className="flex items-center gap-1 px-2 py-1.5 rounded text-xs transition-colors"
+        style={{
+          backgroundColor: autoAccept ? "var(--accent)" : "var(--bg-2)",
+          color: autoAccept ? "white" : "var(--ink-3)",
+        }}
+      >
+        <Zap size={12} />
+        Auto
+      </button>
+      <button
+        onClick={reject}
+        disabled={!canEditText}
+        title={tooltip}
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        style={{ backgroundColor: "var(--paper)", color: "var(--ink)", border: "1px solid var(--rule)" }}
+      >
+        <X size={14} />
+        Reject
+      </button>
+      <button
+        onClick={accept}
+        disabled={!canEditText}
+        title={tooltip}
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+        style={{ backgroundColor: "var(--ok)", color: "white" }}
+      >
+        <Check size={14} />
+        Accept
+      </button>
+    </div>
+  );
+}

@@ -9,6 +9,7 @@ import { readFile } from "@/lib/api";
 import { expandWithOffsets } from "@/lib/selectionContext";
 import ReviewBanner from "./ReviewBanner";
 import FileEditReviewBanner from "./FileEditReviewBanner";
+import UnifiedReviewBanner from "./UnifiedReviewBanner";
 import SelectionToolbar from "./SelectionToolbar";
 import MediaViewer from "./MediaViewer";
 import { isOpenableTextFile, isPreviewableMedia } from "./FileTreeItem";
@@ -16,7 +17,7 @@ import { isOpenableTextFile, isPreviewableMedia } from "./FileTreeItem";
 import { EditorView, lineNumbers, keymap, highlightActiveLineGutter, highlightActiveLine, scrollPastEnd } from "@codemirror/view";
 import { EditorState, Compartment, StateField, StateEffect } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { bracketMatching, indentOnInput, foldGutter, foldKeymap, defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { autocompletion, completionKeymap } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
@@ -66,6 +67,9 @@ const diffThemeDeleted = EditorView.theme({
 // ── Comment highlight decorations ───────────────────────────────────────────
 const setCommentLines = StateEffect.define<number[]>();
 const flashLine = StateEffect.define<number>();
+// Flash just a character range (the clicked word from "go to source"), instead of
+// the whole line — so word-level navigation highlights the WORD, not the paragraph.
+const flashRange = StateEffect.define<{ from: number; to: number } | null>();
 
 const commentDecoField = StateField.define<DecorationSet>({
   create() { return Decoration.none; },
@@ -100,6 +104,13 @@ const flashDecoField = StateField.define<DecorationSet>({
         }
         return Decoration.none;
       }
+      if (e.is(flashRange)) {
+        if (e.value && e.value.to > e.value.from) {
+          // Mark decoration over the word's char range — highlights only the word.
+          return Decoration.set([{ from: e.value.from, to: e.value.to, value: Decoration.mark({ class: "comment-highlight-active" }) }]);
+        }
+        return Decoration.none;
+      }
     }
     return decos.map(tr.changes);
   },
@@ -108,6 +119,114 @@ const flashDecoField = StateField.define<DecorationSet>({
 
 // ── Light theme (minimal, uses CSS variables) ───────────────────────────────
 const lightTheme = EditorView.theme({}, { dark: false });
+
+// ── Find & replace panel — themed via EditorView.theme so it overrides
+//    CodeMirror's runtime-injected base theme (external CSS gets out-ranked).
+//    Colors are app CSS variables, so it tracks light/dark/sepia automatically.
+const searchTheme = EditorView.theme({
+  ".cm-panels": { backgroundColor: "var(--bg-3)", color: "var(--ink)" },
+  ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--rule)" },
+  ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--rule)" },
+
+  ".cm-panel.cm-search": {
+    position: "relative",
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "6px",
+    padding: "8px 38px 8px 10px",
+    backgroundColor: "var(--bg-3)",
+    fontSize: "12px",
+  },
+  // The default panel separates the two rows with a <br>; turn it into a flex break.
+  ".cm-panel.cm-search br": { flexBasis: "100%", height: "0", margin: "0" },
+
+  ".cm-panel.cm-search .cm-textfield": {
+    backgroundColor: "var(--paper)",
+    color: "var(--ink)",
+    border: "1px solid var(--rule)",
+    borderRadius: "6px",
+    padding: "5px 9px",
+    fontSize: "12px",
+    minWidth: "200px",
+    outline: "none",
+  },
+  ".cm-panel.cm-search .cm-textfield:focus": {
+    borderColor: "var(--accent)",
+    boxShadow: "0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent)",
+  },
+
+  ".cm-panel.cm-search .cm-button": {
+    backgroundColor: "var(--bg-2)",
+    backgroundImage: "none",
+    color: "var(--ink-2)",
+    border: "1px solid var(--rule)",
+    borderRadius: "6px",
+    padding: "5px 10px",
+    fontSize: "12px",
+    fontWeight: "500",
+    cursor: "pointer",
+    textTransform: "none",
+  },
+  ".cm-panel.cm-search .cm-button:hover": {
+    backgroundColor: "var(--bg)",
+    borderColor: "var(--ink-4)",
+    color: "var(--ink)",
+  },
+  ".cm-panel.cm-search .cm-button[name=next], .cm-panel.cm-search .cm-button[name=replace]": {
+    backgroundColor: "var(--accent)",
+    color: "#fff",
+    borderColor: "transparent",
+  },
+
+  ".cm-panel.cm-search label": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "4px",
+    color: "var(--ink-3)",
+    fontSize: "11px",
+    userSelect: "none",
+    whiteSpace: "nowrap",
+  },
+  ".cm-panel.cm-search label input[type=checkbox]": {
+    accentColor: "var(--accent)",
+    width: "13px",
+    height: "13px",
+    margin: "0",
+  },
+
+  ".cm-panel.cm-search button[name=close]": {
+    position: "absolute",
+    top: "6px",
+    right: "8px",
+    width: "22px",
+    height: "22px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    background: "transparent",
+    border: "none",
+    color: "var(--ink-3)",
+    fontSize: "18px",
+    lineHeight: "1",
+    cursor: "pointer",
+    borderRadius: "5px",
+    padding: "0",
+  },
+  ".cm-panel.cm-search button[name=close]:hover": {
+    backgroundColor: "var(--bg-2)",
+    color: "var(--ink)",
+  },
+
+  ".cm-searchMatch": {
+    backgroundColor: "color-mix(in oklab, var(--accent-3) 40%, transparent)",
+    borderRadius: "2px",
+  },
+  ".cm-searchMatch-selected": {
+    backgroundColor: "color-mix(in oklab, var(--accent) 45%, transparent)",
+    outline: "1px solid color-mix(in oklab, var(--accent) 70%, transparent)",
+  },
+});
 
 export default function EditorPanel() {
   const {
@@ -254,6 +373,9 @@ export default function EditorPanel() {
         indentOnInput(),
         bracketMatching(),
         highlightSelectionMatches(),
+        // Find & replace panel docked at the TOP (like VS Code), themed below.
+        search({ top: true }),
+        searchTheme,
         syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
         autocompletion(),
         EditorView.lineWrapping,
@@ -310,10 +432,17 @@ export default function EditorPanel() {
             if (selectionDebounceRef.current) clearTimeout(selectionDebounceRef.current);
             selectionDebounceRef.current = setTimeout(() => {
               const text = update.state.sliceDoc(sel.from, sel.to);
-              const startLine = update.state.doc.lineAt(sel.from).number;
-              const endLine = update.state.doc.lineAt(sel.to).number;
+              const startLineObj = update.state.doc.lineAt(sel.from);
+              const endLineObj = update.state.doc.lineAt(sel.to);
+              // 1-indexed columns within their lines — anchors a comment to the exact span.
+              const range = {
+                startLine: startLineObj.number,
+                endLine: endLineObj.number,
+                startCol: sel.from - startLineObj.from + 1,
+                endCol: sel.to - endLineObj.from + 1,
+              };
               const context = expandWithOffsets(update.state.doc.toString(), sel.from, sel.to, 50);
-              useEditorStore.getState().setSelectedText(text, { startLine, endLine }, context);
+              useEditorStore.getState().setSelectedText(text, range, context);
             }, 120);
           }
         }),
@@ -334,10 +463,16 @@ export default function EditorPanel() {
             const sel = view.state.selection.main;
             if (sel.empty) return false;
             const text = view.state.sliceDoc(sel.from, sel.to);
-            const startLine = view.state.doc.lineAt(sel.from).number;
-            const endLine = view.state.doc.lineAt(sel.to).number;
+            const startLineObj = view.state.doc.lineAt(sel.from);
+            const endLineObj = view.state.doc.lineAt(sel.to);
+            const range = {
+              startLine: startLineObj.number,
+              endLine: endLineObj.number,
+              startCol: sel.from - startLineObj.from + 1,
+              endCol: sel.to - endLineObj.from + 1,
+            };
             const context = expandWithOffsets(view.state.doc.toString(), sel.from, sel.to, 50);
-            useEditorStore.getState().setSelectedText(text, { startLine, endLine }, context);
+            useEditorStore.getState().setSelectedText(text, range, context);
             window.dispatchEvent(new CustomEvent("focus-chat", { detail: { text } }));
             return true;
           },
@@ -411,8 +546,14 @@ export default function EditorPanel() {
   // ── Scroll + flash on "reveal-comment-line" event ─────────────────────────
   useEffect(() => {
     const handler = (e: Event) => {
-      const { line, column, word } = (e as CustomEvent).detail as {
-        line: number; column?: number | null; word?: string | null;
+      const { line, col, column, length, word, endLine, endCol } = (e as CustomEvent).detail as {
+        line: number;
+        col?: number | null;
+        column?: number | null;  // legacy alias
+        length?: number | null;
+        word?: string | null;
+        endLine?: number | null;  // multi-line selection end (1-indexed line)
+        endCol?: number | null;   // 1-indexed column within endLine (exclusive end)
       };
       const view = viewRef.current;
       if (!view) return;
@@ -420,26 +561,46 @@ export default function EditorPanel() {
       if (line < 1 || line > doc.lines) return;
 
       const lineObj = doc.line(line);
-      let pos = lineObj.from;
-      // Resolve column
-      let col: number | null = column != null && column > 0 ? column : null;
-      if (col == null && word) {
-        const idx = lineObj.text.indexOf(word);
-        if (idx !== -1) col = idx + 1;
-      }
-      if (col != null) pos = lineObj.from + col - 1;
+      let from = lineObj.from;
+      let to: number | null = null;
 
+      // Prefer the precise column range so we SELECT the exact span (a comment or
+      // "go to source" target). A selection may span multiple lines (endLine/endCol);
+      // otherwise use length within the start line. Fall back to locating `word` in the
+      // LIVE doc line (drift-safe) so a stale column can't select the wrong span. With
+      // none of these, it's a line-level reveal (e.g. an unanchored/legacy comment).
+      const c = col ?? column ?? null;
+      if (c != null && c > 0 && c - 1 <= lineObj.length) {
+        from = lineObj.from + (c - 1);
+        if (endLine != null && endCol != null && endLine >= 1 && endLine <= doc.lines) {
+          const endObj = doc.line(endLine);
+          to = Math.min(endObj.from + (endCol - 1), endObj.to);
+        } else if (length && length > 0) {
+          to = Math.min(from + length, lineObj.to);
+        }
+      } else if (word) {
+        const idx = lineObj.text.indexOf(word);
+        if (idx !== -1) {
+          from = lineObj.from + idx;
+          to = from + word.length;
+        }
+      }
+      // Drift guard: if the computed end fell at/before the start, treat as line-level.
+      if (to != null && to <= from) to = null;
+
+      // Word-level reveal → flash just the WORD range; line-level → flash the line.
+      const wordLevel = to != null;
       view.dispatch({
-        selection: { anchor: pos },
+        selection: wordLevel ? { anchor: from, head: to! } : { anchor: from },
         effects: [
-          EditorView.scrollIntoView(pos, { y: "center" }),
-          flashLine.of(line),
+          EditorView.scrollIntoView(from, { y: "center" }),
+          wordLevel ? flashRange.of({ from, to: to! }) : flashLine.of(line),
         ],
       });
 
       // Clear flash after 1.2s
       setTimeout(() => {
-        view.dispatch({ effects: flashLine.of(-1) });
+        view.dispatch({ effects: wordLevel ? flashRange.of(null) : flashLine.of(-1) });
       }, 1200);
     };
     window.addEventListener("reveal-comment-line", handler);
@@ -543,6 +704,7 @@ export default function EditorPanel() {
 
       <ReviewBanner />
       <FileEditReviewBanner />
+      <UnifiedReviewBanner />
 
       {!reviewMode && currentProjectId && isPreviewableMedia(activeFilePath) ? (
         // Read-only preview for images / PDFs. We still render this inside

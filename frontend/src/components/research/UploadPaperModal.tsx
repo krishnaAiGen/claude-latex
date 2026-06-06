@@ -2,7 +2,7 @@
 
 import { useState, useRef, useCallback } from "react";
 import { X, Upload, FileText, Loader2, BookPlus } from "lucide-react";
-import { addPaper, uploadPaperPdf } from "@/lib/api";
+import { addPaper, uploadPaperPdf, MAX_PDF_UPLOAD_BYTES } from "@/lib/api";
 import type { AddPaperInput } from "@/lib/api";
 
 interface Props {
@@ -35,6 +35,11 @@ export default function UploadPaperModal({ projectId, onClose, onAdded }: Props)
 
   const handleFile = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0] ?? null;
+    if (f && f.size > MAX_PDF_UPLOAD_BYTES) {
+      setError("PDF is too large (max 50 MB).");
+      setFile(null);
+      return;
+    }
     setFile(f);
   }, []);
 

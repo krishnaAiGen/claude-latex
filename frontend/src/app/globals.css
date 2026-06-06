@@ -1253,6 +1253,57 @@ body {
 .thinking-dot:nth-child(2) { animation-delay: 0.2s; }
 .thinking-dot:nth-child(3) { animation-delay: 0.4s; }
 
+/* ── "Scholaring…" live status ──────────────────────────────────────────────
+   A calm, always-moving indicator so the stream never looks dead during the
+   long idle gaps between review events. Three layered motions:
+     • scholar-shimmer  — a soft highlight band sweeps across the text (no flicker)
+     • scholar-twinkle  — the asterisk gently rotates + breathes
+     • scholar-pulse-dot — a halo radiates outward then settles back inward     */
+@keyframes scholarShimmer {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.scholar-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--ink-3) 0%, var(--ink-3) 38%,
+    var(--ink) 50%,
+    var(--ink-3) 62%, var(--ink-3) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: scholarShimmer 2.6s linear infinite;
+}
+
+@keyframes scholarTwinkle {
+  0%, 100% { transform: rotate(0deg)  scale(1);    opacity: .8; }
+  50%      { transform: rotate(90deg) scale(1.16); opacity: 1; }
+}
+.scholar-twinkle {
+  animation: scholarTwinkle 2.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Round halo that expands outward then comes back inward — same calm breathing
+   as .timeline-current-dot. Reusable on any small dot; currentColor drives it. */
+@keyframes scholarRipple {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, currentColor 0%, transparent),
+                0 0 4px 0 color-mix(in oklab, currentColor 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in oklab, currentColor 9%, transparent),
+                0 0 10px 2px color-mix(in oklab, currentColor 28%, transparent);
+  }
+}
+.scholar-pulse-dot {
+  animation: scholarRipple 1.8s ease-in-out infinite;
+  will-change: box-shadow;
+}
+
 /* ── Skeleton shimmer ── */
 .skeleton {
   background: linear-gradient(90deg, var(--bg-3) 25%, var(--rule) 50%, var(--bg-3) 75%);

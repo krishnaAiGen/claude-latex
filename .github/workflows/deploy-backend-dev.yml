@@ -18,7 +18,16 @@ jobs:
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
+            set -e
             cd /home/ubuntu/claude-latex-dev/claude-latex
             git pull origin develop
-            docker compose -p claude-latex-dev -f docker-compose.dev.yml up --build -d
+            # Build the new image first; the old container keeps serving until the swap.
+            docker compose -p claude-latex-dev -f docker-compose.dev.yml build
+            # Apply migrations on the new image before any new code serves traffic.
+            # set -e aborts the deploy here on failure, so we never swap in code
+            # that expects a schema that didn't apply.
+            docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic upgrade head
+            docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d
+            # Log the applied revision (alembic current is the source of truth).
+            docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic current
             echo "Dev backend deployed at $(date)"

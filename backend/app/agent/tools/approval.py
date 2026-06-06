@@ -1,0 +1,339 @@
+"""Approval-gated editing tools for the unified editor agent.
+
+This is the toolbox for the single Claude-Code-style ReAct loop (see
+`app/agent/nodes/editor_agent.py`). Capabilities are split into two classes:
+
+* READ-ONLY tools (`list_project_files`, `read_file`, and the citation search
+  tools contributed by `tool_agent`) auto-run — they have no side effects, so
+  the loop calls them freely.
+* MUTATING tools (`edit_file`, `create_file`) go through `_gated`, which SUSPENDS
+  the run via LangGraph `interrupt()` and surfaces a diff for inline Accept/Reject.
+  The loop only continues — to the next file/tool — after the user decides.
+
+Re-run safety (the one LangGraph caveat): on resume, the interrupted node
+re-executes from the top, so every line *before* `interrupt()` runs again. Each
+mutating tool therefore does all of its PURE work (read current text, compute the
+diff, derive a deterministic `edit_id`) before `interrupt()`, and performs the
+SIDE EFFECT (mutating the live Y.Doc / S3) only after — so it runs exactly once.
+
+INVARIANT: the agent emits at most one mutating tool call per assistant turn (see
+the system prompt in editor_agent). That keeps interrupt resumption unambiguous
+and the "N files → N sequential approvals" behaviour intact.
+"""
+from __future__ import annotations
+
+import contextvars
+import hashlib
+import json
+import logging
+
+from langchain_core.tools import tool
+from langgraph.types import interrupt
+
+from app.services import file_store
+from app.services.collab_session import get_session
+from app.services.diff import compute_diff
+
+logger = logging.getLogger("agent.approval")
+
+# ── Per-run context (set at node entry; re-set on resume because the node fn
+#    re-runs from its top). ContextVars so concurrent agent runs don't collide. ──
+_owner_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("_appr_owner_id")
+_project_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("_appr_project_id")
+_active_file_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "_appr_active_file", default=""
+)
+
+# Edit-ids already resolved (accepted or rejected) for a run, keyed by project_id.
+# MODULE-LEVEL on purpose: the editor_agent node re-executes from its top on every
+# interrupt resume (re-running set_run_context and the tool calls), so a ContextVar
+# would reset and an already-accepted edit would re-propose/re-apply on the next
+# resume. This dict survives across resumes within a turn, so each mutating tool is
+# resolved exactly once even when the model batches several edits into one turn.
+# Cleared by clear_resolved() when the run completes.
+_resolved_edits: dict[str, set[str]] = {}
+
+
+# Tool name classes — used by the system prompt + ws.py status labelling.
+READ_ONLY_TOOLS = {"list_project_files", "read_file", "read_section", "paper_search", "collection_search"}
+MUTATING_TOOLS = {"edit_file", "create_file"}
+
+
+def set_run_context(owner_id: str, project_id: str, active_file_path: str | None = None) -> None:
+    """Bind per-run context for the editing tools. Call at the TOP of the agent
+    node so it re-binds on every resume."""
+    _owner_id_ctx.set(owner_id)
+    _project_id_ctx.set(project_id)
+    _active_file_ctx.set(active_file_path or "")
+
+
+def clear_resolved(project_id: str) -> None:
+    """Drop the resolved-edits guard for a project once its run completes, so the
+    next turn starts fresh."""
+    _resolved_edits.pop(project_id, None)
+
+
+def stable_edit_id(tool_name: str, args: dict) -> str:
+    """Deterministic id for an edit so the SAME proposal re-derives the SAME id on
+    resume/reconnect — lets the frontend correlate a re-emitted review card with
+    the one it already showed."""
+    blob = json.dumps({"t": tool_name, "a": args}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
+
+
+# ── Current-text + apply helpers (live Y.Doc first, S3 fallback) ──────────────
+
+
+def _read_current_text(owner_id: str, project_id: str, path: str) -> str:
+    """Authoritative current text for a file: the live Y.Text if the file is open
+    in the collab session, else the S3 copy."""
+    sess = get_session(project_id)
+    if sess is not None:
+        txt = sess.materialize_file_text(path)
+        if txt:
+            return txt
+    try:
+        return file_store.read_file(owner_id, project_id, path)
+    except Exception:
+        return ""
+
+
+async def _apply_edit_live(owner_id: str, project_id: str, path: str, udiff: str, original: str):
+    """Apply an accepted udiff to the live doc as minimal, re-anchored splices
+    (CRDT-safe) and broadcast. Falls back to S3 when no session is live. Returns
+    the udiff ApplyResult so the caller can report unanchorable hunks."""
+    sess = get_session(project_id)
+    if sess is not None:
+        update_bytes, result = sess.apply_udiff_to_file(path, udiff, fallback_text=original)
+        if update_bytes:
+            await sess.broadcast_update(update_bytes, exclude_ws=None)
+            sess.schedule_snapshot()
+        return result
+
+    # No live session — apply against S3 content and write back.
+    from app.agent.nodes.modify_latex import apply_response
+
+    result, _ = apply_response(original, udiff)
+    if result.document != original:
+        file_store.write_file(owner_id, project_id, path, result.document)
+    return result
+
+
+async def _create_file_live(owner_id: str, project_id: str, path: str, content: str) -> None:
+    """Create a new file on Accept: write S3 (durable + file tree), insert into the
+    live Y.Map, and notify peers so the tree refreshes."""
+    file_store.write_file(owner_id, project_id, path, content)
+    sess = get_session(project_id)
+    if sess is not None:
+        update_bytes = sess.replace_file_text(path, content)
+        if update_bytes:
+            await sess.broadcast_update(update_bytes, exclude_ws=None)
+        await sess.broadcast_json({"type": "file_created", "path": path})
+        sess.schedule_snapshot()
+
+
+# ── The approval gate ─────────────────────────────────────────────────────────
+
+
+async def _gated(review: dict, apply_fn) -> str:
+    """Shared mutating-tool gate: SUSPEND with the review payload, then on Accept
+    run `apply_fn` (an async 0-arg callable returning a result string) exactly once.
+
+    `review` MUST be built from pure inputs so the tool re-running on resume
+    reproduces it (and the same `edit_id`).
+    """
+    edit_id = review["edit_id"]
+    fp = review.get("file_path", "the file")
+    resolved = _resolved_edits.setdefault(_project_id_ctx.get(None) or "", set())
+
+    # CHECK BEFORE interrupt(): if this edit was already accepted/rejected in an
+    # earlier segment of this run, short-circuit WITHOUT re-suspending. This is
+    # what makes multi-edit turns safe — when the node re-runs on a later resume,
+    # already-resolved edits don't re-fire interrupts (so the interrupt that DOES
+    # fire is unambiguously the next pending one) and never double-apply.
+    if edit_id in resolved:
+        return f"The change to {fp} was already handled earlier in this turn."
+
+    decision = interrupt(review)
+    dec = decision.get("decision") if isinstance(decision, dict) else decision
+    resolved.add(edit_id)  # mark resolved on accept OR reject
+
+    if dec == "reject":
+        return (
+            f"The user REJECTED the proposed change to {fp}. Do NOT re-apply the "
+            "same edit. Either try a materially different approach if that's what "
+            "they want, or stop and briefly explain what you would have changed."
+        )
+    return await apply_fn()
+
+
+# ── Tool-activity streaming ───────────────────────────────────────────────────
+
+
+async def _emit_status(step: str, message: str, color: str = "var(--accent-2)") -> None:
+    """Push a tool_status frame to the chat's tool timeline (the dotted-line event
+    list), so the user SEES the agent reading/searching/editing in real time. Reads
+    the live WebSocket from the ws_ctx ContextVar set by the ws handler; a no-op if
+    there's no socket (e.g. in tests)."""
+    try:
+        from app.routers.ws import ws_ctx
+
+        ws = ws_ctx.get()
+        if ws is not None:
+            await ws.send_text(json.dumps({
+                "type": "tool_status", "step": step, "message": message, "color": color,
+            }))
+    except Exception:
+        pass
+
+
+# ── Read-only tools ───────────────────────────────────────────────────────────
+
+
+@tool
+async def list_project_files() -> str:
+    """List all files in the current LaTeX project. Returns a JSON array of
+    objects with 'path' and 'size_bytes'. Use this to discover file names before
+    reading or editing."""
+    await _emit_status("Files", "Scanning project files", "var(--accent-3)")
+    files = file_store.list_files(_owner_id_ctx.get(), _project_id_ctx.get())
+    return json.dumps(files)
+
+
+@tool
+async def read_file(path: str) -> str:
+    """Read the FULL current text of a project file. Use this for the preamble,
+    edits spanning multiple sections, or small / unstructured files. For a
+    targeted edit to one known section of a large file, prefer read_section."""
+    await _emit_status("Read", f"Reading {path}", "var(--accent-3)")
+    try:
+        return _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
+    except Exception as e:  # pragma: no cover - defensive
+        return f"Error reading {path}: {e}"
+
+
+@tool
+async def read_section(path: str, section_title: str) -> str:
+    """Read just ONE section of a .tex file (cheaper than read_file for a targeted
+    edit to a large document). Returns the verbatim section text — copy its lines
+    into your unified diff so it anchors. `section_title` is matched
+    case-insensitively against the document outline; on a miss you get the list of
+    available sections so you can retry or fall back to read_file."""
+    await _emit_status("Read", f"Reading section “{section_title}” of {path}", "var(--accent-3)")
+    try:
+        content = _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
+    except Exception as e:  # pragma: no cover - defensive
+        return f"Error reading {path}: {e}"
+    if not content:
+        return f"{path} is empty or could not be read."
+
+    from app.utils.latex_parser import parse_latex
+
+    structure = parse_latex(content)
+    lines = content.split("\n")
+    target = section_title.lower().strip()
+    # Same case-insensitive partial match the old extract_sections used.
+    for sec in structure.sections:
+        title_l = sec.title.lower()
+        if target in title_l or title_l in target:
+            start = max(1, sec.start_line - 2)  # 2 lines of leading context
+            end = sec.end_line or structure.document_end or len(lines)
+            return "\n".join(lines[start - 1:end])
+
+    titles = ", ".join(s.title for s in structure.sections) or "(no \\section{} found)"
+    return (
+        f"Section '{section_title}' not found in {path}. Available sections: {titles}. "
+        f"Call read_file('{path}') to read the whole file instead."
+    )
+
+
+# ── Mutating tools (approval-gated) ───────────────────────────────────────────
+
+
+@tool
+async def edit_file(path: str, udiff: str) -> str:
+    """Propose an edit to an EXISTING file as a unified diff, then PAUSE for the
+    user to Accept or Reject before anything is applied.
+
+    `udiff` must be a standard unified diff with `--- <path>` / `+++ <path>`
+    headers and `@@ ... @@` hunks (omit line numbers — they're ignored). Provide a
+    few unchanged context lines around each change so it anchors. Call read_file
+    first. Edit ONE file per turn and wait for the result before the next edit.
+    """
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+
+    # ── PURE prefix (safe to re-run on resume) ──
+    original = _read_current_text(owner_id, project_id, path)
+    from app.agent.nodes.modify_latex import apply_response
+
+    result, _hunks = apply_response(original, udiff)
+    proposed = result.document
+    if proposed == original:
+        return (
+            f"That diff produced no change to {path} — its hunks did not anchor to "
+            "the current text (it may already be applied). Re-read the file and try "
+            "again with accurate context lines, or move on."
+        )
+
+    # NOTE: no `await` may precede interrupt() here. An await yields control and
+    # lets the ToolNode start a second batched mutating call concurrently, creating
+    # two simultaneous interrupts whose single-value resume is fragile. Keep this
+    # tool's pre-interrupt prefix fully synchronous; the review card is the signal.
+    review = {
+        "kind": "edit_review",
+        "tool": "edit_file",
+        "edit_id": stable_edit_id("edit_file", {"path": path, "udiff": udiff}),
+        "file_path": path,
+        "udiff": udiff,
+        "diff": compute_diff(original, proposed),
+        "original": original,
+        "proposed": proposed,
+        "is_new": False,
+        "failed_hunks": len(result.failed) or None,
+    }
+
+    async def _apply():
+        res = await _apply_edit_live(owner_id, project_id, path, udiff, original)
+        if getattr(res, "failed", None):
+            return (
+                f"Applied the accepted edit to {path}, but {len(res.failed)} hunk(s) "
+                "could not be anchored to the current text and were skipped."
+            )
+        return f"Applied the accepted edit to {path}."
+
+    return await _gated(review, _apply)
+
+
+@tool
+async def create_file(path: str, content: str = "") -> str:
+    """Propose creating a NEW file (e.g. 'references.bib' or 'chapters/intro.tex')
+    with the given content, then PAUSE for Accept/Reject. The file is only written
+    on Accept. Use standard BibTeX (@article{key, ...}) for .bib files and valid
+    LaTeX for .tex files."""
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+
+    # No `await` before interrupt() (see edit_file note) — keep the prefix sync.
+    review = {
+        "kind": "edit_review",
+        "tool": "create_file",
+        "edit_id": stable_edit_id("create_file", {"path": path, "content": content}),
+        "file_path": path,
+        "udiff": None,
+        "diff": compute_diff("", content),
+        "original": "",
+        "proposed": content,
+        "is_new": True,
+        "failed_hunks": None,
+    }
+
+    async def _apply():
+        await _create_file_live(owner_id, project_id, path, content)
+        return f"Created and accepted {path} ({len(content)} chars)."
+
+    return await _gated(review, _apply)
+
+
+# File-editing toolset (citation search tools are added by editor_agent).
+FILE_TOOLS = [list_project_files, read_file, read_section, edit_file, create_file]

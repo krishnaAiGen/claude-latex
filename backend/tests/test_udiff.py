@@ -17,9 +17,19 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from app.services.udiff import (  # noqa: E402
     Hunk,
     apply_udiff,
+    minimal_char_edits,
     parse_udiff,
     render_hunks,
 )
+
+
+def _apply_char_edits(old: str, edits: list[tuple[int, int, str]]) -> str:
+    """Apply (start, end, replacement) edits the way CollabSession does: in
+    reverse order so earlier offsets stay valid."""
+    s = old
+    for start, end, repl in sorted(edits, reverse=True):
+        s = s[:start] + repl + s[end:]
+    return s
 
 
 DOC = """\
@@ -384,6 +394,63 @@ class TestRenderHunks(unittest.TestCase):
         self.assertEqual(len(reparsed), 1)
         self.assertEqual(reparsed[0].pre_lines, ["context", "old"])
         self.assertEqual(reparsed[0].post_lines, ["context", "new"])
+
+
+class TestMinimalCharEdits(unittest.TestCase):
+    """minimal_char_edits powers the CRDT-safe live apply: it must reconstruct
+    `new` exactly, keep edits non-overlapping/ascending, and stay LOCALIZED so
+    concurrent edits in untouched regions aren't clobbered."""
+
+    def _check(self, old, new):
+        edits = minimal_char_edits(old, new)
+        # Non-overlapping and ascending (apply-in-reverse correctness depends on it).
+        for a, b in zip(edits, edits[1:]):
+            self.assertLessEqual(a[1], b[0], f"overlap in {edits}")
+        # Reconstructs new exactly.
+        self.assertEqual(_apply_char_edits(old, edits), new)
+        return edits
+
+    def test_identical_is_noop(self):
+        self.assertEqual(minimal_char_edits("a\nb\nc", "a\nb\nc"), [])
+
+    def test_single_word_insert(self):
+        edits = self._check("hello world", "hello brave world")
+        self.assertEqual(len(edits), 1)
+
+    def test_single_line_change(self):
+        self._check("line1\nline2\nline3\n", "line1\nLINE2\nline3\n")
+
+    def test_full_replace(self):
+        self._check("abc", "xyz")
+
+    def test_empty_to_content_and_back(self):
+        self._check("", "new content")
+        self._check("remove me", "")
+
+    def test_two_far_apart_edits_stay_local(self):
+        # The whole point: two separated changes → two small splices, NOT one
+        # giant replace that would swallow the untouched "keep" region between.
+        old = "keep\nA\nkeep\nB\nkeep"
+        new = "keep\nA2\nkeep\nB2\nkeep"
+        edits = self._check(old, new)
+        self.assertEqual(len(edits), 2)
+        # Neither edit spans the middle "keep" line.
+        mid = old.index("keep", 5)
+        self.assertFalse(any(start <= mid < end for start, end, _ in edits))
+
+    def test_consistent_with_cascade_output(self):
+        # Apply a udiff via the cascade, then confirm minimal_char_edits(old, applied)
+        # round-trips to the same document the cascade produced.
+        hunks = parse_udiff(
+            "--- main.tex\n+++ main.tex\n@@ @@\n"
+            " \\section{Introduction}\n"
+            "-Recent advances in transformer architectures have shown promise.\n"
+            "+Recent advances in transformers have shown great promise \\cite{a}.\n"
+            " However, scaling remains an open challenge.\n"
+        )
+        applied = apply_udiff(DOC, hunks).document
+        self.assertNotEqual(applied, DOC)
+        self.assertEqual(_apply_char_edits(DOC, minimal_char_edits(DOC, applied)), applied)
 
 
 if __name__ == "__main__":

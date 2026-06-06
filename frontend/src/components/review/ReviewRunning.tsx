@@ -48,6 +48,13 @@ export default function ReviewRunning({ projectId }: Props) {
   const [benchmarkCount, setBenchmarkCount] = useState(0);
   const completedRef = useRef(false);
   const wsRef = useRef<WebSocket | null>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
+
+  // Keep the newest event (now appended at the bottom) in view as the log grows.
+  useEffect(() => {
+    const el = streamRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [log]);
 
 
   // ── Tick: smooth animation for progress rings ───────────────────────────
@@ -107,21 +114,21 @@ export default function ReviewRunning({ projectId }: Props) {
 
         switch (data.type) {
           case "pipeline":
-            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            setLog(L => [...L, { t: "pipeline", m: data.message }]);
             break;
 
           case "benchmark_progress":
-            setLog(L => [{ t: "benchmark", m: data.message }, ...L]);
+            setLog(L => [...L, { t: "benchmark", m: data.message }]);
             break;
 
           case "benchmark_paper":
             setBenchmarkCount(c => c + 1);
-            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            setLog(L => [...L, { t: "pipeline", m: data.message }]);
             break;
 
           case "benchmark":
             setBenchmarkCount(data.count || 0);
-            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            setLog(L => [...L, { t: "pipeline", m: data.message }]);
             break;
 
           case "agent_start":
@@ -133,7 +140,7 @@ export default function ReviewRunning({ projectId }: Props) {
                 sub: data.message,
               },
             }));
-            setLog(L => [{ t: data.agent, m: data.message }, ...L]);
+            setLog(L => [...L, { t: data.agent, m: data.message }]);
             break;
 
           case "agent_progress":
@@ -144,7 +151,7 @@ export default function ReviewRunning({ projectId }: Props) {
                 sub: data.message,
               },
             }));
-            setLog(L => [{ t: data.agent, m: `  ${data.message}` }, ...L]);
+            setLog(L => [...L, { t: data.agent, m: `  ${data.message}` }]);
             break;
 
           case "agent_reasoning":
@@ -177,7 +184,7 @@ export default function ReviewRunning({ projectId }: Props) {
               t: data.agent,
               m: `  [${f.severity}] ${f.title}`,
             }));
-            setLog(L => [...findingLogs, ...L]);
+            setLog(L => [...L, ...findingLogs]);
             break;
           }
 
@@ -190,23 +197,23 @@ export default function ReviewRunning({ projectId }: Props) {
                 sub: data.message,
               },
             }));
-            setLog(L => [{ t: data.agent, m: data.message }, ...L]);
+            setLog(L => [...L, { t: data.agent, m: data.message }]);
             break;
 
           case "meta_start":
             setMetaState({ progress: 20, sub: data.message });
-            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            setLog(L => [...L, { t: "pipeline", m: data.message }]);
             break;
 
           case "meta_done":
             setMetaState({ progress: 100, sub: data.message });
-            setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+            setLog(L => [...L, { t: "pipeline", m: data.message }]);
             break;
 
           case "done":
             if (!completedRef.current) {
               completedRef.current = true;
-              setLog(L => [{ t: "pipeline", m: data.message }, ...L]);
+              setLog(L => [...L, { t: "pipeline", m: data.message }]);
               // Read fresh from store to avoid stale closure
               const storeState = useEditorStore.getState();
               const fetchProjectId = storeState.reviewProjectId || projectId;
@@ -232,7 +239,7 @@ export default function ReviewRunning({ projectId }: Props) {
             break;
 
           case "error":
-            setLog(L => [{ t: "pipeline", m: `ERROR: ${data.message}` }, ...L]);
+            setLog(L => [...L, { t: "pipeline", m: `ERROR: ${data.message}` }]);
             break;
         }
       } catch {
@@ -385,7 +392,7 @@ export default function ReviewRunning({ projectId }: Props) {
           <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 8 }}>
             live stream · {log.length} events
           </div>
-          <div style={{ flex: 1, overflow: "auto", paddingRight: 4, paddingBottom: 20 }}>
+          <div ref={streamRef} style={{ flex: 1, overflow: "auto", paddingRight: 4, paddingBottom: 20 }}>
             <ToolTimeline
               entries={log.map(e => {
                 const agent = REVIEW_AGENTS.find(x => x.id === e.t);

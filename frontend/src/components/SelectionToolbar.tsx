@@ -49,7 +49,14 @@ export default function SelectionToolbar() {
       const comment = await createComment(
         currentProjectId,
         commentDraft.trim(),
-        selectionRange.startLine
+        selectionRange.startLine,
+        undefined,
+        {
+          startCol: selectionRange.startCol,
+          endLine: selectionRange.endLine,
+          endCol: selectionRange.endCol,
+          selectedText: selectedText ?? undefined,
+        },
       );
       addComment(comment);
       setLeftTab("comments");

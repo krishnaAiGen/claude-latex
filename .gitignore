@@ -44,6 +44,7 @@ backend/storage/
 # Docs (internal — root level only, not app routes)
 /docs/
 security.md
+security_review_4_june.md
 
 # OS
 .DS_Store

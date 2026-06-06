@@ -7,7 +7,7 @@ import { useChat } from "@/hooks/useChat";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
-import ToolTimeline from "./ToolTimeline";
+import ToolTimeline, { ScholarStatus } from "./ToolTimeline";
 import { getSnapshot } from "@/lib/api";
 import * as Y from "yjs";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
@@ -185,12 +185,19 @@ export default function ChatPanel() {
             >
               <Bot size={14} color="white" />
             </div>
-            <p
-              className="text-sm whitespace-pre-wrap"
-              style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)", color: "var(--ink)", lineHeight: 1.5 }}
-            >
-              {streamingContent}
-            </p>
+            <div style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)" }}>
+              <p
+                className="text-sm whitespace-pre-wrap"
+                style={{ color: "var(--ink)", lineHeight: 1.5, margin: 0 }}
+              >
+                {streamingContent}
+              </p>
+              {/* Keep the stream feeling alive during token gaps — the breathing
+                  "Scholaring…" indicator sits just below the streamed text. */}
+              <div style={{ marginTop: 6 }}>
+                <ScholarStatus inline />
+              </div>
+            </div>
           </div>
         )}
 

@@ -97,6 +97,7 @@ export interface Entitlements {
   canCompile: boolean;     // compile button
   canEditText: boolean;    // CodeMirror editable state
   canComment: boolean;     // add/reply on comments (read still permitted always)
+  canUseCollections: boolean; // see/use research collections (Paper Index, /research mentions, Research mode) — owner/editor only
   canRunNewReview: boolean; // start Speed/Deep Review — owner-only per spec
   canCreateProject: boolean; // dashboard "New Project" button
 
@@ -151,6 +152,10 @@ export function useEntitlements(): Entitlements {
   const canEditText = effectiveRole === "owner" || effectiveRole === "editor";
   // Comments — owner/editor/commenter can write, viewer cannot.
   const canComment = effectiveRole !== "viewer" && effectiveRole !== null;
+  // Research collections (Paper Index tab, /research chat mentions, Research mode) are
+  // editor+ only — commenters and viewers can't see collections at all. Backend mirrors
+  // this with _require_research_access on every research read/ask endpoint.
+  const canUseCollections = effectiveRole === "owner" || effectiveRole === "editor";
 
   // Only the project owner can START a new Speed/Deep Review. Editors invited
   // to a review-mode project can chat with existing reviews + download PDF,
@@ -172,6 +177,7 @@ export function useEntitlements(): Entitlements {
     canCompile,
     canEditText,
     canComment,
+    canUseCollections,
     canRunNewReview,
     canCreateProject,
     hasFeature,

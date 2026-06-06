@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import re
 import redis.asyncio as aioredis
+from redis import exceptions as redis_exc
 from io import BytesIO
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, WebSocket
 from fastapi.responses import StreamingResponse
@@ -198,6 +199,42 @@ async def list_project_reviews(
         }
         for r in reviews
     ]
+
+
+# ── GET /api/projects/{project_id}/review-usage — monthly cap status ──────────
+
+@router.get("/projects/{project_id}/review-usage")
+async def get_review_usage(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Monthly Speed/Deep review usage for a project, so the client can disable
+    the Start button before the user clicks. Mirrors the cap logic in
+    start_review; the owner's plan sets the limit (project-owner-pays model)."""
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    owner = await db.get(User, project.user_id)
+    owner_plan = owner.plan if owner else "free"
+    limits = entitlements.limits_for(owner_plan)
+
+    from datetime import datetime, timezone
+    month_start = datetime.now(timezone.utc).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    count_row = await db.execute(
+        select(func.count())
+        .select_from(Review)
+        .where(Review.project_id == project_id)
+        .where(Review.mode.in_(("speed", "depth")))
+        .where(Review.created_at >= month_start)
+    )
+    return {
+        "reviews_used_this_month": int(count_row.scalar() or 0),
+        "reviews_per_month": limits.reviews_per_month,  # None = unlimited
+        "plan": owner_plan,
+    }
 
 
 # ── POST /api/projects/{project_id}/review ───────────────────────────────────
@@ -667,21 +704,37 @@ async def review_stream(websocket: WebSocket, review_id: str):
     print(f"[review-ws] Stream WebSocket connecting for review {review_id}")
     await websocket.accept()
     print(f"[review-ws] Stream WebSocket ACCEPTED for review {review_id}")
-    r = await aioredis.from_url(settings.redis_url)
+    r = await aioredis.from_url(
+        settings.redis_url,
+        socket_keepalive=True,       # detect dead TCP connections
+        health_check_interval=30,    # periodic PING keeps the idle pub/sub alive
+    )
     try:
         async with r.pubsub() as pubsub:
             await pubsub.subscribe(f"review:{review_id}")
-            async for msg in pubsub.listen():
-                if msg["type"] == "message":
-                    data_bytes = msg["data"]
-                    text = data_bytes if isinstance(data_bytes, str) else data_bytes.decode()
-                    try:
-                        await websocket.send_text(text)
-                    except Exception:
-                        # Client disconnected — stop streaming
-                        break
-                    parsed = json.loads(text)
-                    if parsed.get("stage") in ("done", "error"):
-                        break
+            while True:
+                try:
+                    msg = await pubsub.get_message(
+                        ignore_subscribe_messages=True, timeout=15
+                    )
+                except (redis_exc.TimeoutError, redis_exc.ConnectionError):
+                    # Idle gap or transient Redis blip — keep the stream open.
+                    continue
+                if msg is None:
+                    continue  # no event this poll window
+                data_bytes = msg["data"]
+                text = data_bytes if isinstance(data_bytes, str) else data_bytes.decode()
+                try:
+                    await websocket.send_text(text)
+                except Exception:
+                    # Client disconnected — stop streaming
+                    break
+                parsed = json.loads(text)
+                if parsed.get("stage") in ("done", "error"):
+                    break
     finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
         await r.aclose()

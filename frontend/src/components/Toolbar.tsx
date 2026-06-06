@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -37,6 +37,24 @@ function SignalBar({ score, dim = false }: { score: 1 | 2 | 3; dim?: boolean }) 
   );
 }
 
+// How the model dropdown orders its rows. "optimal" balances both axes
+// (intelligence + speed), "intelligence" leads with reasoningScore, "latency"
+// leads with speedScore (highest = fastest / lowest latency). Disabled models
+// always sink to the bottom regardless of the chosen sort.
+type ModelSort = "optimal" | "intelligence" | "latency";
+// Under the "Optimal" sort this model is pinned to the very top as the
+// recommended balanced pick (it's also the default selectedModel), ahead of
+// what its raw intelligence+speed total would earn it.
+const OPTIMAL_PIN_MODEL_ID = "deepseek/deepseek-v4-flash";
+// The single model free-plan users may select; every other model is locked
+// behind Plus/Pro and shown greyed with an "Available in Plus / Pro" hint.
+const FREE_TIER_MODEL_ID = "deepseek/deepseek-v4-flash";
+const SORT_OPTIONS: { key: ModelSort; label: string; Icon: typeof Brain; title: string }[] = [
+  { key: "optimal", label: "Optimal", Icon: Scale, title: "Best balance of intelligence and speed" },
+  { key: "intelligence", label: "Intelligence", Icon: Brain, title: "Smartest models first" },
+  { key: "latency", label: "Latency", Icon: Zap, title: "Fastest (lowest-latency) models first" },
+];
+
 export default function Toolbar() {
   const {
     compilationStatus, isDirty, wsConnected, theme, setTheme,
@@ -46,6 +64,7 @@ export default function Toolbar() {
     appMode, setAppMode, setReviewPhase,
   } = useEditorStore();
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
+  const [modelSort, setModelSort] = useState<ModelSort>("optimal");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -73,7 +92,7 @@ export default function Toolbar() {
   // Plan/role-derived flags. canUseAI gates the model selector (no point in
   // picking a model if AI is locked); canCompile already encodes role here
   // so we keep the existing variable name for the compile button.
-  const { canUseAI, aiTooltip } = useEntitlements();
+  const { canUseAI, aiTooltip, isPaid } = useEntitlements();
 
   const canCompile = myRole === "owner" || myRole === "editor";
 
@@ -200,10 +219,11 @@ export default function Toolbar() {
         {/* Peer-compile hint — only renders when a collaborator just compiled. */}
         <PeerCompileHint />
 
-        {/* Model selector (writing mode only). Disabled — not hidden — when
-            !canUseAI so non-paid users / wrong-role users see the affordance
-            but get an upsell tooltip. Picking a model with AI locked would
-            be useless, so we block opening the dropdown entirely. */}
+        {/* Model selector (writing + research modes — hidden in review).
+            Disabled — not hidden — when !canUseAI so non-paid users / wrong-role
+            users see the affordance but get an upsell tooltip. Picking a model
+            with AI locked would be useless, so we block opening the dropdown
+            entirely. */}
         {appMode !== "review" && <div className="relative" ref={dropdownRef}>
           <button
             onClick={() => { if (canUseAI) setModelDropdownOpen(!modelDropdownOpen); }}
@@ -219,26 +239,81 @@ export default function Toolbar() {
 
           {canUseAI && modelDropdownOpen && (
             <div
-              className="card absolute right-0 top-full mt-1 w-80 z-50 animate-fadeIn overflow-hidden"
+              className="card absolute right-0 top-full mt-1 w-96 z-50 animate-fadeIn overflow-hidden"
               style={{ padding: 0 }}
             >
-              {/* Sort: enabled first (by reasoning+speed total, then reasoning),
-                  disabled at the bottom. `hideInModes` entries are filtered out
-                  entirely so they don't clutter the dropdown for a mode that
-                  doesn't support them. */}
+              {/* Header: legend (what the two per-row gauges mean) + the sort
+                  control. The Brain gauge reads intelligence, the Zap gauge
+                  reads speed; the sort picks which axis orders the list. */}
+              <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--rule)", display: "flex", flexDirection: "column", gap: 7 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 14, fontSize: 10, color: "var(--ink-3)" }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <Brain size={11} /> Intelligence
+                  </span>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <Zap size={11} /> Speed
+                  </span>
+                </div>
+                <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 7, overflow: "hidden", padding: 2, gap: 2, background: "var(--bg)" }}>
+                  {SORT_OPTIONS.map(({ key, label, Icon, title }) => {
+                    const active = modelSort === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setModelSort(key)}
+                        title={title}
+                        style={{
+                          flex: 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 4,
+                          padding: "4px 6px", borderRadius: 5, border: "none", cursor: "pointer",
+                          fontSize: 11, fontWeight: 600, whiteSpace: "nowrap",
+                          background: active ? "var(--bg-2)" : "transparent",
+                          color: active ? "var(--ink)" : "var(--ink-3)",
+                          boxShadow: active ? "0 1px 2px rgba(0,0,0,.06)" : "none",
+                          transition: "all .12s",
+                        }}
+                      >
+                        <Icon size={11} /> {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {/* Enabled models first; within them, the chosen sort orders by
+                  intelligence, latency (highest speedScore = fastest), or the
+                  two combined. Disabled rows always sink to the bottom.
+                  `hideInModes` entries are filtered out entirely so they don't
+                  clutter the dropdown for a mode that doesn't support them. */}
               {AVAILABLE_MODELS
                 .filter(model => !model.hideInModes?.includes(appMode))
-                .map(model => ({
-                  model,
-                  isDisabled: !!model.disabled || !!model.disabledInModes?.includes(appMode),
-                  totalScore: (model.reasoningScore ?? 0) + (model.speedScore ?? 0),
-                }))
+                .map(model => {
+                  const modeLocked = !!model.disabledInModes?.includes(appMode);
+                  // Free plan: only the one allowed model stays selectable;
+                  // the rest are locked behind Plus/Pro.
+                  const planLocked = !isPaid && model.id !== FREE_TIER_MODEL_ID;
+                  const isDisabled = !!model.disabled || modeLocked || planLocked;
+                  const disabledLabel = model.disabled
+                    ? "Coming soon"
+                    : modeLocked
+                      ? "Unavailable in this mode"
+                      : planLocked
+                        ? "Available in Plus / Pro"
+                        : null;
+                  return { model, isDisabled, disabledLabel };
+                })
                 .sort((a, b) => {
                   if (a.isDisabled !== b.isDisabled) return a.isDisabled ? 1 : -1;
-                  if (a.totalScore !== b.totalScore) return b.totalScore - a.totalScore;
-                  return (b.model.reasoningScore ?? 0) - (a.model.reasoningScore ?? 0);
+                  const ar = a.model.reasoningScore ?? 0, as_ = a.model.speedScore ?? 0;
+                  const br = b.model.reasoningScore ?? 0, bs = b.model.speedScore ?? 0;
+                  if (modelSort === "intelligence") return br - ar || bs - as_;
+                  if (modelSort === "latency") return bs - as_ || br - ar;
+                  // optimal: pin the recommended pick on top, then combined
+                  // total with intelligence breaking ties.
+                  const aPin = a.model.id === OPTIMAL_PIN_MODEL_ID, bPin = b.model.id === OPTIMAL_PIN_MODEL_ID;
+                  if (aPin !== bPin) return aPin ? -1 : 1;
+                  return (br + bs) - (ar + as_) || br - ar;
                 })
-                .map(({ model, isDisabled }) => (
+                .map(({ model, isDisabled, disabledLabel }) => (
                     <button
                       key={model.id}
                       onClick={() => { if (!isDisabled) { setSelectedModel(model.id); setModelDropdownOpen(false); } }}
@@ -259,9 +334,13 @@ export default function Toolbar() {
                       }}
                     >
                       <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", flex: 1, minWidth: 0 }}>
-                        <span style={{ fontWeight: 600 }}>{model.name} {isDisabled && <span style={{ fontSize: 9, color: "var(--ink-4)", fontWeight: 400 }}>{model.disabled ? "Coming soon" : "Unavailable in this mode"}</span>}</span>
-                        <span style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
+                        <span style={{ fontWeight: 600 }}>{model.name} {isDisabled && disabledLabel && <span style={{ fontSize: 9, color: "var(--ink-4)", fontWeight: 400 }}>{disabledLabel}</span>}</span>
+                        <span
+                          title="Input / output price per 1M tokens"
+                          style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}
+                        >
                           {model.inputPrice} / {model.outputPrice}
+                          <span style={{ color: "var(--ink-4)" }}> /1M tokens</span>
                         </span>
                       </span>
                       {/* Two signal bars: reasoning (brain) + speed (lightning).
@@ -270,7 +349,7 @@ export default function Toolbar() {
                       {(model.reasoningScore || model.speedScore) && (
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                           <span
-                            title={`Reasoning: ${model.reasoningScore ?? "?"}/3`}
+                            title={`Intelligence: ${model.reasoningScore ?? "?"}/3`}
                             style={{ display: "inline-flex", alignItems: "center", gap: 3, color: isDisabled ? "var(--ink-4)" : "var(--ink-3)" }}
                           >
                             <Brain size={11} />

@@ -77,6 +77,38 @@ _pause_context: dict[str, str] = {}
 # Reset at the top of each run; checked inside search_and_index against settings.research_paper_budget.
 _session_indexed_count: dict[str, int] = {}
 
+# Per-session citation registry: project_id -> {paper_id(str): citation_number(int)}.
+# We hand the model a STABLE bracketed number for every paper it sees (start
+# collection, search results, collection summary) and tell it to cite by that
+# number. The number→paper_id map is returned to the client so a clicked
+# citation resolves to the exact paper — fixing the old "[Author, Year]" fuzzy
+# match that collided whenever papers shared a surname+year. dict preserves
+# insertion order; one research run per project (enforced by the WS in-flight
+# guard) makes this module-level state safe.
+_citation_registry: dict[str, dict[str, int]] = {}
+
+
+def _reset_citation_registry(project_id: str) -> None:
+    _citation_registry[project_id] = {}
+
+
+def _cite_num(project_id: str, paper_id) -> int:
+    """Return this paper's stable citation number, assigning the next one on
+    first sight. Idempotent per paper_id within a run."""
+    reg = _citation_registry.setdefault(project_id, {})
+    pid = str(paper_id)
+    n = reg.get(pid)
+    if n is None:
+        n = len(reg) + 1
+        reg[pid] = n
+    return n
+
+
+def _citation_map(project_id: str) -> list[dict]:
+    """[{n, id}] for everything cited-able this run — shipped to the client."""
+    reg = _citation_registry.get(project_id, {})
+    return [{"n": n, "id": pid} for pid, n in reg.items()]
+
 
 class _BudgetExceeded(Exception):
     """Raised inside search_and_index when the per-session paper cap is hit."""
@@ -327,18 +359,38 @@ async def search_and_index(
             f"(session total: {_session_indexed_count[pid]})"
         )
 
-    # Return summary for the LLM
+    # Return summary for the LLM. Attach a STABLE citation number to each paper
+    # (keyed by DB id) so the model cites [n] and the client resolves the click
+    # to the exact paper — replacing the old ambiguous [Author, Year] match.
+    # One id lookup for every title we're about to surface (new + already-have).
+    titles = [p.get("title", "") for p in papers if p.get("title")]
+    title_to_id: dict[str, str] = {}
+    if titles:
+        async with AsyncSessionLocal() as db:
+            id_rows = await db.execute(
+                select(ResearchPaper.id, ResearchPaper.title).where(
+                    ResearchPaper.project_id == pid,
+                    ResearchPaper.title.in_(titles),
+                )
+            )
+            title_to_id = {t: str(i) for i, t in id_rows.all()}
+
     summaries = []
     for p in papers:
         abstract = p.get("abstract") or p.get("snippet", "")
-        summaries.append({
+        entry = {
             "title": p.get("title", ""),
             "authors": p.get("authors", ""),
             "year": p.get("year"),
             "venue": p.get("venue", ""),
             "citations": p.get("citations", 0),
             "abstract": abstract[:500] if abstract else "",
-        })
+        }
+        db_id = title_to_id.get(p.get("title", ""))
+        if db_id:
+            entry["n"] = _cite_num(pid, db_id)
+            entry["cite_as"] = f"[{entry['n']}]"
+        summaries.append(entry)
     return json.dumps({"indexed": indexed, "total_found": len(papers), "papers": summaries})
 
 
@@ -367,8 +419,11 @@ async def get_collection_summary() -> str:
     summaries = []
     for p in papers:
         abstract = p.abstract or ""
+        n = _cite_num(pid, p.id)
         summaries.append({
             "id": str(p.id),
+            "n": n,
+            "cite_as": f"[{n}]",
             "title": p.title,
             "authors": p.authors,
             "year": p.year,
@@ -492,7 +547,7 @@ Your workflow:
 4. If a question can't be answered from the current collection, search for more papers automatically
 
 Writing rules:
-- Reference papers by [Author, Year] format
+- CITATIONS: Every paper you reference has a citation number shown as a leading [n] (in the indexed-collection list, in search_and_index results, and in get_collection_summary output). ALWAYS cite using that exact bracketed number, e.g. "as shown in [12]". You may add author-year for readability after the number — "[12] (Pham et al., 2025)" — but the [n] is required. Only cite numbers that actually appear in the material above; never invent a number. If a paper genuinely has no number, refer to it by title instead of guessing.
 - For comparison tables, use markdown table syntax
 - Use specific details from paper abstracts — never fabricate
 - If a paper's abstract is unavailable, say so
@@ -533,6 +588,7 @@ async def run_research_agent(
     clear_cancel_flag(project_id)
     clear_answer_now_flag(project_id)
     _session_indexed_count[project_id] = 0
+    _reset_citation_registry(project_id)
     _current_project_id_ctx.set(project_id)
     rlog = ResearchLogger(project_id, user_instruction)
     _rlog_ctx.set(rlog)
@@ -558,10 +614,12 @@ async def run_research_agent(
         **llm_kwargs,
     )
 
-    # Inject existing collection so LLM knows what's already indexed
+    # Inject existing collection so LLM knows what's already indexed. Select the
+    # id too so each paper gets a stable citation number ([n]) the model can cite
+    # and the client can resolve unambiguously.
     async with AsyncSessionLocal() as db:
         existing_rows = await db.execute(
-            select(ResearchPaper.title, ResearchPaper.year, ResearchPaper.authors)
+            select(ResearchPaper.id, ResearchPaper.title, ResearchPaper.year, ResearchPaper.authors)
             .where(ResearchPaper.project_id == project_id)
             .order_by(ResearchPaper.created_at.desc())
         )
@@ -571,8 +629,10 @@ async def run_research_agent(
     stored_pause = _pause_context.pop(project_id, None)
 
     if existing_papers:
-        lines = [f"- {r[0]} ({r[2].split(',')[0] if r[2] else '?'}, {r[1] or '?'})"
-                 for r in existing_papers[:60]]
+        lines = [
+            f"[{_cite_num(project_id, r[0])}] {r[1]} ({r[3].split(',')[0] if r[3] else '?'}, {r[2] or '?'})"
+            for r in existing_papers[:60]
+        ]
         if stored_pause:
             # Resuming after pause: give the agent full session context and let it decide.
             # Do NOT append "Search for papers NOT already in this list" — the agent already
@@ -580,7 +640,8 @@ async def run_research_agent(
             collection_ctx = stored_pause
         else:
             collection_ctx = (
-                f"Already indexed in this collection ({len(existing_papers)} papers):\n"
+                f"Already indexed in this collection ({len(existing_papers)} papers). "
+                "The leading [n] is each paper's citation number — cite papers using it:\n"
                 + "\n".join(lines)
                 + "\n\nSearch for papers NOT already in this list. "
                   "If the user asks about the current collection, use get_collection_summary."
@@ -870,9 +931,9 @@ async def run_research_agent(
                 f"- Searches run:\n{query_lines}\n"
                 f"- Papers indexed: {total} (top venues: {top_venues})\n"
                 f"- Top papers by citations:\n{paper_lines}\n\n"
-                f"Already indexed paper list:\n"
+                f"Already indexed paper list (leading [n] is the citation number):\n"
                 + "\n".join(
-                    f"- {r[0]} ({r[2].split(',')[0] if r[2] else '?'}, {r[1] or '?'})"
+                    f"[{_cite_num(project_id, r[0])}] {r[1]} ({r[3].split(',')[0] if r[3] else '?'}, {r[2] or '?'})"
                     for r in existing_papers[:60]
                 )
             )
@@ -942,12 +1003,14 @@ async def run_research_agent(
                     pass
 
         # Same shape as the collection_ctx the loop saw, so Phase B has the
-        # same view of "what's already indexed" as Phase A did.
+        # same view of "what's already indexed" as Phase A did. Tuple is
+        # (id, title, year, authors); the leading [n] is the citation number.
         if existing_papers:
             existing_block = (
-                f"Already indexed in this collection ({len(existing_papers)} papers):\n"
+                f"Already indexed in this collection ({len(existing_papers)} papers). "
+                "The leading [n] is each paper's citation number — cite papers using it:\n"
                 + "\n".join(
-                    f"- {r[0]} ({r[2].split(',')[0] if r[2] else '?'}, {r[1] or '?'})"
+                    f"[{_cite_num(project_id, r[0])}] {r[1]} ({r[3].split(',')[0] if r[3] else '?'}, {r[2] or '?'})"
                     for r in existing_papers[:60]
                 )
             )
@@ -1009,4 +1072,7 @@ async def run_research_agent(
     return {
         "response_message": final_content,
         "messages": [AIMessage(content=final_content)],
+        # number→paper_id map for every paper the model could cite this turn;
+        # the client resolves [n] citations against it (see ResearchChat).
+        "citations": _citation_map(project_id),
     }

@@ -62,6 +62,13 @@ class Comment(Base):
         UUID(as_uuid=True), ForeignKey("comments.id", ondelete="CASCADE"), nullable=True
     )
     line_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Precise selection anchor (1-indexed, line_number is the start line). Lets the
+    # UI highlight the EXACT commented text instead of the whole line. All nullable
+    # so legacy comments (and replies, which have no anchor) keep working.
+    start_col: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_line: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_col: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    selected_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     resolved: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(

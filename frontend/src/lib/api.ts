@@ -500,11 +500,20 @@ export async function createComment(
   content: string,
   lineNumber?: number,
   parentId?: string,
+  anchor?: { startCol?: number; endLine?: number; endCol?: number; selectedText?: string },
 ): Promise<Comment> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/comments`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ content, line_number: lineNumber, parent_id: parentId }),
+    body: JSON.stringify({
+      content,
+      line_number: lineNumber,
+      parent_id: parentId,
+      start_col: anchor?.startCol,
+      end_line: anchor?.endLine,
+      end_col: anchor?.endCol,
+      selected_text: anchor?.selectedText,
+    }),
   });
   check401(res); if (!res.ok) throw new Error("Failed to create comment");
   const data = await res.json();
@@ -868,7 +877,14 @@ export async function saveResearchContent(projectId: string, content: object): P
   check401(res); if (!res.ok) throw new Error("Failed to save content");
 }
 
+// 50 MB — keep in sync with the proxy client_max_body_size and the editor
+// upload cap (backend MAX_UPLOAD_BYTES in app/routers/files.py).
+export const MAX_PDF_UPLOAD_BYTES = 50 * 1024 * 1024;
+
 export async function uploadPaperPdf(projectId: string, paperId: string, file: File): Promise<void> {
+  if (file.size > MAX_PDF_UPLOAD_BYTES) {
+    throw new Error("PDF is too large (max 50 MB).");
+  }
   const formData = new FormData();
   formData.append("file", file);
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`, {
@@ -887,10 +903,20 @@ export function getPaperStreamUrl(projectId: string, paperId: string): string {
   return `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`;
 }
 
+// Fetch the paper's PDF with saved highlights baked in as annotations. Uses a
+// fetch (not a plain <a download>) so the Bearer token is sent.
+export async function downloadHighlightedPdf(projectId: string, paperId: string): Promise<Blob> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf/highlighted`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to generate highlighted PDF");
+  return res.blob();
+}
+
 type SavedChatMessage = {
   role: string;
   content: string;
   timestamp: string;
+  citations?: { n: number; id: string }[];
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
 };
 
@@ -906,15 +932,26 @@ export async function saveResearchChatHistory(projectId: string, messages: Saved
   }).catch(() => {});
 }
 
-export async function fetchResearchNotes(projectId: string): Promise<{ notes: Array<{ id: string; color: string; subject: string; text: string; time: string }> }> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, { headers: authHeaders() });
-  check401(res); if (!res.ok) return { notes: [] };
-  return res.json();
+export interface ResearchHighlight {
+  id: string;
+  paper_id: string;
+  color: string;   // HL_COLORS id, e.g. "hl-y"
+  quote: string;
+  page: number;    // PDF page; 0 = abstract
 }
 
-export async function saveResearchNotes(projectId: string, notes: Array<{ id: string; color: string; subject: string; text: string; time: string }>): Promise<void> {
+type ResearchNote = { id: string; color: string; subject: string; text: string; time: string };
+
+export async function fetchResearchNotes(projectId: string): Promise<{ notes: ResearchNote[]; highlights: ResearchHighlight[] }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, { headers: authHeaders() });
+  check401(res); if (!res.ok) return { notes: [], highlights: [] };
+  const data = await res.json();
+  return { notes: data.notes ?? [], highlights: data.highlights ?? [] };
+}
+
+export async function saveResearchNotes(projectId: string, notes: ResearchNote[], highlights: ResearchHighlight[] = []): Promise<void> {
   await fetch(`${API_BASE}/api/projects/${projectId}/research/notes`, {
-    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ notes }),
+    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ notes, highlights }),
   }).catch(() => {});
 }
 
@@ -969,12 +1006,21 @@ export async function fetchDashboardStats(): Promise<{
 
 // ─── Usage API ──────────────────────────────────────────────────────────────
 
-import type { UsageSummary } from "./types";
+import type { UsageSummary, ReviewUsage } from "./types";
 
 export async function fetchUsage(): Promise<UsageSummary> {
   const res = await fetch(`${API_BASE}/api/usage`, { headers: authHeaders() });
   check401(res);
   if (!res.ok) throw new Error("Failed to fetch usage");
+  return res.json();
+}
+
+// Monthly Speed/Deep review cap status for a project — used to disable the
+// Start button once the cap is hit.
+export async function fetchReviewUsage(projectId: string): Promise<ReviewUsage> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/review-usage`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to fetch review usage");
   return res.json();
 }
 
@@ -1069,4 +1115,28 @@ export async function uploadForReview(file: File): Promise<{ project_id: string 
   const data = await res.json();
   invalidateReviewProjects();
   return data;
+}
+
+// Support — submit a help request (title + message + optional screenshot/PDF).
+// Multipart so the optional attachment rides along in a single request.
+export async function submitSupportRequest(
+  title: string,
+  message: string,
+  file?: File | null,
+): Promise<{ request_id: string; created_at: string }> {
+  const formData = new FormData();
+  formData.append("title", title);
+  formData.append("message", message);
+  if (file) formData.append("file", file);
+  const res = await fetch(`${API_BASE}/api/support/requests`, {
+    method: "POST",
+    headers: authHeaders(),
+    body: formData,
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to submit" }));
+    throw new Error(err.detail || "Failed to submit support request");
+  }
+  return res.json();
 }

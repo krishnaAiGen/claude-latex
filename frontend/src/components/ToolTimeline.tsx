@@ -1,5 +1,7 @@
 "use client";
 
+import { Asterisk } from "lucide-react";
+
 export interface TimelineEntry {
   label: string;
   message: string;
@@ -12,16 +14,41 @@ interface Props {
   isRunning?: boolean;
 }
 
+/* Calm "alive" indicator — keeps moving even when no new events arrive, so the
+   stream never looks dead during long gaps between review steps. A small
+   twinkling asterisk + a halo dot that breathes outward and inward + the
+   "Scholaring…" label with a soft shimmer sweep (no flicker). */
+export function ScholarStatus({ inline = false }: { inline?: boolean }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 7, padding: inline ? 0 : "4px 0" }}>
+      <span
+        className="scholar-pulse-dot"
+        style={{
+          width: 7, height: 7, borderRadius: "50%", flexShrink: 0,
+          background: "var(--accent)", color: "var(--accent)", display: "inline-block",
+        }}
+      />
+      <Asterisk
+        size={13}
+        strokeWidth={2.5}
+        className="scholar-twinkle"
+        style={{ color: "var(--accent)", flexShrink: 0 }}
+      />
+      <span
+        className="scholar-shimmer"
+        style={{ fontSize: 12, fontFamily: "var(--font-mono)", letterSpacing: ".04em" }}
+      >
+        Scholaring…
+      </span>
+    </div>
+  );
+}
+
 export default function ToolTimeline({ entries, isRunning }: Props) {
   if (entries.length === 0 && isRunning) {
     return (
-      <div style={{ color: "var(--ink-3)", fontSize: 12, padding: 12, display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ display: "inline-flex", gap: 3 }}>
-          {[0, 1, 2].map(i => (
-            <span key={i} className="thinking-dot" style={{ background: "var(--accent-3)", width: 5, height: 5, borderRadius: "50%", animationDelay: `${i * 0.15}s` }} />
-          ))}
-        </span>
-        <span>Initializing tools…</span>
+      <div style={{ padding: 12 }}>
+        <ScholarStatus inline />
       </div>
     );
   }
@@ -97,7 +124,35 @@ export default function ToolTimeline({ entries, isRunning }: Props) {
         );
       })}
 
-      {/* The current dot itself pulses (timeline-current-dot class) — no separate bottom indicator needed. */}
+      {/* Live "Scholaring…" step pinned to the bottom of the timeline while the
+          background task runs — its halo dot sits on the timeline line so the
+          stream keeps breathing even during long idle gaps between events. */}
+      {isRunning && (
+        <div className="fadein" style={{ position: "relative", paddingTop: 6 }}>
+          <span
+            className="scholar-pulse-dot"
+            style={{
+              position: "absolute", left: -24, top: 11,
+              width: 10, height: 10, borderRadius: "50%",
+              background: "var(--accent)", color: "var(--accent)", zIndex: 1,
+            }}
+          />
+          <div style={{ display: "flex", alignItems: "center", gap: 7, padding: "4px 0" }}>
+            <Asterisk
+              size={13}
+              strokeWidth={2.5}
+              className="scholar-twinkle"
+              style={{ color: "var(--accent)", flexShrink: 0 }}
+            />
+            <span
+              className="scholar-shimmer"
+              style={{ fontSize: 12, fontFamily: "var(--font-mono)", letterSpacing: ".04em" }}
+            >
+              Scholaring…
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -125,9 +125,34 @@ export default function LandingFooter() {
               fontSize: 11,
               color: "var(--ink-3)",
               letterSpacing: ".06em",
+              display: "flex",
+              gap: 8,
+              alignItems: "center",
+              flexWrap: "wrap",
             }}
           >
-            © 2026 Academic OS, Inc. All rights reserved. · v1.0.0
+            <span>© 2026 Academic OS, Inc. All rights reserved. · v1.0.0</span>
+            <span style={{ opacity: 0.5 }}>·</span>
+            <span>
+              Built by Krishna Yadav ·{" "}
+              <a
+                href="https://scholar.google.com/citations?user=y6-LtiIAAAAJ&hl=en"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: "var(--ink-2)", textDecoration: "none" }}
+              >
+                Google Scholar
+              </a>{" "}
+              ·{" "}
+              <a
+                href="https://www.linkedin.com/in/krishna-yadav-434324192/"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: "var(--ink-2)", textDecoration: "none" }}
+              >
+                LinkedIn
+              </a>
+            </span>
           </div>
           <div
             style={{

@@ -26,6 +26,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db import AsyncSessionLocal
 from app.models.collab import CollabDocument
+from app.services.udiff import (
+    ApplyResult,
+    apply_udiff,
+    minimal_char_edits,
+    parse_udiff,
+)
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
@@ -159,6 +165,67 @@ class CollabSession:
                 files[file_path] = Text(new_text)
         self.pending_updates += 1
         return self.ydoc.get_update(state_before)
+
+    def apply_udiff_to_file(
+        self, file_path: str, udiff: str, fallback_text: str = ""
+    ) -> tuple[bytes | None, ApplyResult]:
+        """Apply a unified diff to a file's live Y.Text as MINIMAL, RE-ANCHORED
+        localized splices — the CRDT-safe alternative to replace_file_text's
+        whole-file delete+insert.
+
+        Two properties this buys us versus a full replace:
+        1. Re-anchoring: the diff is applied against the file's CURRENT live text
+           (not the snapshot the AI generated it from), using udiff's tolerant
+           4-tier cascade. So edits a collaborator made *during* the review window
+           are honoured, and a hunk whose context drifted still lands.
+        2. Locality: only the changed character spans are spliced, so concurrent
+           edits in untouched regions of the file merge cleanly instead of being
+           swallowed by a document-spanning delete.
+
+        Returns (update_bytes_to_broadcast | None, ApplyResult). ApplyResult.failed
+        lists hunks that could not be anchored — the caller surfaces those to the
+        user; the document is left unchanged at those positions. Returns
+        (None, result) when the diff is a no-op against current text.
+
+        `fallback_text` is the base content to use when the file is not yet in the
+        live Y.Map (no client has opened it this session) — typically the text the
+        edit tool read from S3. With no live editors there is no concurrency to
+        protect, so the new content is written in one shot.
+        """
+        empty = ApplyResult(document="")
+        if self.kind != "latex" or not file_path:
+            return None, empty
+
+        files = self.ydoc.get(LATEX_FILES_KEY, type=Map)
+        in_map = file_path in files
+        current = self.materialize_file_text(file_path) if in_map else (fallback_text or "")
+
+        hunks = parse_udiff(udiff)
+        if not hunks:
+            return None, ApplyResult(document=current)
+        result = apply_udiff(current, hunks)
+        new_text = result.document
+        if new_text == current:
+            return None, result
+
+        state_before = self.ydoc.get_state()
+        with self.ydoc.transaction():
+            if in_map:
+                ytext = files[file_path]
+                # Localized splices, applied high-offset-first so earlier offsets
+                # stay valid as later spans are edited.
+                for start, end, repl in sorted(
+                    minimal_char_edits(current, new_text), reverse=True
+                ):
+                    if end > start:
+                        del ytext[start:end]
+                    if repl:
+                        ytext.insert(start, repl)
+            else:
+                # Not live yet → no concurrent editors; seed the whole file.
+                files[file_path] = Text(new_text)
+        self.pending_updates += 1
+        return self.ydoc.get_update(state_before), result
 
     # ─── State sync (Yjs protocol step 1 / 2) ───────────────────────────
 

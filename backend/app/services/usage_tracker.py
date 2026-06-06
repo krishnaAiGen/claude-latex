@@ -72,7 +72,13 @@ RESERVATION_CREDITS = 300.0
 # Pending rows older than this are promoted to committed by the sweeper. The
 # committed-at-reservation-cost outcome prevents an indefinite quota lock if a
 # request never reaches void_reservation (worker crash, OS kill, etc.).
-STALE_RESERVATION_SECONDS = 300
+# Must sit comfortably above the longest legitimate agent run: a research /
+# multi-step writing call can stream for many minutes, and promoting its hold
+# mid-flight makes it count as committed against concurrent same-user gating.
+# void_reservation deletes the hold regardless of status, so a promoted hold no
+# longer leaks — but a longer fuse keeps in-flight holds out of the committed
+# total for normal long calls while still catching genuine crashes.
+STALE_RESERVATION_SECONDS = 1800
 
 # Context vars to pass user/project/reservation through the agent graph.
 # `billed_user_id` is set by check_quota — usually the project owner, equal to
@@ -383,20 +389,31 @@ async def check_quota(
 
 
 async def void_reservation(reservation_id: str | None) -> None:
-    """Delete a pending reservation row. Safe to call repeatedly or with None.
+    """Delete a reservation row by id. Safe to call repeatedly or with None.
 
     Called by request handlers in finally blocks once the real usage row has
     been written (or the request bailed before any LLM call).
+
+    Deletes by id REGARDLESS of status. A long call (> STALE_RESERVATION_SECONDS)
+    can have its still-in-flight hold promoted from 'pending' to 'committed' by
+    sweep_stale_reservations() before the handler reaches this finally. Filtering
+    on status='pending' (as we used to) left that promoted hold undeleted, so the
+    call was double-billed: the full RESERVATION_CREDITS hold PLUS its real usage
+    row, leaking up to ~300 phantom credits per long call.
+    `reservation_id` is the unique id of the reservation row only — real usage
+    rows have distinct ids — so deleting by id alone never touches real usage.
+
+    This does NOT reopen the free-quota exploit the sweeper guards: that case is
+    a worker crash where void_reservation is never called at all, so nothing
+    deletes the promoted-to-committed hold. This change only affects the normal
+    completion path, where the hold must always be released.
     """
     if not reservation_id:
         return
     try:
         async with AsyncSessionLocal() as db:
             await db.execute(
-                delete(TokenUsage).where(
-                    TokenUsage.id == reservation_id,
-                    TokenUsage.status == "pending",
-                )
+                delete(TokenUsage).where(TokenUsage.id == reservation_id)
             )
             await db.commit()
     except Exception as e:

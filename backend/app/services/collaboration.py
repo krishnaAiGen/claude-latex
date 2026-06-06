@@ -407,6 +407,10 @@ async def get_comments(db: AsyncSession, project_id: str) -> list[dict]:
                 "userName": ru.name or ru.email,
                 "parentId": str(r.parent_id),
                 "lineNumber": r.line_number,
+                "startCol": r.start_col,
+                "endLine": r.end_line,
+                "endCol": r.end_col,
+                "selectedText": r.selected_text,
                 "content": r.content,
                 "resolved": r.resolved,
                 "replies": [],
@@ -420,6 +424,10 @@ async def get_comments(db: AsyncSession, project_id: str) -> list[dict]:
             "userName": user.name or user.email,
             "parentId": None,
             "lineNumber": comment.line_number,
+            "startCol": comment.start_col,
+            "endLine": comment.end_line,
+            "endCol": comment.end_col,
+            "selectedText": comment.selected_text,
             "content": comment.content,
             "resolved": comment.resolved,
             "replies": replies,
@@ -435,6 +443,10 @@ async def create_comment(
     content: str,
     line_number: int | None = None,
     parent_id: str | None = None,
+    start_col: int | None = None,
+    end_line: int | None = None,
+    end_col: int | None = None,
+    selected_text: str | None = None,
 ) -> Comment:
     comment = Comment(
         id=uuid.uuid4(),
@@ -442,6 +454,10 @@ async def create_comment(
         user_id=user_id,
         parent_id=parent_id,
         line_number=line_number,
+        start_col=start_col,
+        end_line=end_line,
+        end_col=end_col,
+        selected_text=selected_text,
         content=content,
     )
     db.add(comment)

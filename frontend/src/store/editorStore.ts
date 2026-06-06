@@ -8,6 +8,7 @@ import type {
   CompilationError,
   DiffEntry,
   FileDiffEntry,
+  UnifiedReview,
   FileNode,
   PresenceUser,
   SelectionContext,
@@ -30,6 +31,10 @@ interface AuthUser {
   onboarding_completed?: boolean;
   has_reviewed?: boolean;
   has_seen_tour?: boolean;
+  // Collected at signup, editable in account settings.
+  role?: string | null;
+  organization?: string | null;
+  institution?: string | null;
   // Billing — populated by /auth/me, /auth/verify-otp, /auth/google.
   // Used by useEntitlements to derive isPaid, isPro, canUseAI, etc.
   plan?: "free" | "plus" | "pro" | "unlimited";
@@ -97,7 +102,9 @@ interface EditorStore {
 
   // Editor selection
   selectedText: string | null;
-  selectionRange: { startLine: number; endLine: number } | null;
+  // startCol/endCol are 1-indexed columns within startLine/endLine — used to anchor
+  // a comment to the EXACT selected span (not just the line).
+  selectionRange: { startLine: number; endLine: number; startCol: number; endCol: number } | null;
   // ±N words of text surrounding the selection, captured at selection time
   // (from the PDF page text or the .tex source). Sent with question-mode chat
   // so the AI answers about the selected passage in context.
@@ -123,6 +130,15 @@ interface EditorStore {
   startFileReview: (fileDiffs: FileDiffEntry[]) => void;
   acceptFileReview: () => void;
   rejectFileReview: () => void;
+
+  // Unified editor agent (Claude-Code-style): a single pending proposal shown
+  // inline. Unlike the banners above, the BACKEND applies the edit on Accept and
+  // broadcasts the Y.Doc update — so the frontend only renders the diff and sends
+  // an edit_decision; it never mutates the Y.Text itself.
+  unifiedReview: UnifiedReview | null;
+  autoAcceptEdits: boolean;
+  setUnifiedReview: (review: UnifiedReview | null) => void;
+  setAutoAcceptEdits: (on: boolean) => void;
 
   setMessageServerId: (clientId: string, serverId: string) => void;
   markMessageHasSnapshot: (clientId: string) => void;
@@ -251,7 +267,7 @@ interface EditorStore {
   setSavedContent: (content: string) => void;
   setSelectedText: (
     text: string | null,
-    range: { startLine: number; endLine: number } | null,
+    range: { startLine: number; endLine: number; startCol: number; endCol: number } | null,
     context?: string | null
   ) => void;
   addMessage: (message: ChatMessageData) => void;
@@ -348,6 +364,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     originalLatex: null,
     messageServerIds: {},
     pendingFileEdits: null,
+    unifiedReview: null,
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
   setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>
@@ -387,6 +404,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   pendingPdfUrl: null,
   messageServerIds: {},
   pendingFileEdits: null,
+  unifiedReview: null,
+  autoAcceptEdits: false,
 
   startReview: (proposed, pdfUrl, currentContent) =>
     set((state) => ({
@@ -425,6 +444,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       isAgentProcessing: false,
       compilationStatus: "idle",
     }),
+
+  setUnifiedReview: (review) => set({ unifiedReview: review }),
+  setAutoAcceptEdits: (on) => set({ autoAcceptEdits: on }),
 
   startFileReview: (fileDiffs) => set({ pendingFileEdits: fileDiffs }),
 

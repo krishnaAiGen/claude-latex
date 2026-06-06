@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import { Loader2, BookMarked } from "lucide-react";
 import {
   Panel,
   Group,
@@ -28,6 +28,7 @@ import ReviewChat from "@/components/review/ReviewChat";
 import { ReviewAgentsPanel, ReviewFindingsPanel, ReviewBenchmarksPanel } from "@/components/review/ReviewSidebarPanels";
 import { fetchDocument, fetchUsage } from "@/lib/api";
 import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
+import { useEntitlements } from "@/hooks/useEntitlements";
 
 // fetch project metadata including role, name, mode, owner plan, and a
 // boolean for whether the owner has spendable credits. Mode + owner_plan
@@ -84,6 +85,8 @@ export default function EditorPage() {
     token,
     user,
   } = useEditorStore();
+  // Collections (Research mode + Paper Index) are editor+ only.
+  const { canUseCollections } = useEntitlements();
 
   const [sidebarWidth, setSidebarWidth] = useState(248);
   const sidebarResizing = useRef(false);
@@ -156,13 +159,24 @@ export default function EditorPage() {
     );
   }
 
-  // Research mode: own clean layout — no sidebar, no writing/review tabs
+  // Research mode: own clean layout — no sidebar, no writing/review tabs.
+  // Collections are editor+ only, so commenters/viewers get a locked notice
+  // instead of the research workspace (mirrors the backend 403 on research endpoints).
   if (appMode === "research") {
     return (
       <div className="h-screen flex flex-col">
         <Toolbar />
         <div className="flex-1 flex overflow-hidden">
-          <ResearchModeWrapper projectId={projectId} />
+          {canUseCollections ? (
+            <ResearchModeWrapper projectId={projectId} />
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center" style={{ padding: 24 }}>
+              <BookMarked size={28} style={{ color: "var(--ink-4)" }} />
+              <p className="text-sm" style={{ color: "var(--ink-2)", maxWidth: 360 }}>
+                Research collections are available to editors only. Ask the project owner for editor access to view this collection.
+              </p>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -211,7 +225,7 @@ export default function EditorPage() {
                 {appMode !== "review" && leftTab === "outline"  && <OutlinePanel />}
                 {SOURCE_CONTROL_ENABLED && appMode !== "review" && leftTab === "source"   && <SourceControlPanel projectId={projectId} />}
                 {SOURCE_CONTROL_ENABLED && appMode !== "review" && leftTab === "history"  && <HistoryPanel projectId={projectId} />}
-                {appMode !== "review" && leftTab === "papers"   && <WritingPaperIndexPanel projectId={projectId} />}
+                {appMode !== "review" && leftTab === "papers"   && canUseCollections && <WritingPaperIndexPanel projectId={projectId} />}
                 {/* Review mode panels */}
                 {appMode === "review" && leftTab === "review-agents"     && <ReviewAgentsPanel />}
                 {appMode === "review" && leftTab === "review-findings"   && <ReviewFindingsPanel />}

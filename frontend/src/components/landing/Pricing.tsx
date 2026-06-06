@@ -26,6 +26,7 @@ const PLANS: Plan[] = [
     cta: "Start free",
     features: [
       "500 one-time credits",
+      "DeepSeek V4 Flash only",
       "All three modes — Research, Writing, Review",
       "AI access while credits last — 1 Speed Review/mo, Deep is paid",
       "Latex editor and research editor are always free",
@@ -43,6 +44,7 @@ const PLANS: Plan[] = [
     cta: "Go Plus",
     features: [
       "7,000 credits / month",
+      "All model families — Claude, Gemini, DeepSeek, Kimi",
       "All three modes — full access",
       "Speed & Deep Review — up to 5 / month",
       "AI chat + AI-assisted comment fixes",
@@ -61,6 +63,7 @@ const PLANS: Plan[] = [
     badge: "Most popular",
     features: [
       "13,000 credits / month",
+      "All model families — Claude, Gemini, DeepSeek, Kimi",
       "All three modes — full access",
       "Speed & Deep Review — unlimited",
       "AI chat + AI-assisted comment fixes",

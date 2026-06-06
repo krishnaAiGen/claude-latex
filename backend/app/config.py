@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
     synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
     research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
+    vision_model: str = "google/gemini-3-flash-preview"     # Vision-capable override when an image is attached — the cheap editor models (deepseek-v4-flash) reject image input; Gemini Flash supports both image input and tool-calling for the ReAct loop.
 
     # Editor mode — udiff format with 4-tier tolerant matcher. Primary model
     # emits unified diffs; on any hunk-apply failure, the partially-applied doc
@@ -28,6 +29,13 @@ class Settings(BaseSettings):
     # against the current state (Strategy 2 per-hunk fallback).
     editor_model: str = "deepseek/deepseek-v4-flash"        # cheap-first editing; falls back to editor_fallback_model (Sonnet) on hunk apply failure
     editor_fallback_model: str = "anthropic/claude-sonnet-4-6"  # Sonnet retry when the udiff cascade refuses one or more hunks
+
+    # Unified editor agent — single Claude-Code-style ReAct loop where every
+    # capability (paper search, edit_file, create_file) is a tool, and each
+    # mutating tool SUSPENDS via LangGraph interrupt() for inline Accept/Reject
+    # before the loop continues. Off by default during rollout; when False the
+    # legacy modify_latex / tool_agent / file_editor_agent routing is used.
+    unified_agent: bool = False
 
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
@@ -96,16 +104,27 @@ class Settings(BaseSettings):
     # Redis / Celery
     redis_url: str = "redis://localhost:6379/0"
 
+    # Rate limiting (slowapi, Redis-backed so limits hold across workers/replicas).
+    # Values are slowapi limit strings; ";"-separate multiple windows. Tune via env.
+    # These guard the unauthenticated auth endpoints that send email / create rows,
+    # keyed per-IP — they stop signup-flood / OTP-spray abuse and Resend quota burn.
+    rate_limit_signup: str = "5/minute;20/hour"
+    rate_limit_verify_otp: str = "10/minute;60/hour"
+    # When the app runs behind a TLS-terminating proxy / load balancer (nginx,
+    # Cloudflare, ALB) the client IP is in X-Forwarded-For, not request.client.host.
+    # Set false only if the app is directly internet-exposed with no proxy.
+    trust_proxy_headers: bool = True
+
     # Review pipeline — model assignments per role
-    agent_model: str = "deepseek/deepseek-v4-pro"        # 4 specialist agents (novelty, soundness, rigor, clarity) — was V3.2
+    agent_model: str = "deepseek/deepseek-v4-flash"      # 4 specialist agents (novelty, soundness, rigor, clarity) — V4 Flash (was V4 Pro)
     dedup_model: str = "anthropic/claude-sonnet-4-6"      # Deduplication of findings across agents (reliable JSON, ~30-45s)
     meta_model: str = "anthropic/claude-sonnet-4-6"        # Meta-reviewer synthesis + score calibrator
-    light_model: str = "google/gemini-3-flash-preview"     # Benchmark filtering, keywords, digest (cheap calls)
+    light_model: str = "deepseek/deepseek-v4-flash"        # Benchmark filtering, keywords, digest (cheap calls) — V4 Flash (was Gemini 3 Flash)
     fallback_model: str = "anthropic/claude-sonnet-4-6"    # Retry on any model failure
 
     # Review chatbot — model assignments
-    chat_router_model: str = "google/gemini-3-flash-preview"   # Query classifier (general vs review) — cheap, fast
-    chat_answer_model: str = "deepseek/deepseek-v4-pro"        # Chat response generation — was V3.2
+    chat_router_model: str = "deepseek/deepseek-v4-flash"      # Query classifier (general vs review) — V4 Flash (was Gemini 3 Flash)
+    chat_answer_model: str = "deepseek/deepseek-v4-flash"      # Chat response generation — V4 Flash (was V4 Pro)
     review_log: bool = False   # Set REVIEW_LOG=true in .env to enable per-review log files
     tool_log: bool = False     # Set TOOL_LOG=true in .env to enable per-tool-invocation log files
     editor_log: bool = False   # Set EDITOR_LOG=true in .env to enable per-project editor log files (logs/editor/{project_id}.log)
@@ -143,6 +162,9 @@ class Settings(BaseSettings):
     # Email / invite
     resend_api_key: str = ""
     app_url: str = "http://localhost:3000"
+
+    # Destination for in-app support submissions. Falls back to admin_email when unset.
+    support_email: str = ""
 
     # Razorpay — Standard Checkout. Test keys (rzp_test_*) are safe to leave
     # unset locally; the payments router refuses to create orders when either

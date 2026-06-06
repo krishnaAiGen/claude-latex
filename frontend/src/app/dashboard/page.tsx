@@ -4,7 +4,7 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
@@ -13,6 +13,7 @@ import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
 import Tour from "@/components/tour/Tour";
 import TutorialVideoModal from "@/components/TutorialVideoModal";
+import SupportModal from "@/components/SupportModal";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -280,6 +281,7 @@ export default function DashboardPage() {
   const [tourDismissed, setTourDismissed] = useState(false);
   // Tutorial video modal — toggled from the header button and the tour's last step.
   const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const showTour =
     !!user &&
     user.onboarding_completed === true &&
@@ -531,8 +533,15 @@ export default function DashboardPage() {
             <FileText size={13} /> Docs
           </button>
 
-          {/* Settings */}
-          <button className="btn ghost icon" title="Settings"><Settings size={15} /></button>
+          {/* Support */}
+          <button
+            className="btn ghost sm"
+            title="Contact support"
+            onClick={() => setSupportOpen(true)}
+            style={{ gap: 5, fontSize: 12, color: "var(--ink-3)" }}
+          >
+            <Headset size={13} /> Support
+          </button>
 
           {/* Theme */}
           <button onClick={toggleTheme} className="btn ghost icon" title="Toggle theme">
@@ -878,7 +887,7 @@ export default function DashboardPage() {
               </div>
             );
             return (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 12 }}>
+              <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(240px, 1fr))" : "1fr", gap: 12 }}>
                 {visible.map((p) => (
                   <div
                     key={p.id}
@@ -1248,6 +1257,9 @@ export default function DashboardPage() {
 
       {/* Tutorial video modal */}
       {tutorialOpen && <TutorialVideoModal onClose={() => setTutorialOpen(false)} />}
+
+      {/* Support modal */}
+      {supportOpen && <SupportModal onClose={() => setSupportOpen(false)} />}
     </div>
   );
 }

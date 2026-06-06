@@ -13,24 +13,25 @@ export interface ModelOption {
   disabled?: boolean;
   disabledInModes?: AppMode[];
   hideInModes?: AppMode[];
-  // 1-3 signal bars (network-strength style). Lets users pick by trade-off
-  // instead of by tier+price alone. Rankings the dropdown reflects today:
-  //   Reasoning: V4 Pro ≈ Sonnet 4.6 > V4 Flash > Gemini 3 Flash
-  //   Speed:    Gemini 3 Flash > Sonnet 4.6 ≈ V4 Flash > V4 Pro
-  reasoningScore?: 1 | 2 | 3;
-  speedScore?: 1 | 2 | 3;
+  // 1-3 signal bars (network-strength style), surfaced in the model dropdown
+  // as a Brain (intelligence) gauge and a Zap (speed) gauge so users can pick
+  // by trade-off, not just tier+price. The dropdown's sort control reads these
+  // two scores: "Intelligence" sorts by reasoningScore, "Latency" by speedScore
+  // (higher = faster / lower latency), "Optimal" by the two combined.
+  reasoningScore?: 1 | 2 | 3; // intelligence
+  speedScore?: 1 | 2 | 3;     // speed — higher means lower latency
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
-  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15" },
+  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15", reasoningScore: 3, speedScore: 3 },
   { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true },
-  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true },
-  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80" },
+  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true, reasoningScore: 3, speedScore: 1 },
+  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80", reasoningScore: 2, speedScore: 2 },
   { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabledInModes: ["writing", "research"] },
-  { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true },
-  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"] },
-  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["research", "review"] },
-  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"] },
+  { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true, reasoningScore: 1, speedScore: 3 },
+  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"], reasoningScore: 1, speedScore: 3 },
+  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 3, speedScore: 2 },
+  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 2, speedScore: 3 },
 ];
 
 export interface Project {
@@ -83,6 +84,12 @@ export interface Comment {
   userName: string;
   parentId: string | null;
   lineNumber: number | null;
+  // Precise selection anchor (1-indexed; lineNumber is the start line). Optional —
+  // replies and pre-existing comments have no anchor and fall back to line highlight.
+  startCol?: number | null;
+  endLine?: number | null;
+  endCol?: number | null;
+  selectedText?: string | null;
   content: string;
   resolved: boolean;
   replies: Comment[];
@@ -140,6 +147,18 @@ export interface FileDiffEntry {
   is_new: boolean;
 }
 
+// A single pending proposal from the unified editor agent, awaiting Accept/Reject.
+export interface UnifiedReview {
+  editId: string;
+  tool: string;
+  filePath: string;
+  diff: DiffEntry[];
+  original: string;
+  proposed: string;
+  isNew: boolean;
+  failedHunks: number | null;
+}
+
 export interface SelectionContext {
   selected_text: string;
   selection_range: {
@@ -157,12 +176,30 @@ export interface UsageSummary {
   has_credits: boolean;
 }
 
+// Monthly Speed/Deep review cap status for a project. Lets the client disable
+// the Start button before the user clicks. `reviews_per_month` is null when the
+// owner's plan grants unlimited reviews.
+export interface ReviewUsage {
+  reviews_used_this_month: number;
+  reviews_per_month: number | null;
+  plan: string;
+}
+
+// Stable number→paperId map shipped with a research assistant message so the
+// client resolves an inline [n] citation to the exact paper.
+export interface CitationRef {
+  n: number;
+  id: string;
+}
+
 export interface ChatMessageData {
   id: string;
   role: "user" | "assistant";
   content: string;
   timestamp: Date;
   context?: SelectionContext;
+  // Research mode: number→paperId map for resolving [n] citations in `content`.
+  citations?: CitationRef[];
   // Snapshot of tool-step timeline frozen into a stopped/paused assistant message.
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
   kind?: "divider";
@@ -348,11 +385,30 @@ export type WSMessage =
   | { type: "comment_added"; comment: Comment }
   | { type: "comment_resolved"; comment_id: string; resolved: boolean }
   | { type: "tool_status"; tool?: string; step?: string; message: string; color?: string; is_sub_item?: boolean; paper_count?: number }
-  | { type: "research_chat_response"; message: string }
+  | { type: "research_chat_response"; message: string; citations?: CitationRef[] }
   | { type: "research_stopped"; message: string }
   | { type: "research_paused"; message: string }
   | { type: "research_status"; in_progress: boolean }
   | { type: "file_created"; path: string }
+  // Unified editor agent (Claude-Code-style interleaved approval). A mutating
+  // tool proposes a change and the run pauses on `edit_review` until the user
+  // sends an `edit_decision`; the backend then applies it live and emits
+  // `edit_applied` (or `edit_rejected`). `chat_status` answers get_chat_status.
+  | {
+      type: "edit_review";
+      edit_id: string;
+      tool: string;
+      file_path: string;
+      udiff: string | null;
+      diff: DiffEntry[];
+      original: string;
+      proposed: string;
+      is_new: boolean;
+      failed_hunks: number | null;
+    }
+  | { type: "edit_applied"; edit_id: string; file_path: string; auto?: boolean }
+  | { type: "edit_rejected"; edit_id: string; file_path: string }
+  | { type: "chat_status"; in_progress: boolean }
   // Yjs collab — awareness (cursors / selections / colors) over JSON. Yjs
   // sync deltas themselves travel as binary frames and are handled outside
   // this discriminated union.

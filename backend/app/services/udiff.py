@@ -374,6 +374,57 @@ def apply_udiff(document: str, hunks: list[Hunk]) -> ApplyResult:
     return result
 
 
+def minimal_char_edits(old: str, new: str) -> list[tuple[int, int, str]]:
+    """Return minimal (start, end, replacement) character-range edits transforming
+    `old` into `new`.
+
+    Ranges are in OLD-string coordinates, non-overlapping and ascending; applying
+    them in REVERSE order keeps earlier offsets valid. This is used to push an AI
+    edit into a live CRDT Y.Text as localized splices instead of a whole-document
+    delete+insert — so concurrent human edits in *untouched* regions of the file
+    merge cleanly (a full replace would catch them inside the deleted range and
+    relocate/clobber them).
+
+    The result is derived from `new` directly (not from the udiff), so it is exactly
+    consistent with whatever the tolerant cascade produced — there is no second,
+    divergent application path.
+    """
+    if old == new:
+        return []
+
+    n_old, n_new = len(old), len(new)
+
+    # Trim the common prefix/suffix so SequenceMatcher only runs on the changed
+    # middle. For the common case (a small edit in a large file) this is what keeps
+    # the diff cheap and the resulting splice tight.
+    p = 0
+    max_p = min(n_old, n_new)
+    while p < max_p and old[p] == new[p]:
+        p += 1
+    s = 0
+    max_s = min(n_old - p, n_new - p)
+    while s < max_s and old[n_old - 1 - s] == new[n_new - 1 - s]:
+        s += 1
+
+    old_mid = old[p : n_old - s]
+    new_mid = new[p : n_new - s]
+
+    if not old_mid and not new_mid:
+        return []
+
+    edits: list[tuple[int, int, str]] = []
+    sm = SequenceMatcher(None, old_mid, new_mid, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        edits.append((p + i1, p + i2, new_mid[j1:j2]))
+
+    # Fallback: prefix/suffix trim left a pure replace with no internal structure.
+    if not edits:
+        edits.append((p, n_old - s, new_mid))
+    return edits
+
+
 def render_hunks(hunks: list[Hunk]) -> str:
     """Reconstruct unified-diff text from hunks, for prompting the Sonnet retry."""
     out: list[str] = []

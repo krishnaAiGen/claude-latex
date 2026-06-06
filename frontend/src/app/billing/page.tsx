@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * Billing page. Shows the two paid plans, current credit balance, and a
- * coupon-redemption form. Stripe Checkout buttons are stubbed until the
- * webhook + price-IDs are wired in the next session.
+ * Billing page. Shows the Free tier alongside the two paid plans (Plus / Pro),
+ * current credit balance, and a coupon-redemption form. Only the paid cards
+ * have an active checkout button; the Free card is informational (disabled).
  *
  * Force-redirect contract: pages that require a paid plan (or at least the
  * 1000 signup-bonus credits) push direct-signup free users here with
@@ -21,7 +21,7 @@ import { redeemCoupon, fetchMe } from "@/lib/api";
 import { startCheckout } from "@/lib/razorpay";
 
 interface PlanCard {
-  id: "plus" | "pro";
+  id: "free" | "plus" | "pro";
   name: string;
   tagline: string;
   monthlyUsd: number;
@@ -33,6 +33,21 @@ interface PlanCard {
 
 const PLANS: PlanCard[] = [
   {
+    id: "free",
+    name: "Free",
+    tagline: "Try it out — no card needed",
+    monthlyUsd: 0,
+    annualUsdPerMo: 0,
+    annualTotal: 0,
+    credits: 1000,
+    highlights: [
+      "1,000 starter AI credits",
+      "DeepSeek V4 Flash only",
+      "Writing & Research modes",
+      "Personal projects · 1 seat",
+    ],
+  },
+  {
     id: "plus",
     name: "Plus",
     tagline: "For solo and small-team work",
@@ -42,6 +57,7 @@ const PLANS: PlanCard[] = [
     credits: 7000,
     highlights: [
       "7,000 AI credits / month",
+      "All model families — Claude, Gemini, DeepSeek, Kimi",
       "All three modes — full access",
       "Speed & Deep Review — up to 5 / month per project",
       "AI chat · AI-assisted comment fixes",
@@ -61,6 +77,7 @@ const PLANS: PlanCard[] = [
     credits: 13000,
     highlights: [
       "13,000 AI credits / month",
+      "All model families — Claude, Gemini, DeepSeek, Kimi",
       "All three modes — full access",
       "Speed & Deep Review — unlimited",
       "AI chat · AI-assisted comment fixes",
@@ -165,7 +182,12 @@ export default function BillingPage() {
   return (
     <div
       style={{
-        minHeight: "100vh",
+        // Body is `overflow-hidden` globally (the editor relies on that), so a
+        // tall page like this must own its own vertical scroll — otherwise the
+        // lower content (the coupon form) is clipped and becomes unreachable.
+        // Same pattern as /settings.
+        height: "100vh",
+        overflowY: "auto",
         background: "var(--bg)",
         padding: "40px 24px",
       }}
@@ -283,7 +305,7 @@ export default function BillingPage() {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "1fr 1fr",
+            gridTemplateColumns: "1fr 1fr 1fr",
             gap: 20,
             marginBottom: 32,
           }}
@@ -292,6 +314,7 @@ export default function BillingPage() {
             const price = annual ? p.annualUsdPerMo : p.monthlyUsd;
             const isCurrent = user?.plan === p.id;
             const isPro = p.id === "pro";
+            const isFree = p.id === "free";
             return (
               <div
                 key={p.id}
@@ -341,28 +364,30 @@ export default function BillingPage() {
                   <span style={{ fontSize: 14, color: "var(--ink-3)", marginLeft: 4 }}>
                     / month
                   </span>
-                  {annual && (
+                  {annual && !isFree && (
                     <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 4 }}>
                       ${p.annualTotal} billed yearly
                     </div>
                   )}
                 </div>
                 <button
-                  onClick={() => handlePickPlan(p.id)}
-                  disabled={isCurrent || checkoutPlan !== null}
+                  onClick={() => { if (p.id !== "free") handlePickPlan(p.id); }}
+                  disabled={isFree || isCurrent || checkoutPlan !== null}
                   className="btn accent"
                   style={{
                     width: "100%",
                     marginBottom: 20,
-                    background: isCurrent ? "var(--bg-3)" : isPro ? "var(--accent)" : undefined,
-                    color: isCurrent ? "var(--ink-3)" : isPro ? "white" : undefined,
+                    background: isCurrent || isFree ? "var(--bg-3)" : isPro ? "var(--accent)" : undefined,
+                    color: isCurrent || isFree ? "var(--ink-3)" : isPro ? "white" : undefined,
                   }}
                 >
                   {isCurrent
                     ? "Current plan"
-                    : checkoutPlan === p.id
-                    ? <Loader2 size={13} className="animate-spin" />
-                    : `Choose ${p.name}`}
+                    : isFree
+                      ? "Free forever"
+                      : checkoutPlan === p.id
+                        ? <Loader2 size={13} className="animate-spin" />
+                        : `Choose ${p.name}`}
                 </button>
                 <ul
                   style={{
@@ -492,8 +517,8 @@ export default function BillingPage() {
           }}
         >
           Need a team plan? Contact us at{" "}
-          <a href="mailto:hello@thesailab.com" style={{ color: "var(--accent)" }}>
-            hello@thesailab.com
+          <a href="mailto:krishna@thesailab.com" style={{ color: "var(--accent)" }}>
+            krishna@thesailab.com
           </a>
           .
         </p>
