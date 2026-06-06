@@ -8,6 +8,7 @@ Uses hybrid retrieval (cosine similarity + BM25) like the review system.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -104,7 +105,8 @@ async def get_or_build_sections(paper: ResearchPaper, pdf_bytes: bytes, db: Asyn
         return json.loads(paper.sections_json)
 
     logger.info("Indexing paper %s — extracting sections and embedding", paper.id)
-    sections = _extract_sections(pdf_bytes)
+    # PyMuPDF parsing is CPU-bound — run it off the event loop.
+    sections = await asyncio.to_thread(_extract_sections, pdf_bytes)
 
     if sections:
         embeddings = await _embed_texts([s["text"] for s in sections])

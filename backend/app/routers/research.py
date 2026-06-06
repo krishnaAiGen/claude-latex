@@ -17,7 +17,7 @@ from app.middleware.auth import get_current_user
 from app.models.research import ResearchPaper
 from app.models.user import Project
 from app.services.collaboration import get_member_role
-from app.services.s3_store import get_s3
+from app.services.s3_store import get_s3, aget_object_bytes, aput_object_bytes
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -263,13 +263,7 @@ async def upload_paper_pdf(
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
 
-    s3 = get_s3()
-    s3.put_object(
-        Bucket=settings.s3_bucket,
-        Key=_pdf_key(paper_id),
-        Body=data,
-        ContentType="application/pdf",
-    )
+    await aput_object_bytes(_pdf_key(paper_id), data, "application/pdf")
 
     paper.has_pdf = True
     await db.commit()
@@ -293,7 +287,9 @@ async def stream_paper_pdf(
         raise HTTPException(status_code=404, detail="No PDF uploaded for this paper")
 
     s3 = get_s3()
-    obj = s3.get_object(Bucket=settings.s3_bucket, Key=_pdf_key(paper_id))
+    # Open the S3 stream off the loop; the chunked body.read() below runs inside
+    # a sync generator that Starlette already iterates in a threadpool.
+    obj = await asyncio.to_thread(s3.get_object, Bucket=settings.s3_bucket, Key=_pdf_key(paper_id))
     body = obj["Body"]
 
     def _iter():
@@ -367,16 +363,13 @@ async def download_highlighted_pdf(
     if not paper.has_pdf:
         raise HTTPException(status_code=404, detail="No PDF uploaded for this paper")
 
-    s3 = get_s3()
-    obj = s3.get_object(Bucket=settings.s3_bucket, Key=_pdf_key(paper_id))
-    pdf_bytes = obj["Body"].read()
+    pdf_bytes = await aget_object_bytes(_pdf_key(paper_id))
 
     # Load the project's shared highlights from the owner's notes.json.
     owner_id, _ = await _resolve_research_owner_and_role(db, project_id, user["id"])
     highlights: list[dict] = []
     try:
-        notes_obj = s3.get_object(Bucket=settings.s3_bucket, Key=_notes_key(owner_id, project_id))
-        notes_data = json.loads(notes_obj["Body"].read().decode("utf-8"))
+        notes_data = json.loads((await aget_object_bytes(_notes_key(owner_id, project_id))).decode("utf-8"))
         highlights = [
             h for h in notes_data.get("highlights", [])
             if h.get("paper_id") == paper_id and int(h.get("page", 0) or 0) > 0
@@ -415,14 +408,10 @@ async def get_content(
     """
     await _require_research_access(db, project_id, user["id"])
     owner_id, _ = await _resolve_research_owner_and_role(db, project_id, user["id"])
-    s3 = get_s3()
     key = _content_key(owner_id, project_id)
     try:
-        obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
-        content = obj["Body"].read().decode("utf-8")
+        content = (await aget_object_bytes(key)).decode("utf-8")
         return {"content": json.loads(content)}
-    except s3.exceptions.NoSuchKey:
-        return {"content": None}
     except Exception:
         return {"content": None}
 
@@ -443,14 +432,8 @@ async def save_content(
     owner_id, role = await _resolve_research_owner_and_role(db, project_id, user["id"])
     if role not in ("owner", "editor"):
         raise HTTPException(status_code=403, detail="Viewers can't edit research content.")
-    s3 = get_s3()
     key = _content_key(owner_id, project_id)
-    s3.put_object(
-        Bucket=settings.s3_bucket,
-        Key=key,
-        Body=json.dumps(body.content).encode("utf-8"),
-        ContentType="application/json",
-    )
+    await aput_object_bytes(key, json.dumps(body.content).encode("utf-8"), "application/json")
     return {"status": "saved"}
 
 
@@ -481,14 +464,10 @@ async def get_chat_history(
         # is already gated to read-only by useEntitlements.
         return {"messages": []}
 
-    s3 = get_s3()
     key = _chat_history_key(owner_id, project_id)
     try:
-        obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
-        data = json.loads(obj["Body"].read().decode("utf-8"))
+        data = json.loads((await aget_object_bytes(key)).decode("utf-8"))
         return {"messages": data.get("messages", [])}
-    except s3.exceptions.NoSuchKey:
-        return {"messages": []}
     except Exception:
         return {"messages": []}
 
@@ -515,14 +494,8 @@ async def save_chat_history(
     if role not in ("owner", "editor"):
         raise HTTPException(status_code=403, detail="Viewers can't write to the research brainstorm.")
 
-    s3 = get_s3()
     key = _chat_history_key(owner_id, project_id)
-    s3.put_object(
-        Bucket=settings.s3_bucket,
-        Key=key,
-        Body=json.dumps({"messages": body.messages}).encode("utf-8"),
-        ContentType="application/json",
-    )
+    await aput_object_bytes(key, json.dumps({"messages": body.messages}).encode("utf-8"), "application/json")
     return {"status": "saved"}
 
 
@@ -541,14 +514,10 @@ async def get_notes(
     """Read the project's shared notes from the owner's S3 key."""
     await _require_research_access(db, project_id, user["id"])
     owner_id, _ = await _resolve_research_owner_and_role(db, project_id, user["id"])
-    s3 = get_s3()
     key = _notes_key(owner_id, project_id)
     try:
-        obj = s3.get_object(Bucket=settings.s3_bucket, Key=key)
-        data = json.loads(obj["Body"].read().decode("utf-8"))
+        data = json.loads((await aget_object_bytes(key)).decode("utf-8"))
         return {"notes": data.get("notes", []), "highlights": data.get("highlights", [])}
-    except s3.exceptions.NoSuchKey:
-        return {"notes": [], "highlights": []}
     except Exception:
         return {"notes": [], "highlights": []}
 
@@ -569,13 +538,11 @@ async def save_notes(
     owner_id, role = await _resolve_research_owner_and_role(db, project_id, user["id"])
     if role not in ("owner", "editor"):
         raise HTTPException(status_code=403, detail="Viewers can't edit research notes.")
-    s3 = get_s3()
     key = _notes_key(owner_id, project_id)
-    s3.put_object(
-        Bucket=settings.s3_bucket,
-        Key=key,
-        Body=json.dumps({"notes": body.notes, "highlights": body.highlights}).encode("utf-8"),
-        ContentType="application/json",
+    await aput_object_bytes(
+        key,
+        json.dumps({"notes": body.notes, "highlights": body.highlights}).encode("utf-8"),
+        "application/json",
     )
     return {"status": "saved"}
 
@@ -695,9 +662,7 @@ async def ask_paper(
                 if needs_index:
                     yield _step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
 
-                s3 = get_s3()
-                obj = s3.get_object(Bucket=settings.s3_bucket, Key=_pdf_key(paper_id))
-                pdf_bytes = obj["Body"].read()
+                pdf_bytes = await aget_object_bytes(_pdf_key(paper_id))
                 payload = await get_or_build_sections(paper, pdf_bytes, db)
                 sections = payload.get("sections", [])
 

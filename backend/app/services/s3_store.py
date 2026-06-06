@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import logging
@@ -105,6 +106,28 @@ def write_file(user_id: str, project_id: str, path: str, data: bytes) -> None:
 
 def write_file_text(user_id: str, project_id: str, path: str, content: str) -> None:
     write_file(user_id, project_id, path, content.encode("utf-8"))
+
+
+# ── Raw-key object helpers (full S3 key, no user/project prefix) ──────────────
+# For callers that manage their own key layout (e.g. research papers/notes). The
+# `a*` variants run the synchronous boto3 call on a worker thread so async
+# handlers don't block the event loop. NoSuchKey etc. raise ClientError as usual.
+
+def get_object_bytes(key: str) -> bytes:
+    return get_s3().get_object(Bucket=settings.s3_bucket, Key=key)["Body"].read()
+
+
+def put_object_bytes(key: str, data: bytes, content_type: str | None = None) -> None:
+    extra = {"ContentType": content_type} if content_type else {}
+    get_s3().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, **extra)
+
+
+async def aget_object_bytes(key: str) -> bytes:
+    return await asyncio.to_thread(get_object_bytes, key)
+
+
+async def aput_object_bytes(key: str, data: bytes, content_type: str | None = None) -> None:
+    await asyncio.to_thread(put_object_bytes, key, data, content_type)
 
 
 def delete_file(user_id: str, project_id: str, path: str) -> None:

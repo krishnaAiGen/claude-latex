@@ -23,7 +23,7 @@ from app.models.user import Project, User
 from app.review.pipeline import run_review_pipeline
 from app.services import entitlements
 from app.review.schemas import ReviewResult, DimensionScore, MetaRecommendation
-from app.services.document_store import read_document
+from app.services.document_store import aread_document
 from app.services.s3_store import write_file_text
 from app.services.pdf_extract import extract_text_from_pdf
 
@@ -65,7 +65,8 @@ async def upload_for_review(
 
     # Extract content
     if ext == ".pdf":
-        content = extract_text_from_pdf(raw_bytes)
+        # PyMuPDF parsing is CPU-bound — run it off the event loop.
+        content = await asyncio.to_thread(extract_text_from_pdf, raw_bytes)
         if not content.strip():
             raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
     else:
@@ -347,7 +348,7 @@ async def start_review(
             msg = "No credits remaining. Top up or add a coupon to continue."
         raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
 
-    latex, _ = read_document(user["id"], project_id)
+    latex, _ = await aread_document(user["id"], project_id)
 
     review = Review(
         id=str(uuid4()),
