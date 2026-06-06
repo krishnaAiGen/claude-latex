@@ -99,16 +99,16 @@ export const MOCK_FINDINGS: ReviewFinding[] = [
 ];
 
 export const MOCK_DIMENSION_SCORES: Record<string, DimensionScore> = {
-  novelty:   { score: 5.5, of: 10, label: "Marginal novelty — positioning needs tightening" },
-  soundness: { score: 6.0, of: 10, label: "One critical assumption gap; otherwise solid" },
-  rigor:     { score: 5.0, of: 10, label: "Experimental scope is below venue expectations" },
-  clarity:   { score: 7.0, of: 10, label: "Readable with a few notation and claim issues" },
+  novelty:   { score: 2.8, of: 5, label: "Marginal novelty — positioning needs tightening" },
+  soundness: { score: 3.0, of: 5, label: "One critical assumption gap; otherwise solid" },
+  rigor:     { score: 2.5, of: 5, label: "Experimental scope is below venue expectations" },
+  clarity:   { score: 3.5, of: 5, label: "Readable with a few notation and claim issues" },
 };
 
 export const MOCK_META: MetaRecommendation = {
   verdict: "Borderline — leaning weak accept",
   confidence: 0.72,
-  overall: 6.2,
+  overall: 3.1,
   summary: "A technically reasonable contribution with a novelty distinction that needs to be made explicit. The two critical findings (F1 novelty framing, F2 assumption gap) are both addressable in a rebuttal. Experimental rigor is the weakest axis — single-seed results and missing SCAFFOLD comparison will be flagged.",
   strengths: [
     "Clean theoretical framing, Theorem 1 proof is mostly complete",

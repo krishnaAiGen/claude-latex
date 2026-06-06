@@ -18,7 +18,7 @@ interface Props {
    stream never looks dead during long gaps between review steps. A small
    twinkling asterisk + a halo dot that breathes outward and inward + the
    "Scholaring…" label with a soft shimmer sweep (no flicker). */
-function ScholarStatus({ inline = false }: { inline?: boolean }) {
+export function ScholarStatus({ inline = false }: { inline?: boolean }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 7, padding: inline ? 0 : "4px 0" }}>
       <span

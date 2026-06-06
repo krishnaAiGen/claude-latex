@@ -34,7 +34,7 @@ export function ReviewAgentsPanel() {
                   {a.label}
                 </div>
                 <span style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
-                  {s ? `${s.score.toFixed(1)}/10` : "—"}
+                  {s ? `${s.score.toFixed(1)}/${s.of}` : "—"}
                 </span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -60,7 +60,7 @@ export function ReviewAgentsPanel() {
                 Meta-reviewer
               </div>
               <span style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
-                {meta.overall.toFixed(1)}/10
+                {meta.overall.toFixed(1)}/5
               </span>
             </div>
             <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 4, lineHeight: 1.4 }}>{meta.verdict}</div>
