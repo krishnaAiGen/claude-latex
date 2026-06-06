@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useCallback, useRef, useState } from "react";
-import { FilePlus, FolderPlus, Upload, FolderUp, X, CheckCircle, Loader2 } from "lucide-react";
+import { FilePlus, FolderPlus, FileArchive, FolderUp, X, CheckCircle, Loader2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import {
   fetchFileTree,
@@ -303,29 +303,35 @@ export default function FileSidebar() {
           <button
             onClick={() => setCreating("file")}
             className="p-1 rounded hover:opacity-80"
-            title="New File"
+            data-tip="New file"
+            aria-label="New file"
           >
             <FilePlus size={14} />
           </button>
           <button
             onClick={() => setCreating("folder")}
             className="p-1 rounded hover:opacity-80"
-            title="New Folder"
+            data-tip="New folder"
+            aria-label="New folder"
           >
             <FolderPlus size={14} />
           </button>
           <button
             onClick={() => uploadRef.current?.click()}
             className="p-1 rounded hover:opacity-80"
-            title="Upload Zip"
+            data-tip="Upload files or .zip"
+            data-tip-pos="left"
+            aria-label="Upload files or zip archive"
             disabled={!!upload && !upload.done}
           >
-            <Upload size={14} />
+            <FileArchive size={14} />
           </button>
           <button
             onClick={handleFolderClick}
             className="p-1 rounded hover:opacity-80"
-            title="Upload Folder"
+            data-tip="Upload folder"
+            data-tip-pos="left"
+            aria-label="Upload folder"
             disabled={!!upload && !upload.done}
           >
             <FolderUp size={14} />
@@ -333,7 +339,9 @@ export default function FileSidebar() {
           <button
             onClick={toggleSidebar}
             className="p-1 rounded hover:opacity-80"
-            title="Close sidebar"
+            data-tip="Close sidebar"
+            data-tip-pos="left"
+            aria-label="Close sidebar"
           >
             <X size={14} />
           </button>

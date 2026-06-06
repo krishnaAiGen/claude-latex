@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useCallback } from "react";
-import { Bot, Sparkles } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useChat } from "@/hooks/useChat";
 import { useEntitlements } from "@/hooks/useEntitlements";
@@ -110,7 +110,7 @@ export default function ChatPanel() {
           color: "var(--ink-3)",
         }}
       >
-        <Bot size={14} style={{ color: "var(--ok)" }} />
+        <Sparkles size={14} style={{ color: "var(--ok)" }} />
         <span>Latex AI Assistant</span>
       </div>
 
@@ -123,7 +123,7 @@ export default function ChatPanel() {
         {messages.length === 0 && !isAgentProcessing && (
           <div className="flex items-center justify-center h-full p-6">
             <div className="text-center max-w-xs">
-              <Bot
+              <Sparkles
                 size={40}
                 className="mx-auto mb-3"
                 style={{ color: "var(--ink-3)" }}
@@ -163,7 +163,7 @@ export default function ChatPanel() {
               className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0 mt-0.5"
               style={{ background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))" }}
             >
-              <Bot size={14} color="white" />
+              <Sparkles size={14} color="white" />
             </div>
             <div style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)" }}>
               <div style={{ padding: "10px 12px", borderRadius: 10, background: "var(--paper)", border: "1px solid var(--rule)" }}>
@@ -183,7 +183,7 @@ export default function ChatPanel() {
               className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0 mt-0.5"
               style={{ background: "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))" }}
             >
-              <Bot size={14} color="white" />
+              <Sparkles size={14} color="white" />
             </div>
             <div style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)" }}>
               <p

@@ -300,6 +300,9 @@ export default function PdfPreviewPanel() {
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
+        // Skip while a zoom gesture is in flight: the cssScale transform makes
+        // rects unreliable and would corrupt the anchor with a wrong page.
+        if (debounceRef.current != null) return;
         const a = captureAnchor();
         if (a) anchorRef.current = a;
       });
@@ -341,17 +344,22 @@ export default function PdfPreviewPanel() {
   const handleWheel = useCallback((e: WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
+      // Capture the anchor once, at the START of a pinch gesture, while the
+      // layout is still untransformed (cssScale === 1 → accurate rects).
+      // Mid-gesture events keep resetting the debounce but must NOT re-capture —
+      // the transformed state would yield a wrong page.
+      if (debounceRef.current == null) pendingRestoreRef.current = captureAnchor();
       setZoom((prev) => {
         const next = Math.min(3, Math.max(0.5, prev - e.deltaY * 0.005));
         if (debounceRef.current) clearTimeout(debounceRef.current);
         debounceRef.current = setTimeout(() => {
-          pendingRestoreRef.current = anchorRef.current;
+          debounceRef.current = null;
           setRenderZoom(next);
         }, 250);
         return next;
       });
     }
-  }, []);
+  }, [captureAnchor]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -437,11 +445,14 @@ export default function PdfPreviewPanel() {
 
   const zoomBy = useCallback((delta: number) => {
     const next = +(Math.min(3, Math.max(0.5, zoom + delta)).toFixed(2));
+    pendingRestoreRef.current = captureAnchor();
     setZoom(next);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    pendingRestoreRef.current = anchorRef.current;
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     setRenderZoom(next);
-  }, [zoom]);
+  }, [zoom, captureAnchor]);
 
   const cssScale = zoom / renderZoom;
 
