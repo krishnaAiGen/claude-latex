@@ -1,3 +1,4 @@
+import asyncio
 import io
 import logging
 import os
@@ -82,7 +83,7 @@ def _delete_from_cache(owner_id: str, project_id: str, rel_path: str):
 @router.get("/projects/{project_id}/files")
 async def list_files(project_id: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     owner_id = await _get_owner_id(db, project_id, user["id"])
-    return {"files": file_store.list_files(owner_id, project_id)}
+    return {"files": await file_store.alist_files(owner_id, project_id)}
 
 
 @router.post("/projects/{project_id}/files")
@@ -90,10 +91,10 @@ async def create_file_or_folder(project_id: str, body: CreateFileRequest, user: 
     owner_id = await _get_owner_id(db, project_id, user["id"])
     try:
         if body.type == "folder":
-            path = file_store.create_folder(owner_id, project_id, body.name, body.parent_path)
+            path = await file_store.acreate_folder(owner_id, project_id, body.name, body.parent_path)
         else:
-            path = file_store.create_file(owner_id, project_id, body.name, body.parent_path)
-            _sync_to_cache(owner_id, project_id, path, b"")
+            path = await file_store.acreate_file(owner_id, project_id, body.name, body.parent_path)
+            await asyncio.to_thread(_sync_to_cache, owner_id, project_id, path, b"")
         return {"path": path}
     except ValueError as e:
         raise _invalid_file_op(e, "create")
@@ -107,11 +108,11 @@ async def read_file(project_id: str, file_path: str, user: dict = Depends(get_cu
         ext = "." + file_path.rsplit(".", 1)[-1] if "." in file_path else ""
 
         if ext.lower() in text_extensions:
-            content = file_store.read_file(owner_id, project_id, file_path)
+            content = await file_store.aread_file(owner_id, project_id, file_path)
             print(f"[READ FILE] {file_path} for project {project_id}: {len(content)} chars, first 80: {content[:80]}")
             return {"content": content, "path": file_path}
         else:
-            data = file_store.read_file_bytes(owner_id, project_id, file_path)
+            data = await file_store.aread_file_bytes(owner_id, project_id, file_path)
             # Map common asset extensions to real MIME types so the frontend
             # can pass the bytes straight to <img> / <iframe> via a blob URL
             # instead of having to introspect a generic octet-stream.
@@ -138,8 +139,8 @@ async def read_file(project_id: str, file_path: str, user: dict = Depends(get_cu
 async def update_file(project_id: str, file_path: str, body: FileContentUpdate, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     owner_id = await _get_owner_id(db, project_id, user["id"])
     try:
-        file_store.write_file(owner_id, project_id, file_path, body.content)
-        _sync_to_cache(owner_id, project_id, file_path, body.content.encode("utf-8"))
+        await file_store.awrite_file(owner_id, project_id, file_path, body.content)
+        await asyncio.to_thread(_sync_to_cache, owner_id, project_id, file_path, body.content.encode("utf-8"))
         return {"path": file_path}
     except ValueError as e:
         raise _invalid_file_op(e, "update")
@@ -149,8 +150,8 @@ async def update_file(project_id: str, file_path: str, body: FileContentUpdate, 
 async def delete_file(project_id: str, file_path: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     owner_id = await _get_owner_id(db, project_id, user["id"])
     try:
-        file_store.delete_path(owner_id, project_id, file_path)
-        _delete_from_cache(owner_id, project_id, file_path)
+        await file_store.adelete_path(owner_id, project_id, file_path)
+        await asyncio.to_thread(_delete_from_cache, owner_id, project_id, file_path)
         return {"deleted": file_path}
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="File not found")
@@ -268,16 +269,16 @@ async def upload_files(
                         entry_parent = parent_path
                     else:
                         entry_parent = zip_dir
-                    path = file_store.save_upload(owner_id, project_id, zip_base, entry_parent, entry_data)
-                    _sync_to_cache(owner_id, project_id, path, entry_data)
+                    path = await file_store.asave_upload(owner_id, project_id, zip_base, entry_parent, entry_data)
+                    await asyncio.to_thread(_sync_to_cache, owner_id, project_id, path, entry_data)
                     paths.append(path)
                     if zip_base == "main.tex":
                         print(f"[ZIP UPLOAD] main.tex extracted: {len(entry_data)} bytes, first 100 chars: {entry_data[:100]}")
             print(f"[ZIP UPLOAD] Extracted {len(paths)} files: {paths}")
             return {"path": parent_path or "", "extracted": len(paths)}
 
-        path = file_store.save_upload(owner_id, project_id, filename, parent_path, data)
-        _sync_to_cache(owner_id, project_id, path, data)
+        path = await file_store.asave_upload(owner_id, project_id, filename, parent_path, data)
+        await asyncio.to_thread(_sync_to_cache, owner_id, project_id, path, data)
         return {"path": path}
 
     except zipfile.BadZipFile:
@@ -290,7 +291,7 @@ async def upload_files(
 async def rename_file(project_id: str, body: RenameRequest, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     owner_id = await _get_owner_id(db, project_id, user["id"])
     try:
-        file_store.rename_path(owner_id, project_id, body.old_path, body.new_path)
+        await file_store.arename_path(owner_id, project_id, body.old_path, body.new_path)
         # Update local cache
         cache_dir = get_cache_dir(owner_id, project_id)
         old_local = os.path.join(cache_dir, body.old_path)

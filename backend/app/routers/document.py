@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models.document import DocumentContent, DocumentResponse
 from app.models.user import Project
-from app.services.document_store import read_document
+from app.services.document_store import aread_document
 from app.services.collaboration import get_or_create_draft, save_draft, get_member_role
 from app.middleware.auth import get_current_user
 
@@ -35,14 +35,14 @@ async def get_document(
 
     if role in EDITOR_ROLES:
         # Editors and owners get their personal draft
-        main_content, last_modified = read_document(owner_user_id, project_id)
+        main_content, last_modified = await aread_document(owner_user_id, project_id)
         draft = await get_or_create_draft(
             db, project_id, user["id"], main_content, project.doc_version
         )
         return DocumentResponse(latex_content=draft.content, last_modified=last_modified)
     else:
         # Viewers and commenters always read main
-        content, last_modified = read_document(owner_user_id, project_id)
+        content, last_modified = await aread_document(owner_user_id, project_id)
         return DocumentResponse(latex_content=content, last_modified=last_modified)
 
 
@@ -66,7 +66,7 @@ async def update_document(
     owner_user_id = str(project.user_id)
 
     # Always autosave to the user's personal draft (never directly to main)
-    main_content, last_modified = read_document(owner_user_id, project_id)
+    main_content, last_modified = await aread_document(owner_user_id, project_id)
     await get_or_create_draft(
         db, project_id, user["id"], main_content, project.doc_version
     )

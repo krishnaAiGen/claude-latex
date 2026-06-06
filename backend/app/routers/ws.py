@@ -15,7 +15,7 @@ from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
 from app.models.research import ResearchPaper
-from app.services.document_store import read_document
+from app.services.document_store import aread_document
 from app.services.auth import decode_token
 from app.services.collab_session import (
     get_or_create_session,
@@ -885,8 +885,8 @@ async def websocket_endpoint(
             usage_project_id_ctx.set(project_id)
             usage_billed_user_id_ctx.set(billed_uid)
 
-            # Read current document from S3 using owner's prefix
-            latex_content, _ = read_document(owner_id, project_id)
+            # Read current document from S3 using owner's prefix (off the loop)
+            latex_content, _ = await aread_document(owner_id, project_id)
             print(f"[DOC] Loaded main.tex ({len(latex_content)} chars)")
 
             # Broadcast ai_thinking to all project members

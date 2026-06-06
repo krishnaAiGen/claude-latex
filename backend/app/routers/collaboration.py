@@ -20,7 +20,7 @@ from sqlalchemy import func
 
 logger = logging.getLogger(__name__)
 from app.services.diff_summary import compute_diff_stats, generate_diff_summary
-from app.services.document_store import read_document, write_document
+from app.services.document_store import aread_document, awrite_document
 from app.config import settings
 
 router = APIRouter()
@@ -98,7 +98,7 @@ async def get_draft(
     project = await _get_project_or_404(db, project_id)
 
     # Read main content from S3 (owner's S3 path)
-    main_content, _ = read_document(str(project.user_id), project_id)
+    main_content, _ = await aread_document(str(project.user_id), project_id)
     draft = await svc.get_or_create_draft(
         db, project_id, user["id"], main_content, project.doc_version
     )
@@ -123,7 +123,7 @@ async def save_draft(
     project = await _get_project_or_404(db, project_id)
 
     # Ensure draft exists
-    main_content, _ = read_document(str(project.user_id), project_id)
+    main_content, _ = await aread_document(str(project.user_id), project_id)
     await svc.get_or_create_draft(
         db, project_id, user["id"], main_content, project.doc_version
     )
@@ -226,7 +226,7 @@ async def push_to_main(
     project = await _get_project_or_404(db, project_id)
 
     # Read the latest content from S3 (auto-save writes here)
-    current_content, _ = read_document(str(project.user_id), project_id)
+    current_content, _ = await aread_document(str(project.user_id), project_id)
     if not current_content:
         raise HTTPException(status_code=400, detail="No content found — nothing to push")
 
@@ -348,7 +348,7 @@ async def restore_version(
         raise HTTPException(status_code=404, detail="Version not found")
 
     # Write restored content to S3
-    write_document(str(project.user_id), project_id, version.content)
+    await awrite_document(str(project.user_id), project_id, version.content)
 
     new_version = await svc.restore_version(db, project_id, version_id, user["id"])
 
@@ -723,7 +723,7 @@ async def list_member_drafts(
     await _require_role(db, project_id, user["id"], "owner")
     project = await _get_project_or_404(db, project_id)
 
-    main_content, _ = read_document(str(project.user_id), project_id)
+    main_content, _ = await aread_document(str(project.user_id), project_id)
     members = await svc.get_project_members(db, project_id)
 
     result = []

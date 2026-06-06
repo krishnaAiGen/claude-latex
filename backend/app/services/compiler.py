@@ -193,8 +193,10 @@ async def compile_latex(
 ) -> CompilationResult:
     cache_dir = get_cache_dir(user_id, project_id)
 
-    # Sync project files from S3 to cache (manifest-based: only downloads changed/new files)
-    sync_to_cache(user_id, project_id, cache_dir)
+    # Sync project files from S3 to cache (manifest-based: only downloads changed/new files).
+    # boto3 is synchronous — run it in a thread so it doesn't freeze the event loop
+    # (and stall every other request) while listing/downloading from S3.
+    await asyncio.to_thread(sync_to_cache, user_id, project_id, cache_dir)
 
     try:
         # Resolve compile target: explicit file_path if safe, else auto-detect.

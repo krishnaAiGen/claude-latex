@@ -1,5 +1,6 @@
 """File store - delegates to S3 with user+project scoped paths."""
 
+import asyncio
 import os
 
 from app.services import s3_store
@@ -78,3 +79,45 @@ def save_upload(user_id: str, project_id: str, filename: str, parent_path: str, 
     rel = f"{safe_parent}/{safe_filename}".lstrip("/") if safe_parent else safe_filename
     s3_store.upload_file(user_id, project_id, rel, data)
     return rel
+
+
+# ── Async wrappers ────────────────────────────────────────────────────────────
+# boto3 is synchronous; these run the blocking call on a worker thread so callers
+# in `async def` code (HTTP routers, the WS handler, the editor agent's async
+# tools) don't freeze the event loop — keeping the server able to serve other
+# requests concurrently while S3 I/O is in flight. boto3 Clients are thread-safe.
+
+async def alist_files(user_id: str, project_id: str) -> list[dict]:
+    return await asyncio.to_thread(list_files, user_id, project_id)
+
+
+async def aread_file(user_id: str, project_id: str, path: str) -> str:
+    return await asyncio.to_thread(read_file, user_id, project_id, path)
+
+
+async def aread_file_bytes(user_id: str, project_id: str, path: str) -> bytes:
+    return await asyncio.to_thread(read_file_bytes, user_id, project_id, path)
+
+
+async def awrite_file(user_id: str, project_id: str, path: str, content: str) -> None:
+    await asyncio.to_thread(write_file, user_id, project_id, path, content)
+
+
+async def acreate_file(user_id: str, project_id: str, name: str, parent_path: str = "") -> str:
+    return await asyncio.to_thread(create_file, user_id, project_id, name, parent_path)
+
+
+async def acreate_folder(user_id: str, project_id: str, name: str, parent_path: str = "") -> str:
+    return await asyncio.to_thread(create_folder, user_id, project_id, name, parent_path)
+
+
+async def adelete_path(user_id: str, project_id: str, path: str) -> None:
+    await asyncio.to_thread(delete_path, user_id, project_id, path)
+
+
+async def arename_path(user_id: str, project_id: str, old_path: str, new_path: str) -> None:
+    await asyncio.to_thread(rename_path, user_id, project_id, old_path, new_path)
+
+
+async def asave_upload(user_id: str, project_id: str, filename: str, parent_path: str, data: bytes) -> str:
+    return await asyncio.to_thread(save_upload, user_id, project_id, filename, parent_path, data)

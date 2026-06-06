@@ -105,31 +105,52 @@ async def list_review_projects(
     )
     projects = proj_result.scalars().all()
 
+    # Latest review + total count per project in ONE query (was an N+1: a
+    # separate SELECT per project). A window function partitions reviews by
+    # project; rn==1 picks each project's newest review, and cnt carries the
+    # per-project total so we don't re-query for the count either.
+    latest_by_pid: dict[str, object] = {}
+    if projects:
+        ids = [str(p.id) for p in projects]
+        rn = func.row_number().over(
+            partition_by=Review.project_id,
+            order_by=Review.created_at.desc(),
+        ).label("rn")
+        cnt = func.count().over(partition_by=Review.project_id).label("cnt")
+        subq = (
+            select(
+                Review.project_id.label("pid"),
+                Review.status.label("status"),
+                Review.venue.label("venue"),
+                Review.meta_json.label("meta_json"),
+                rn,
+                cnt,
+            )
+            .where(Review.project_id.in_(ids))
+            .subquery()
+        )
+        rows = await db.execute(
+            select(
+                subq.c.pid, subq.c.status, subq.c.venue, subq.c.meta_json, subq.c.cnt
+            ).where(subq.c.rn == 1)
+        )
+        for row in rows:
+            latest_by_pid[row.pid] = row
+
     items = []
     for p in projects:
-        rev_result = await db.execute(
-            select(Review)
-            .where(Review.project_id == str(p.id))
-            .order_by(Review.created_at.desc())
-        )
-        revs = rev_result.scalars().all()
-        latest = revs[0] if revs else None
+        row = latest_by_pid.get(str(p.id))
+        meta = json.loads(row.meta_json) if row and row.meta_json else None
         items.append({
             "id": str(p.id),
             "name": p.name,
             "description": p.description,
             "created_at": p.created_at.isoformat(),
-            "review_count": len(revs),
-            "latest_status": latest.status if latest else None,
-            "latest_venue": latest.venue if latest else None,
-            "latest_verdict": (
-                json.loads(latest.meta_json).get("verdict")
-                if latest and latest.meta_json else None
-            ),
-            "latest_overall": (
-                json.loads(latest.meta_json).get("overall")
-                if latest and latest.meta_json else None
-            ),
+            "review_count": row.cnt if row else 0,
+            "latest_status": row.status if row else None,
+            "latest_venue": row.venue if row else None,
+            "latest_verdict": meta.get("verdict") if meta else None,
+            "latest_overall": meta.get("overall") if meta else None,
         })
     return items
 

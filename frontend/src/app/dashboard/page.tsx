@@ -316,7 +316,12 @@ export default function DashboardPage() {
   const projects: Project[] = projData?.projects ?? [];
   const sharedProjects: Project[] = projData?.shared_projects ?? [];
   const reviewProjects: ReviewProject[] = revProjData ?? [];
-  const loading = projLoading || revProjLoading;
+  // Writing & research tabs only render the owned/shared projects list; the
+  // review tab additionally renders the separately-fetched review-projects list.
+  // Gating each mode on just what it shows means the writing tab no longer waits
+  // on the slower /api/review-projects request before it can paint.
+  const writingLoading = projLoading;
+  const reviewLoading = projLoading || revProjLoading;
 
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -859,7 +864,7 @@ export default function DashboardPage() {
         <section style={{ padding: "12px 28px 60px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
 
           {/* Loading skeletons */}
-          {loading && activeMode !== "review" && (
+          {writingLoading && activeMode !== "review" && (
             <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : "1fr", gap: 16 }}>
               {[1, 2, 3].map(i => (
                 <div key={i} className="card" style={{ padding: 20 }}>
@@ -872,7 +877,7 @@ export default function DashboardPage() {
           )}
 
           {/* Research projects */}
-          {!loading && activeMode === "research" && (() => {
+          {!writingLoading && activeMode === "research" && (() => {
             if (visible.length === 0) return (
               <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
                 <div style={{
@@ -928,7 +933,7 @@ export default function DashboardPage() {
           })()}
 
           {/* Writing: empty state */}
-          {!loading && activeMode === "writing" && projects.length === 0 && (
+          {!writingLoading && activeMode === "writing" && projects.length === 0 && (
             <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
               <div style={{
                 width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
@@ -946,7 +951,7 @@ export default function DashboardPage() {
           )}
 
           {/* Writing: no filter results */}
-          {!loading && activeMode === "writing" && projects.length > 0 && visible.length === 0 && filter && (
+          {!writingLoading && activeMode === "writing" && projects.length > 0 && visible.length === 0 && filter && (
             <div className="card" style={{ padding: "60px 20px", textAlign: "center" }}>
               <div style={{ fontFamily: "var(--font-serif)", fontSize: 28 }}>No papers match &ldquo;{filter}&rdquo;.</div>
               <div style={{ color: "var(--ink-3)", marginTop: 6 }}>Try another name, or start a new one.</div>
@@ -954,7 +959,7 @@ export default function DashboardPage() {
           )}
 
           {/* Writing: cards */}
-          {!loading && activeMode === "writing" && visible.length > 0 && (
+          {!writingLoading && activeMode === "writing" && visible.length > 0 && (
             view === "grid" ? (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 16 }}>
                 {visible.map((p, i) => (
@@ -981,7 +986,7 @@ export default function DashboardPage() {
           )}
 
           {/* Review tab: loading skeletons */}
-          {loading && activeMode === "review" && (
+          {reviewLoading && activeMode === "review" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {[1, 2, 3].map(i => (
                 <div key={i} className="card" style={{ padding: 20 }}>
@@ -994,7 +999,7 @@ export default function DashboardPage() {
           )}
 
           {/* Review tab: empty state (both sections empty) */}
-          {!loading && activeMode === "review" && reviewProjects.length === 0 && projects.length === 0 && (
+          {!reviewLoading && activeMode === "review" && reviewProjects.length === 0 && projects.length === 0 && (
             <div className="card fadein" style={{ padding: "60px 20px", textAlign: "center" }}>
               <div style={{ fontFamily: "var(--font-serif)", fontSize: 28, color: "var(--ink)" }}>No projects yet.</div>
               <div style={{ color: "var(--ink-3)", marginTop: 6, fontSize: 14 }}>
@@ -1004,7 +1009,7 @@ export default function DashboardPage() {
           )}
 
           {/* Review tab: uploaded for review section */}
-          {!loading && activeMode === "review" && visibleReviewProjects.length > 0 && (
+          {!reviewLoading && activeMode === "review" && visibleReviewProjects.length > 0 && (
             <div>
               <h2 style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 16, fontFamily: "var(--font-mono)", letterSpacing: ".04em", textTransform: "uppercase" }}>
                 Uploaded for review
@@ -1012,7 +1017,7 @@ export default function DashboardPage() {
               </h2>
             </div>
           )}
-          {!loading && activeMode === "review" && visibleReviewProjects.length > 0 && (
+          {!reviewLoading && activeMode === "review" && visibleReviewProjects.length > 0 && (
             <div style={{ display: view === "grid" ? "grid" : "flex", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(300px, 1fr))" : undefined, flexDirection: view === "grid" ? undefined : "column", gap: view === "grid" ? 16 : 12 }}>
               {visibleReviewProjects.map((rp: ReviewProject, i: number) => {
                 const statusColor = rp.latest_status === "done" ? "var(--ok)" : rp.latest_status === "error" ? "var(--err)" : rp.latest_status ? "var(--warn)" : "var(--ink-4)";
@@ -1113,7 +1118,7 @@ export default function DashboardPage() {
           )}
 
           {/* Review tab: from writing section */}
-          {!loading && activeMode === "review" && visibleWritingForReview.length > 0 && (
+          {!reviewLoading && activeMode === "review" && visibleWritingForReview.length > 0 && (
             <div style={{ marginTop: visibleReviewProjects.length > 0 ? 40 : 0 }}>
               <h2 style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 16, fontFamily: "var(--font-mono)", letterSpacing: ".04em", textTransform: "uppercase" }}>
                 From writing
@@ -1140,7 +1145,7 @@ export default function DashboardPage() {
               writing. Without this filter, all shared projects bled into the
               writing tab regardless of their actual mode. */}
           {(() => {
-            if (loading) return null;
+            if (projLoading) return null;
             const sharedForCurrentMode = sharedProjects.filter((p) => {
               const src = (p as Project & { source?: string }).source || "writing";
               return src === activeMode;
