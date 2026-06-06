@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import re
 import redis.asyncio as aioredis
+from redis import exceptions as redis_exc
 from io import BytesIO
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, WebSocket
 from fastapi.responses import StreamingResponse
@@ -703,21 +704,37 @@ async def review_stream(websocket: WebSocket, review_id: str):
     print(f"[review-ws] Stream WebSocket connecting for review {review_id}")
     await websocket.accept()
     print(f"[review-ws] Stream WebSocket ACCEPTED for review {review_id}")
-    r = await aioredis.from_url(settings.redis_url)
+    r = await aioredis.from_url(
+        settings.redis_url,
+        socket_keepalive=True,       # detect dead TCP connections
+        health_check_interval=30,    # periodic PING keeps the idle pub/sub alive
+    )
     try:
         async with r.pubsub() as pubsub:
             await pubsub.subscribe(f"review:{review_id}")
-            async for msg in pubsub.listen():
-                if msg["type"] == "message":
-                    data_bytes = msg["data"]
-                    text = data_bytes if isinstance(data_bytes, str) else data_bytes.decode()
-                    try:
-                        await websocket.send_text(text)
-                    except Exception:
-                        # Client disconnected — stop streaming
-                        break
-                    parsed = json.loads(text)
-                    if parsed.get("stage") in ("done", "error"):
-                        break
+            while True:
+                try:
+                    msg = await pubsub.get_message(
+                        ignore_subscribe_messages=True, timeout=15
+                    )
+                except (redis_exc.TimeoutError, redis_exc.ConnectionError):
+                    # Idle gap or transient Redis blip — keep the stream open.
+                    continue
+                if msg is None:
+                    continue  # no event this poll window
+                data_bytes = msg["data"]
+                text = data_bytes if isinstance(data_bytes, str) else data_bytes.decode()
+                try:
+                    await websocket.send_text(text)
+                except Exception:
+                    # Client disconnected — stop streaming
+                    break
+                parsed = json.loads(text)
+                if parsed.get("stage") in ("done", "error"):
+                    break
     finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
         await r.aclose()
