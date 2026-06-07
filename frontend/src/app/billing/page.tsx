@@ -15,7 +15,7 @@
  */
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Check, Sparkles, Loader2, ArrowLeft } from "lucide-react";
+import { Check, Sparkles, Loader2, ArrowLeft, ArrowRight } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { redeemCoupon, fetchMe } from "@/lib/api";
 import { startCheckout } from "@/lib/razorpay";
@@ -39,9 +39,9 @@ const PLANS: PlanCard[] = [
     monthlyUsd: 0,
     annualUsdPerMo: 0,
     annualTotal: 0,
-    credits: 1000,
+    credits: 500,
     highlights: [
-      "1,000 starter AI credits",
+      "500 starter AI credits",
       "DeepSeek V4 Flash only",
       "Writing & Research modes",
       "Personal projects · 1 seat",
@@ -54,9 +54,9 @@ const PLANS: PlanCard[] = [
     monthlyUsd: 12,
     annualUsdPerMo: 10,
     annualTotal: 120,
-    credits: 7000,
+    credits: 6000,
     highlights: [
-      "7,000 AI credits / month",
+      "6,000 AI credits / month",
       "All model families — Claude, Gemini, DeepSeek, Kimi",
       "All three modes — full access",
       "Speed & Deep Review — up to 5 / month per project",
@@ -418,6 +418,25 @@ export default function BillingPage() {
                     </li>
                   ))}
                 </ul>
+
+                {/* Detailed feature comparison — surfaced under the Free card so
+                    users weighing the free tier can see exactly what unlocks at
+                    Plus / Pro. Routes to the informational /pricing matrix. */}
+                {isFree && (
+                  <button
+                    onClick={() => router.push("/pricing")}
+                    className="btn ghost sm"
+                    style={{
+                      marginTop: 16,
+                      gap: 4,
+                      fontSize: 12,
+                      color: "var(--accent)",
+                      padding: 0,
+                    }}
+                  >
+                    See detailed pricing <ArrowRight size={13} />
+                  </button>
+                )}
               </div>
             );
           })}
