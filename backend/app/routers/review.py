@@ -245,16 +245,20 @@ async def get_review_usage(
     month_start = datetime.now(timezone.utc).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0
     )
-    count_row = await db.execute(
-        select(func.count())
-        .select_from(Review)
+    # Count Speed and Deep separately, grouped in one query.
+    used_row = await db.execute(
+        select(Review.mode, func.count())
         .where(Review.project_id == project_id)
         .where(Review.mode.in_(("speed", "depth")))
         .where(Review.created_at >= month_start)
+        .group_by(Review.mode)
     )
+    used = {mode: int(n) for mode, n in used_row.all()}
     return {
-        "reviews_used_this_month": int(count_row.scalar() or 0),
-        "reviews_per_month": limits.reviews_per_month,  # None = unlimited
+        "speed_used_this_month": used.get("speed", 0),
+        "deep_used_this_month": used.get("depth", 0),
+        "speed_reviews_per_month": limits.speed_reviews_per_month,  # None = unlimited
+        "deep_reviews_per_month": limits.deep_reviews_per_month,    # None = unlimited
         "plan": owner_plan,
     }
 
@@ -296,34 +300,37 @@ async def start_review(
                 detail="Deep Review requires a paid plan. Upgrade to Plus or Pro to unlock venue-specific RAG reviews.",
             )
 
-    # Combined Speed + Deep monthly cap, per project. Counted from the 1st of the
-    # current calendar month — simple and predictable for users. Doesn't reset on
-    # Stripe billing-cycle rollover (the billing cycle is per-user; this cap is
-    # per-project, so calendar-month is the natural reset). novelty/rebuttal are
-    # uncapped, so only speed/depth are counted and gated.
-    monthly_cap = limits.reviews_per_month
-    if body.mode in ("speed", "depth") and monthly_cap is not None:
-        from datetime import datetime, timezone
-        month_start = datetime.now(timezone.utc).replace(
-            day=1, hour=0, minute=0, second=0, microsecond=0
-        )
-        count_row = await db.execute(
-            select(func.count())
-            .select_from(Review)
-            .where(Review.project_id == project_id)
-            .where(Review.mode.in_(("speed", "depth")))
-            .where(Review.created_at >= month_start)
-        )
-        used_this_month = int(count_row.scalar() or 0)
-        if used_this_month >= monthly_cap:
-            noun = "review" if monthly_cap == 1 else "reviews"
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    f"This project has used its {monthly_cap} {noun} for the month. "
-                    f"The counter resets on the 1st."
-                ),
+    # Separate Speed and Deep monthly caps, per project. Counted from the 1st of
+    # the current calendar month — simple and predictable for users. The cap is
+    # per-project so calendar-month is the natural reset (the per-user billing
+    # cycle is unrelated). novelty/rebuttal are uncapped.
+    if body.mode in ("speed", "depth"):
+        if body.mode == "speed":
+            monthly_cap, label = limits.speed_reviews_per_month, "Speed"
+        else:
+            monthly_cap, label = limits.deep_reviews_per_month, "Deep"
+        if monthly_cap is not None:
+            from datetime import datetime, timezone
+            month_start = datetime.now(timezone.utc).replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0
             )
+            count_row = await db.execute(
+                select(func.count())
+                .select_from(Review)
+                .where(Review.project_id == project_id)
+                .where(Review.mode == body.mode)
+                .where(Review.created_at >= month_start)
+            )
+            used_this_month = int(count_row.scalar() or 0)
+            if used_this_month >= monthly_cap:
+                noun = "review" if monthly_cap == 1 else "reviews"
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        f"This project has used its {monthly_cap} {label} {noun} for the month. "
+                        f"The counter resets on the 1st."
+                    ),
+                )
 
     # Check quota — bills against the project owner (and the only caller
     # allowed past the ownership gate above is the owner themselves, so

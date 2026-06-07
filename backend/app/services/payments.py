@@ -52,8 +52,8 @@ class PlanPricing:
 # billing/page.tsx is presentational only — never trust the client to tell us
 # the price. Keep these in sync manually if pricing changes.
 PLANS: dict[tuple[str, str], PlanPricing] = {
-    ("plus", "monthly"): PlanPricing("plus", "monthly", amount_usd_cents=1_200,  monthly_credits=7_000,  cycle_days=30),
-    ("plus", "annual"):  PlanPricing("plus", "annual",  amount_usd_cents=12_000, monthly_credits=7_000,  cycle_days=365),
+    ("plus", "monthly"): PlanPricing("plus", "monthly", amount_usd_cents=1_200,  monthly_credits=6_000,  cycle_days=30),
+    ("plus", "annual"):  PlanPricing("plus", "annual",  amount_usd_cents=12_000, monthly_credits=6_000,  cycle_days=365),
     ("pro",  "monthly"): PlanPricing("pro",  "monthly", amount_usd_cents=2_500,  monthly_credits=13_000, cycle_days=30),
     ("pro",  "annual"):  PlanPricing("pro",  "annual",  amount_usd_cents=25_000, monthly_credits=13_000, cycle_days=365),
 }
@@ -61,6 +61,233 @@ PLANS: dict[tuple[str, str], PlanPricing] = {
 
 def get_plan_pricing(plan_id: str, billing_cycle: str) -> PlanPricing | None:
     return PLANS.get((plan_id, billing_cycle))
+
+
+@dataclass(frozen=True)
+class CreditPack:
+    """A one-time credit top-up purchased via the Order flow. Unlike a plan, a
+    pack grants persistent BONUS credits and does NOT change the user's tier —
+    so a subscriber who runs dry mid-cycle can buy more without re-subscribing,
+    and the credits survive the monthly allowance reset."""
+    pack_id: str
+    amount_usd_cents: int
+    credits: int
+
+
+# Source of truth for credit-pack prices. Keyed by pack_id (sent as `plan_id`
+# in the order request). The frontend list is presentational only.
+CREDIT_PACKS: dict[str, CreditPack] = {
+    "pack_1k": CreditPack("pack_1k", amount_usd_cents=200, credits=1_000),
+    "pack_3k": CreditPack("pack_3k", amount_usd_cents=600, credits=3_000),
+    "pack_5k": CreditPack("pack_5k", amount_usd_cents=900, credits=5_000),
+    "pack_15k": CreditPack("pack_15k", amount_usd_cents=2_500, credits=15_000),
+}
+
+
+def get_credit_pack(pack_id: str) -> CreditPack | None:
+    return CREDIT_PACKS.get(pack_id)
+
+
+def razorpay_plan_id_for(plan_id: str, billing_cycle: str) -> str | None:
+    """The Razorpay Plan id (created once in the dashboard) for a (plan, cycle).
+
+    Returns None if the combo is unknown or its env var is unset — the
+    create-subscription endpoint refuses to proceed in that case.
+    """
+    from app.config import settings
+    mapping = {
+        ("plus", "monthly"): settings.razorpay_plan_plus_monthly,
+        ("plus", "annual"): settings.razorpay_plan_plus_annual,
+        ("pro", "monthly"): settings.razorpay_plan_pro_monthly,
+        ("pro", "annual"): settings.razorpay_plan_pro_annual,
+    }
+    return mapping.get((plan_id, billing_cycle)) or None
+
+
+def _plan_rank(plan: str) -> int:
+    return {"free": 0, "plus": 1, "pro": 2, "unlimited": 3}.get(plan, 0)
+
+
+async def grant_subscription_cycle(
+    db: AsyncSession,
+    user: User,
+    pricing: PlanPricing,
+    *,
+    period_end: datetime | None,
+) -> None:
+    """Apply one subscription cycle: reset the monthly allowance + upgrade plan.
+
+    Resets the allowance bucket to this plan's grant (via settle_and_reset_cycle,
+    which banks any prior-cycle overflow into bonus first), and upgrades the plan
+    (never downgrades — an unlimited comp who subscribes stays unlimited). Bonus
+    credits (top-ups + coupons) are untouched. Does NOT commit — caller owns the
+    transaction. Idempotency is enforced one level up via the unique per-charge
+    razorpay_payment_id, so this only runs once per charge.
+    """
+    from app.services.usage_tracker import settle_and_reset_cycle
+    await settle_and_reset_cycle(
+        db, user, new_grant=pricing.monthly_credits, period_end=period_end
+    )
+    if _plan_rank(pricing.plan_id) > _plan_rank(user.plan):
+        user.plan = pricing.plan_id
+
+
+# Buffer past billing_period_end before we treat paid access as lapsed. Covers
+# webhook lag + Razorpay's multi-day failed-charge retries so we don't downgrade
+# a user whose renewal is merely in flight.
+EXPIRY_GRACE_DAYS = 3
+
+
+async def maybe_expire_paid_access(db: AsyncSession, user: User) -> bool:
+    """Lazily downgrade a paid user whose billing period has lapsed with no
+    active subscription to renew it. Makes `user.plan` authoritative everywhere
+    (feature gates read it directly) without a cron — called on hot read paths
+    (/auth/me, check_quota). Returns True if it downgraded (caller should commit).
+
+    Safe / cheap: returns immediately for free/unlimited users and for anyone
+    whose period hasn't passed (the common case — no subscription query runs).
+    Bonus credits + cycle_anchor are left intact so any purchased/comped credits
+    remain spendable on free-tier features.
+    """
+    if user.plan in ("free", "unlimited"):
+        return False
+    if user.billing_period_end is None:
+        return False
+    cutoff = user.billing_period_end + timedelta(days=EXPIRY_GRACE_DAYS)
+    if datetime.now(timezone.utc) <= cutoff:
+        return False
+
+    # Period lapsed past grace. If a live subscription exists, a charge is due/
+    # in-flight — leave them be; the charge/halt webhook will resolve it.
+    from app.models.subscription import Subscription
+    sub = (await db.execute(
+        select(Subscription).where(Subscription.user_id == user.id)
+    )).scalar_one_or_none()
+    if sub is not None and sub.status == "active":
+        return False
+
+    user.plan = "free"
+    user.monthly_credit_grant = 0
+    user.billing_period_end = None
+    logger.info("lazy-expire user=%s — paid period lapsed, downgraded to free", user.id)
+    return True
+
+
+async def apply_subscription_charge(
+    db: AsyncSession,
+    *,
+    razorpay_subscription_id: str,
+    razorpay_payment_id: str | None,
+    current_period_end: datetime | None,
+    amount: int = 0,
+) -> bool:
+    """Idempotently apply one subscription charge: reset the monthly allowance,
+    upgrade the plan, record a per-charge Payment, mark the subscription active.
+
+    Returns `granted_now` — False if this `razorpay_payment_id` was already
+    processed (duplicate webhook / verify+webhook race). Does NOT commit.
+    """
+    from app.models.subscription import Subscription
+
+    # Idempotency: per-charge payment_id is UNIQUE — if we've seen it, no-op.
+    if razorpay_payment_id:
+        seen = (await db.execute(
+            select(Payment).where(Payment.razorpay_payment_id == razorpay_payment_id)
+        )).scalar_one_or_none()
+        if seen is not None:
+            return False
+
+    sub = (await db.execute(
+        select(Subscription)
+        .where(Subscription.razorpay_subscription_id == razorpay_subscription_id)
+        .with_for_update()
+    )).scalar_one_or_none()
+    if sub is None:
+        raise ValueError(f"No subscription row for {razorpay_subscription_id}")
+
+    pricing = get_plan_pricing(sub.plan_id, sub.billing_cycle)
+    if pricing is None:
+        raise ValueError(f"Subscription {sub.id} references unknown plan {sub.plan_id}/{sub.billing_cycle}")
+
+    user = await db.get(User, sub.user_id, with_for_update=True)
+    if user is None:
+        raise ValueError(f"Subscription {sub.id} references missing user {sub.user_id}")
+
+    await grant_subscription_cycle(db, user, pricing, period_end=current_period_end)
+    sub.status = "active"
+    if current_period_end is not None:
+        sub.current_period_end = current_period_end
+
+    db.add(Payment(
+        user_id=user.id,
+        kind="subscription_charge",
+        razorpay_order_id=None,
+        razorpay_subscription_id=razorpay_subscription_id,
+        razorpay_payment_id=razorpay_payment_id,
+        razorpay_signature=None,
+        amount=amount,
+        currency="INR",
+        plan_id=sub.plan_id,
+        billing_cycle=sub.billing_cycle,
+        amount_usd_cents=pricing.amount_usd_cents,
+        fx_rate=None,
+        status="paid",
+        credits_granted=pricing.monthly_credits,
+    ))
+    await db.flush()
+    logger.info(
+        "subscription.charged user=%s sub=%s payment=%s plan=%s allowance_reset=%d",
+        user.id, razorpay_subscription_id, razorpay_payment_id, sub.plan_id, pricing.monthly_credits,
+    )
+    return True
+
+
+async def set_subscription_status(
+    db: AsyncSession,
+    *,
+    razorpay_subscription_id: str,
+    status: str,
+    current_period_end: datetime | None = None,
+) -> None:
+    """Update a subscription's lifecycle status (activated / authenticated /
+    pending). Does NOT change credits or plan. No-op if the sub is unknown."""
+    from app.models.subscription import Subscription
+    sub = (await db.execute(
+        select(Subscription)
+        .where(Subscription.razorpay_subscription_id == razorpay_subscription_id)
+        .with_for_update()
+    )).scalar_one_or_none()
+    if sub is None:
+        return
+    sub.status = status
+    if current_period_end is not None:
+        sub.current_period_end = current_period_end
+
+
+async def end_subscription(
+    db: AsyncSession,
+    *,
+    razorpay_subscription_id: str,
+    status: str,
+) -> None:
+    """Terminate a subscription (cancelled / halted / completed) and downgrade
+    the user to free. Bonus credits + cycle_anchor are LEFT INTACT so the user
+    can still spend any purchased/comped credits on free-tier features.
+    `unlimited` comps are never downgraded. Does NOT commit."""
+    from app.models.subscription import Subscription
+    sub = (await db.execute(
+        select(Subscription)
+        .where(Subscription.razorpay_subscription_id == razorpay_subscription_id)
+        .with_for_update()
+    )).scalar_one_or_none()
+    if sub is None:
+        return
+    sub.status = status
+    user = await db.get(User, sub.user_id, with_for_update=True)
+    if user is not None and user.plan != "unlimited":
+        user.plan = "free"
+        user.monthly_credit_grant = 0
+        user.billing_period_end = None
 
 
 async def apply_payment_success(
@@ -112,6 +339,27 @@ async def apply_payment_success(
         return payment, False
 
     # status == "pending" — this call performs the transition.
+
+    # Credit-pack top-up: grant persistent BONUS credits, NO plan/allowance
+    # change. Lets a subscriber who ran dry mid-cycle buy more without
+    # re-subscribing; the credits survive the monthly reset.
+    pack = get_credit_pack(payment.plan_id)
+    if pack is not None:
+        user = await db.get(User, payment.user_id, with_for_update=True)
+        if user is None:
+            raise ValueError(f"Payment {payment.id} references missing user {payment.user_id}")
+        user.bonus_credits += pack.credits
+        payment.razorpay_payment_id = razorpay_payment_id
+        payment.razorpay_signature = razorpay_signature
+        payment.status = "paid"
+        payment.credits_granted = pack.credits
+        await db.flush()
+        logger.info(
+            "credit-pack %s user=%s order=%s credits=+%d bonus_now=%d",
+            pack.pack_id, user.id, razorpay_order_id, pack.credits, user.bonus_credits,
+        )
+        return payment, True
+
     pricing = get_plan_pricing(payment.plan_id, payment.billing_cycle)
     if pricing is None:
         # The plan was removed between order creation and payment. Don't grant
@@ -131,10 +379,12 @@ async def apply_payment_success(
         # Should never happen — FK guarantees the user existed at order time.
         raise ValueError(f"Payment {payment.id} references missing user {payment.user_id}")
 
-    # Grant credits. `credits_limit` is a running balance, not a cap — adding
-    # to it mirrors what the coupon redemption flow does (see usage.py).
+    # Grant credits to the persistent BONUS bucket (survives monthly resets).
+    # NOTE: one-time Orders are being repurposed as credit-pack top-ups; the
+    # recurring monthly allowance is granted separately by the subscription
+    # charge path (settle_and_reset_cycle). See the two-bucket model.
     credits = pricing.total_credits
-    user.credits_limit += credits
+    user.bonus_credits += credits
 
     # Upgrade plan. Don't downgrade — if a Pro user buys Plus for some reason,
     # leave them on Pro. (Rare but worth being safe.)
@@ -160,7 +410,7 @@ async def apply_payment_success(
     logger.info(
         "payment.success user=%s order=%s payment=%s plan=%s cycle=%s credits=+%d new_balance=%d",
         user.id, razorpay_order_id, razorpay_payment_id,
-        payment.plan_id, payment.billing_cycle, credits, user.credits_limit,
+        payment.plan_id, payment.billing_cycle, credits, user.bonus_credits,
     )
     return payment, True
 

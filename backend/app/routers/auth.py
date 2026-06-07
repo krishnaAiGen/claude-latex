@@ -30,15 +30,22 @@ from app.middleware.auth import get_current_user, get_admin_user
 from app.models.user import User
 
 
-def _user_dict(user) -> dict:
+def _user_dict(user, credits_remaining: float | None = None) -> dict:
     """Standard user response dict.
 
     Includes plan + billing fields so the frontend `useEntitlements` hook
     can derive `isPaid` / `isPro` / `hasFeature` without an extra request.
     Don't expose stripe_customer_id / subscription_id here — those are
     internal billing handles and there's no UI reason for the client to know.
+
+    `credits_remaining` is the precise two-bucket spendable balance (allowance
+    left this cycle + bonus). Callers without a usage query (login/signup) omit
+    it; we fall back to the full cycle budget (grant + bonus), which is accurate
+    for a fresh session with little usage. /auth/me passes the exact value.
     """
     from app.services.entitlements import is_paid, is_pro_tier
+    _budget = user.monthly_credit_grant + user.bonus_credits
+    _remaining = _budget if credits_remaining is None else round(credits_remaining, 2)
     return {
         "id": str(user.id),
         "email": user.email,
@@ -52,7 +59,12 @@ def _user_dict(user) -> dict:
         "institution": user.institution,
         # Billing — frontend gates on these
         "plan": user.plan,
-        "credits_limit": user.credits_limit,
+        # Two-bucket credits: spendable balance + the breakdown.
+        "credits_remaining": _remaining,
+        "monthly_allowance": user.monthly_credit_grant,
+        "bonus_credits": user.bonus_credits,
+        # Back-compat alias (this cycle's total budget = allowance + bonus).
+        "credits_limit": _budget,
         "monthly_credit_grant": user.monthly_credit_grant,
         "billing_period_end": user.billing_period_end.isoformat() if user.billing_period_end else None,
         "signup_bonus_granted": user.signup_bonus_granted,
@@ -176,7 +188,7 @@ async def verify_otp(request: Request, body: VerifyOtpRequest, db: AsyncSession 
 
     if not user.signup_bonus_granted and not body.invite_token:
         from app.services.entitlements import signup_bonus_credits
-        user.credits_limit = signup_bonus_credits()
+        user.bonus_credits = signup_bonus_credits()
         user.signup_bonus_granted = True
 
     await db.commit()
@@ -290,7 +302,7 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
 
     if is_new_account and not user.signup_bonus_granted and not body.invite_token:
         from app.services.entitlements import signup_bonus_credits
-        user.credits_limit = signup_bonus_credits()
+        user.bonus_credits = signup_bonus_credits()
         user.signup_bonus_granted = True
         await db.commit()
         await db.refresh(user)
@@ -309,7 +321,18 @@ async def get_me(user: dict = Depends(get_current_user), db: AsyncSession = Depe
     db_user = await db.get(User, user["id"])
     if not db_user:
         return {"user": user}
-    return {"user": _user_dict(db_user)}
+    # Lazily downgrade if a paid period lapsed with no renewing subscription, so
+    # the plan the frontend gates on is current (covers grace expiry + missed
+    # cancellation webhooks).
+    from app.services.payments import maybe_expire_paid_access
+    if await maybe_expire_paid_access(db, db_user):
+        await db.commit()
+    # Compute the exact two-bucket spendable balance for the billing UI.
+    from app.services.usage_tracker import _cycle_usage, _spendable_remaining, _EPOCH
+    anchor = db_user.cycle_anchor or _EPOCH
+    cycle_used = await _cycle_usage(db, str(db_user.id), anchor)
+    remaining = _spendable_remaining(db_user.monthly_credit_grant, cycle_used, db_user.bonus_credits)
+    return {"user": _user_dict(db_user, credits_remaining=remaining)}
 
 
 # ─── Admin ────────────────────────────────────────────────────────────────────

@@ -34,17 +34,23 @@ interface Props {
 }
 
 export default function HistoryPanel({ projectId }: Props) {
-  const { myRole } = useEditorStore();
+  const { myRole, currentProjectOwnerPlan } = useEditorStore();
+  // Version history is a Pro feature, subsidized by the project OWNER (backend
+  // gates on owner plan + 403s). Lock when we KNOW the owner isn't Pro; if the
+  // owner plan is unknown client-side, fail open and let the backend decide.
+  const locked = currentProjectOwnerPlan != null
+    && currentProjectOwnerPlan !== "pro" && currentProjectOwnerPlan !== "unlimited";
   const [versions, setVersions] = useState<DocumentVersion[]>([]);
   const [loading, setLoading] = useState(true);
   const [restoring, setRestoring] = useState<string | null>(null);
 
   useEffect(() => {
+    if (locked) { setLoading(false); return; }
     getVersionHistory(projectId)
       .then((data) => setVersions(data.versions))
       .catch(console.error)
       .finally(() => setLoading(false));
-  }, [projectId]);
+  }, [projectId, locked]);
 
   const handleRestore = async (versionId: string, versionNumber: number) => {
     if (!confirm(`Restore to v${versionNumber}? This will become the new main.`)) return;
@@ -59,6 +65,21 @@ export default function HistoryPanel({ projectId }: Props) {
   };
 
   const canRestore = myRole === "owner";
+
+  if (locked) {
+    return (
+      <div style={{ padding: "28px 18px", textAlign: "center", color: "var(--ink-3)" }}>
+        <RotateCcw size={20} style={{ opacity: 0.5, marginBottom: 10 }} />
+        <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)", marginBottom: 4 }}>
+          Version history is a Pro feature
+        </div>
+        <div style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 12 }}>
+          Keep a full timeline of pushes with one-click restore. Available on Pro.
+        </div>
+        <a href="/billing" style={{ color: "var(--accent-3)", fontWeight: 600, fontSize: 12.5 }}>Upgrade to Pro</a>
+      </div>
+    );
+  }
 
   return (
     <>

@@ -17,6 +17,7 @@ from app.middleware.auth import get_current_user
 from app.models.research import ResearchPaper
 from app.models.user import Project
 from app.services.collaboration import get_member_role
+from app.services import entitlements
 from app.services.s3_store import get_s3, aget_object_bytes, aput_object_bytes
 from app.config import settings
 
@@ -627,6 +628,14 @@ async def ask_paper(
         model_used = requested_model if requested_model in ALLOWED_ASK_MODELS else settings.meta_model
         if requested_model and requested_model != model_used:
             logger.warning("[ASK] unknown model=%r → falling back to %s", requested_model, model_used)
+        # Tier gate: downgrade if the caller's plan can't select this model
+        # (Sonnet 4.6 = Pro-only, mid-tier = Plus+). Only the user-requested
+        # model is gated — the meta_model fallback is internal and untouched.
+        if requested_model:
+            gated = entitlements.gate_model(user.get("plan", "free"), model_used)
+            if gated != model_used:
+                logger.info("[ASK] model %s not allowed for plan=%s → %s", model_used, user.get("plan"), gated)
+                model_used = gated
 
         logger.info("=" * 80)
         logger.info("[ASK] paper_id=%s project_id=%s user=%s", paper_id, project_id, user.get("id"))

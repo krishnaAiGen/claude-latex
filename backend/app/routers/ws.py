@@ -16,6 +16,7 @@ from app.db import AsyncSessionLocal
 from app.models.user import Project
 from app.models.research import ResearchPaper
 from app.services.document_store import aread_document
+from app.services import entitlements
 from app.services.auth import decode_token
 from app.services.collab_session import (
     get_or_create_session,
@@ -382,6 +383,9 @@ async def websocket_endpoint(
         user_row = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
         user_name = (user_row.name if user_row and user_row.name else
                      user_row.email if user_row and user_row.email else user_id)
+        # Caller's own plan — gates which models they may SELECT (loaded once
+        # per connection so the message loop doesn't re-query per chat).
+        caller_plan = user_row.plan if user_row else "free"
 
     # Lazy-create the collaborative editing session (shared Y.Doc). Cap room
     # size on the LaTeX session as the canonical room — if it's full we
@@ -640,7 +644,7 @@ async def websocket_endpoint(
 
             # ── Research chat message ─────────────────────────────────────
             if msg_type == "research_chat_message":
-                await _handle_research_chat(ws, data, user_id, project_id)
+                await _handle_research_chat(ws, data, user_id, project_id, caller_plan)
                 continue
 
             # ── Research status query (used by ResearchChat on mount to
@@ -812,7 +816,9 @@ async def websocket_endpoint(
 
             content = data.get("content", "")
             context = data.get("context", {})
-            model = data.get("model")
+            # Gate the user-selected model to the caller's plan (Sonnet 4.6 = Pro,
+            # mid-tier = Plus+); a disallowed pick is downgraded, not errored.
+            model = entitlements.gate_model(caller_plan, data.get("model"))
             raw_collection_refs = data.get("collection_refs") or []
 
             # Detect @tool shortcuts — anywhere in the message.
@@ -1421,7 +1427,7 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
 
 # ── Research Chat Handler ────────────────────────────────────────────────────
 
-async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str) -> None:
+async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str, caller_plan: str = "free") -> None:
     """Answer a question about a specific paper using abstract or RAG."""
     from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
     from app.models.research import ResearchPaper
@@ -1430,7 +1436,9 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
     from openai import AsyncOpenAI
 
     question = data.get("content", "").strip()
-    model = data.get("model") or settings.meta_model
+    # Gate the user-selected model to the caller's plan; fall back to the
+    # internal default (meta_model) when no/disallowed model was requested.
+    model = entitlements.gate_model(caller_plan, data.get("model")) or settings.meta_model
 
     async with AsyncSessionLocal() as db:
         paper = await db.get(ResearchPaper, paper_id)
@@ -1514,7 +1522,7 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
         await ws.send_text(json.dumps({"type": "research_chat_response", "message": full}))
 
 
-async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str) -> None:
+async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str, caller_plan: str = "free") -> None:
     """Handle a research_chat_message WebSocket event."""
     from app.agent.nodes.research_agent import run_research_agent
     from app.services.usage_tracker import (
@@ -1526,7 +1534,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     )
 
     content = data.get("content", "")
-    model = data.get("model")
+    # Gate the user-selected model to the caller's plan (Pro-only Sonnet etc.).
+    model = entitlements.gate_model(caller_plan, data.get("model"))
     editor_content = data.get("editor_content")
     chat_history_raw = data.get("chat_history")
     try:
@@ -1537,7 +1546,7 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     # Route to paper-specific handler if paper_id is present
     paper_id = data.get("paper_id")
     if paper_id:
-        await _handle_paper_chat(ws, data, project_id, paper_id)
+        await _handle_paper_chat(ws, data, project_id, paper_id, caller_plan)
         return
 
     if not content:

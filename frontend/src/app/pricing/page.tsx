@@ -68,7 +68,6 @@ const SECTIONS: Section[] = [
   {
     title: "Plus+ Features",
     rows: [
-      { feature: "Advanced research filters (Q1 / SJR)", desc: "Filter papers by quartile, SJR, citations.", free: false, plus: true, pro: true },
       { feature: "Rewind (undo agent edits)", desc: "Undo the agent's edits turn by turn.", free: false, plus: true, pro: true },
     ],
   },
@@ -76,6 +75,7 @@ const SECTIONS: Section[] = [
     title: "Pro-Only Features",
     rows: [
       { feature: "Premium models (Claude Sonnet 4.6)", desc: "Top-tier models for the best output.", free: false, plus: false, pro: true },
+      { feature: "Advanced research filters (Q1 / SJR)", desc: "Filter papers by quartile, SJR, citations.", free: false, plus: false, pro: true },
       { feature: "Version history + restore", desc: "Full push timeline with one-click restore.", free: false, plus: false, pro: true },
       { feature: "OCR handwriting → LaTeX", desc: "Photo of handwritten math → clean LaTeX.", free: "3 lifetime uses", plus: false, pro: true },
       { feature: "Fix-All-Comments AI", desc: "Apply every open comment at once with AI.", free: false, plus: false, pro: true },

@@ -103,12 +103,18 @@ export default function ReviewSetup() {
     if (!selectedProjectId) { setReviewUsage(null); return; }
     fetchReviewUsage(selectedProjectId).then(setReviewUsage).catch(() => setReviewUsage(null));
   }, [selectedProjectId]);
-  // Only Speed/Deep are capped (matches backend); in this UI only Speed is
-  // selectable, the rest are "coming soon".
-  const reviewCap = reviewUsage?.reviews_per_month ?? null;
+  // Speed and Deep are capped separately (matches backend). Pick the cap +
+  // usage for the currently-selected mode; novelty/rebuttal are uncapped.
+  const isDepthMode = cfg.mode === "depth";
+  const reviewCap = isDepthMode
+    ? (reviewUsage?.deep_reviews_per_month ?? null)
+    : (reviewUsage?.speed_reviews_per_month ?? null);
+  const reviewUsed = isDepthMode
+    ? (reviewUsage?.deep_used_this_month ?? 0)
+    : (reviewUsage?.speed_used_this_month ?? 0);
   const limitReached =
     reviewCap !== null &&
-    (reviewUsage?.reviews_used_this_month ?? 0) >= reviewCap &&
+    reviewUsed >= reviewCap &&
     (cfg.mode === "speed" || cfg.mode === "depth");
 
   // Bug 2: Persist config to store whenever it changes (without starting pipeline)
@@ -593,8 +599,8 @@ export default function ReviewSetup() {
             fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5,
           }}>
             Your <b style={{ color: "var(--ink)", textTransform: "capitalize" }}>{reviewUsage?.plan ?? "free"}</b> plan includes{" "}
-            <b style={{ color: "var(--ink)" }}>{reviewCap} review{reviewCap === 1 ? "" : "s"}</b> per month — you've used{" "}
-            {reviewUsage?.reviews_used_this_month}. The counter resets on the 1st.
+            <b style={{ color: "var(--ink)" }}>{reviewCap} {isDepthMode ? "Deep" : "Speed"} review{reviewCap === 1 ? "" : "s"}</b> per month — you've used{" "}
+            {reviewUsed}. The counter resets on the 1st.
             {reviewUsage?.plan === "free" && <> <a href="/billing" style={{ color: "var(--accent-3)", fontWeight: 600 }}>Upgrade</a> for more.</>}
           </div>
         )}

@@ -26,7 +26,10 @@ export default function ChatPanel() {
   // user-facing reason — populated only when canUseAI is false, so we wire
   // both as the ChatInput disabled gate. See [useEntitlements.ts] for the
   // exact role × plan × ownerPlan resolution.
-  const { canUseAI, aiTooltip } = useEntitlements();
+  const { canUseAI, aiTooltip, hasFeature } = useEntitlements();
+  // Rewind (undo agent edits) is a Plus+ feature (draft_system). Below it the
+  // button is hidden entirely; the backend also guards the snapshot/rewind path.
+  const canRewind = hasFeature("draft_system");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const userScrolledUp = useRef(false);
@@ -152,7 +155,7 @@ export default function ChatPanel() {
             priorMessages={messages.slice(0, i)}
             model={selectedModel}
             projectId={currentProjectId}
-            onRewind={handleRewind}
+            onRewind={canRewind ? handleRewind : undefined}
           />
         ))}
 

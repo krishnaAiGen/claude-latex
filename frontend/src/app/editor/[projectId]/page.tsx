@@ -71,6 +71,7 @@ export default function EditorPage() {
     sidebarOpen,
     currentProjectId,
     setCurrentProjectId,
+    myRole,
     setMyRole,
     setCurrentProjectName,
     setCurrentProjectMeta,
@@ -117,6 +118,10 @@ export default function EditorPage() {
   // owner_has_credits matters for pre-migration coupon-holders whose plan
   // is "free" but credits_limit > 0 — they're still a valid AI biller.
   useEffect(() => {
+    // Clear the role first so `myRole === null` reliably means "loading for THIS
+    // project" — avoids both a first-paint flash and a stale prior-project role
+    // leaking across SPA navigation (role-gated UI keys off this).
+    setMyRole(null);
     fetchProjectMeta(projectId).then(({ role, name, source, ownerPlan, ownerHasCredits }) => {
       setMyRole(role);
       if (name) setCurrentProjectName(name);
@@ -169,6 +174,12 @@ export default function EditorPage() {
         <div className="flex-1 flex overflow-hidden">
           {canUseCollections ? (
             <ResearchModeWrapper projectId={projectId} />
+          ) : myRole === null ? (
+            // Role not resolved yet — show a spinner instead of flashing the
+            // "editors only" notice before we know the caller's actual role.
+            <div className="flex-1 flex items-center justify-center">
+              <Loader2 size={28} className="animate-spin" style={{ color: "var(--accent)" }} />
+            </div>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center" style={{ padding: 24 }}>
               <BookMarked size={28} style={{ color: "var(--ink-4)" }} />

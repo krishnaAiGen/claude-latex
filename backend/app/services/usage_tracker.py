@@ -80,6 +80,64 @@ RESERVATION_CREDITS = 300.0
 # total for normal long calls while still catching genuine crashes.
 STALE_RESERVATION_SECONDS = 1800
 
+# Far-past anchor for users whose cycle_anchor is NULL (shouldn't happen after
+# migration 028, but keeps the math total-spend-based rather than crashing).
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _spendable_remaining(grant: float, cycle_used: float, bonus: float) -> float:
+    """Two-bucket remaining = monthly allowance left + bonus left after overflow.
+
+        allowance_remaining = max(0, grant - cycle_used)
+        overflow            = max(0, cycle_used - grant)   # spilled past allowance
+        bonus_remaining     = max(0, bonus - overflow)
+
+    For free users (grant=0) this degrades to a pure bonus ledger
+    (remaining = bonus - cycle_used), matching the pre-two-bucket behavior.
+    """
+    allowance_remaining = max(0.0, grant - cycle_used)
+    overflow = max(0.0, cycle_used - grant)
+    bonus_remaining = max(0.0, bonus - overflow)
+    return allowance_remaining + bonus_remaining
+
+
+async def _cycle_usage(db: AsyncSession, billed_user_id: str, anchor: datetime) -> float:
+    """Sum committed + pending credits the billed user has spent since `anchor`."""
+    row = await db.execute(
+        select(func.coalesce(func.sum(TokenUsage.credits_used), 0.0))
+        .where(TokenUsage.billed_user_id == billed_user_id)
+        .where(TokenUsage.status.in_(("committed", "pending")))
+        .where(TokenUsage.created_at >= anchor)
+    )
+    return float(row.scalar() or 0.0)
+
+
+async def settle_and_reset_cycle(
+    db: AsyncSession,
+    user: User,
+    *,
+    new_grant: int,
+    period_end: datetime | None,
+) -> None:
+    """Bank the just-ended cycle's bonus overflow, then start a fresh cycle.
+
+    Called when a new billing cycle begins (a successful subscription charge).
+    The ending cycle may have spilled past its allowance into bonus_credits; we
+    deduct that overflow from the stored bonus balance BEFORE moving the anchor,
+    so the next cycle's _spendable_remaining math starts clean. Then reset the
+    allowance: grant=new_grant, anchor=now, billing_period_end=period_end.
+
+    Does NOT commit — caller owns the transaction.
+    """
+    anchor = user.cycle_anchor or _EPOCH
+    cycle_used = await _cycle_usage(db, str(user.id), anchor)
+    overflow = max(0.0, cycle_used - user.monthly_credit_grant)
+    user.bonus_credits = max(0, int(round(user.bonus_credits - overflow)))
+    user.monthly_credit_grant = new_grant
+    user.cycle_anchor = datetime.now(timezone.utc)
+    user.billing_period_end = period_end
+
+
 # Context vars to pass user/project/reservation through the agent graph.
 # `billed_user_id` is set by check_quota — usually the project owner, equal to
 # `user_id` when there's no project context (solo AI calls outside a project).
@@ -333,39 +391,38 @@ async def check_quota(
             await db.commit()
             return True, 0.0, "", None, billed_user_id
 
+        # Lazily expire a lapsed paid period (no renewing subscription) so the
+        # allowance below is zeroed and the plan is current. Mutates biller in
+        # place; persisted by whichever return-branch commit runs below.
+        from app.services.payments import maybe_expire_paid_access
+        await maybe_expire_paid_access(db, biller)
+
         if biller.plan == "unlimited":
             await db.commit()
             return True, float("inf"), "", None, billed_user_id
 
-        # `credits_limit` is the running balance. 0 means either (a) free user
-        # who used their signup bonus or (b) paid user whose monthly grant has
-        # been spent. For free users with no recurring grant, surface a clear
-        # "owner_not_paid" reason so collaborators see the right message —
-        # callers with project_id != self get "owner needs to top up", solo
-        # callers get the legacy "no_coupon".
-        if biller.credits_limit == 0:
-            await db.commit()
-            if biller.plan == "free":
-                reason = "owner_not_paid" if billed_user_id != user_id else "no_coupon"
-            else:
-                # Paid plan but balance is zero — they ran through this period
-                reason = "exhausted"
-            return False, 0.0, reason, None, billed_user_id
-
-        # Count BOTH committed usage AND outstanding pending reservations, but
-        # against the BILLED user (so credits spent by collaborators count
-        # against the owner's allowance).
-        total_row = await db.execute(
-            select(func.coalesce(func.sum(TokenUsage.credits_used), 0.0))
-            .where(TokenUsage.billed_user_id == billed_user_id)
-            .where(TokenUsage.status.in_(("committed", "pending")))
+        # Two-bucket balance: monthly allowance (usage since cycle_anchor counted
+        # against monthly_credit_grant) + persistent bonus_credits. Counts BOTH
+        # committed usage AND outstanding pending reservations, against the BILLED
+        # user (so a collaborator's spend counts against the owner's allowance).
+        anchor = biller.cycle_anchor or _EPOCH
+        cycle_used = await _cycle_usage(db, billed_user_id, anchor)
+        remaining = _spendable_remaining(
+            biller.monthly_credit_grant, cycle_used, biller.bonus_credits
         )
-        used = float(total_row.scalar() or 0.0)
-        remaining = biller.credits_limit - used
 
         if remaining <= 0:
             await db.commit()
-            return False, 0.0, "exhausted", None, billed_user_id
+            # No allowance AND no bonus. Distinguish a free user who needs a plan/
+            # coupon from a paid user who's burned through this cycle, so the
+            # frontend shows the right message (collaborators on a broke owner's
+            # project get "owner needs to top up").
+            no_allowance = biller.monthly_credit_grant == 0 and biller.bonus_credits == 0
+            if no_allowance and biller.plan == "free":
+                reason = "owner_not_paid" if billed_user_id != user_id else "no_coupon"
+            else:
+                reason = "exhausted"
+            return False, 0.0, reason, None, billed_user_id
 
         # Hold a worst-case slice. The reservation is recorded with both
         # `user_id` (the caller) and `billed_user_id` (the owner) so the next
@@ -469,8 +526,14 @@ async def get_usage_summary(user_id: str) -> dict:
         if not user:
             return {"error": "User not found"}
 
-        credits_limit = user.credits_limit
         is_unlimited = user.plan == "unlimited"
+
+        # Two-bucket spendable balance (allowance left this cycle + bonus).
+        anchor = user.cycle_anchor or _EPOCH
+        cycle_used = await _cycle_usage(db, user_id, anchor)
+        remaining = _spendable_remaining(
+            user.monthly_credit_grant, cycle_used, user.bonus_credits
+        )
 
         rows = (
             await db.execute(
@@ -493,9 +556,13 @@ async def get_usage_summary(user_id: str) -> dict:
 
         return {
             "credits_used": total_used,
-            "credits_limit": credits_limit,
+            "credits_remaining": round(remaining, 2),
+            "monthly_allowance": user.monthly_credit_grant,
+            "bonus_credits": user.bonus_credits,
+            # Back-compat: this cycle's total budget (allowance + bonus).
+            "credits_limit": user.monthly_credit_grant + user.bonus_credits,
             "by_category": by_category,
             "plan": user.plan,
             "is_unlimited": is_unlimited,
-            "has_credits": is_unlimited or credits_limit > 0,
+            "has_credits": is_unlimited or remaining > 0,
         }

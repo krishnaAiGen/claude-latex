@@ -18,12 +18,26 @@ class User(Base):
     google_id: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, index=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     plan: Mapped[str] = mapped_column(String(20), nullable=False, default="free")  # free | plus | pro | unlimited
-    credits_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # current balance — refilled on billing rollover or coupon redemption
-    # Credits granted on each billing cycle rollover. 0 for free (no recurring),
-    # 7000 for plus, 13000 for pro, 0 for unlimited (no refill needed).
+    # LEGACY ceiling from the old cumulative-ledger model. Superseded by the
+    # two-bucket model (monthly allowance + bonus_credits); kept for audit/
+    # backfill. New spend math lives in usage_tracker._spendable_remaining.
+    credits_limit: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # ── Two-bucket credit model ──────────────────────────────────────────────
+    # Monthly ALLOWANCE size for the current cycle. 0 for free (no recurring),
+    # 6000 for plus, 13000 for pro, 0 for unlimited (quota bypassed). The
+    # allowance resets to this each cycle; usage since `cycle_anchor` consumes it.
     monthly_credit_grant: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
-    # When the current billing cycle's credits expire. Null = no recurring grant
-    # (free, or unlimited). Stripe webhook sets this to checkout-time + 1 month/year.
+    # Start of the current billing cycle. Usage with created_at >= this counts
+    # against the monthly allowance; spend beyond the allowance draws from
+    # bonus_credits. Reset to now() on each successful subscription charge.
+    cycle_anchor: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Persistent BONUS credits — from one-time top-up packs and coupon
+    # redemptions. NEVER reset at cycle rollover. Spendable balance =
+    # (allowance remaining this cycle) + bonus_credits.
+    bonus_credits: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # When the current billing cycle's allowance expires / next charge is due.
+    # Null = no recurring grant (free, or unlimited). Set from Razorpay's
+    # subscription current_end on each charge.
     billing_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     stripe_subscription_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

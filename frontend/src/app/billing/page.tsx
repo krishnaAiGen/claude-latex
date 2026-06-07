@@ -17,8 +17,8 @@ import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Check, Sparkles, Loader2, ArrowLeft, ArrowRight } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { redeemCoupon, fetchMe } from "@/lib/api";
-import { startCheckout } from "@/lib/razorpay";
+import { redeemCoupon, fetchMe, cancelSubscription } from "@/lib/api";
+import { startCheckout, startSubscriptionCheckout } from "@/lib/razorpay";
 
 interface PlanCard {
   id: "free" | "plus" | "pro";
@@ -41,10 +41,12 @@ const PLANS: PlanCard[] = [
     annualTotal: 0,
     credits: 500,
     highlights: [
-      "500 starter AI credits",
+      "500 one-time credits",
       "DeepSeek V4 Flash only",
-      "Writing & Research modes",
-      "Personal projects · 1 seat",
+      "All three modes — Research, Writing, Review",
+      "AI while credits last — 1 Speed Review/mo (Deep is paid)",
+      "Editor, compile + PDF, comments — always free",
+      "4 projects · 1 collaborator",
     ],
   },
   {
@@ -135,6 +137,71 @@ export default function BillingPage() {
     }
   };
 
+  // Credit-pack top-ups + subscription management.
+  const [buyingPack, setBuyingPack] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+
+  const refreshMe = async () => {
+    try {
+      const me = await fetchMe();
+      const token = useEditorStore.getState().token;
+      if (token && me?.user) setAuth(me.user, token);
+    } catch {
+      /* non-fatal — server state is already updated */
+    }
+  };
+
+  const handleBuyPack = async (packId: string) => {
+    setPayError(null);
+    setPayResult(null);
+    setBuyingPack(packId);
+    try {
+      const result = await startCheckout({
+        plan_id: packId,            // a pack id; backend prices it server-side
+        billing_cycle: "monthly",   // ignored for packs
+        name: "ScholarSK",
+        description: "Credit pack",
+        prefill: user ? { name: user.name ?? undefined, email: user.email ?? undefined } : undefined,
+        themeColor: "#4f46e5",
+      });
+      setPayResult(`+${result.credits_granted.toLocaleString()} credits added`);
+      await refreshMe();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Checkout failed";
+      if (msg !== "Payment cancelled") setPayError(msg);
+    } finally {
+      setBuyingPack(null);
+    }
+  };
+
+  const handleCancelSubscription = async () => {
+    if (!confirm("Cancel your subscription? You keep access until the end of the current billing period.")) return;
+    setCancelling(true);
+    setPayError(null);
+    try {
+      const r = await cancelSubscription();
+      setPayResult(
+        r.active_until
+          ? `Subscription ends ${new Date(r.active_until).toLocaleDateString()}.`
+          : "Subscription cancellation scheduled.",
+      );
+      await refreshMe();
+    } catch (e) {
+      setPayError(e instanceof Error ? e.message : "Could not cancel subscription");
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  // Credit-pack SKUs for the UI. Prices/credits mirror backend CREDIT_PACKS
+  // (the server is authoritative — this is presentational only).
+  const CREDIT_PACKS = [
+    { id: "pack_1k", credits: 1000, price: "$2", per: "$2.00 / 1k" },
+    { id: "pack_3k", credits: 3000, price: "$6", per: "$2.00 / 1k" },
+    { id: "pack_5k", credits: 5000, price: "$9", per: "$1.80 / 1k", popular: true },
+    { id: "pack_15k", credits: 15000, price: "$25", per: "$1.67 / 1k", best: true },
+  ];
+
   const handlePickPlan = async (planId: "plus" | "pro") => {
     const plan = PLANS.find((p) => p.id === planId);
     if (!plan) return;
@@ -145,21 +212,20 @@ export default function BillingPage() {
     setPayResult(null);
     setCheckoutPlan(planId);
     try {
-      // Amount is decided server-side from plan_id + billing_cycle — the
-      // backend rejects unknown combinations. Frontend doesn't quote prices.
-      const result = await startCheckout({
-        plan_id: planId,
+      // Recurring subscription: amount + plan are decided server-side; the
+      // backend rejects unknown combos. This sets up an autopay mandate that
+      // auto-charges each cycle and resets the monthly allowance.
+      const result = await startSubscriptionCheckout({
+        plan_id: planId as "plus" | "pro",
         billing_cycle: billingCycle,
         name: "ScholarSK",
-        description: `${plan.name} plan (${billingCycle})`,
+        description: `${plan.name} plan (${billingCycle}, auto-renews)`,
         prefill: user
           ? { name: user.name ?? undefined, email: user.email ?? undefined }
           : undefined,
         themeColor: "#4f46e5",
       });
-      setPayResult(
-        `${result.plan.toUpperCase()} activated · +${result.credits_granted.toLocaleString()} credits`,
-      );
+      setPayResult(`${result.plan.toUpperCase()} active · auto-renews ${billingCycle}`);
       // Refresh /auth/me so the editor store picks up the new plan + balance
       // granted server-side. The user can see the updated state immediately
       // without a hard reload.
@@ -240,9 +306,108 @@ export default function BillingPage() {
               Current plan:{" "}
               <strong style={{ textTransform: "capitalize" }}>{user.plan ?? "free"}</strong>
               {" · "}
-              {(user.credits_limit ?? 0).toLocaleString()} credits available
+              {(user.credits_remaining ?? user.credits_limit ?? 0).toLocaleString()} credits available
+              {user.billing_period_end && (user.plan === "plus" || user.plan === "pro") && (
+                <span style={{ color: "var(--ink-3)" }}>
+                  {" · renews "}{new Date(user.billing_period_end).toLocaleDateString()}
+                </span>
+              )}
             </div>
           )}
+
+          {/* Manage subscription (paid, recurring). */}
+          {(user?.plan === "plus" || user?.plan === "pro") && (
+            <div style={{ marginTop: 10 }}>
+              <button
+                onClick={handleCancelSubscription}
+                disabled={cancelling}
+                className="btn ghost sm"
+                style={{ fontSize: 12 }}
+              >
+                {cancelling ? "Cancelling…" : "Cancel subscription"}
+              </button>
+            </div>
+          )}
+
+          {/* Credit packs — one-time top-ups (land in the persistent bonus
+              bucket, survive monthly resets). For subscribers who run dry
+              mid-cycle, or anyone wanting extra credits. */}
+          <div style={{ marginTop: 24 }}>
+            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 12 }}>
+              <div style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>Buy extra credits</div>
+              <div style={{ fontSize: 11, color: "var(--ink-3)" }}>One-time · never expire · not reset at renewal</div>
+            </div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(132px, 1fr))",
+                gap: 10,
+              }}
+            >
+              {CREDIT_PACKS.map((pack) => {
+                const isLoading = buyingPack === pack.id;
+                const highlight = pack.popular || pack.best;
+                return (
+                  <button
+                    key={pack.id}
+                    onClick={() => handleBuyPack(pack.id)}
+                    disabled={buyingPack !== null}
+                    style={{
+                      position: "relative",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "flex-start",
+                      gap: 2,
+                      padding: "14px 14px 12px",
+                      borderRadius: 12,
+                      border: `1px solid ${highlight ? "color-mix(in oklab, var(--accent) 45%, var(--rule))" : "var(--rule)"}`,
+                      background: highlight
+                        ? "color-mix(in oklab, var(--accent) 6%, var(--paper))"
+                        : "var(--paper)",
+                      cursor: buyingPack !== null ? "default" : "pointer",
+                      opacity: buyingPack !== null && !isLoading ? 0.5 : 1,
+                      textAlign: "left",
+                      transition: "border-color .12s, transform .12s",
+                    }}
+                    onMouseEnter={(e) => { if (buyingPack === null) e.currentTarget.style.transform = "translateY(-2px)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.transform = "none"; }}
+                  >
+                    {(pack.popular || pack.best) && (
+                      <span
+                        style={{
+                          position: "absolute",
+                          top: -8,
+                          right: 10,
+                          fontSize: 9,
+                          fontWeight: 700,
+                          letterSpacing: ".06em",
+                          textTransform: "uppercase",
+                          color: "white",
+                          background: "var(--accent)",
+                          borderRadius: 99,
+                          padding: "2px 7px",
+                        }}
+                      >
+                        {pack.best ? "Best value" : "Popular"}
+                      </span>
+                    )}
+                    <div style={{ fontSize: 20, fontWeight: 700, color: "var(--ink)", fontFamily: "var(--font-serif)" }}>
+                      {pack.credits.toLocaleString()}
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--ink-3)" }}>credits</div>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 6, marginTop: 8 }}>
+                      <span style={{ fontSize: 16, fontWeight: 700, color: "var(--accent)" }}>
+                        {isLoading ? "Opening…" : pack.price}
+                      </span>
+                      {!isLoading && (
+                        <span style={{ fontSize: 10, color: "var(--ink-4)" }}>{pack.per}</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {/* Monthly / annual toggle */}

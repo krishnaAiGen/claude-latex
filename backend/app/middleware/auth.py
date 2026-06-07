@@ -33,6 +33,7 @@ async def get_current_user(
         "email": user.email,
         "name": user.name,
         "is_admin": user.is_admin,
+        "plan": user.plan,
     }
 
 

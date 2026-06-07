@@ -2,7 +2,14 @@
 // checkout.js on demand (we don't preload it on every page) and exposes a
 // typed `openRazorpayCheckout` so call-sites don't deal with `window` casts.
 
-import { createRazorpayOrder, verifyRazorpayPayment, type VerifyRazorpayPaymentResponse } from "@/lib/api";
+import {
+  createRazorpayOrder,
+  verifyRazorpayPayment,
+  createRazorpaySubscription,
+  verifyRazorpaySubscription,
+  type VerifyRazorpayPaymentResponse,
+  type VerifyRazorpaySubscriptionResponse,
+} from "@/lib/api";
 
 const CHECKOUT_SRC = "https://checkout.razorpay.com/v1/checkout.js";
 
@@ -12,19 +19,29 @@ export interface RazorpaySuccessHandlerArgs {
   razorpay_signature: string;
 }
 
+// Razorpay's subscription-checkout success payload (returned in the handler
+// when checkout is opened with a subscription_id rather than an order_id).
+export interface RazorpaySubscriptionSuccessArgs {
+  razorpay_payment_id: string;
+  razorpay_subscription_id: string;
+  razorpay_signature: string;
+}
+
 // Subset of Razorpay's options we actually pass. The library accepts more;
-// extend this as new fields are needed rather than widening to `any`.
+// extend this as new fields are needed rather than widening to `any`. Exactly
+// one of `order_id` (one-time) / `subscription_id` (recurring) is set.
 interface RazorpayOptions {
   key: string;
-  amount: number;
-  currency: string;
-  order_id: string;
+  amount?: number;
+  currency?: string;
+  order_id?: string;
+  subscription_id?: string;
   name?: string;
   description?: string;
   prefill?: { name?: string; email?: string; contact?: string };
   notes?: Record<string, string>;
   theme?: { color?: string };
-  handler: (response: RazorpaySuccessHandlerArgs) => void;
+  handler: (response: RazorpaySuccessHandlerArgs & RazorpaySubscriptionSuccessArgs) => void;
   modal?: { ondismiss?: () => void };
 }
 
@@ -69,7 +86,9 @@ function loadCheckoutScript(): Promise<void> {
 }
 
 export interface StartCheckoutInput {
-  plan_id: "plus" | "pro";
+  // A plan id or a one-time credit-pack id ("pack_1k" etc.). The server prices
+  // it; billing_cycle is ignored for packs.
+  plan_id: string;
   billing_cycle: "monthly" | "annual";
   name?: string;             // shown in the modal header
   description?: string;
@@ -116,6 +135,63 @@ export async function startCheckout(input: StartCheckoutInput): Promise<VerifyRa
           resolve(verified);
         } catch (e) {
           reject(e instanceof Error ? e : new Error("Payment verification failed"));
+        }
+      },
+      modal: {
+        ondismiss: () => reject(new Error("Payment cancelled")),
+      },
+    });
+
+    rzp.on("payment.failed", (resp) => {
+      const msg = resp?.error?.description || resp?.error?.reason || "Payment failed";
+      reject(new Error(msg));
+    });
+
+    rzp.open();
+  });
+}
+
+// End-to-end recurring subscription: create the subscription on our server,
+// open the Razorpay autopay mandate modal, verify the signature on success.
+// Resolves with the verify-subscription response (plan), rejects on dismiss /
+// failure / verification mismatch.
+export async function startSubscriptionCheckout(input: {
+  plan_id: "plus" | "pro";
+  billing_cycle: "monthly" | "annual";
+  name?: string;
+  description?: string;
+  prefill?: { name?: string; email?: string; contact?: string };
+  themeColor?: string;
+}): Promise<VerifyRazorpaySubscriptionResponse> {
+  const publicKey = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
+
+  await loadCheckoutScript();
+  if (!window.Razorpay) throw new Error("Razorpay failed to initialize");
+
+  const sub = await createRazorpaySubscription({
+    plan_id: input.plan_id,
+    billing_cycle: input.billing_cycle,
+  });
+
+  return new Promise<VerifyRazorpaySubscriptionResponse>((resolve, reject) => {
+    const rzp = new window.Razorpay!({
+      key: sub.key_id || publicKey || "",
+      subscription_id: sub.subscription_id,
+      name: input.name,
+      description: input.description,
+      prefill: input.prefill,
+      notes: { plan_id: sub.plan_id, billing_cycle: sub.billing_cycle },
+      theme: input.themeColor ? { color: input.themeColor } : undefined,
+      handler: async (response) => {
+        try {
+          const verified = await verifyRazorpaySubscription({
+            razorpay_payment_id: response.razorpay_payment_id,
+            razorpay_subscription_id: response.razorpay_subscription_id,
+            razorpay_signature: response.razorpay_signature,
+          });
+          resolve(verified);
+        } catch (e) {
+          reject(e instanceof Error ? e : new Error("Subscription verification failed"));
         }
       },
       modal: {

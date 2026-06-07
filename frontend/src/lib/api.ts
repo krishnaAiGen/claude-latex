@@ -1055,7 +1055,9 @@ export interface CreateRazorpayOrderResponse {
 // price up from its server-side map. Anything the client sent for `amount`
 // would be ignored, so we don't pass one.
 export async function createRazorpayOrder(input: {
-  plan_id: "plus" | "pro";
+  // A plan id ("plus"|"pro") OR a one-time credit-pack id ("pack_1k" etc.).
+  // billing_cycle is ignored for packs (the server stores "once").
+  plan_id: string;
   billing_cycle: "monthly" | "annual";
 }): Promise<CreateRazorpayOrderResponse> {
   const res = await fetch(`${API_BASE}/api/payments/create-order`, {
@@ -1094,6 +1096,69 @@ export async function verifyRazorpayPayment(input: {
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Payment verification failed" }));
     throw new Error(err.detail || "Payment verification failed");
+  }
+  return res.json();
+}
+
+// ─── Razorpay Subscriptions (recurring) ──────────────────────────────────────
+
+export interface CreateRazorpaySubscriptionResponse {
+  subscription_id: string;
+  key_id: string;
+  plan_id: string;
+  billing_cycle: string;
+}
+
+export async function createRazorpaySubscription(input: {
+  plan_id: "plus" | "pro";
+  billing_cycle: "monthly" | "annual";
+}): Promise<CreateRazorpaySubscriptionResponse> {
+  const res = await fetch(`${API_BASE}/api/payments/create-subscription`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Could not start subscription" }));
+    throw new Error(err.detail || "Could not start subscription");
+  }
+  return res.json();
+}
+
+export interface VerifyRazorpaySubscriptionResponse {
+  status: "success";
+  subscription_id: string;
+  plan: string;
+}
+
+export async function verifyRazorpaySubscription(input: {
+  razorpay_payment_id: string;
+  razorpay_subscription_id: string;
+  razorpay_signature: string;
+}): Promise<VerifyRazorpaySubscriptionResponse> {
+  const res = await fetch(`${API_BASE}/api/payments/verify-subscription`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Subscription verification failed" }));
+    throw new Error(err.detail || "Subscription verification failed");
+  }
+  return res.json();
+}
+
+export async function cancelSubscription(): Promise<{ status: string; active_until: string | null }> {
+  const res = await fetch(`${API_BASE}/api/payments/cancel-subscription`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Could not cancel subscription" }));
+    throw new Error(err.detail || "Could not cancel subscription");
   }
   return res.json();
 }

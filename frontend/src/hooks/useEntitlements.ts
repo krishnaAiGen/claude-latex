@@ -17,8 +17,9 @@
  *
  * `lockReason` is the string the UI uses to pick tooltip wording:
  *   "role"              — user's role (viewer / commenter in review|research)
- *                         doesn't include AI. This is the ONLY lock the hook
- *                         pre-computes — credit exhaustion is handled
+ *                         doesn't include AI. Plan-tier locks are computed
+ *                         separately via `hasFeature` (see PRO_FEATURES /
+ *                         PAID_FEATURES). Credit exhaustion is handled
  *                         reactively: the user clicks, the backend rejects
  *                         with code="out_of_credits", and useWebSocket /
  *                         lib/api redirect to /billing.
@@ -31,12 +32,18 @@ type Role = "owner" | "editor" | "commenter" | "viewer" | null;
 type Mode = "writing" | "review" | "research" | string | null;
 export type LockReason = "role" | null;
 
-// Mirror of backend PRO_FEATURES set. Plus now includes the full feature set
-// (it differs from Pro only by caps), so nothing is Pro-exclusive — this is
-// empty, kept for parity with the backend.
-const PRO_FEATURES = new Set<string>([]);
+// Mirror of backend PRO_FEATURES set — Pro-exclusive (Free AND Plus blocked).
+// Keep in sync with backend/app/services/entitlements.py PRO_FEATURES.
+const PRO_FEATURES = new Set<string>([
+  "version_history",
+  "export_review_pdf",
+  "fix_all_comments_ai",
+  "ocr_handwriting",
+  "research_filters_advanced",
+]);
 
-// Available to Plus and above (Free is blocked).
+// Available to Plus and above (Free is blocked). Members also in PRO_FEATURES
+// are gated to Pro by hasFeatureFor (PRO check runs first).
 const PAID_FEATURES = new Set([
   "ai_chat",
   "speed_review",
@@ -61,17 +68,15 @@ function isProTier(plan: Plan | undefined): boolean {
   return plan === "pro" || plan === "unlimited";
 }
 
-function hasFeatureFor(_plan: Plan | undefined, feature: string): boolean {
-  // Credit-only model: any feature that ultimately calls an LLM is gated
-  // server-side by check_quota, not by plan tier. We return true here so
-  // the UI doesn't pre-emptively disable buttons; the click goes to the
-  // backend, which either accepts (credits > 0) or rejects with
-  // code="out_of_credits" (frontend then redirects to /billing).
-  //
-  // Caller can keep using `hasFeature("...")` calls — they just always
-  // pass now. PAID_FEATURES / PRO_FEATURES sets are retained for any
-  // analytics or future re-tiering, but they're not consulted here.
-  return PAID_FEATURES.has(feature) || PRO_FEATURES.has(feature);
+function hasFeatureFor(plan: Plan | undefined, feature: string): boolean {
+  // Tier-gated: Pro-exclusive features require Pro/Unlimited; paid features
+  // require any paid plan; everything else is denied. Mirrors backend
+  // entitlements.has_feature (PRO check first). The backend is authoritative
+  // and re-checks server-side; this just drives the UI lock + tooltip.
+  if (plan === "unlimited") return true;
+  if (PRO_FEATURES.has(feature)) return isProTier(plan);
+  if (PAID_FEATURES.has(feature)) return isPaid(plan);
+  return false;
 }
 
 /**
