@@ -12,7 +12,7 @@ from io import BytesIO
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, WebSocket
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select, func
+from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -245,10 +245,12 @@ async def get_review_usage(
     month_start = datetime.now(timezone.utc).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0
     )
-    # Count Speed and Deep separately, grouped in one query.
+    # Count Speed and Deep separately, grouped in one query. Account-wide: across
+    # all of the owner's projects, mirroring the per-account cap in start_review.
+    owner_project_ids = select(Project.id).where(Project.user_id == project.user_id)
     used_row = await db.execute(
         select(Review.mode, func.count())
-        .where(Review.project_id == project_id)
+        .where(Review.project_id.in_(owner_project_ids))
         .where(Review.mode.in_(("speed", "depth")))
         .where(Review.created_at >= month_start)
         .group_by(Review.mode)
@@ -288,6 +290,15 @@ async def start_review(
     owner_plan = owner.plan if owner else "free"
     limits = entitlements.limits_for(owner_plan)
 
+    # Serialize concurrent review starts for this owner so the count → insert
+    # below is atomic (no TOCTOU where two simultaneous POSTs both pass the cap).
+    # Transaction-scoped lock, released at the db.commit() that persists the new
+    # Review row. Same key as usage_tracker.check_quota (which runs in its own
+    # session), so per-owner review starts and quota checks serialize cleanly.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:uid))").bindparams(uid=str(project.user_id))
+    )
+
     # Deep Review is a paid feature (Plus+). Speed Review is available to any
     # plan with review budget — Free gets 1/month as a trial, so the combined
     # cap below is the gate for Speed, not a feature flag. `mode` values are
@@ -300,10 +311,10 @@ async def start_review(
                 detail="Deep Review requires a paid plan. Upgrade to Plus or Pro to unlock venue-specific RAG reviews.",
             )
 
-    # Separate Speed and Deep monthly caps, per project. Counted from the 1st of
-    # the current calendar month — simple and predictable for users. The cap is
-    # per-project so calendar-month is the natural reset (the per-user billing
-    # cycle is unrelated). novelty/rebuttal are uncapped.
+    # Separate Speed and Deep monthly caps, per account. Counted from the 1st of
+    # the current calendar month across ALL projects the owner owns — simple and
+    # predictable for users, and prevents multiplying a trial by creating extra
+    # projects. novelty/rebuttal are uncapped.
     if body.mode in ("speed", "depth"):
         if body.mode == "speed":
             monthly_cap, label = limits.speed_reviews_per_month, "Speed"
@@ -314,10 +325,13 @@ async def start_review(
             month_start = datetime.now(timezone.utc).replace(
                 day=1, hour=0, minute=0, second=0, microsecond=0
             )
+            # Count by the owner's projects (not Review.user_id) so the cap stays
+            # account-wide even if editors are later allowed to start reviews.
+            owner_project_ids = select(Project.id).where(Project.user_id == project.user_id)
             count_row = await db.execute(
                 select(func.count())
                 .select_from(Review)
-                .where(Review.project_id == project_id)
+                .where(Review.project_id.in_(owner_project_ids))
                 .where(Review.mode == body.mode)
                 .where(Review.created_at >= month_start)
             )
@@ -327,7 +341,7 @@ async def start_review(
                 raise HTTPException(
                     status_code=403,
                     detail=(
-                        f"This project has used its {monthly_cap} {label} {noun} for the month. "
+                        f"You've used your {monthly_cap} {label} {noun} for the month. "
                         f"The counter resets on the 1st."
                     ),
                 )

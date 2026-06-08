@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Check, X, Sparkles, FileText, Zap } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
@@ -102,6 +102,10 @@ function ReviewActions({
   // the flood — a double-click, a re-render, or a reconnect's get_chat_status
   // re-surfacing the card can no longer fire a second decision for the same edit.
   const decidedFor = useRef<string | null>(null);
+  // True when the last click couldn't be sent (socket reconnecting/offline). The
+  // decision is queued and auto-flushes on reconnect; we keep the card up and show a
+  // hint so the user isn't left with a hung spinner and can also retry manually.
+  const [retrying, setRetrying] = useState(false);
   const tooltip = canEditText
     ? undefined
     : effectiveRole === "viewer"
@@ -110,10 +114,18 @@ function ReviewActions({
 
   const decide = (decision: "accept" | "reject" | "accept_all") => {
     if (decidedFor.current === review.editId) return;  // already decided this card
+    const result = sendEditDecision(review.editId, decision);
+    if (result === "not_sent") {
+      // Frame dropped — socket wasn't OPEN. Do NOT clear the card or set the decided
+      // guard: the queued decision flushes on reconnect, and the user can retry. This
+      // is the fix for "Accept silently does nothing during a reconnect gap".
+      setRetrying(true);
+      return;
+    }
     decidedFor.current = review.editId;
-    sendEditDecision(review.editId, decision);
-    // Clear optimistically so the card can't be re-clicked / re-surfaced; the next
-    // edit (if any) arrives as a fresh edit_review, and edit_applied confirms.
+    // Sent (or already decided) — clear optimistically so the card can't be re-clicked
+    // / re-surfaced; the next edit (if any) arrives as a fresh edit_review, and
+    // edit_applied confirms.
     setUnifiedReview(null);
     // The run resumes server-side now — show the processing indicator + tool
     // timeline again (the backend doesn't re-send agent_thinking on resume).
@@ -125,6 +137,11 @@ function ReviewActions({
 
   return (
     <div className="flex items-center gap-2">
+      {retrying && (
+        <span className="text-xs" style={{ color: "var(--warn, #b45309)" }}>
+          Reconnecting — will apply automatically, or tap again
+        </span>
+      )}
       <button
         onClick={() => onToggleAuto(!autoAccept)}
         title="Auto-accept the rest of this run's edits without prompting"
