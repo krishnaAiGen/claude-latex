@@ -63,11 +63,14 @@ MODEL_PRICING_TIERED: dict[str, dict] = {
 
 CREDITS_PER_DOLLAR = 1000
 
-# Worst-case credits held during an in-flight call. Sized to cover the
-# writing-mode max_tokens=32_768 ceiling at Gemini 3.5 Flash output rates
-# (32_768 × $9/M ≈ 295 credits). The reservation must scale with max_tokens
-# or low-balance users could overdraft past quota during a single big edit.
-RESERVATION_CREDITS = 300.0
+# Credits held during an in-flight call to gate concurrent same-user requests.
+# Real cost is committed post-hoc by record_usage / stream_with_tracking, so this
+# is a concurrency/crash placeholder, NOT the actual charge. Kept deliberately
+# small relative to the 500-credit free grant: an orphaned hold (worker crash →
+# promoted to committed by the sweeper, or any path that fails to flush) only
+# burns this much, so a single leak can't falsely lock a user out. The trade-off
+# is slightly looser concurrency gating, which the post-hoc commit corrects.
+RESERVATION_CREDITS = 50.0
 
 # Pending rows older than this are promoted to committed by the sweeper. The
 # committed-at-reservation-cost outcome prevents an indefinite quota lock if a

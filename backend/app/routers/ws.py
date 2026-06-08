@@ -416,6 +416,12 @@ async def websocket_endpoint(
     # frame finds and resumes it. Lifted to connection scope so it survives
     # across receive-loop iterations.
     pending_run: dict | None = None
+    # The in-flight quota reservation for the current message. Lifted to
+    # connection scope so the teardown finally can flush it even when an
+    # exception in the per-message setup (before the inner try blocks) escapes
+    # the receive loop — otherwise the pending hold leaks and inflates the
+    # user's counted usage until the sweeper makes it a permanent charge.
+    reservation_id: str | None = None
 
     _project_rooms[project_id].add(ws)
 
@@ -1253,12 +1259,22 @@ async def websocket_endpoint(
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
+        from app.services.usage_tracker import void_reservation as _void
+        # Safety net: flush the current message's reservation. If an exception in
+        # the per-message setup (aread_document / broadcast / aget_state, which
+        # run before the inner try blocks) escaped the receive loop, the inline
+        # void was skipped and the hold would otherwise leak. void_reservation
+        # deletes by id and is idempotent, so re-voiding an already-released hold
+        # on the normal path is a harmless no-op.
+        try:
+            await _void(reservation_id)
+        except Exception:
+            pass
         # Disconnected with a unified-agent proposal still pending — void its
         # held reservation (the suspended run stays in the checkpoint and can be
         # re-surfaced via get_chat_status on reconnect).
         if pending_run is not None and pending_run.get("reservation_id"):
             try:
-                from app.services.usage_tracker import void_reservation as _void
                 await _void(pending_run["reservation_id"])
             except Exception:
                 pass
@@ -1311,6 +1327,29 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
     if not review_id or not content:
         await ws.send_text(json.dumps({"type": "error", "message": "Missing review_id or content"}))
         return
+
+    # Quota gate. Without this, an exhausted user could chat with the review AI
+    # indefinitely. Review chat bills the caller (no project_id), matching how
+    # run_review_chat_stream records its own usage. Reserve a worst-case slice;
+    # released in the finally once the real usage rows are written.
+    from app.services.usage_tracker import (
+        check_quota,
+        void_reservation,
+        usage_user_id_ctx,
+        usage_billed_user_id_ctx,
+    )
+    allowed, _, reason, reservation_id, billed_uid = await check_quota(user_id)
+    if not allowed:
+        code = "no_coupon" if reason == "no_coupon" else "out_of_credits"
+        msg = (
+            "You're out of credits. Redeem a coupon or pick a plan to keep using review chat."
+            if reason == "no_coupon"
+            else "You've used all your credits. Top up or enter a new coupon code to continue."
+        )
+        await ws.send_text(json.dumps({"type": "error", "code": code, "reason": reason, "message": msg}))
+        return
+    usage_user_id_ctx.set(user_id)
+    usage_billed_user_id_ctx.set(billed_uid)
 
     print(f"\n[review-chat] User: {user_id[:8]}... | Review: {review_id[:8]}...")
     print(f"[review-chat] Query: {content[:100]}")
@@ -1423,12 +1462,21 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
             }))
         except Exception:
             pass
+    finally:
+        # Release the worst-case hold. Real usage rows are written by
+        # run_review_chat_stream; this just removes the reservation.
+        await void_reservation(reservation_id)
 
 
 # ── Research Chat Handler ────────────────────────────────────────────────────
 
-async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str, caller_plan: str = "free") -> None:
-    """Answer a question about a specific paper using abstract or RAG."""
+async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str, caller_plan: str = "free", user_id: str | None = None, billed_uid: str | None = None) -> None:
+    """Answer a question about a specific paper using abstract or RAG.
+
+    `user_id`/`billed_uid` are supplied by the gated caller so the LLM call is
+    billed (to the project owner). They were absent in the original — leaving
+    these calls unbilled — which is why the caller now passes them.
+    """
     from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
     from app.models.research import ResearchPaper
     from app.services.s3_store import get_s3
@@ -1451,23 +1499,56 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
 
         async def stream_answer(messages: list) -> str:
             from app.services.openrouter_extras import openrouter_extra_body
+            from app.services.usage_tracker import record_usage
             client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
             full = ""
+            # Track sizes for the estimation fallback if the provider never sends
+            # a final usage event (e.g. client disconnects mid-stream).
+            prompt_chars = sum(
+                len(m.get("content", "")) for m in messages
+                if isinstance(m, dict) and isinstance(m.get("content"), str)
+            )
+            output_chars = 0
+            usage_obj = None
             extras = openrouter_extra_body(model)
             create_kwargs: dict = {
                 "model": model,
                 "messages": messages,
                 "stream": True,
                 "max_tokens": settings.research_max_tokens,
+                "stream_options": {"include_usage": True},
             }
             if extras:
                 create_kwargs["extra_body"] = extras
-            stream = await client.chat.completions.create(**create_kwargs)
-            async for chunk in stream:
-                delta = chunk.choices[0].delta.content if chunk.choices else None
-                if delta:
-                    full += delta
-                    await ws.send_text(json.dumps({"type": "agent_message_delta", "content": delta}))
+            try:
+                stream = await client.chat.completions.create(**create_kwargs)
+                async for chunk in stream:
+                    # OpenRouter emits a final chunk with choices=[] carrying usage.
+                    if getattr(chunk, "usage", None) is not None:
+                        usage_obj = chunk.usage
+                    delta = chunk.choices[0].delta.content if chunk.choices else None
+                    if delta:
+                        full += delta
+                        output_chars += len(delta)
+                        await ws.send_text(json.dumps({"type": "agent_message_delta", "content": delta}))
+            finally:
+                # Always bill the call so an exhausted user can't keep chatting for
+                # free. Prefer the provider's exact usage; fall back to a chars/4
+                # estimate when it's missing.
+                if usage_obj is not None:
+                    input_tokens = getattr(usage_obj, "prompt_tokens", 0) or 0
+                    output_tokens = getattr(usage_obj, "completion_tokens", 0) or 0
+                else:
+                    input_tokens = max(1, prompt_chars // 4)
+                    output_tokens = (output_chars // 4) if output_chars else 0
+                try:
+                    await record_usage(
+                        user_id, project_id, "research", "paper_chat",
+                        model, input_tokens, output_tokens, billed_user_id=billed_uid,
+                    )
+                except Exception as bill_err:
+                    sentry_sdk.capture_exception(bill_err)
+                    print(f"[paper-chat] usage bill failed: {bill_err}")
             return full
 
         await step("Paper context", f"Loading: {paper.title[:60]}", "var(--accent-2)")
@@ -1543,10 +1624,29 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     except json.JSONDecodeError:
         chat_history = None
 
-    # Route to paper-specific handler if paper_id is present
+    # Route to paper-specific handler if paper_id is present. This path used to
+    # return BEFORE the quota check below, so an exhausted user could chat with
+    # papers for free (and the calls weren't even billed). Gate it with its own
+    # reservation here, bill the project owner, and release in the finally.
     paper_id = data.get("paper_id")
     if paper_id:
-        await _handle_paper_chat(ws, data, project_id, paper_id, caller_plan)
+        allowed, _, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
+        if not allowed:
+            if reason == "owner_not_paid":
+                code, msg = "owner_no_credits", "Project owner is out of credits — they need to top up. Research AI is paused."
+            elif reason == "no_coupon":
+                code, msg = "out_of_credits", "You're out of credits. Redeem a coupon or pick a plan to keep using research."
+            else:
+                code, msg = "out_of_credits", "You've used all your credits. Top up or enter a new coupon code to continue."
+            await ws.send_text(json.dumps({"type": "error", "code": code, "reason": reason, "message": msg}))
+            return
+        usage_user_id_ctx.set(user_id)
+        usage_project_id_ctx.set(project_id)
+        usage_billed_user_id_ctx.set(billed_uid)
+        try:
+            await _handle_paper_chat(ws, data, project_id, paper_id, caller_plan, user_id, billed_uid)
+        finally:
+            await void_reservation(reservation_id)
         return
 
     if not content:
