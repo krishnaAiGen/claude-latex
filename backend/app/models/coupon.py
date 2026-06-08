@@ -18,6 +18,12 @@ class Coupon(Base):
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)  # who/what this coupon was issued for
     credits: Mapped[int] = mapped_column(Integer, nullable=False, default=1000)
     is_unlimited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Grant a paid tier on redemption: None = credit-only coupon (unchanged),
+    # "plus"/"pro" = also set the user's plan. `credits` becomes the monthly
+    # allowance for the granted plan. `plan_days` is the validity window before
+    # the plan lapses to free (defaults to 30 at redeem time when NULL).
+    plan: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    plan_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_redemptions: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     times_redeemed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
