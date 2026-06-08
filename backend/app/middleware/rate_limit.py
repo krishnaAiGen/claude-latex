@@ -14,26 +14,13 @@ it). The limiter instance is also registered on `app.state.limiter` in main.py.
 """
 
 from slowapi import Limiter
-from starlette.requests import Request
 
 from app.config import settings
+from app.utils.net import client_ip
 
-
-def _client_ip(request: Request) -> str:
-    """Resolve the real client IP as the rate-limit key.
-
-    Behind a proxy/LB, `request.client.host` is the proxy address — every user
-    would then share one bucket and lock each other out. When `trust_proxy_headers`
-    is set we use the left-most X-Forwarded-For hop (the original client). This
-    assumes a trusted proxy that sets/overwrites the header; if the app is
-    directly exposed, set `trust_proxy_headers=False` so the header (which a
-    client could spoof) is ignored.
-    """
-    if settings.trust_proxy_headers:
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+# Rate-limit bucket key. Lives in app.utils.net so the proxy-header logic is
+# shared with GeoIP currency detection (app/services/geo.py).
+_client_ip = client_ip
 
 
 limiter = Limiter(

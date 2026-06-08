@@ -39,6 +39,10 @@ class PlanPricing:
     # app/services/fx.py). Keeping the source price in USD cents avoids
     # hardcoded ₹ values drifting against the displayed $ price.
     amount_usd_cents: int
+    # Fixed INR price in paise. NOT FX-derived: a Razorpay subscription Plan is a
+    # fixed-amount object, so the INR Plan in the dashboard must equal this value
+    # exactly. Indian users are charged this; we never live-convert for INR.
+    amount_inr_paise: int
     monthly_credits: int    # credits per billing month
     cycle_days: int         # how many days until refresh
 
@@ -47,15 +51,22 @@ class PlanPricing:
         # Annual buyers get 12× upfront; monthly buyers get one month's worth.
         return self.monthly_credits * (12 if self.billing_cycle == "annual" else 1)
 
+    def amount_for(self, currency: str) -> int:
+        """Charge amount in the smallest unit of `currency` (paise / USD cents)."""
+        return self.amount_inr_paise if currency == "INR" else self.amount_usd_cents
 
-# Source of truth for prices and credit grants. The frontend `PLANS` array in
-# billing/page.tsx is presentational only — never trust the client to tell us
-# the price. Keep these in sync manually if pricing changes.
+
+# Source of truth for prices and credit grants. The frontend pricing is fetched
+# from the server (GET /payments/pricing) — never trust the client for the price.
+# `amount_inr_paise` MUST match the INR Razorpay Plan amounts; keep both in sync
+# manually if pricing changes.
+# INR amounts = USD price × ₹95/$ (e.g. $12 → ₹1,140 → 114_000 paise). Keep this
+# rate in sync if you re-baseline INR pricing.
 PLANS: dict[tuple[str, str], PlanPricing] = {
-    ("plus", "monthly"): PlanPricing("plus", "monthly", amount_usd_cents=1_200,  monthly_credits=6_000,  cycle_days=30),
-    ("plus", "annual"):  PlanPricing("plus", "annual",  amount_usd_cents=12_000, monthly_credits=6_000,  cycle_days=365),
-    ("pro",  "monthly"): PlanPricing("pro",  "monthly", amount_usd_cents=2_500,  monthly_credits=13_000, cycle_days=30),
-    ("pro",  "annual"):  PlanPricing("pro",  "annual",  amount_usd_cents=25_000, monthly_credits=13_000, cycle_days=365),
+    ("plus", "monthly"): PlanPricing("plus", "monthly", amount_usd_cents=1_200,  amount_inr_paise=114_000,   monthly_credits=6_000,  cycle_days=30),
+    ("plus", "annual"):  PlanPricing("plus", "annual",  amount_usd_cents=12_000, amount_inr_paise=1_140_000, monthly_credits=6_000,  cycle_days=365),
+    ("pro",  "monthly"): PlanPricing("pro",  "monthly", amount_usd_cents=2_500,  amount_inr_paise=237_500,   monthly_credits=13_000, cycle_days=30),
+    ("pro",  "annual"):  PlanPricing("pro",  "annual",  amount_usd_cents=25_000, amount_inr_paise=2_375_000, monthly_credits=13_000, cycle_days=365),
 }
 
 
@@ -71,16 +82,23 @@ class CreditPack:
     and the credits survive the monthly allowance reset."""
     pack_id: str
     amount_usd_cents: int
+    # Fixed INR price in paise — same rationale as PlanPricing: keep INR amounts
+    # clean and free of FX drift rather than live-converting per purchase.
+    amount_inr_paise: int
     credits: int
+
+    def amount_for(self, currency: str) -> int:
+        return self.amount_inr_paise if currency == "INR" else self.amount_usd_cents
 
 
 # Source of truth for credit-pack prices. Keyed by pack_id (sent as `plan_id`
-# in the order request). The frontend list is presentational only.
+# in the order request). The frontend list is fetched from /payments/pricing.
+# INR amounts = USD price × ₹95/$ (same baseline as PLANS).
 CREDIT_PACKS: dict[str, CreditPack] = {
-    "pack_1k": CreditPack("pack_1k", amount_usd_cents=200, credits=1_000),
-    "pack_3k": CreditPack("pack_3k", amount_usd_cents=600, credits=3_000),
-    "pack_5k": CreditPack("pack_5k", amount_usd_cents=900, credits=5_000),
-    "pack_15k": CreditPack("pack_15k", amount_usd_cents=2_500, credits=15_000),
+    "pack_1k": CreditPack("pack_1k", amount_usd_cents=200, amount_inr_paise=19_000, credits=1_000),
+    "pack_3k": CreditPack("pack_3k", amount_usd_cents=600, amount_inr_paise=57_000, credits=3_000),
+    "pack_5k": CreditPack("pack_5k", amount_usd_cents=900, amount_inr_paise=85_500, credits=5_000),
+    "pack_15k": CreditPack("pack_15k", amount_usd_cents=2_500, amount_inr_paise=237_500, credits=15_000),
 }
 
 
@@ -88,20 +106,27 @@ def get_credit_pack(pack_id: str) -> CreditPack | None:
     return CREDIT_PACKS.get(pack_id)
 
 
-def razorpay_plan_id_for(plan_id: str, billing_cycle: str) -> str | None:
-    """The Razorpay Plan id (created once in the dashboard) for a (plan, cycle).
+def razorpay_plan_id_for(plan_id: str, billing_cycle: str, currency: str) -> str | None:
+    """The Razorpay Plan id (created once in the dashboard) for a
+    (plan, cycle, currency). INR and USD are distinct Razorpay Plans because a
+    Plan is a fixed-currency object.
 
     Returns None if the combo is unknown or its env var is unset — the
     create-subscription endpoint refuses to proceed in that case.
     """
     from app.config import settings
+    cur = "inr" if currency == "INR" else "usd"
     mapping = {
-        ("plus", "monthly"): settings.razorpay_plan_plus_monthly,
-        ("plus", "annual"): settings.razorpay_plan_plus_annual,
-        ("pro", "monthly"): settings.razorpay_plan_pro_monthly,
-        ("pro", "annual"): settings.razorpay_plan_pro_annual,
+        ("plus", "monthly", "inr"): settings.razorpay_plan_plus_monthly_inr,
+        ("plus", "annual", "inr"): settings.razorpay_plan_plus_annual_inr,
+        ("pro", "monthly", "inr"): settings.razorpay_plan_pro_monthly_inr,
+        ("pro", "annual", "inr"): settings.razorpay_plan_pro_annual_inr,
+        ("plus", "monthly", "usd"): settings.razorpay_plan_plus_monthly_usd,
+        ("plus", "annual", "usd"): settings.razorpay_plan_plus_annual_usd,
+        ("pro", "monthly", "usd"): settings.razorpay_plan_pro_monthly_usd,
+        ("pro", "annual", "usd"): settings.razorpay_plan_pro_annual_usd,
     }
-    return mapping.get((plan_id, billing_cycle)) or None
+    return mapping.get((plan_id, billing_cycle, cur)) or None
 
 
 def _plan_rank(plan: str) -> int:
@@ -226,7 +251,7 @@ async def apply_subscription_charge(
         razorpay_payment_id=razorpay_payment_id,
         razorpay_signature=None,
         amount=amount,
-        currency="INR",
+        currency=sub.currency or "INR",
         plan_id=sub.plan_id,
         billing_cycle=sub.billing_cycle,
         amount_usd_cents=pricing.amount_usd_cents,

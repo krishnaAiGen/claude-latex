@@ -36,6 +36,11 @@ class Subscription(Base):
     plan_id: Mapped[str] = mapped_column(String(20), nullable=False)        # plus | pro
     billing_cycle: Mapped[str] = mapped_column(String(20), nullable=False)  # monthly | annual
 
+    # Currency the mandate was created in (INR | USD), chosen by GeoIP at
+    # subscribe time. Fixed for the mandate's lifetime — Razorpay charges the
+    # Plan's currency on every renewal regardless of where the user later is.
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="INR")
+
     # created → authenticated → active → (halted | cancelled | completed).
     # Mirrors Razorpay's subscription.status values.
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="created")
