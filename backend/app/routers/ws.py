@@ -687,19 +687,49 @@ async def websocket_endpoint(
             # Resumes the suspended run via Command(resume=...). The run lives in
             # the checkpoint; `pending_run` is the local handle.
             if msg_type == "edit_decision":
-                if pending_run is None:
-                    await ws.send_text(json.dumps({
-                        "type": "error", "code": "no_pending_edit",
-                        "message": "No edit is awaiting review.",
-                    }))
-                    continue
-                if data.get("edit_id") != pending_run["edit_id"]:
-                    # Stale (multi-tab / double-click / already-resolved).
-                    await ws.send_text(json.dumps({
-                        "type": "error", "code": "stale_edit",
-                        "message": "That edit is no longer pending.",
-                    }))
-                    continue
+                incoming_edit_id = data.get("edit_id")
+                # When the in-memory handle is missing or doesn't match the incoming
+                # edit — e.g. the decision arrived on a freshly reconnected socket whose
+                # pending_run hasn't been rebuilt yet, or the client auto-flushed a
+                # decision it made during a reconnect gap — recover from the durable
+                # checkpoint instead of erroring. The suspended interrupt is the source
+                # of truth; this mirrors the get_chat_status re-surface path. Without
+                # this, a decision sent on a new connection is dropped with a scary
+                # error and the run stays stuck until a full page reload.
+                if pending_run is None or incoming_edit_id != pending_run["edit_id"]:
+                    graph = agent_module.agent_graph
+                    tid = f"{user_id}_{project_id}"
+                    cfg = {"configurable": {"thread_id": tid}}
+                    snap = await graph.aget_state(cfg) if graph is not None else None
+                    interrupts = getattr(snap, "interrupts", None) if snap else None
+                    cp_payload = (getattr(interrupts[0], "value", None) or {}) if interrupts else {}
+                    if (
+                        interrupts
+                        and cp_payload.get("edit_id") == incoming_edit_id
+                        and tid not in _cancelled_proposals
+                    ):
+                        # Rebuild the handle from the checkpoint, then fall through to
+                        # the normal resume below. Reservation was already voided on the
+                        # prior connection's teardown; the resumed apply is cheap.
+                        pending_run = {
+                            "config": cfg, "project_id": project_id, "reservation_id": None,
+                            "edit_id": cp_payload.get("edit_id"),
+                            "file_path": cp_payload.get("file_path"),
+                            "auto_accept": False,
+                        }
+                    elif pending_run is None:
+                        await ws.send_text(json.dumps({
+                            "type": "error", "code": "no_pending_edit",
+                            "message": "No edit is awaiting review.",
+                        }))
+                        continue
+                    else:
+                        # Stale (multi-tab / double-click / already-resolved).
+                        await ws.send_text(json.dumps({
+                            "type": "error", "code": "stale_edit",
+                            "message": "That edit is no longer pending.",
+                        }))
+                        continue
                 from app.services.usage_tracker import void_reservation
                 decision = data.get("decision", "reject")
                 if decision == "accept_all":

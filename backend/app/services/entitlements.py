@@ -42,7 +42,8 @@ class PlanLimits:
     # Total seats per project, including the owner. So plus=3 means owner + 2 others.
     # None = unlimited.
     seats_per_project: int | None
-    # Per-project per-month review caps, tracked SEPARATELY for Speed and Deep.
+    # Per-account per-month review caps (across ALL of the owner's projects),
+    # tracked SEPARATELY for Speed and Deep.
     # None = unlimited; 0 = none allowed (Deep on Free is also feature-gated).
     speed_reviews_per_month: int | None
     deep_reviews_per_month: int | None
@@ -57,8 +58,9 @@ PLAN_LIMITS: dict[str, PlanLimits] = {
         # the project still bills the owner, so an invitee on a broke owner's
         # project sees `owner_no_credits` rather than a hard cap surprise.
         seats_per_project=2,
-        # Free gets 1 Speed Review/month as a trial; Deep is unavailable (0) and
-        # also feature-gated. Still credit-gated — runs while trial credits last.
+        # Free gets 1 Speed Review/month total (account-wide, not per project) as
+        # a trial; Deep is unavailable (0) and also feature-gated. Still
+        # credit-gated — runs while trial credits last.
         speed_reviews_per_month=1,
         deep_reviews_per_month=0,
     ),
@@ -66,7 +68,7 @@ PLAN_LIMITS: dict[str, PlanLimits] = {
         monthly_credits=6000,
         max_projects=10,
         seats_per_project=3,
-        speed_reviews_per_month=5,   # per project per month
+        speed_reviews_per_month=5,   # per account per month (across all projects)
         deep_reviews_per_month=2,
     ),
     "pro": PlanLimits(

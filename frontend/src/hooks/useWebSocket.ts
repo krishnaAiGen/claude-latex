@@ -20,25 +20,44 @@ export const activeWebSocket: { current: WebSocket | null } = { current: null };
 // decision for the same edit — the root cause of the "Something went wrong" flood.
 const _decidedEdits = new Set<string>();
 
+// A decision the user made while the socket was NOT open (reconnect gap / offline),
+// so the frame couldn't be sent. We stash the LATEST one here and flush it from the
+// onopen handler after reconnect, so a click that lands in a reconnect window isn't
+// silently lost (the bug this fixes). Idempotency on resend is the _decidedEdits guard.
+let _pendingDecision:
+  | { editId: string; decision: "accept" | "reject" | "accept_all" }
+  | null = null;
+
+export type EditDecisionResult = "sent" | "duplicate" | "not_sent";
+
 /**
  * Send an Accept/Reject decision for the pending unified-agent edit, resuming the
- * suspended run server-side. Idempotent per edit_id, and only marks an edit as
- * decided once the frame is actually sent (so a send that fails on a closed socket
- * can still be retried after reconnect re-surfaces the card).
+ * suspended run server-side. Idempotent per edit_id. Returns:
+ *   "sent"      — frame written to an OPEN socket.
+ *   "duplicate" — already decided this edit; nothing to send (caller may clear UI).
+ *   "not_sent"  — socket wasn't OPEN / send threw; the decision is QUEUED for flush on
+ *                 the next reconnect. The caller MUST keep the review card so the user
+ *                 isn't left staring at a hung spinner.
  */
 export function sendEditDecision(
   editId: string,
   decision: "accept" | "reject" | "accept_all",
-): void {
-  if (_decidedEdits.has(editId)) return;  // already decided this edit — ignore re-fire
+): EditDecisionResult {
+  if (_decidedEdits.has(editId)) return "duplicate";  // already decided — safe to clear UI
   const ws = activeWebSocket.current;
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;  // not sent → allow retry later
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    _pendingDecision = { editId, decision };  // queue → flushed in onopen after reconnect
+    return "not_sent";
+  }
   try {
     ws.send(JSON.stringify({ type: "edit_decision", edit_id: editId, decision }));
     _decidedEdits.add(editId);
     if (_decidedEdits.size > 100) _decidedEdits.clear();  // bound memory
+    if (_pendingDecision?.editId === editId) _pendingDecision = null;  // sent → drop queue
+    return "sent";
   } catch {
-    /* not marked decided; reconnect's get_chat_status re-surfaces the card */
+    _pendingDecision = { editId, decision };  // not sent → flush on reconnect
+    return "not_sent";
   }
 }
 
@@ -99,12 +118,27 @@ export function useWebSocket() {
       try {
         if (pendingStopRef.current) {
           pendingStopRef.current = false;
+          _pendingDecision = null;  // user abandoned via Stop — drop any queued decision
           ws.send(JSON.stringify({ type: "cancel_chat" }));
         } else {
           ws.send(JSON.stringify({ type: "get_chat_status" }));
+          // Flush a decision the user made during the reconnect gap (the frame was
+          // dropped because the socket wasn't OPEN). get_chat_status above rebuilds
+          // the server-side pending_run; this resend then resumes it — so the user
+          // doesn't have to click Accept again. Ordered after get_chat_status (the
+          // socket preserves order and the server reads frames sequentially).
+          if (_pendingDecision && !_decidedEdits.has(_pendingDecision.editId)) {
+            ws.send(JSON.stringify({
+              type: "edit_decision",
+              edit_id: _pendingDecision.editId,
+              decision: _pendingDecision.decision,
+            }));
+            _decidedEdits.add(_pendingDecision.editId);
+          }
+          _pendingDecision = null;
         }
       } catch {
-        /* socket may have closed */
+        /* socket may have closed; a queued decision stays for the next onopen */
       }
     };
 
