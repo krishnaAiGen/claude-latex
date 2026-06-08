@@ -47,7 +47,7 @@ export default function ChatPanel() {
         const ytext = filesMap.get(useEditorStore.getState().activeFilePath);
         if (ytext) currentContent = ytext.toString();
       }
-      startReview(snap.content, null, currentContent);
+      startReview(snap.content, null, currentContent, true);
     } catch {
       console.error("Failed to load snapshot for message", serverId);
     }

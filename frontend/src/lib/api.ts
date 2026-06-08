@@ -1042,13 +1042,35 @@ export async function redeemCoupon(code: string): Promise<{ success: boolean; cr
 
 export interface CreateRazorpayOrderResponse {
   order_id: string;
-  amount: number;            // paise
-  currency: string;
+  amount: number;            // smallest unit of `currency` (paise / USD cents)
+  currency: string;          // INR | USD, decided server-side by GeoIP
   key_id: string;
   plan_id: string;
   billing_cycle: string;
   amount_usd_cents: number;  // what we advertised
-  fx_rate: number;           // USD→INR locked at order creation
+  fx_rate: number | null;    // USD→INR reference at order time; null for USD orders
+}
+
+// Server-decided pricing in the currency the user will be charged (GeoIP-based).
+// The billing page renders from this so display matches checkout. Public route.
+export interface PricingItem {
+  id: string;            // plan id (plus|pro) or pack id
+  billing_cycle: string; // monthly | annual | once
+  amount: number;        // in major units of `currency` (₹ or $)
+  credits: number;
+}
+
+export interface PricingResponse {
+  currency: string; // INR | USD
+  symbol: string;   // ₹ | $
+  plans: PricingItem[];
+  packs: PricingItem[];
+}
+
+export async function getPricing(): Promise<PricingResponse> {
+  const res = await fetch(`${API_BASE}/api/payments/pricing`);
+  if (!res.ok) throw new Error("Could not load pricing");
+  return res.json();
 }
 
 // The client picks a (plan_id, billing_cycle) only — the backend looks the

@@ -126,7 +126,11 @@ interface EditorStore {
   pendingPdfUrl: string | null;  // PDF URL from agent response
   // Maps client-side message UUID → server DB UUID (needed by ChatPanel rewind).
   messageServerIds: Record<string, string>;
-  startReview: (proposed: string, pdfUrl: string | null, currentContent?: string) => void;
+  // True while the active review is a Rewind (undo), not a fresh AI suggestion.
+  // ReviewBanner uses this to skip re-saving a snapshot on accept, which would
+  // otherwise overwrite the rewound-from message's snapshot.
+  reviewIsRewind: boolean;
+  startReview: (proposed: string, pdfUrl: string | null, currentContent?: string, isRewind?: boolean) => void;
   acceptReview: () => void;
   rejectReview: () => void;
 
@@ -408,17 +412,19 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   originalLatex: null,
   pendingPdfUrl: null,
   messageServerIds: {},
+  reviewIsRewind: false,
   pendingFileEdits: null,
   unifiedReview: null,
   autoAcceptEdits: false,
 
-  startReview: (proposed, pdfUrl, currentContent) =>
+  startReview: (proposed, pdfUrl, currentContent, isRewind = false) =>
     set((state) => ({
       reviewMode: true,
       pendingLatex: proposed,
       originalLatex: currentContent ?? state.latexContent,
       pendingPdfUrl: pdfUrl,
       editorReadOnly: true,
+      reviewIsRewind: isRewind,
     })),
 
   acceptReview: () => {
@@ -436,6 +442,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       editorReadOnly: false,
       isAgentProcessing: false,
       compilationStatus: pendingPdfUrl ? "success" : "idle",
+      reviewIsRewind: false,
     });
   },
 
@@ -448,6 +455,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       editorReadOnly: false,
       isAgentProcessing: false,
       compilationStatus: "idle",
+      reviewIsRewind: false,
     }),
 
   setUnifiedReview: (review) => set({ unifiedReview: review }),

@@ -176,12 +176,24 @@ class Settings(BaseSettings):
     # callbacks (returns 503) so we never grant credits on unverified events.
     razorpay_webhook_secret: str = ""
     # Razorpay Subscription Plan ids (created once in the Razorpay dashboard,
-    # one per plan × billing cycle). Used by create-subscription; empty values
-    # make the endpoint refuse to create a subscription for that combo.
-    razorpay_plan_plus_monthly: str = ""
-    razorpay_plan_plus_annual: str = ""
-    razorpay_plan_pro_monthly: str = ""
-    razorpay_plan_pro_annual: str = ""
+    # one per plan × billing cycle × currency). Used by create-subscription;
+    # empty values make the endpoint refuse to create a subscription for that
+    # combo. USD plans require Razorpay "International Payments" to be enabled
+    # on the account.
+    razorpay_plan_plus_monthly_inr: str = ""
+    razorpay_plan_plus_annual_inr: str = ""
+    razorpay_plan_pro_monthly_inr: str = ""
+    razorpay_plan_pro_annual_inr: str = ""
+    razorpay_plan_plus_monthly_usd: str = ""
+    razorpay_plan_plus_annual_usd: str = ""
+    razorpay_plan_pro_monthly_usd: str = ""
+    razorpay_plan_pro_annual_usd: str = ""
+
+    # GeoIP-based billing currency (see app/services/geo.py). `default` is used
+    # when the lookup fails or the IP is private/localhost; `force` overrides
+    # GeoIP entirely (set to "INR" or "USD" for local testing, "" = real GeoIP).
+    geo_default_currency: str = "USD"
+    geo_force_currency: str = ""
 
     cors_origins: list[str] = [
         "http://localhost:3000",

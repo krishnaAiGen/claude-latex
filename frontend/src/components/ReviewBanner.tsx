@@ -50,10 +50,12 @@ export default function ReviewBanner() {
 
     // Save snapshot against the last assistant message at click-time.
     // Read fresh store state via getState() to avoid stale closure on messageServerIds.
-    const { messages: currentMsgs, messageServerIds: serverIds, markMessageHasSnapshot } = useEditorStore.getState();
+    // Skipped for a Rewind accept: there's no new AI turn here, and re-saving would
+    // overwrite the rewound-from message's snapshot with the rewound content.
+    const { messages: currentMsgs, messageServerIds: serverIds, markMessageHasSnapshot, reviewIsRewind } = useEditorStore.getState();
     const lastAssistantMsg = [...currentMsgs].reverse().find((m) => m.role === "assistant");
     const serverId = lastAssistantMsg ? serverIds[lastAssistantMsg.id] : undefined;
-    if (serverId && currentProjectId && pendingLatex) {
+    if (!reviewIsRewind && serverId && currentProjectId && pendingLatex) {
       saveSnapshot(currentProjectId, serverId, pendingLatex)
         .then(() => markMessageHasSnapshot(lastAssistantMsg!.id))
         .catch(console.error);

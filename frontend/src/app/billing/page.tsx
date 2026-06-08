@@ -13,11 +13,11 @@
  * Renders without depending on a project context (no useEntitlements needed
  * for the cards themselves — they're informational, not gated).
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Check, Sparkles, Loader2, ArrowLeft, ArrowRight } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { redeemCoupon, fetchMe, cancelSubscription } from "@/lib/api";
+import { redeemCoupon, fetchMe, cancelSubscription, getPricing, type PricingResponse } from "@/lib/api";
 import { startCheckout, startSubscriptionCheckout } from "@/lib/razorpay";
 
 interface PlanCard {
@@ -100,6 +100,25 @@ export default function BillingPage() {
 
   // Annual toggle. Default to monthly since most users compare on monthly first.
   const [annual, setAnnual] = useState(false);
+
+  // Server-decided pricing in the currency this user will be charged (GeoIP:
+  // ₹ for India, $ otherwise). Display follows checkout. Falls back to the USD
+  // constants below while loading or if the request fails.
+  const [pricing, setPricing] = useState<PricingResponse | null>(null);
+  useEffect(() => {
+    getPricing().then(setPricing).catch(() => {});
+  }, []);
+  const symbol = pricing?.symbol ?? "$";
+  // Plan amounts in the active currency, falling back to the hardcoded USD plan.
+  const planAmounts = (id: "free" | "plus" | "pro") => {
+    if (pricing) {
+      const m = pricing.plans.find((x) => x.id === id && x.billing_cycle === "monthly");
+      const a = pricing.plans.find((x) => x.id === id && x.billing_cycle === "annual");
+      if (m && a) return { monthly: m.amount, annualTotal: a.amount, annualPerMo: Math.round(a.amount / 12) };
+    }
+    const p = PLANS.find((x) => x.id === id)!;
+    return { monthly: p.monthlyUsd, annualTotal: p.annualTotal, annualPerMo: p.annualUsdPerMo };
+  };
 
   // Coupon form state. Mirrors the redeem flow used in /settings today.
   const [code, setCode] = useState("");
@@ -193,13 +212,22 @@ export default function BillingPage() {
     }
   };
 
-  // Credit-pack SKUs for the UI. Prices/credits mirror backend CREDIT_PACKS
-  // (the server is authoritative — this is presentational only).
+  // Credit-pack SKUs for the UI. Credits + USD fallback prices mirror backend
+  // CREDIT_PACKS; the displayed price/per is taken from `pricing` (the active
+  // currency) when loaded — the server is authoritative.
+  const PACK_FALLBACK_USD: Record<string, number> = {
+    pack_1k: 2, pack_3k: 6, pack_5k: 9, pack_15k: 25,
+  };
+  const packPrice = (id: string) =>
+    pricing?.packs.find((x) => x.id === id)?.amount ?? PACK_FALLBACK_USD[id];
+  // Per-1k-credits unit price label, e.g. "$1.80 / 1k" or "₹79.90 / 1k".
+  const packPer = (id: string, credits: number) =>
+    `${symbol}${((packPrice(id) / credits) * 1000).toFixed(2)} / 1k`;
   const CREDIT_PACKS = [
-    { id: "pack_1k", credits: 1000, price: "$2", per: "$2.00 / 1k" },
-    { id: "pack_3k", credits: 3000, price: "$6", per: "$2.00 / 1k" },
-    { id: "pack_5k", credits: 5000, price: "$9", per: "$1.80 / 1k", popular: true },
-    { id: "pack_15k", credits: 15000, price: "$25", per: "$1.67 / 1k", best: true },
+    { id: "pack_1k", credits: 1000 },
+    { id: "pack_3k", credits: 3000 },
+    { id: "pack_5k", credits: 5000, popular: true },
+    { id: "pack_15k", credits: 15000, best: true },
   ];
 
   const handlePickPlan = async (planId: "plus" | "pro") => {
@@ -397,10 +425,10 @@ export default function BillingPage() {
                     <div style={{ fontSize: 11, color: "var(--ink-3)" }}>credits</div>
                     <div style={{ display: "flex", alignItems: "baseline", gap: 6, marginTop: 8 }}>
                       <span style={{ fontSize: 16, fontWeight: 700, color: "var(--accent)" }}>
-                        {isLoading ? "Opening…" : pack.price}
+                        {isLoading ? "Opening…" : `${symbol}${packPrice(pack.id).toLocaleString()}`}
                       </span>
                       {!isLoading && (
-                        <span style={{ fontSize: 10, color: "var(--ink-4)" }}>{pack.per}</span>
+                        <span style={{ fontSize: 10, color: "var(--ink-4)" }}>{packPer(pack.id, pack.credits)}</span>
                       )}
                     </div>
                   </button>
@@ -476,7 +504,8 @@ export default function BillingPage() {
           }}
         >
           {PLANS.map((p) => {
-            const price = annual ? p.annualUsdPerMo : p.monthlyUsd;
+            const amounts = planAmounts(p.id);
+            const price = annual ? amounts.annualPerMo : amounts.monthly;
             const isCurrent = user?.plan === p.id;
             const isPro = p.id === "pro";
             const isFree = p.id === "free";
@@ -524,14 +553,14 @@ export default function BillingPage() {
                 </p>
                 <div style={{ marginBottom: 18 }}>
                   <span style={{ fontSize: 36, fontWeight: 700, color: "var(--ink)" }}>
-                    ${price}
+                    {symbol}{price.toLocaleString()}
                   </span>
                   <span style={{ fontSize: 14, color: "var(--ink-3)", marginLeft: 4 }}>
                     / month
                   </span>
                   {annual && !isFree && (
                     <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 4 }}>
-                      ${p.annualTotal} billed yearly
+                      {symbol}{amounts.annualTotal.toLocaleString()} billed yearly
                     </div>
                   )}
                 </div>

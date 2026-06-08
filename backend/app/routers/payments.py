@@ -50,7 +50,10 @@ from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.payment import Payment
 from app.services.fx import get_usd_to_inr_rate
+from app.services.geo import currency_for_request
 from app.services.payments import (
+    PLANS,
+    CREDIT_PACKS,
     apply_payment_success,
     get_plan_pricing,
     get_credit_pack,
@@ -60,6 +63,9 @@ from app.services.payments import (
     set_subscription_status,
     end_subscription,
 )
+
+# Razorpay minimum charge per currency, in the smallest unit (paise / cents).
+_MIN_AMOUNT = {"INR": 100, "USD": 50}
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -82,15 +88,16 @@ class CreateOrderRequest(BaseModel):
 
 class CreateOrderResponse(BaseModel):
     order_id: str
-    amount: int                  # paise actually charged
-    currency: str
+    amount: int                  # smallest unit actually charged (paise / USD cents)
+    currency: str                # INR | USD, decided server-side by GeoIP
     key_id: str
     plan_id: str
     billing_cycle: str
-    # Surface the FX details so the UI can show "$12 ≈ ₹1,003 at $1=₹83.6"
-    # if it wants. Optional fields — older clients can ignore them.
+    # The advertised USD price + the reference FX rate at order time. For INR
+    # orders the charged amount is a fixed INR price (not fx-derived); fx_rate is
+    # kept only so the UI can show "$12 ≈ ₹…" and for audit. None for USD orders.
     amount_usd_cents: int
-    fx_rate: float
+    fx_rate: float | None
 
 
 class VerifyPaymentRequest(BaseModel):
@@ -183,13 +190,60 @@ def _verify_subscription_signature(payment_id: str, subscription_id: str, signat
 # ─── Endpoints ────────────────────────────────────────────────────────────────
 
 
+class PricingItem(BaseModel):
+    id: str                 # plan_id (plus|pro) or pack_id
+    billing_cycle: str      # monthly | annual | once
+    amount: float           # in major units of `currency` (₹ or $)
+    credits: int
+
+
+class PricingResponse(BaseModel):
+    currency: str           # INR | USD (GeoIP-decided)
+    symbol: str             # ₹ | $
+    plans: list[PricingItem]
+    packs: list[PricingItem]
+
+
+@router.get("/payments/pricing", response_model=PricingResponse)
+async def get_pricing(request: Request) -> PricingResponse:
+    """Prices in the currency this user will actually be charged (GeoIP-decided),
+    so the billing page shows the same currency checkout uses. Server-authoritative
+    — the client never supplies prices. Public (no auth) so it can load pre-login."""
+    currency = await currency_for_request(request)
+    symbol = "₹" if currency == "INR" else "$"
+    plans = [
+        PricingItem(
+            id=p.plan_id,
+            billing_cycle=p.billing_cycle,
+            amount=p.amount_for(currency) / 100,
+            credits=p.monthly_credits,
+        )
+        for p in PLANS.values()
+    ]
+    packs = [
+        PricingItem(
+            id=pack.pack_id,
+            billing_cycle="once",
+            amount=pack.amount_for(currency) / 100,
+            credits=pack.credits,
+        )
+        for pack in CREDIT_PACKS.values()
+    ]
+    return PricingResponse(currency=currency, symbol=symbol, plans=plans, packs=packs)
+
+
 @router.post("/payments/create-order", response_model=CreateOrderResponse)
 async def create_order(
     body: CreateOrderRequest,
+    request: Request,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CreateOrderResponse:
     key_id, key_secret = _require_razorpay_configured()
+
+    # GeoIP decides the billing currency: INR for Indian users (so UPI /
+    # Netbanking / Indian cards work), USD for everyone else.
+    currency = await currency_for_request(request)
 
     # SECURITY: price is derived from a server-side map. The client cannot
     # influence the amount — they only pick which SKU. A SKU is either a plan
@@ -197,32 +251,39 @@ async def create_order(
     # ignored, stored as "once"). Unknown SKUs are rejected.
     pack = get_credit_pack(body.plan_id)
     if pack is not None:
-        order_plan_id, order_cycle, amount_usd_cents = pack.pack_id, "once", pack.amount_usd_cents
+        order_plan_id, order_cycle = pack.pack_id, "once"
+        amount_usd_cents, amount_inr_paise = pack.amount_usd_cents, pack.amount_inr_paise
     else:
         pricing = get_plan_pricing(body.plan_id, body.billing_cycle)
         if pricing is None:
             raise HTTPException(status_code=400, detail="Unknown plan or billing cycle")
-        order_plan_id, order_cycle, amount_usd_cents = pricing.plan_id, pricing.billing_cycle, pricing.amount_usd_cents
+        order_plan_id, order_cycle = pricing.plan_id, pricing.billing_cycle
+        amount_usd_cents, amount_inr_paise = pricing.amount_usd_cents, pricing.amount_inr_paise
 
-    # We advertise USD but charge INR (so UPI / Netbanking / Indian cards all
-    # work). Lock the live FX rate at order-creation time; the same paise
-    # amount is what Razorpay charges and what we persist for audit/refunds.
-    fx_rate = await get_usd_to_inr_rate()
-    amount_paise = round(amount_usd_cents * fx_rate)
-    if amount_paise < 100:
-        # Razorpay's minimum. Should never trigger with our advertised prices,
-        # but guard against a future SKU that's mispriced (e.g. $0.50).
+    # INR is charged at a fixed price (no FX drift); USD is the advertised price
+    # directly. We still fetch the live rate for the audit/reference column so
+    # an INR charge records the rate it was implicitly priced against.
+    fx_rate: float | None = await get_usd_to_inr_rate()
+    if currency == "INR":
+        amount = amount_inr_paise
+    else:
+        amount = amount_usd_cents
+        fx_rate = None
+
+    if amount < _MIN_AMOUNT[currency]:
+        # Razorpay's per-currency minimum. Should never trigger with our
+        # advertised prices, but guard against a future mispriced SKU.
         logger.error(
-            "Computed amount_paise=%d below Razorpay minimum for sku=%s/%s usd_cents=%d rate=%.4f",
-            amount_paise, order_plan_id, order_cycle, amount_usd_cents, fx_rate,
+            "Computed amount=%d %s below Razorpay minimum for sku=%s/%s",
+            amount, currency, order_plan_id, order_cycle,
         )
         raise HTTPException(status_code=500, detail="Computed amount below Razorpay minimum")
 
     receipt = f"u_{str(user['id'])[:8]}_{secrets.token_hex(8)}"
 
     payload = {
-        "amount": amount_paise,
-        "currency": "INR",
+        "amount": amount,
+        "currency": currency,
         "receipt": receipt,
         # `notes` is echoed back in the webhook payload — handy for ops to
         # correlate orders to users without joining tables.
@@ -231,7 +292,7 @@ async def create_order(
             "plan_id": order_plan_id,
             "billing_cycle": order_cycle,
             "amount_usd_cents": str(amount_usd_cents),
-            "fx_rate": f"{fx_rate:.4f}",
+            "fx_rate": f"{fx_rate:.4f}" if fx_rate is not None else "",
         },
     }
 
@@ -268,8 +329,8 @@ async def create_order(
         user_id=user["id"],
         kind="order",
         razorpay_order_id=razorpay_order_id,
-        amount=amount_paise,
-        currency="INR",
+        amount=amount,
+        currency=currency,
         plan_id=order_plan_id,
         billing_cycle=order_cycle,
         status="pending",
@@ -288,8 +349,8 @@ async def create_order(
 
     return CreateOrderResponse(
         order_id=razorpay_order_id,
-        amount=amount_paise,
-        currency="INR",
+        amount=amount,
+        currency=currency,
         key_id=key_id,
         plan_id=order_plan_id,
         billing_cycle=order_cycle,
@@ -362,6 +423,7 @@ async def verify_payment(
 @router.post("/payments/create-subscription", response_model=CreateSubscriptionResponse)
 async def create_subscription(
     body: CreateSubscriptionRequest,
+    request: Request,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CreateSubscriptionResponse:
@@ -370,15 +432,21 @@ async def create_subscription(
     The client opens checkout with the returned subscription_id; the customer
     authorizes an autopay mandate. Credits + plan are granted on the resulting
     `subscription.charged` (webhook) and optimistically on verify-subscription.
+
+    Currency is chosen by GeoIP (INR for India, USD otherwise) and selects a
+    currency-specific Razorpay Plan — a Plan is a fixed-currency object, so INR
+    and USD are distinct Plans. The mandate currency is fixed for its lifetime.
     """
     key_id, key_secret = _require_razorpay_configured()
+
+    currency = await currency_for_request(request)
 
     pricing = get_plan_pricing(body.plan_id, body.billing_cycle)
     if pricing is None:
         raise HTTPException(status_code=400, detail="Unknown plan or billing cycle")
-    razorpay_plan_id = razorpay_plan_id_for(body.plan_id, body.billing_cycle)
+    razorpay_plan_id = razorpay_plan_id_for(body.plan_id, body.billing_cycle, currency)
     if not razorpay_plan_id:
-        logger.error("No Razorpay plan id configured for %s/%s", body.plan_id, body.billing_cycle)
+        logger.error("No Razorpay plan id configured for %s/%s/%s", body.plan_id, body.billing_cycle, currency)
         raise HTTPException(status_code=500, detail="Subscription plan not configured")
 
     # total_count caps the number of cycles Razorpay will auto-charge. Set it far
@@ -425,6 +493,7 @@ async def create_subscription(
         existing.razorpay_plan_id = razorpay_plan_id
         existing.plan_id = body.plan_id
         existing.billing_cycle = body.billing_cycle
+        existing.currency = currency
         existing.status = data.get("status", "created")
         existing.current_period_end = None
     else:
@@ -434,6 +503,7 @@ async def create_subscription(
             razorpay_plan_id=razorpay_plan_id,
             plan_id=body.plan_id,
             billing_cycle=body.billing_cycle,
+            currency=currency,
             status=data.get("status", "created"),
         ))
     await db.commit()
