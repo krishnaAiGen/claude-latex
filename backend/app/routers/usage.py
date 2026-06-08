@@ -1,6 +1,6 @@
 """Usage tracking & coupon redemption API."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -67,6 +67,17 @@ async def redeem_coupon(body: RedeemRequest, user: dict = Depends(get_current_us
         if coupon.is_unlimited:
             db_user.plan = "unlimited"
             credits_added = 0  # unlimited doesn't need numeric credits
+        elif coupon.plan in ("plus", "pro"):
+            # Grant a paid tier the same way a real subscription charge does:
+            # the coupon's credits become this cycle's monthly allowance, and a
+            # future billing_period_end keeps maybe_expire_paid_access from
+            # immediately downgrading it. Upgrade-only — never demote a higher plan.
+            from app.services.usage_tracker import settle_and_reset_cycle
+            from app.services.payments import _plan_rank
+            period_end = datetime.now(timezone.utc) + timedelta(days=coupon.plan_days or 30)
+            await settle_and_reset_cycle(db, db_user, new_grant=coupon.credits, period_end=period_end)
+            if _plan_rank(coupon.plan) > _plan_rank(db_user.plan):
+                db_user.plan = coupon.plan
         else:
             db_user.bonus_credits += credits_added  # persists across cycle resets
 
@@ -82,15 +93,25 @@ async def redeem_coupon(body: RedeemRequest, user: dict = Depends(get_current_us
 
         new_balance = db_user.bonus_credits
         plan = db_user.plan
+        granted_plan = coupon.plan if coupon.plan in ("plus", "pro") else None
+        plan_days = coupon.plan_days or 30
 
     print(f"[COUPON] User {str(user_id)[:8]} redeemed {code}: +{credits_added} credits (balance: {new_balance}, plan: {plan})")
+
+    if plan == "unlimited":
+        message = "Unlimited access activated!"
+    elif granted_plan:
+        message = f"Activated {granted_plan.capitalize()} plan: {credits_added:,} monthly credits, valid {plan_days} days."
+    else:
+        message = f"Added {credits_added} credits. New balance: {new_balance}"
 
     return {
         "success": True,
         "credits_added": credits_added,
         "new_balance": new_balance,
         "is_unlimited": plan == "unlimited",
-        "message": "Unlimited access activated!" if plan == "unlimited" else f"Added {credits_added} credits. New balance: {new_balance}",
+        "plan": plan,
+        "message": message,
     }
 
 
