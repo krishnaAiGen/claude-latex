@@ -72,6 +72,11 @@ export function useWebSocket() {
   // Whether the current agent turn applied at least one edit — gates the rewind
   // snapshot saved on agent_response, so pure Q&A turns get no Rewind button.
   const editAppliedThisTurnRef = useRef(false);
+  // The document state BEFORE this turn's edits, captured at turn start and
+  // refined to the first edited file's pre-edit `original`. Saved as the rewind
+  // snapshot so Rewind restores the doc to before the turn (undo), not after.
+  // `locked` marks that the first edit's original has been captured.
+  const editTurnBaselineRef = useRef<{ content: string; filePath: string; locked: boolean } | null>(null);
 
   // Use getState() inside handlers to avoid stale closures and dependency churn.
   // This keeps `connect` stable (no deps) so the useEffect doesn't re-run.
@@ -238,6 +243,18 @@ export function useWebSocket() {
             // New editor turn — reset the per-turn edit flag that gates the
             // rewind snapshot saved when this turn finishes.
             editAppliedThisTurnRef.current = false;
+            // Seed the rewind baseline with the active file's pre-edit content
+            // (fallback for edits that apply without a review card, e.g. Auto).
+            // The first edit_review refines this to the exact edited file below.
+            editTurnBaselineRef.current = null;
+            {
+              const provider = activeCollabProviders.latex;
+              if (provider) {
+                const ap = store.activeFilePath;
+                const yt = provider.doc.getMap<Y.Text>(DOC_FILES_KEY).get(ap);
+                if (yt) editTurnBaselineRef.current = { content: yt.toString(), filePath: ap, locked: false };
+              }
+            }
           }
           break;
 
@@ -274,25 +291,21 @@ export function useWebSocket() {
 
           const pid = store.currentProjectId;
           if (pid) {
-            // Capture whether this turn edited the doc BEFORE the async resolves —
-            // a new turn could flip the ref by the time saveChatMessage returns.
+            // Capture whether this turn edited the doc and its pre-edit baseline
+            // BEFORE the async resolves — a new turn could flip the refs by the
+            // time saveChatMessage returns.
             const didEdit = editAppliedThisTurnRef.current;
+            const baseline = editTurnBaselineRef.current;
             editAppliedThisTurnRef.current = false;
             saveChatMessage(pid, "assistant", data.message)
               .then(({ id: serverMsgId }) => {
                 store.setMessageServerId(assistantMsg.id, serverMsgId);
-                // Rewind point: snapshot the converged active-file content against
-                // this turn's final message, so it can be restored later. Only when
-                // the turn actually applied an edit (matches legacy behavior).
-                if (didEdit) {
-                  const activeFilePath = store.activeFilePath;
-                  let content = store.latexContent;
-                  const provider = activeCollabProviders.latex;
-                  if (provider) {
-                    const ytext = provider.doc.getMap<Y.Text>(DOC_FILES_KEY).get(activeFilePath);
-                    if (ytext) content = ytext.toString();
-                  }
-                  saveSnapshot(pid, serverMsgId, content, activeFilePath)
+                // Rewind point: snapshot the PRE-edit baseline (captured at turn
+                // start / first edit) against this turn's final message, so Rewind
+                // restores the doc to before the turn's edits (undo) — not after.
+                // Only when the turn actually applied an edit (pure Q&A → no button).
+                if (didEdit && baseline) {
+                  saveSnapshot(pid, serverMsgId, baseline.content, baseline.filePath)
                     .then(() => store.markMessageHasSnapshot(assistantMsg.id))
                     .catch(console.error);
                 }
@@ -561,6 +574,15 @@ export function useWebSocket() {
             });
           }
           store.clearStreamingContent();
+          // Lock the rewind baseline to the first edited file's PRE-edit content,
+          // once per turn — this is the true "before the turn" state we restore to.
+          if (!editTurnBaselineRef.current?.locked) {
+            editTurnBaselineRef.current = {
+              content: data.original || "",
+              filePath: data.file_path,
+              locked: true,
+            };
+          }
           store.setUnifiedReview({
             editId: data.edit_id,
             tool: data.tool,
