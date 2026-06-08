@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect, useMemo } from "react";
+import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from "react";
 import { ZoomIn, ZoomOut, FileCode, Copy, Check, Sparkles } from "lucide-react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
@@ -230,6 +230,11 @@ export default function PdfPreviewPanel() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pageSizes = useRef<Record<number, { width: number; height: number }>>({});
   const containerRef = useRef<HTMLDivElement>(null);
+  // Scroll-position preservation. `anchorRef` tracks the page currently at the
+  // top of the viewport (updated on scroll); `pendingRestoreRef` is a one-shot
+  // request to scroll back to that page after a reflow (zoom) or reload (compile).
+  const anchorRef = useRef<{ page: number; frac: number } | null>(null);
+  const pendingRestoreRef = useRef<{ page: number; frac: number } | null>(null);
 
   // Context menu state
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; text: string; sentence: string; context: string } | null>(null);
@@ -256,17 +261,105 @@ export default function PdfPreviewPanel() {
     };
   }, [pdfUrl, pdfTimestamp]);
 
+  // Which page sits at the top of the viewport, plus how far into it (0..1).
+  // Uses live rects so it's correct at any zoom.
+  const captureAnchor = useCallback((): { page: number; frac: number } | null => {
+    const container = containerRef.current;
+    if (!container) return null;
+    const cTop = container.getBoundingClientRect().top;
+    const pages = container.querySelectorAll<HTMLElement>("[data-page]");
+    for (const el of Array.from(pages)) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= cTop) continue; // entirely above the viewport top
+      const page = Number(el.dataset.page);
+      const frac = r.height > 0 ? Math.min(Math.max((cTop - r.top) / r.height, 0), 1) : 0;
+      return { page, frac };
+    }
+    return null;
+  }, []);
+
+  // Scroll the container so `a.page` sits at the top, offset by its fraction.
+  const restoreAnchor = useCallback((a: { page: number; frac: number }) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const el = container.querySelector<HTMLElement>(`[data-page="${a.page}"]`);
+    if (!el) return;
+    const cTop = container.getBoundingClientRect().top;
+    const r = el.getBoundingClientRect();
+    container.scrollTop += (r.top - cTop) + a.frac * r.height;
+  }, []);
+
+  // Keep the anchor current as the user scrolls (rAF-throttled). While compiling
+  // the Document is unmounted, so captureAnchor returns null and the last good
+  // anchor is preserved for the post-compile restore.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let raf = 0;
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        // Skip while a zoom gesture is in flight: the cssScale transform makes
+        // rects unreliable and would corrupt the anchor with a wrong page.
+        if (debounceRef.current != null) return;
+        const a = captureAnchor();
+        if (a) anchorRef.current = a;
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [captureAnchor]);
+
+  // Compile (Bug 3): capture the pre-compile page the moment compiling starts,
+  // before the Document unmounts. Restored once the new doc's pages load.
+  useEffect(() => {
+    if (compilationStatus === "compiling") pendingRestoreRef.current = anchorRef.current;
+  }, [compilationStatus]);
+
+  // A document swap (compile) reloads every page — drop stale sizes so the
+  // post-compile restore waits for the NEW pages, not last build's measurements.
+  useEffect(() => {
+    pageSizes.current = {};
+  }, [pdfFile]);
+
+  // Zoom (Bug 2): pages reflow when renderZoom changes (Page width prop), which
+  // would otherwise drop scroll position. Re-pin to the anchor after the reflow
+  // paints. (Compile uses a different trigger — renderZoom is unchanged there.)
+  useLayoutEffect(() => {
+    const pending = pendingRestoreRef.current;
+    if (!pending) return;
+    const raf = requestAnimationFrame(() => {
+      if (pendingRestoreRef.current === pending) {
+        restoreAnchor(pending);
+        pendingRestoreRef.current = null;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [renderZoom, restoreAnchor]);
+
   const handleWheel = useCallback((e: WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
+      // Capture the anchor once, at the START of a pinch gesture, while the
+      // layout is still untransformed (cssScale === 1 → accurate rects).
+      // Mid-gesture events keep resetting the debounce but must NOT re-capture —
+      // the transformed state would yield a wrong page.
+      if (debounceRef.current == null) pendingRestoreRef.current = captureAnchor();
       setZoom((prev) => {
         const next = Math.min(3, Math.max(0.5, prev - e.deltaY * 0.005));
         if (debounceRef.current) clearTimeout(debounceRef.current);
-        debounceRef.current = setTimeout(() => setRenderZoom(next), 250);
+        debounceRef.current = setTimeout(() => {
+          debounceRef.current = null;
+          setRenderZoom(next);
+        }, 250);
         return next;
       });
     }
-  }, []);
+  }, [captureAnchor]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -290,7 +383,23 @@ export default function PdfPreviewPanel() {
   const handlePageLoadSuccess = useCallback((page: { pageNumber: number; getViewport: (opts: { scale: number }) => { width: number; height: number } }) => {
     const vp = page.getViewport({ scale: 1 });
     pageSizes.current[page.pageNumber] = { width: vp.width, height: vp.height };
-  }, []);
+    // Compile (Bug 3): restore once the target page and everything above it have
+    // loaded, so the scroll math lands on the right page. Pages reload (and
+    // re-fire onLoadSuccess) only on a document swap — zoom is handled separately.
+    const pending = pendingRestoreRef.current;
+    if (pending) {
+      const ready = Array.from({ length: pending.page }, (_, i) => i + 1)
+        .every((p) => pageSizes.current[p]);
+      if (ready) {
+        requestAnimationFrame(() => {
+          if (pendingRestoreRef.current === pending) {
+            restoreAnchor(pending);
+            pendingRestoreRef.current = null;
+          }
+        });
+      }
+    }
+  }, [restoreAnchor]);
 
   // Right-click handler: show context menu if text is selected
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -336,10 +445,14 @@ export default function PdfPreviewPanel() {
 
   const zoomBy = useCallback((delta: number) => {
     const next = +(Math.min(3, Math.max(0.5, zoom + delta)).toFixed(2));
+    pendingRestoreRef.current = captureAnchor();
     setZoom(next);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
     setRenderZoom(next);
-  }, [zoom]);
+  }, [zoom, captureAnchor]);
 
   const cssScale = zoom / renderZoom;
 
@@ -430,6 +543,7 @@ export default function PdfPreviewPanel() {
             {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNumber) => (
               <div
                 key={pageNumber}
+                data-page={pageNumber}
                 style={{
                   cursor: "text",
                   lineHeight: 0,

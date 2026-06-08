@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useMemo, useCallback, useEffect } from "react";
-import { Send, Plus, Clock, Square, Copy, FileCode } from "lucide-react";
+import { Send, Plus, Clock, Square, Copy, FileCode, Sparkles } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -145,7 +145,7 @@ function ReviewChatMessage({ m, findings, benchmarks, feedbackContext }: {
             ? "var(--ink)"
             : "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))",
         }}>
-          {m.who === "me" ? "Y" : "◆"}
+          {m.who === "me" ? "Y" : <Sparkles size={12} />}
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 10.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase", marginBottom: 5 }}>
@@ -385,7 +385,9 @@ export default function ReviewChat() {
         {isAgentProcessing && (
           <div className="fadein" style={{ padding: "12px 14px", borderBottom: "1px solid var(--rule)" }}>
             <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-              <div style={{ width: 22, height: 22, borderRadius: 6, background: "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))", flexShrink: 0 }} />
+              <div style={{ width: 22, height: 22, borderRadius: 6, background: "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))", flexShrink: 0, display: "grid", placeItems: "center", color: "white" }}>
+                <Sparkles size={12} />
+              </div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 {streamingContent ? (
                   <div className="chat-markdown" style={{ fontSize: 13.5, color: "var(--ink-2)", lineHeight: 1.6 }}>

@@ -46,9 +46,11 @@ type ModelSort = "optimal" | "intelligence" | "latency";
 // recommended balanced pick (it's also the default selectedModel), ahead of
 // what its raw intelligence+speed total would earn it.
 const OPTIMAL_PIN_MODEL_ID = "deepseek/deepseek-v4-flash";
-// The single model free-plan users may select; every other model is locked
-// behind Plus/Pro and shown greyed with an "Available in Plus / Pro" hint.
-const FREE_TIER_MODEL_ID = "deepseek/deepseek-v4-flash";
+// Plan-tier ranking for model gating. A model is locked when the user's tier
+// rank is below the model's `minTier` rank. Mirrors backend entitlements
+// _TIER_RANK / MODEL_MIN_TIER. Models without an explicit minTier default to
+// "plus" (paid-only) — matching the backend's _DEFAULT_MODEL_MIN_TIER.
+const TIER_RANK: Record<string, number> = { free: 0, plus: 1, pro: 2, unlimited: 3 };
 const SORT_OPTIONS: { key: ModelSort; label: string; Icon: typeof Brain; title: string }[] = [
   { key: "optimal", label: "Optimal", Icon: Scale, title: "Best balance of intelligence and speed" },
   { key: "intelligence", label: "Intelligence", Icon: Brain, title: "Smartest models first" },
@@ -92,7 +94,7 @@ export default function Toolbar() {
   // Plan/role-derived flags. canUseAI gates the model selector (no point in
   // picking a model if AI is locked); canCompile already encodes role here
   // so we keep the existing variable name for the compile button.
-  const { canUseAI, aiTooltip, isPaid } = useEntitlements();
+  const { canUseAI, aiTooltip, plan } = useEntitlements();
 
   const canCompile = myRole === "owner" || myRole === "editor";
 
@@ -288,16 +290,18 @@ export default function Toolbar() {
                 .filter(model => !model.hideInModes?.includes(appMode))
                 .map(model => {
                   const modeLocked = !!model.disabledInModes?.includes(appMode);
-                  // Free plan: only the one allowed model stays selectable;
-                  // the rest are locked behind Plus/Pro.
-                  const planLocked = !isPaid && model.id !== FREE_TIER_MODEL_ID;
+                  // Tier gate: lock when the user's plan rank is below the
+                  // model's required minTier (defaults to "plus"). Mirrors the
+                  // backend model→tier map; the backend re-checks server-side.
+                  const minTier = model.minTier ?? "plus";
+                  const planLocked = (TIER_RANK[plan] ?? 0) < (TIER_RANK[minTier] ?? 1);
                   const isDisabled = !!model.disabled || modeLocked || planLocked;
                   const disabledLabel = model.disabled
                     ? "Coming soon"
                     : modeLocked
                       ? "Unavailable in this mode"
                       : planLocked
-                        ? "Available in Plus / Pro"
+                        ? (minTier === "pro" ? "Available in Pro" : "Available in Plus / Pro")
                         : null;
                   return { model, isDisabled, disabledLabel };
                 })

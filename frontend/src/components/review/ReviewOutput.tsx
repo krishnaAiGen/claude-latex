@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronLeft, History, Download, Sparkles } from "lucide-react";
+import { ChevronLeft, History, Download, Sparkles, Lock } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import SeverityFilter from "./SeverityFilter";
 import MetaReviewTab from "./MetaReviewTab";
@@ -16,8 +16,14 @@ export default function ReviewOutput() {
     reviewFindings, reviewDimensionScores, reviewMetaRecommendation,
     reviewBenchmarkPapers, reviewStrengths, activeReviewFinding, reviewOutputTab,
     setActiveReviewFinding, setReviewOutputTab, setReviewPhase, reviewConfig,
-    reviewId, reviewProjectId, currentProjectId,
+    reviewId, reviewProjectId, currentProjectId, currentProjectOwnerPlan,
   } = useEditorStore();
+
+  // Export review as PDF is a Pro feature, subsidized by the project OWNER
+  // (backend gates on the owner's plan + returns 403). Gate on the owner's plan
+  // here; if it's unknown client-side, fail open and let the backend decide.
+  const canExportPdf = currentProjectOwnerPlan == null
+    || currentProjectOwnerPlan === "pro" || currentProjectOwnerPlan === "unlimited";
 
   const [sevFilter, setSevFilter] = useState<Severity>("all");
   const meta = reviewMetaRecommendation;
@@ -52,8 +58,10 @@ export default function ReviewOutput() {
             <button className="btn ghost sm" style={{ gap: 5 }} onClick={() => setReviewPhase("history")}><ChevronLeft size={13} /> All reviews</button>
             <button
               className="btn ghost sm"
-              style={{ gap: 5 }}
+              style={{ gap: 5, opacity: canExportPdf ? 1 : 0.6 }}
+              title={canExportPdf ? undefined : "Exporting a review as PDF is a Pro feature."}
               onClick={() => {
+                if (!canExportPdf) { window.location.href = "/billing"; return; }
                 const pid = reviewProjectId || currentProjectId;
                 if (pid && reviewId) {
                   const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -62,7 +70,7 @@ export default function ReviewOutput() {
                 }
               }}
             >
-              <Download size={13} /> Export PDF
+              {canExportPdf ? <Download size={13} /> : <Lock size={13} />} Export PDF
             </button>
             <button
               className="btn sm"

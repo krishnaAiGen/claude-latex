@@ -43,14 +43,12 @@ const PLANS: Plan[] = [
     note: "$10 / month billed annually",
     cta: "Go Plus",
     features: [
-      "7,000 credits / month",
-      "All model families — Claude, Gemini, DeepSeek, Kimi",
+      "6,000 credits / month",
+      "Mid-tier models — Gemini, DeepSeek, Kimi",
       "All three modes — full access",
-      "Speed & Deep Review — up to 5 / month",
-      "AI chat + AI-assisted comment fixes",
-      "Parse handwritten notes & equations to LaTeX",
-      "Research filters — Q1/A* venues, SJR, publisher",
-      "Version history · Drafts · Export review as PDF",
+      "Speed Review 5 / mo · Deep Review 2 / mo",
+      "AI chat + agent edits",
+      "Rewind — undo agent edits turn by turn",
       "10 projects · 2 collaborators",
     ],
   },
@@ -63,13 +61,13 @@ const PLANS: Plan[] = [
     badge: "Most popular",
     features: [
       "13,000 credits / month",
-      "All model families — Claude, Gemini, DeepSeek, Kimi",
-      "All three modes — full access",
+      "All model families — incl. Claude Sonnet 4.6",
       "Speed & Deep Review — unlimited",
-      "AI chat + AI-assisted comment fixes",
+      "Everything in Plus, plus Pro-only:",
+      "AI-assisted fix-all comments",
       "Parse handwritten notes & equations to LaTeX",
       "Research filters — Q1/A* venues, SJR, publisher",
-      "Version history · Drafts · Export review as PDF",
+      "Version history · Export review as PDF",
       "Unlimited projects · 5 collaborators",
     ],
   },
@@ -116,9 +114,27 @@ export default function Pricing() {
             Free to start,{" "}
             <em style={{ fontStyle: "italic", color: "var(--accent)" }}>no card required.</em>
           </h2>
-          <p style={{ fontSize: 17, color: "var(--ink-3)", lineHeight: 1.6, margin: "16px 0 28px", maxWidth: 460 }}>
-            <strong style={{ color: "var(--ink)" }}>500 one-time credits</strong> on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 7,000/month or Pro for 13,000/month when you need more.
+          <p style={{ fontSize: 17, color: "var(--ink-3)", lineHeight: 1.6, margin: "16px 0 14px", maxWidth: 460 }}>
+            <strong style={{ color: "var(--ink)" }}>500 one-time credits</strong> on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more.
           </p>
+          {/* Full feature comparison across Free / Plus / Pro. Own line so it sits
+              in the gap above the CTA rather than beside it. */}
+          <div style={{ marginBottom: 16 }}>
+            <button
+              onClick={() => router.push("/pricing")}
+              className="btn ghost sm"
+              style={{
+                gap: 4,
+                fontSize: 15,
+                color: "var(--accent)",
+                padding: 0,
+                background: "transparent",
+              }}
+            >
+              See detailed pricing <span style={{ fontSize: 15 }}>→</span>
+            </button>
+          </div>
+
           <button
             className="btn primary"
             onClick={handleClick}

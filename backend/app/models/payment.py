@@ -28,9 +28,16 @@ class Payment(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
 
-    # Razorpay identifiers. order_id is UNIQUE — it's the idempotency key.
-    razorpay_order_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
-    razorpay_payment_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # What this row records: "order" (one-time order / credit pack) or
+    # "subscription_charge" (one cycle debit of a recurring subscription).
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="order", server_default="order")
+
+    # Razorpay identifiers. For one-time orders, order_id is the idempotency key
+    # (UNIQUE). For subscription charges there is no order_id, so it's nullable
+    # and razorpay_payment_id (UNIQUE) becomes the per-charge idempotency key.
+    razorpay_order_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
+    razorpay_subscription_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    razorpay_payment_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
     razorpay_signature: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     # Server-derived at order-creation time. Never overwritten by client input.

@@ -14,6 +14,7 @@ export default function PeerCompileHint() {
   const peerCompileHint = useEditorStore((s) => s.peerCompileHint);
   const setPeerCompileHint = useEditorStore((s) => s.setPeerCompileHint);
   const currentProjectId = useEditorStore((s) => s.currentProjectId);
+  const activeFilePath = useEditorStore((s) => s.activeFilePath);
   const setPdfUrl = useEditorStore((s) => s.setPdfUrl);
   const refreshPdf = useEditorStore((s) => s.refreshPdf);
 
@@ -22,8 +23,10 @@ export default function PeerCompileHint() {
   const onRefresh = () => {
     if (currentProjectId) {
       // Just re-fetch the PDF the peer already built. No `compile_request`
-      // over WS — that would burn CPU for nothing.
-      setPdfUrl(getPdfUrl(currentProjectId));
+      // over WS — that would burn CPU for nothing. Scope to the file the user
+      // is currently viewing (activeFilePath) so refreshing doesn't revert a
+      // non-main preview back to main.pdf.
+      setPdfUrl(getPdfUrl(currentProjectId, activeFilePath));
       refreshPdf();
     }
     setPeerCompileHint(null);

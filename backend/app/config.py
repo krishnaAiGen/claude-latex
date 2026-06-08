@@ -175,6 +175,13 @@ class Settings(BaseSettings):
     # add the webhook endpoint. If empty, the webhook route refuses all
     # callbacks (returns 503) so we never grant credits on unverified events.
     razorpay_webhook_secret: str = ""
+    # Razorpay Subscription Plan ids (created once in the Razorpay dashboard,
+    # one per plan × billing cycle). Used by create-subscription; empty values
+    # make the endpoint refuse to create a subscription for that combo.
+    razorpay_plan_plus_monthly: str = ""
+    razorpay_plan_plus_annual: str = ""
+    razorpay_plan_pro_monthly: str = ""
+    razorpay_plan_pro_annual: str = ""
 
     cors_origins: list[str] = [
         "http://localhost:3000",

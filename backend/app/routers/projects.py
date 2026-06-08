@@ -37,7 +37,7 @@ async def list_projects(
     # owner_plan/owner_has_credits for owned projects (caller IS the owner).
     me = await db.get(User, user["id"])
     my_plan = me.plan if me else "free"
-    my_has_credits = bool(me and (me.credits_limit > 0 or me.plan == "unlimited"))
+    my_has_credits = bool(me and ((me.monthly_credit_grant + me.bonus_credits) > 0 or me.plan == "unlimited"))
 
     # Owned projects
     query = select(Project).where(Project.user_id == user["id"])
@@ -59,7 +59,7 @@ async def list_projects(
             Project,
             ProjectMember,
             User.plan,
-            ((User.credits_limit > 0) | (User.plan == "unlimited")).label("has_credits"),
+            (((User.monthly_credit_grant + User.bonus_credits) > 0) | (User.plan == "unlimited")).label("has_credits"),
         )
         .join(ProjectMember, ProjectMember.project_id == Project.id)
         .join(User, User.id == Project.user_id)
@@ -222,7 +222,7 @@ async def get_project(
     # the backend would happily accept and debit the call.
     owner = await db.get(User, project.user_id)
     owner_plan = owner.plan if owner else "free"
-    owner_has_credits = bool(owner and (owner.credits_limit > 0 or owner.plan == "unlimited"))
+    owner_has_credits = bool(owner and ((owner.monthly_credit_grant + owner.bonus_credits) > 0 or owner.plan == "unlimited"))
 
     return {
         "project": {

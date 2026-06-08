@@ -1,4 +1,5 @@
 """Chat attachment upload endpoint — accepts PDF and images, stores in S3."""
+import asyncio
 import base64
 from pathlib import Path
 from uuid import uuid4
@@ -6,10 +7,9 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.db import get_db
 from app.middleware.auth import get_current_user
-from app.services.s3_store import get_s3
+from app.services.s3_store import aput_object_bytes
 from app.services.pdf_extract import extract_text_from_pdf
 
 router = APIRouter()
@@ -47,14 +47,14 @@ async def upload_chat_attachment(
 
     attachment_id = str(uuid4())
 
-    # Store raw file in S3
+    # Store raw file in S3 (off the loop)
     s3_key = _s3_key(project_id, attachment_id, filename)
-    s3 = get_s3()
-    s3.put_object(Bucket=settings.s3_bucket, Key=s3_key, Body=raw_bytes)
+    await aput_object_bytes(s3_key, raw_bytes)
 
     # Process based on file type
     if ext == ".pdf":
-        text_content = extract_text_from_pdf(raw_bytes)
+        # PyMuPDF parsing is CPU-bound — run it off the event loop.
+        text_content = await asyncio.to_thread(extract_text_from_pdf, raw_bytes)
         if not text_content.strip():
             raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
 

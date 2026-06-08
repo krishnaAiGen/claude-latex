@@ -20,18 +20,22 @@ export interface ModelOption {
   // (higher = faster / lower latency), "Optimal" by the two combined.
   reasoningScore?: 1 | 2 | 3; // intelligence
   speedScore?: 1 | 2 | 3;     // speed — higher means lower latency
+  // Minimum plan tier required to SELECT this model. Mirrors backend
+  // entitlements.MODEL_MIN_TIER: "free" = all; "plus" = mid-tier (Plus+);
+  // "pro" = premium (Sonnet 4.6 etc.). Undefined defaults to "plus".
+  minTier?: "free" | "plus" | "pro";
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
-  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15", reasoningScore: 3, speedScore: 3 },
-  { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true },
-  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true, reasoningScore: 3, speedScore: 1 },
-  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80", reasoningScore: 2, speedScore: 2 },
-  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabledInModes: ["writing", "research"] },
-  { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true, reasoningScore: 1, speedScore: 3 },
-  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"], reasoningScore: 1, speedScore: 3 },
-  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 3, speedScore: 2 },
-  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 2, speedScore: 3 },
+  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15", reasoningScore: 3, speedScore: 3, minTier: "pro" },
+  { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true, minTier: "plus" },
+  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true, reasoningScore: 3, speedScore: 1, minTier: "plus" },
+  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80", reasoningScore: 2, speedScore: 2, minTier: "free" },
+  { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabledInModes: ["writing", "research"], minTier: "plus" },
+  { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true, reasoningScore: 1, speedScore: 3, minTier: "plus" },
+  { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"], reasoningScore: 1, speedScore: 3, minTier: "plus" },
+  { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 3, speedScore: 2, minTier: "pro" },
+  { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 2, speedScore: 3, minTier: "plus" },
 ];
 
 export interface Project {
@@ -176,12 +180,14 @@ export interface UsageSummary {
   has_credits: boolean;
 }
 
-// Monthly Speed/Deep review cap status for a project. Lets the client disable
-// the Start button before the user clicks. `reviews_per_month` is null when the
-// owner's plan grants unlimited reviews.
+// Monthly review-cap status for a project, tracked separately for Speed and
+// Deep. Lets the client disable the Start button before the user clicks. A
+// `*_per_month` of null means the owner's plan grants unlimited of that type.
 export interface ReviewUsage {
-  reviews_used_this_month: number;
-  reviews_per_month: number | null;
+  speed_used_this_month: number;
+  deep_used_this_month: number;
+  speed_reviews_per_month: number | null;
+  deep_reviews_per_month: number | null;
   plan: string;
 }
 

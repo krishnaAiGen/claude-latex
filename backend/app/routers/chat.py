@@ -9,6 +9,7 @@ from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.user import ChatMessage
 from app.models.chat_snapshot import ChatSnapshot
+from app.services import entitlements
 
 router = APIRouter()
 
@@ -146,6 +147,16 @@ async def get_snapshot(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # Rewind (undo agent edits) is a Plus+ feature (`draft_system`). The frontend
+    # hides the rewind button for non-Plus users; enforce it here too so the
+    # endpoint can't be called directly to bypass the UI gate. Caller-self
+    # feature — gate on the caller's own plan.
+    if not entitlements.has_feature(user["plan"], "draft_system"):
+        raise HTTPException(
+            status_code=403,
+            detail="Rewind is a Plus feature. Upgrade to Plus or Pro to undo agent edits.",
+        )
+
     snap = await db.scalar(
         select(ChatSnapshot)
         .join(ChatMessage, ChatSnapshot.message_id == ChatMessage.id)

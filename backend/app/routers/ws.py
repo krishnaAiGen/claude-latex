@@ -15,7 +15,8 @@ from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
 from app.models.research import ResearchPaper
-from app.services.document_store import read_document
+from app.services.document_store import aread_document
+from app.services import entitlements
 from app.services.auth import decode_token
 from app.services.collab_session import (
     get_or_create_session,
@@ -41,6 +42,23 @@ _project_rooms: dict[str, set[WebSocket]] = defaultdict(set)
 
 # Active research agent tasks — keyed by project_id for cancellation via stop_research
 _active_research_tasks: dict[str, asyncio.Task] = {}
+
+# Thread ids whose in-flight turn the user abandoned via Stop. Stop hard-cancels
+# by rolling the thread back to the last completed turn (see the cancel_chat
+# handler); this set is a belt-and-suspenders guard so a pending card can't
+# re-surface (via get_chat_status) in the window before the next instruction
+# reconciles. It self-clears on that next instruction.
+_cancelled_proposals: set[str] = set()
+
+
+class _MutedWS:
+    """A no-op stand-in for a WebSocket. Lets a graph drain (resume-with-reject)
+    run to completion without streaming any tokens or cards to the real client —
+    used when the user pressed Stop and we just need to clear the suspended
+    interrupt from the checkpoint silently."""
+
+    async def send_text(self, *_args, **_kwargs) -> None:
+        return None
 
 
 async def broadcast_to_project(project_id: str, payload: dict) -> None:
@@ -365,6 +383,9 @@ async def websocket_endpoint(
         user_row = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
         user_name = (user_row.name if user_row and user_row.name else
                      user_row.email if user_row and user_row.email else user_id)
+        # Caller's own plan — gates which models they may SELECT (loaded once
+        # per connection so the message loop doesn't re-query per chat).
+        caller_plan = user_row.plan if user_row else "free"
 
     # Lazy-create the collaborative editing session (shared Y.Doc). Cap room
     # size on the LaTeX session as the canonical room — if it's full we
@@ -623,7 +644,7 @@ async def websocket_endpoint(
 
             # ── Research chat message ─────────────────────────────────────
             if msg_type == "research_chat_message":
-                await _handle_research_chat(ws, data, user_id, project_id)
+                await _handle_research_chat(ws, data, user_id, project_id, caller_plan)
                 continue
 
             # ── Research status query (used by ResearchChat on mount to
@@ -726,13 +747,57 @@ async def websocket_endpoint(
                 pending_run = None
                 continue
 
+            # ── Unified agent: user pressed Stop — hard-cancel the aborted turn ──
+            # Stop closes the socket and reconnects; this fires on the reconnect.
+            # We do a full discard: roll the thread back to the end of the last
+            # COMPLETED turn and fork a fresh HEAD there. This drops the aborted
+            # turn entirely — no model re-run (the old resume-with-reject kept the
+            # agent working in the background and blocked compiles), no leftover
+            # proposal, and no half-finished node for the next instruction to trip
+            # over — while keeping every prior turn, so the next message is a clean,
+            # independent turn.
+            if msg_type == "cancel_chat":
+                tid = f"{user_id}_{project_id}"
+                cfg = {"configurable": {"thread_id": tid}}
+                graph = agent_module.agent_graph
+                # Safety net regardless of the rollback below: suppress any pending
+                # card from re-surfacing (get_chat_status) until the next instruction
+                # reconciles. Self-clears on that next instruction.
+                _cancelled_proposals.add(tid)
+                if graph is not None:
+                    try:
+                        # Roll back to where the previous turn finished: newest-first,
+                        # the first checkpoint with next == () and no pending
+                        # interrupt. Fork a new HEAD there (empty update = no state
+                        # change; re-applying values would duplicate messages via the
+                        # add-reducer) so the aborted branch is orphaned and the next
+                        # instruction starts clean from the entry node.
+                        target = None
+                        async for snap in graph.aget_state_history(cfg, limit=25):
+                            if not getattr(snap, "interrupts", None) and snap.next == ():
+                                target = snap
+                                break
+                        if target is not None:
+                            await graph.aupdate_state(target.config, {})
+                    except Exception:
+                        # Degrades gracefully: the flag above + the next instruction's
+                        # drain still clear any lingering interrupt.
+                        traceback.print_exc()
+                pending_run = None
+                await ws.send_text(json.dumps({"type": "chat_status", "in_progress": False}))
+                continue
+
             # ── Unified agent: reconnect status (re-surface a pending card) ──
             if msg_type == "get_chat_status":
                 graph = agent_module.agent_graph
-                cfg = {"configurable": {"thread_id": f"{user_id}_{project_id}"}}
+                tid = f"{user_id}_{project_id}"
+                cfg = {"configurable": {"thread_id": tid}}
                 snap = await graph.aget_state(cfg) if graph is not None else None
                 interrupts = getattr(snap, "interrupts", None) if snap else None
-                if interrupts:
+                # A proposal the user abandoned via Stop still lingers in the
+                # checkpoint until their next instruction drains it — don't
+                # resurrect its card on an unrelated (e.g. network-drop) reconnect.
+                if interrupts and tid not in _cancelled_proposals:
                     payload = getattr(interrupts[0], "value", None) or {}
                     # Reservation was voided on disconnect; the resumed apply is
                     # cheap, so re-attach without a new reservation.
@@ -751,7 +816,9 @@ async def websocket_endpoint(
 
             content = data.get("content", "")
             context = data.get("context", {})
-            model = data.get("model")
+            # Gate the user-selected model to the caller's plan (Sonnet 4.6 = Pro,
+            # mid-tier = Plus+); a disallowed pick is downgraded, not errored.
+            model = entitlements.gate_model(caller_plan, data.get("model"))
             raw_collection_refs = data.get("collection_refs") or []
 
             # Detect @tool shortcuts — anywhere in the message.
@@ -824,8 +891,8 @@ async def websocket_endpoint(
             usage_project_id_ctx.set(project_id)
             usage_billed_user_id_ctx.set(billed_uid)
 
-            # Read current document from S3 using owner's prefix
-            latex_content, _ = read_document(owner_id, project_id)
+            # Read current document from S3 using owner's prefix (off the loop)
+            latex_content, _ = await aread_document(owner_id, project_id)
             print(f"[DOC] Loaded main.tex ({len(latex_content)} chars)")
 
             # Broadcast ai_thinking to all project members
@@ -889,18 +956,32 @@ async def websocket_endpoint(
                     await void_reservation(reservation_id)
                     continue
 
-                # A new instruction abandons any pending proposal (reject + drain).
-                if pending_run is not None:
+                # A new instruction abandons any pending proposal (reject + drain)
+                # so the graph starts from a clean state. This covers BOTH a card
+                # still live on this connection (pending_run) AND a proposal the
+                # user abandoned via Stop that only lingers in the checkpoint
+                # (pending_run is None after the reconnect). Draining here — at the
+                # start of the user's next request — is the right place to pay the
+                # cost, rather than silently re-running the agent on Stop.
+                _cancelled_proposals.discard(thread_id)
+                stale_snap = await graph.aget_state(config)
+                stale_interrupts = getattr(stale_snap, "interrupts", None) if stale_snap else None
+                if pending_run is not None or stale_interrupts:
+                    drain_edit_id = (
+                        pending_run["edit_id"] if pending_run is not None
+                        else (getattr(stale_interrupts[0], "value", None) or {}).get("edit_id")
+                    )
                     try:
-                        await _drain_reject(ws, graph, pending_run["config"], pending_run["edit_id"])
+                        await _drain_reject(_MutedWS(), graph, config, drain_edit_id)
                     except Exception:
-                        pass
-                    await ws.send_text(json.dumps({
-                        "type": "edit_rejected", "edit_id": pending_run["edit_id"],
-                        "file_path": pending_run.get("file_path"),
-                    }))
-                    if pending_run.get("reservation_id"):
-                        await void_reservation(pending_run["reservation_id"])
+                        traceback.print_exc()
+                    if pending_run is not None:
+                        await ws.send_text(json.dumps({
+                            "type": "edit_rejected", "edit_id": pending_run["edit_id"],
+                            "file_path": pending_run.get("file_path"),
+                        }))
+                        if pending_run.get("reservation_id"):
+                            await void_reservation(pending_run["reservation_id"])
                     pending_run = None
 
                 await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Processing..."}))
@@ -1346,7 +1427,7 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
 
 # ── Research Chat Handler ────────────────────────────────────────────────────
 
-async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str) -> None:
+async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str, caller_plan: str = "free") -> None:
     """Answer a question about a specific paper using abstract or RAG."""
     from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
     from app.models.research import ResearchPaper
@@ -1355,7 +1436,9 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
     from openai import AsyncOpenAI
 
     question = data.get("content", "").strip()
-    model = data.get("model") or settings.meta_model
+    # Gate the user-selected model to the caller's plan; fall back to the
+    # internal default (meta_model) when no/disallowed model was requested.
+    model = entitlements.gate_model(caller_plan, data.get("model")) or settings.meta_model
 
     async with AsyncSessionLocal() as db:
         paper = await db.get(ResearchPaper, paper_id)
@@ -1439,7 +1522,7 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
         await ws.send_text(json.dumps({"type": "research_chat_response", "message": full}))
 
 
-async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str) -> None:
+async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str, caller_plan: str = "free") -> None:
     """Handle a research_chat_message WebSocket event."""
     from app.agent.nodes.research_agent import run_research_agent
     from app.services.usage_tracker import (
@@ -1451,7 +1534,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     )
 
     content = data.get("content", "")
-    model = data.get("model")
+    # Gate the user-selected model to the caller's plan (Pro-only Sonnet etc.).
+    model = entitlements.gate_model(caller_plan, data.get("model"))
     editor_content = data.get("editor_content")
     chat_history_raw = data.get("chat_history")
     try:
@@ -1462,7 +1546,7 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     # Route to paper-specific handler if paper_id is present
     paper_id = data.get("paper_id")
     if paper_id:
-        await _handle_paper_chat(ws, data, project_id, paper_id)
+        await _handle_paper_chat(ws, data, project_id, paper_id, caller_plan)
         return
 
     if not content:

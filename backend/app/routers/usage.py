@@ -68,7 +68,7 @@ async def redeem_coupon(body: RedeemRequest, user: dict = Depends(get_current_us
             db_user.plan = "unlimited"
             credits_added = 0  # unlimited doesn't need numeric credits
         else:
-            db_user.credits_limit += credits_added
+            db_user.bonus_credits += credits_added  # persists across cycle resets
 
         # Record redemption
         redemption = CouponRedemption(
@@ -80,7 +80,7 @@ async def redeem_coupon(body: RedeemRequest, user: dict = Depends(get_current_us
         coupon.times_redeemed += 1
         await db.commit()
 
-        new_balance = db_user.credits_limit
+        new_balance = db_user.bonus_credits
         plan = db_user.plan
 
     print(f"[COUPON] User {str(user_id)[:8]} redeemed {code}: +{credits_added} credits (balance: {new_balance}, plan: {plan})")

@@ -3,10 +3,11 @@
 import { useEffect, useRef, useCallback } from "react";
 import { createWebSocket } from "@/lib/ws";
 import { useEditorStore } from "@/store/editorStore";
-import { saveChatMessage, getPdfUrl } from "@/lib/api";
-import { activeCollabProviders } from "@/hooks/useCollab";
+import { saveChatMessage, getPdfUrl, saveSnapshot } from "@/lib/api";
+import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 import { kindForTag, type CollabKind } from "@/lib/yjs-provider";
 import type { WSMessage, ChatMessageData } from "@/lib/types";
+import * as Y from "yjs";
 
 // Module-level handle to the live WebSocket. The collab provider reads it on
 // every outbound message so it picks up the new socket after reconnects.
@@ -45,6 +46,13 @@ export function useWebSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeout = useRef<NodeJS.Timeout>(undefined);
   const reconnectDelay = useRef(1000);
+  // Set by stopStream so the next reconnect drains any pending edit (cancel_chat)
+  // instead of re-surfacing it (get_chat_status). Network-drop reconnects leave
+  // this false, so they still re-surface a legitimately-pending card.
+  const pendingStopRef = useRef(false);
+  // Whether the current agent turn applied at least one edit — gates the rewind
+  // snapshot saved on agent_response, so pure Q&A turns get no Rewind button.
+  const editAppliedThisTurnRef = useRef(false);
 
   // Use getState() inside handlers to avoid stale closures and dependency churn.
   // This keeps `connect` stable (no deps) so the useEffect doesn't re-run.
@@ -84,11 +92,17 @@ export function useWebSocket() {
         }
         activeCollabProviders[kind]?.requestSync();
       }
-      // Unified agent: after a reconnect, ask the server whether a mutating-tool
-      // proposal is still suspended for this thread so we can re-surface the
-      // inline review card the dropped socket lost.
+      // Unified agent: after a reconnect, reconcile any suspended mutating-tool
+      // proposal for this thread. If the user pressed Stop, drain it (cancel_chat)
+      // so the dropped card stays dropped; otherwise (network drop) re-surface it
+      // (get_chat_status).
       try {
-        ws.send(JSON.stringify({ type: "get_chat_status" }));
+        if (pendingStopRef.current) {
+          pendingStopRef.current = false;
+          ws.send(JSON.stringify({ type: "cancel_chat" }));
+        } else {
+          ws.send(JSON.stringify({ type: "get_chat_status" }));
+        }
       } catch {
         /* socket may have closed */
       }
@@ -187,6 +201,9 @@ export function useWebSocket() {
           } else {
             store.setAgentProcessing(true);
             store.clearToolSteps();
+            // New editor turn — reset the per-turn edit flag that gates the
+            // rewind snapshot saved when this turn finishes.
+            editAppliedThisTurnRef.current = false;
           }
           break;
 
@@ -223,9 +240,28 @@ export function useWebSocket() {
 
           const pid = store.currentProjectId;
           if (pid) {
+            // Capture whether this turn edited the doc BEFORE the async resolves —
+            // a new turn could flip the ref by the time saveChatMessage returns.
+            const didEdit = editAppliedThisTurnRef.current;
+            editAppliedThisTurnRef.current = false;
             saveChatMessage(pid, "assistant", data.message)
               .then(({ id: serverMsgId }) => {
                 store.setMessageServerId(assistantMsg.id, serverMsgId);
+                // Rewind point: snapshot the converged active-file content against
+                // this turn's final message, so it can be restored later. Only when
+                // the turn actually applied an edit (matches legacy behavior).
+                if (didEdit) {
+                  const activeFilePath = store.activeFilePath;
+                  let content = store.latexContent;
+                  const provider = activeCollabProviders.latex;
+                  if (provider) {
+                    const ytext = provider.doc.getMap<Y.Text>(DOC_FILES_KEY).get(activeFilePath);
+                    if (ytext) content = ytext.toString();
+                  }
+                  saveSnapshot(pid, serverMsgId, content, activeFilePath)
+                    .then(() => store.markMessageHasSnapshot(assistantMsg.id))
+                    .catch(console.error);
+                }
               })
               .catch(console.error);
           }
@@ -511,8 +547,13 @@ export function useWebSocket() {
           // broadcast — we only clear the card. The agent may immediately stream
           // the next proposal, which arrives as a fresh edit_review.
           store.setUnifiedReview(null);
-          if (data.type === "edit_applied" && data.file_path?.toLowerCase().endsWith(".tex")) {
-            store.setActiveFile(data.file_path);
+          if (data.type === "edit_applied") {
+            // Mark the turn as having applied an edit so agent_response saves a
+            // rewind snapshot against the final assistant message.
+            editAppliedThisTurnRef.current = true;
+            if (data.file_path?.toLowerCase().endsWith(".tex")) {
+              store.setActiveFile(data.file_path);
+            }
           }
           break;
 
@@ -656,6 +697,11 @@ export function useWebSocket() {
     store.clearStreamingContent();
     store.clearToolSteps();
     store.setCompilationStatus("idle");
+    // Drop any edit-review card already on screen, and tell the upcoming
+    // reconnect to drain (not re-surface) a pending proposal the agent may have
+    // suspended on server-side before we closed the socket.
+    store.setUnifiedReview(null);
+    pendingStopRef.current = true;
     setTimeout(() => connect(), 300);
   }, [connect]);
 

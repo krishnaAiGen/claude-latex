@@ -23,7 +23,7 @@ from app.models.user import Project, User
 from app.review.pipeline import run_review_pipeline
 from app.services import entitlements
 from app.review.schemas import ReviewResult, DimensionScore, MetaRecommendation
-from app.services.document_store import read_document
+from app.services.document_store import aread_document
 from app.services.s3_store import write_file_text
 from app.services.pdf_extract import extract_text_from_pdf
 
@@ -65,7 +65,8 @@ async def upload_for_review(
 
     # Extract content
     if ext == ".pdf":
-        content = extract_text_from_pdf(raw_bytes)
+        # PyMuPDF parsing is CPU-bound — run it off the event loop.
+        content = await asyncio.to_thread(extract_text_from_pdf, raw_bytes)
         if not content.strip():
             raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
     else:
@@ -105,31 +106,52 @@ async def list_review_projects(
     )
     projects = proj_result.scalars().all()
 
+    # Latest review + total count per project in ONE query (was an N+1: a
+    # separate SELECT per project). A window function partitions reviews by
+    # project; rn==1 picks each project's newest review, and cnt carries the
+    # per-project total so we don't re-query for the count either.
+    latest_by_pid: dict[str, object] = {}
+    if projects:
+        ids = [str(p.id) for p in projects]
+        rn = func.row_number().over(
+            partition_by=Review.project_id,
+            order_by=Review.created_at.desc(),
+        ).label("rn")
+        cnt = func.count().over(partition_by=Review.project_id).label("cnt")
+        subq = (
+            select(
+                Review.project_id.label("pid"),
+                Review.status.label("status"),
+                Review.venue.label("venue"),
+                Review.meta_json.label("meta_json"),
+                rn,
+                cnt,
+            )
+            .where(Review.project_id.in_(ids))
+            .subquery()
+        )
+        rows = await db.execute(
+            select(
+                subq.c.pid, subq.c.status, subq.c.venue, subq.c.meta_json, subq.c.cnt
+            ).where(subq.c.rn == 1)
+        )
+        for row in rows:
+            latest_by_pid[row.pid] = row
+
     items = []
     for p in projects:
-        rev_result = await db.execute(
-            select(Review)
-            .where(Review.project_id == str(p.id))
-            .order_by(Review.created_at.desc())
-        )
-        revs = rev_result.scalars().all()
-        latest = revs[0] if revs else None
+        row = latest_by_pid.get(str(p.id))
+        meta = json.loads(row.meta_json) if row and row.meta_json else None
         items.append({
             "id": str(p.id),
             "name": p.name,
             "description": p.description,
             "created_at": p.created_at.isoformat(),
-            "review_count": len(revs),
-            "latest_status": latest.status if latest else None,
-            "latest_venue": latest.venue if latest else None,
-            "latest_verdict": (
-                json.loads(latest.meta_json).get("verdict")
-                if latest and latest.meta_json else None
-            ),
-            "latest_overall": (
-                json.loads(latest.meta_json).get("overall")
-                if latest and latest.meta_json else None
-            ),
+            "review_count": row.cnt if row else 0,
+            "latest_status": row.status if row else None,
+            "latest_venue": row.venue if row else None,
+            "latest_verdict": meta.get("verdict") if meta else None,
+            "latest_overall": meta.get("overall") if meta else None,
         })
     return items
 
@@ -223,16 +245,20 @@ async def get_review_usage(
     month_start = datetime.now(timezone.utc).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0
     )
-    count_row = await db.execute(
-        select(func.count())
-        .select_from(Review)
+    # Count Speed and Deep separately, grouped in one query.
+    used_row = await db.execute(
+        select(Review.mode, func.count())
         .where(Review.project_id == project_id)
         .where(Review.mode.in_(("speed", "depth")))
         .where(Review.created_at >= month_start)
+        .group_by(Review.mode)
     )
+    used = {mode: int(n) for mode, n in used_row.all()}
     return {
-        "reviews_used_this_month": int(count_row.scalar() or 0),
-        "reviews_per_month": limits.reviews_per_month,  # None = unlimited
+        "speed_used_this_month": used.get("speed", 0),
+        "deep_used_this_month": used.get("depth", 0),
+        "speed_reviews_per_month": limits.speed_reviews_per_month,  # None = unlimited
+        "deep_reviews_per_month": limits.deep_reviews_per_month,    # None = unlimited
         "plan": owner_plan,
     }
 
@@ -274,34 +300,37 @@ async def start_review(
                 detail="Deep Review requires a paid plan. Upgrade to Plus or Pro to unlock venue-specific RAG reviews.",
             )
 
-    # Combined Speed + Deep monthly cap, per project. Counted from the 1st of the
-    # current calendar month — simple and predictable for users. Doesn't reset on
-    # Stripe billing-cycle rollover (the billing cycle is per-user; this cap is
-    # per-project, so calendar-month is the natural reset). novelty/rebuttal are
-    # uncapped, so only speed/depth are counted and gated.
-    monthly_cap = limits.reviews_per_month
-    if body.mode in ("speed", "depth") and monthly_cap is not None:
-        from datetime import datetime, timezone
-        month_start = datetime.now(timezone.utc).replace(
-            day=1, hour=0, minute=0, second=0, microsecond=0
-        )
-        count_row = await db.execute(
-            select(func.count())
-            .select_from(Review)
-            .where(Review.project_id == project_id)
-            .where(Review.mode.in_(("speed", "depth")))
-            .where(Review.created_at >= month_start)
-        )
-        used_this_month = int(count_row.scalar() or 0)
-        if used_this_month >= monthly_cap:
-            noun = "review" if monthly_cap == 1 else "reviews"
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    f"This project has used its {monthly_cap} {noun} for the month. "
-                    f"The counter resets on the 1st."
-                ),
+    # Separate Speed and Deep monthly caps, per project. Counted from the 1st of
+    # the current calendar month — simple and predictable for users. The cap is
+    # per-project so calendar-month is the natural reset (the per-user billing
+    # cycle is unrelated). novelty/rebuttal are uncapped.
+    if body.mode in ("speed", "depth"):
+        if body.mode == "speed":
+            monthly_cap, label = limits.speed_reviews_per_month, "Speed"
+        else:
+            monthly_cap, label = limits.deep_reviews_per_month, "Deep"
+        if monthly_cap is not None:
+            from datetime import datetime, timezone
+            month_start = datetime.now(timezone.utc).replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0
             )
+            count_row = await db.execute(
+                select(func.count())
+                .select_from(Review)
+                .where(Review.project_id == project_id)
+                .where(Review.mode == body.mode)
+                .where(Review.created_at >= month_start)
+            )
+            used_this_month = int(count_row.scalar() or 0)
+            if used_this_month >= monthly_cap:
+                noun = "review" if monthly_cap == 1 else "reviews"
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        f"This project has used its {monthly_cap} {label} {noun} for the month. "
+                        f"The counter resets on the 1st."
+                    ),
+                )
 
     # Check quota — bills against the project owner (and the only caller
     # allowed past the ownership gate above is the owner themselves, so
@@ -326,7 +355,7 @@ async def start_review(
             msg = "No credits remaining. Top up or add a coupon to continue."
         raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
 
-    latex, _ = read_document(user["id"], project_id)
+    latex, _ = await aread_document(user["id"], project_id)
 
     review = Review(
         id=str(uuid4()),

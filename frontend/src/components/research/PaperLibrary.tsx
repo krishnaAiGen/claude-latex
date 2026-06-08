@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown } from "lucide-react";
+import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown, Lock } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchAllResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
@@ -33,7 +33,11 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   // Viewers can browse + filter the paper collection but can't add / delete /
   // pin / edit. Backend already returns 403 for those mutations; this gates
   // the UI so they aren't clickable in the first place.
-  const { canEditText, effectiveRole } = useEntitlements();
+  const { canEditText, effectiveRole, hasFeature } = useEntitlements();
+  // Advanced research filters (Q1/SJR/citations/publisher) are a Pro feature.
+  // Filtering is client-side, so this is the only gate — lock the control and
+  // never open the panel for non-Pro users.
+  const canUseAdvFilters = hasFeature("research_filters_advanced");
   const canMutate = canEditText;
   const mutateTooltip = effectiveRole === "viewer"
     ? "Viewers can't modify the research collection. Ask the project owner for editor access."
@@ -93,23 +97,26 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
       const tag = filter.slice(4);
       xs = xs.filter((p) => (p.tags || []).includes(tag));
     }
-    // Advanced filters
-    if (advPublisher) xs = xs.filter((p) => p.publisher === advPublisher);
-    if (advQuartile) {
-      if (advQuartile === "Unranked") xs = xs.filter((p) => !p.sjr_quartile);
-      else xs = xs.filter((p) => p.sjr_quartile === advQuartile);
+    // Advanced filters (Pro-only) — skip entirely for non-Pro so stale persisted
+    // filters from a prior Pro period don't keep silently filtering after downgrade.
+    if (canUseAdvFilters) {
+      if (advPublisher) xs = xs.filter((p) => p.publisher === advPublisher);
+      if (advQuartile) {
+        if (advQuartile === "Unranked") xs = xs.filter((p) => !p.sjr_quartile);
+        else xs = xs.filter((p) => p.sjr_quartile === advQuartile);
+      }
+      if (advMinSjr) { const min = parseFloat(advMinSjr); if (!isNaN(min)) xs = xs.filter((p) => (p.sjr || 0) >= min); }
+      if (advMinCitations) { const min = parseInt(advMinCitations); if (!isNaN(min)) xs = xs.filter((p) => p.citations >= min); }
+      if (advPaperType && advQuartile !== "Unranked") xs = xs.filter((p) => p.paper_type === advPaperType);
+      // if (advCoreRank) xs = xs.filter((p) => p.core_rank === advCoreRank); // disabled — logic needs refinement
     }
-    if (advMinSjr) { const min = parseFloat(advMinSjr); if (!isNaN(min)) xs = xs.filter((p) => (p.sjr || 0) >= min); }
-    if (advMinCitations) { const min = parseInt(advMinCitations); if (!isNaN(min)) xs = xs.filter((p) => p.citations >= min); }
-    if (advPaperType && advQuartile !== "Unranked") xs = xs.filter((p) => p.paper_type === advPaperType);
-    // if (advCoreRank) xs = xs.filter((p) => p.core_rank === advCoreRank); // disabled — logic needs refinement
     // Sort
     if (sortBy === "year") xs.sort((a, b) => (b.year || 0) - (a.year || 0));
     else if (sortBy === "citations") xs.sort((a, b) => b.citations - a.citations);
     else if (sortBy === "sjr") xs.sort((a, b) => (b.sjr || 0) - (a.sjr || 0));
     else xs.sort((a, b) => b.score - a.score);
     return xs;
-  }, [researchPapers, query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType, advCoreRank]);
+  }, [researchPapers, query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType, advCoreRank, canUseAdvFilters]);
 
   const handleDelete = async (id: string) => {
     try { await deleteResearchPaper(projectId, id); removeResearchPaper(id); } catch { /* */ }
@@ -185,19 +192,26 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
       {/* Advanced filters toggle + dropdown */}
       <div style={{ padding: "4px 10px", borderBottom: "1px solid var(--rule)" }}>
         <button
-          onClick={() => setShowAdvanced(!showAdvanced)}
+          onClick={() => { if (canUseAdvFilters) setShowAdvanced(!showAdvanced); else window.location.href = "/billing"; }}
+          title={canUseAdvFilters ? undefined : "Advanced research filters are a Pro feature. Upgrade to filter by quartile, SJR and citations."}
           style={{
             appearance: "none", border: `1px solid ${activeAdvFilterCount > 0 ? "color-mix(in oklab, var(--accent) 40%, var(--rule))" : "var(--rule)"}`,
             background: activeAdvFilterCount > 0 ? "color-mix(in oklab, var(--accent) 8%, transparent)" : "transparent",
             color: activeAdvFilterCount > 0 ? "var(--accent)" : "var(--ink-3)",
             padding: "3px 8px", borderRadius: 6, fontSize: 11, fontWeight: 500, cursor: "pointer",
             display: "inline-flex", alignItems: "center", gap: 4, width: "100%", justifyContent: "space-between",
+            opacity: canUseAdvFilters ? 1 : 0.6,
           }}
         >
           <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <SlidersHorizontal size={11} />
+            {canUseAdvFilters ? <SlidersHorizontal size={11} /> : <Lock size={11} />}
             Advanced Filters
-            {activeAdvFilterCount > 0 && (
+            {!canUseAdvFilters && (
+              <span style={{ background: "var(--accent)", color: "white", borderRadius: 99, padding: "0 5px", fontSize: 9, fontWeight: 700, letterSpacing: ".04em" }}>
+                PRO
+              </span>
+            )}
+            {canUseAdvFilters && activeAdvFilterCount > 0 && (
               <span style={{ background: "var(--accent)", color: "white", borderRadius: 99, padding: "0 5px", fontSize: 9, fontWeight: 700 }}>
                 {activeAdvFilterCount}
               </span>
@@ -206,7 +220,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
           <ChevronDown size={10} style={{ transform: showAdvanced ? "rotate(180deg)" : "none", transition: "transform .15s" }} />
         </button>
 
-        {showAdvanced && (
+        {canUseAdvFilters && showAdvanced && (
           <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6, paddingBottom: 4 }}>
             {/* Publisher */}
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>

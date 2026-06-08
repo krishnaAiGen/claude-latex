@@ -170,6 +170,13 @@ export class CollabProvider {
 
   /** Apply a peer's awareness update from the JSON channel. */
   handleAwarenessMessage(data: { type: string; user_id: string; state?: unknown }): void {
+    // Never render our OWN cursor as a remote one. The server excludes the
+    // sender from live awareness broadcasts, but reconnects (the join handler
+    // replays peers' awareness) and multi-tab/duplicate connections can still
+    // echo our own user_id back. Applied under a hashed clientId that differs
+    // from our local ydoc.clientID, yCollab would draw it as a lagging "remote"
+    // caret next to the real one — the cursor flicker/jump. Drop it here.
+    if (data.user_id === this.opts.localUser.id) return;
     if (data.type === "awareness_update") {
       // y-protocols/awareness uses numeric "client IDs". Bridge by stamping
       // a deterministic numeric id derived from user_id, so the same user

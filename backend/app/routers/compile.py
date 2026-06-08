@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import shutil
@@ -209,15 +210,10 @@ async def run_collab_compile(
         # Persist the live text to S3 first so the compiler reads the right thing.
         # compile_latex() writes the target .tex into the local cache_dir itself.
         result = await compile_latex(owner_id, project_id, latex_content, file_path=file_path)
-
-        if result.success:
-            cache_dir = get_cache_dir(owner_id, project_id)
-            try:
-                # Sync inline so the broadcast PDF URL is hot in S3 for any
-                # client that loads via the S3-fallback path.
-                _bg_sync_to_s3(owner_id, project_id, cache_dir, latex_content, file_path=file_path)
-            except Exception:
-                pass
+        # NOTE: the S3 sync used to run inline here, blocking the event loop (and
+        # every other request) on synchronous boto3 uploads. It now runs detached
+        # AFTER the broadcast — see below. The compiled PDF is already in the local
+        # cache that get_pdf serves, so the preview never has to wait on S3.
 
         # PDF URL — include file_path so the GET /pdf endpoint serves the right
         # output (e.g. chapters/intro.pdf for chapters/intro.tex). The FE's
@@ -257,6 +253,18 @@ async def run_collab_compile(
             "errors": [asdict(e) for e in result.errors],
             "warnings": result.warnings,
         })
+
+        # Sync the source + PDF back to S3 AFTER broadcasting, detached and on a
+        # worker thread — so the synchronous boto3 upload never blocks the event
+        # loop and the result reaches clients immediately. _bg_sync_to_s3 swallows
+        # its own errors, so this fire-and-forget task can't raise unhandled.
+        if result.success:
+            asyncio.create_task(asyncio.to_thread(
+                _bg_sync_to_s3,
+                owner_id, project_id,
+                get_cache_dir(owner_id, project_id),
+                latex_content, file_path,
+            ))
 
 
 @router.post("/projects/{project_id}/compile")
@@ -424,9 +432,11 @@ async def get_pdf(
         s3_key = "main.pdf"
 
     if not os.path.exists(pdf_path):
-        # Cache miss — try S3 (covers server restarts, new replicas, etc.)
+        # Cache miss — try S3 (covers server restarts, new replicas, etc.).
+        # boto3 is synchronous — run it off the event loop so a cache-miss read
+        # doesn't stall every other request.
         try:
-            pdf_bytes = s3_read_file(owner_id, project_id, s3_key)
+            pdf_bytes = await asyncio.to_thread(s3_read_file, owner_id, project_id, s3_key)
             os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
             with open(pdf_path, "wb") as f:
                 f.write(pdf_bytes)

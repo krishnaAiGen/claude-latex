@@ -10,8 +10,8 @@ Pricing today (subject to Stripe integration):
     free       — invited-only or freshly-signed-up; 500 one-time signup credits,
                  no monthly grant; up to 4 projects, 1 seat each;
                  1 Speed Review/month (Deep Review is paid-only)
-    plus       — $12/mo or $120/yr; 7,000 credits/mo; 10 projects; 3 seats/project;
-                 full feature set; up to 5 reviews/project/month (Speed + Deep combined)
+    plus       — $12/mo or $120/yr; 6,000 credits/mo; 10 projects; 3 seats/project;
+                 5 Speed + 2 Deep reviews/project/month (Pro-only features excluded)
     pro        — $25/mo or $250/yr; 13,000 credits/mo; unlimited projects;
                  6 seats/project; same features as Plus, with unlimited reviews
     unlimited  — coupon-granted; skip all caps (no quota check, no review counter)
@@ -42,9 +42,10 @@ class PlanLimits:
     # Total seats per project, including the owner. So plus=3 means owner + 2 others.
     # None = unlimited.
     seats_per_project: int | None
-    # Per-project per-month review cap, counting Speed + Deep together.
-    # None = unlimited; 0 = no reviews (free is gated out by feature flag anyway).
-    reviews_per_month: int | None
+    # Per-project per-month review caps, tracked SEPARATELY for Speed and Deep.
+    # None = unlimited; 0 = none allowed (Deep on Free is also feature-gated).
+    speed_reviews_per_month: int | None
+    deep_reviews_per_month: int | None
 
 
 PLAN_LIMITS: dict[str, PlanLimits] = {
@@ -56,38 +57,47 @@ PLAN_LIMITS: dict[str, PlanLimits] = {
         # the project still bills the owner, so an invitee on a broke owner's
         # project sees `owner_no_credits` rather than a hard cap surprise.
         seats_per_project=2,
-        # Free gets 1 Speed Review/month as a trial (Deep stays a paid feature).
-        # Still credit-gated — runs only while the 500 trial credits last.
-        reviews_per_month=1,
+        # Free gets 1 Speed Review/month as a trial; Deep is unavailable (0) and
+        # also feature-gated. Still credit-gated — runs while trial credits last.
+        speed_reviews_per_month=1,
+        deep_reviews_per_month=0,
     ),
     "plus": PlanLimits(
-        monthly_credits=7000,
+        monthly_credits=6000,
         max_projects=10,
         seats_per_project=3,
-        reviews_per_month=5,   # Speed + Deep combined, per project per month
+        speed_reviews_per_month=5,   # per project per month
+        deep_reviews_per_month=2,
     ),
     "pro": PlanLimits(
         monthly_credits=13000,
         max_projects=None,
         seats_per_project=6,
-        reviews_per_month=None,   # unlimited Speed + Deep
+        speed_reviews_per_month=None,   # unlimited
+        deep_reviews_per_month=None,
     ),
     "unlimited": PlanLimits(
         monthly_credits=None,
         max_projects=None,
         seats_per_project=None,
-        reviews_per_month=None,
+        speed_reviews_per_month=None,
+        deep_reviews_per_month=None,
     ),
 }
 
 
 # Feature flag sets keyed by plan tier.
 #
-# Plus now includes the full feature set — it differs from Pro only by caps
-# (credits, projects, seats, reviews/month), not by features. So PRO_FEATURES
-# is empty: nothing is Pro-exclusive anymore. `is_pro_tier` is still defined
-# (and surfaced to the client) but no longer gates any feature here.
-PRO_FEATURES: frozenset[str] = frozenset()
+# Pro-exclusive features (Free and Plus are both blocked). These are unlocked
+# only for `pro` / `unlimited` via `is_pro_tier`. Mirror this set exactly in
+# the frontend `useEntitlements.ts` PRO_FEATURES.
+PRO_FEATURES: frozenset[str] = frozenset({
+    "version_history",
+    "export_review_pdf",
+    "fix_all_comments_ai",
+    "ocr_handwriting",
+    "research_filters_advanced",   # Q1/A*/SJR filters — Pro-only
+})
 
 # Available to Plus and above (Free is blocked):
 PAID_FEATURES: frozenset[str] = frozenset({
@@ -130,6 +140,70 @@ def has_feature(plan: str, feature: str) -> bool:
     if feature in PAID_FEATURES:
         return is_paid(plan)
     return False
+
+
+# ─── Model → tier gating ───────────────────────────────────────────────────
+#
+# Which user-SELECTABLE model each plan may request. This gates only the
+# `model` field a client sends with a chat/ask request — NOT the models the
+# pipelines pick internally (review meta/dedup, editor apply-failure fallback
+# all legitimately use Sonnet regardless of the caller's plan). Gating internals
+# would break Free/Plus reviews and editor retries.
+#
+# Tiers (pricing page): DeepSeek V4 Flash = all; mid-tier (V4 Pro, Gemini Flash,
+# Kimi) = Plus+; Claude Sonnet 4.6 = Pro-only.
+_TIER_RANK: dict[str, int] = {"free": 0, "plus": 1, "pro": 2, "unlimited": 3}
+
+# Sonnet appears as both "...-4.6" (frontend / research whitelist) and "...-4-6"
+# (config.py / OpenRouter); both spellings are mapped so the gate can't be
+# bypassed by spelling.
+MODEL_MIN_TIER: dict[str, str] = {
+    "deepseek/deepseek-v4-flash": "free",
+    "deepseek/deepseek-v4-pro": "plus",
+    "google/gemini-3-flash-preview": "plus",
+    "moonshotai/kimi-k2.6": "plus",
+    "anthropic/claude-sonnet-4.6": "pro",
+    "anthropic/claude-sonnet-4-6": "pro",
+}
+# Unknown / unmapped models require a paid plan (don't hand Free users a model
+# we haven't classified — they could be premium).
+_DEFAULT_MODEL_MIN_TIER = "plus"
+
+# Best user-selectable model each tier may use. A disallowed request is
+# downgraded to this rather than hard-erroring mid-chat.
+_BEST_MODEL_BY_TIER: dict[str, str] = {
+    "free": "deepseek/deepseek-v4-flash",
+    "plus": "deepseek/deepseek-v4-pro",
+    "pro": "anthropic/claude-sonnet-4-6",
+    "unlimited": "anthropic/claude-sonnet-4-6",
+}
+
+
+def model_min_tier(model_id: str) -> str:
+    """Minimum plan tier required to select `model_id`."""
+    return MODEL_MIN_TIER.get(model_id.strip(), _DEFAULT_MODEL_MIN_TIER)
+
+
+def model_allowed(plan: str, model_id: str) -> bool:
+    """Whether `plan` may select `model_id`."""
+    have = _TIER_RANK.get(plan, 0)
+    need = _TIER_RANK.get(model_min_tier(model_id), _TIER_RANK[_DEFAULT_MODEL_MIN_TIER])
+    return have >= need
+
+
+def gate_model(plan: str, requested: str | None) -> str | None:
+    """Resolve a user-requested model to one the plan is entitled to use.
+
+    - `requested` falsy → return it unchanged; the caller's internal default
+      applies (internal defaults are intentionally NOT gated).
+    - allowed → returned unchanged.
+    - disallowed → downgraded to the best model the plan may select.
+    """
+    if not requested:
+        return requested
+    if model_allowed(plan, requested):
+        return requested
+    return _BEST_MODEL_BY_TIER.get(plan, _BEST_MODEL_BY_TIER["free"])
 
 
 def seat_limit(plan: str) -> int | None:

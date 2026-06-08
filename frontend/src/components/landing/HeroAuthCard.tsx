@@ -456,7 +456,7 @@ export default function HeroAuthCard() {
       <p style={{ color: "var(--ink-3)", fontSize: 13, lineHeight: 1.5, margin: "0 0 22px" }}>
         {completeProfile ? "Tell us where you work so we can route you to the right venue templates."
           : mode === "signin" ? "Pick up a paper where you left off."
-            : authStep === "credentials" ? "2,000 credits free on first sign-up. No card required."
+            : authStep === "credentials" ? "500 one-time credits on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more."
               : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
                 : info || `We emailed a 6-digit code to ${email}.`}
       </p>

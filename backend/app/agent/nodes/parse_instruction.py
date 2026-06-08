@@ -23,7 +23,7 @@ _PAUSE_B_KEYWORDS = {"b", "continue", "keep searching", "more", "search more"}
 _CONTINUE_KEYWORDS = {"continue", "keep going", "go on", "resume", "finish it", "next"}
 
 
-def _detect_mentioned_file(instruction: str, state: AgentState) -> str | None:
+async def _detect_mentioned_file(instruction: str, state: AgentState) -> str | None:
     """Return the project file whose path/basename is named in the instruction.
 
     Lets a user say "edit conference.tex" while a different file is active and
@@ -37,7 +37,7 @@ def _detect_mentioned_file(instruction: str, state: AgentState) -> str | None:
         return None
     from app.services import file_store
     try:
-        files = file_store.list_files(state["user_id"], state["project_id"])
+        files = await file_store.alist_files(state["user_id"], state["project_id"])
     except Exception:
         return None
 
@@ -256,12 +256,13 @@ async def parse_instruction(state: AgentState) -> dict:
     usage = response.usage_metadata or {}
     print(f"[PARSE] Intent: {intent} | Scope: {first_action.get('scope', '?')} | Sections: {first_action.get('sections', [])} | Confidence: {classification.get('confidence', '?')} | Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')}")
 
+    # A filename named in the instruction (e.g. "edit conference.tex") steers
+    # routing + the file editor agent even when a different file is active.
+    mentioned_file_path = await _detect_mentioned_file(instruction, state)
     result: dict = {
         "classification": classification,
         "parsed_intent": intent,
-        # A filename named in the instruction (e.g. "edit conference.tex") steers
-        # routing + the file editor agent even when a different file is active.
-        "mentioned_file_path": _detect_mentioned_file(instruction, state),
+        "mentioned_file_path": mentioned_file_path,
     }
     # C-path cleanup: if we were in a pause and the user typed free-text, clear
     # the summary so subsequent unrelated turns don't keep seeing it.

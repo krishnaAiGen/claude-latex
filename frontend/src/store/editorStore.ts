@@ -38,6 +38,11 @@ interface AuthUser {
   // Billing — populated by /auth/me, /auth/verify-otp, /auth/google.
   // Used by useEntitlements to derive isPaid, isPro, canUseAI, etc.
   plan?: "free" | "plus" | "pro" | "unlimited";
+  // Two-bucket credits: spendable balance + breakdown. `credits_limit` is kept
+  // as a back-compat alias for this cycle's budget (allowance + bonus).
+  credits_remaining?: number;
+  monthly_allowance?: number;
+  bonus_credits?: number;
   credits_limit?: number;
   monthly_credit_grant?: number;
   billing_period_end?: string | null;

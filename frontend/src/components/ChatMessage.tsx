@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
-import { User, Bot, Code, Copy, Check, ChevronDown, ChevronUp, RotateCcw, Loader2 } from "lucide-react";
+import { User, Sparkles, Code, Copy, Check, ChevronDown, ChevronUp, RotateCcw, Loader2 } from "lucide-react";
 import type { ChatMessageData } from "@/lib/types";
 import { preprocessLatex } from "@/lib/preprocessLatex";
 import { formatDuration } from "@/lib/formatDuration";
@@ -418,7 +418,7 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
             : "conic-gradient(from 210deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))",
         }}
       >
-        {isUser ? <User size={14} color="white" /> : <Bot size={14} color="white" />}
+        {isUser ? <User size={14} color="white" /> : <Sparkles size={14} color="white" />}
       </div>
 
       {/* Content column */}

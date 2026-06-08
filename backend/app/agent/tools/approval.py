@@ -84,16 +84,16 @@ def stable_edit_id(tool_name: str, args: dict) -> str:
 # ── Current-text + apply helpers (live Y.Doc first, S3 fallback) ──────────────
 
 
-def _read_current_text(owner_id: str, project_id: str, path: str) -> str:
+async def _read_current_text(owner_id: str, project_id: str, path: str) -> str:
     """Authoritative current text for a file: the live Y.Text if the file is open
-    in the collab session, else the S3 copy."""
+    in the collab session, else the S3 copy. The S3 read runs off the event loop."""
     sess = get_session(project_id)
     if sess is not None:
         txt = sess.materialize_file_text(path)
         if txt:
             return txt
     try:
-        return file_store.read_file(owner_id, project_id, path)
+        return await file_store.aread_file(owner_id, project_id, path)
     except Exception:
         return ""
 
@@ -115,14 +115,14 @@ async def _apply_edit_live(owner_id: str, project_id: str, path: str, udiff: str
 
     result, _ = apply_response(original, udiff)
     if result.document != original:
-        file_store.write_file(owner_id, project_id, path, result.document)
+        await file_store.awrite_file(owner_id, project_id, path, result.document)
     return result
 
 
 async def _create_file_live(owner_id: str, project_id: str, path: str, content: str) -> None:
     """Create a new file on Accept: write S3 (durable + file tree), insert into the
     live Y.Map, and notify peers so the tree refreshes."""
-    file_store.write_file(owner_id, project_id, path, content)
+    await file_store.awrite_file(owner_id, project_id, path, content)
     sess = get_session(project_id)
     if sess is not None:
         update_bytes = sess.replace_file_text(path, content)
@@ -196,7 +196,7 @@ async def list_project_files() -> str:
     objects with 'path' and 'size_bytes'. Use this to discover file names before
     reading or editing."""
     await _emit_status("Files", "Scanning project files", "var(--accent-3)")
-    files = file_store.list_files(_owner_id_ctx.get(), _project_id_ctx.get())
+    files = await file_store.alist_files(_owner_id_ctx.get(), _project_id_ctx.get())
     return json.dumps(files)
 
 
@@ -207,7 +207,7 @@ async def read_file(path: str) -> str:
     targeted edit to one known section of a large file, prefer read_section."""
     await _emit_status("Read", f"Reading {path}", "var(--accent-3)")
     try:
-        return _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
+        return await _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
     except Exception as e:  # pragma: no cover - defensive
         return f"Error reading {path}: {e}"
 
@@ -221,7 +221,7 @@ async def read_section(path: str, section_title: str) -> str:
     available sections so you can retry or fall back to read_file."""
     await _emit_status("Read", f"Reading section “{section_title}” of {path}", "var(--accent-3)")
     try:
-        content = _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
+        content = await _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
     except Exception as e:  # pragma: no cover - defensive
         return f"Error reading {path}: {e}"
     if not content:
@@ -264,7 +264,7 @@ async def edit_file(path: str, udiff: str) -> str:
     project_id = _project_id_ctx.get()
 
     # ── PURE prefix (safe to re-run on resume) ──
-    original = _read_current_text(owner_id, project_id, path)
+    original = await _read_current_text(owner_id, project_id, path)
     from app.agent.nodes.modify_latex import apply_response
 
     result, _hunks = apply_response(original, udiff)
