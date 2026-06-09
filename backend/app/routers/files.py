@@ -56,6 +56,13 @@ async def _get_owner_id(db: AsyncSession, project_id: str, user_id: str) -> str:
     return str(project.user_id)
 
 
+def _read_zip_entry(zf: "zipfile.ZipFile", entry: "zipfile.ZipInfo", cap: int) -> bytes:
+    """Pure blocking decompression read of a single ZIP entry (capped). Offloaded via to_thread.
+    Safe because the upload loop reads entries sequentially (no concurrent zf access)."""
+    with zf.open(entry, "r") as src:
+        return src.read(cap)
+
+
 def _sync_to_cache(owner_id: str, project_id: str, rel_path: str, data: bytes):
     """Write a file to local cache so it's available for compilation, and
     stamp the cache manifest with the same bytes' ETag so the next
@@ -253,8 +260,10 @@ async def upload_files(
                     # Stream-read with a hard byte cap — defense-in-depth against
                     # archives that lie in their file_size header. Even if the header
                     # said "1 KB", the stream stops at MAX_PER_FILE_BYTES + 1.
-                    with zf.open(entry, "r") as src:
-                        entry_data = src.read(MAX_PER_FILE_BYTES + 1)
+                    # Decompression is CPU-bound — read each entry off the loop.
+                    entry_data = await asyncio.to_thread(
+                        _read_zip_entry, zf, entry, MAX_PER_FILE_BYTES + 1
+                    )
                     if len(entry_data) > MAX_PER_FILE_BYTES:
                         raise HTTPException(
                             status_code=400,

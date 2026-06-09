@@ -21,6 +21,23 @@ services:
     depends_on:
       - redis
 
+  # Runs the long review pipeline off the web event loop (restart-safe, isolated).
+  # Same image/env as backend; only the command differs. Reviews route here when
+  # REVIEW_USE_QUEUE=true (settings.review_use_queue); otherwise the web process
+  # runs them in-process and this service can stay idle.
+  review-worker:
+    build: ./backend
+    command: ["arq", "app.workers.arq_worker.WorkerSettings"]
+    env_file: ./.env
+    environment:
+      - STORAGE_DIR=/app/storage
+      - DOCKER_LATEX_IMAGE=texlive/texlive:latest
+      - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - ./backend/storage:/app/storage
+    depends_on:
+      - redis
+
   latex-compiler:
     build: ./latex-compiler
     image: claude-latex-compiler

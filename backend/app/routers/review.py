@@ -385,6 +385,21 @@ async def start_review(
     await db.commit()
 
     logger.info("[review:%s] queued pipeline venue=%s topic=%s mode=%s", review.id, body.venue, body.topic, body.mode)
+
+    if settings.review_use_queue:
+        # Hand off to the arq worker process (restart-safe, off the web event loop).
+        # job_id = review.id so cancel_review can abort it. Reservation cleanup falls
+        # to the sweeper since this process won't see the job finish.
+        from app.workers.arq_worker import get_arq_pool
+        pool = await get_arq_pool()
+        await pool.enqueue_job(
+            "run_review_job",
+            review.id, project_id, user["id"], latex, body.venue, body.topic, body.mode,
+            _job_id=review.id,
+        )
+        return {"review_id": review.id}
+
+    # In-process path (default): non-blocking after Phase-A; dies on web restart.
     task = asyncio.create_task(run_review_pipeline(
         review_id=review.id,
         project_id=project_id,
@@ -420,11 +435,22 @@ async def cancel_review(
     if not review:
         raise HTTPException(status_code=404, detail="Review not found")
 
-    # Cancel the asyncio task if still running
-    task = _running_tasks.pop(review_id, None)
-    if task and not task.done():
-        task.cancel()
-        logger.info("[review:%s] pipeline cancelled by user", review_id)
+    # Cancel the run — abort the arq job (cross-process) when queued, else cancel
+    # the in-process task.
+    if settings.review_use_queue:
+        from app.workers.arq_worker import get_arq_pool
+        from arq.jobs import Job
+        try:
+            pool = await get_arq_pool()
+            await Job(review_id, redis=pool).abort()
+            logger.info("[review:%s] arq job abort requested by user", review_id)
+        except Exception as e:
+            logger.warning("[review:%s] arq abort failed: %s", review_id, e)
+    else:
+        task = _running_tasks.pop(review_id, None)
+        if task and not task.done():
+            task.cancel()
+            logger.info("[review:%s] pipeline cancelled by user", review_id)
 
     # Update DB status
     if review.status in ("pending", "running"):

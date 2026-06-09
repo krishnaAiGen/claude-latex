@@ -108,8 +108,16 @@ class Settings(BaseSettings):
             )
         return v
 
-    # Redis / Celery
+    # Redis / arq
     redis_url: str = "redis://localhost:6379/0"
+
+    # When True, the review pipeline runs on the arq worker process (restart-safe,
+    # isolated from the web event loop) instead of in-process asyncio.create_task.
+    # Requires the arq worker to be running (see app/workers/arq_worker.py and the
+    # docker-compose `review-worker` service). Default off so reviews keep working
+    # in-process (non-blocking after the Phase-A to_thread hardening) until the
+    # worker is deployed and this flag is flipped per-environment.
+    review_use_queue: bool = False
 
     # Rate limiting (slowapi, Redis-backed so limits hold across workers/replicas).
     # Values are slowapi limit strings; ";"-separate multiple windows. Tune via env.

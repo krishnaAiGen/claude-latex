@@ -73,6 +73,13 @@ def get_cache_dir(user_id: str, project_id: str) -> str:
     return cache
 
 
+def _write_tex_file(tex_path: str, latex_content: str) -> None:
+    """Pure blocking I/O: ensure parent dir + write normalized LaTeX. Offloaded via to_thread."""
+    os.makedirs(os.path.dirname(tex_path), exist_ok=True)
+    with open(tex_path, "w", encoding="utf-8") as f:
+        f.write(latex_content.replace("\r\n", "\n").replace("\r", "\n"))
+
+
 def _find_main_tex(work_dir: str) -> str:
     """Auto-detect the main .tex file — the one containing \\begin{document}.
 
@@ -116,7 +123,8 @@ def _find_main_tex(work_dir: str) -> str:
 async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int, str]:
     """Run latexmk (like Overleaf) to compile LaTeX with automatic multi-pass."""
     abs_dir = os.path.abspath(work_dir)
-    target = tex_file or _find_main_tex(abs_dir)
+    # _find_main_tex walks the dir and reads .tex files — off the loop (short-circuits if tex_file given).
+    target = tex_file or await asyncio.to_thread(_find_main_tex, abs_dir)
     latexmk_bin = shutil.which("latexmk")
 
     # `-no-shell-escape` is the safe default: `\write18{cmd}` becomes a TeX error
@@ -214,9 +222,7 @@ async def compile_latex(
         # entry for this file hasn't been seeded yet) would blank main.tex
         # with an empty string and pdflatex would emergency-stop.
         if latex_content:
-            os.makedirs(os.path.dirname(tex_path), exist_ok=True)
-            with open(tex_path, "w", encoding="utf-8") as f:
-                f.write(latex_content.replace("\r\n", "\n").replace("\r", "\n"))
+            await asyncio.to_thread(_write_tex_file, tex_path, latex_content)
 
         if not os.path.exists(tex_path):
             return CompilationResult(
