@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo, memo, type ComponentProps } from "react";
 import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -107,6 +107,33 @@ function linkCitations(
     return match; // 0 or >1 candidates → no link
   });
 }
+
+// Memoized markdown bubble for FINALIZED messages. Without this, every streaming
+// token re-renders ResearchChat and re-parses ReactMarkdown + linkCitations for
+// EVERY prior message (research answers are long) — O(tokens × messages) → the tab
+// freezes. React.memo means a finalized message only re-parses when its own
+// content/citations or the paper map actually change, not on each token.
+const ResearchMarkdown = memo(function ResearchMarkdown({
+  content,
+  papers,
+  citations,
+  components,
+}: {
+  content: string;
+  papers: ResearchPaperData[];
+  citations?: CitationRef[];
+  components: ComponentProps<typeof ReactMarkdown>["components"];
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
+      components={components}
+    >
+      {linkCitations(content, papers, citations)}
+    </ReactMarkdown>
+  );
+});
 
 function makeMdComponents(onCitationClick?: (id: string) => void) {
   return {
@@ -489,7 +516,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                     </div>
                   )}
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(msg.content, researchPapers, msg.citations)}</ReactMarkdown>
+                    <ResearchMarkdown content={msg.content} papers={researchPapers} citations={msg.citations} components={mdComponents} />
                   </div>
                   <div style={{ display: "flex", gap: 4, marginTop: 2, alignItems: "center" }}>
                     <button
