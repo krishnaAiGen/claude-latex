@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect } from "react";
 import { useEditorStore } from "@/store/editorStore";
-import { useWebSocket } from "./useWebSocket";
+import { useWebSocketContext } from "@/components/WebSocketProvider";
 import { fetchChatMessages, saveChatMessage } from "@/lib/api";
+import { CHAT_SSE } from "@/lib/features";
+import { useChatStream, sendChatMessageSSE, stopChatSSE } from "@/hooks/useChatStream";
 import type { ChatMessageData } from "@/lib/types";
 
 export function useChat() {
@@ -21,7 +23,11 @@ export function useChat() {
     currentProjectId,
   } = useEditorStore();
 
-  const { sendMessage: wsSend, stopStream } = useWebSocket();
+  const { sendMessage: wsSend, stopStream: wsStopStream } = useWebSocketContext();
+
+  // Hold the writing-mode SSE chat stream open when the hybrid flag is on. When
+  // CHAT_SSE is false this is a no-op and chat runs over the WebSocket instead.
+  useChatStream(CHAT_SSE);
 
   // Load persisted chat history on mount
   useEffect(() => {
@@ -78,16 +84,44 @@ export function useChat() {
       };
 
       addMessage(userMsg);
+
+      // Persist the user turn to DB (both transports).
+      const pid = useEditorStore.getState().currentProjectId;
+      if (pid) saveChatMessage(pid, "user", content, context).catch(console.error);
+
+      if (CHAT_SSE) {
+        // Hybrid path: start the run over HTTP+SSE. The open stream (held by
+        // useChatStream) delivers events; sendChatMessageSSE handles the
+        // processing/streaming reset + rewind baseline.
+        if (!pid) return;
+        const { selectedModel, activeFilePath } = useEditorStore.getState();
+        const refs = overrideContext?.collection_refs?.map(({ project_id, paper_id }) => ({
+          project_id,
+          ...(paper_id ? { paper_id } : {}),
+        }));
+        sendChatMessageSSE(
+          pid,
+          content,
+          {
+            selected_text: context?.selected_text || undefined,
+            selection_range: context?.selection_range ?? undefined,
+            selection_context: context?.selection_context ?? undefined,
+            comment_line: overrideContext?.comment_line,
+            comment_text: overrideContext?.comment_text,
+            active_file_path: activeFilePath,
+            attachments: overrideContext?.attachments,
+          },
+          selectedModel,
+          refs,
+        );
+        return;
+      }
+
+      // Legacy WebSocket path.
       setAgentProcessing(true);
       setPendingResponseStartedAt(Date.now());
       clearStreamingContent();
       clearToolSteps();
-
-      // Persist to DB
-      const pid = useEditorStore.getState().currentProjectId;
-      if (pid) saveChatMessage(pid, "user", content, context).catch(console.error);
-
-      // Send via WebSocket
       wsSend(content, {
         selected_text: context?.selected_text || undefined,
         selection_range: context?.selection_range ?? undefined,
@@ -110,6 +144,15 @@ export function useChat() {
       wsSend,
     ]
   );
+
+  const stopStream = useCallback(() => {
+    if (CHAT_SSE) {
+      const pid = useEditorStore.getState().currentProjectId;
+      if (pid) stopChatSSE(pid);
+      return;
+    }
+    wsStopStream();
+  }, [wsStopStream]);
 
   return { sendMessage, stopStream };
 }

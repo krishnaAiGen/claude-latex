@@ -6,3 +6,11 @@
 // modal) are hidden. The matching backend endpoints return 503 (see
 // settings.source_control_enabled). Flip back to true once the logic is built.
 export const SOURCE_CONTROL_ENABLED = false;
+
+// CHAT_SSE — hybrid transport rollout (Phase 2). When true, writing-mode AI chat
+// runs over HTTP+SSE (POST /chat/run + GET /chat/stream + POST /chat/decision|stop)
+// with the agent run decoupled from the WebSocket; the WS then carries only
+// collaboration/presence. When false, chat stays on the WebSocket (legacy path).
+// MUST match the backend `settings.chat_sse` flag. Driven by NEXT_PUBLIC_CHAT_SSE so
+// it can be toggled per-environment without a code change; defaults off (WS = rollback).
+export const CHAT_SSE = process.env.NEXT_PUBLIC_CHAT_SSE === "true";

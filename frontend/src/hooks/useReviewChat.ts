@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
+import { CHAT_SSE } from "@/lib/features";
+import { useReviewChatStream, sendReviewMessageSSE } from "@/hooks/useChatStream";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
@@ -27,14 +29,17 @@ export function useReviewChat() {
     addReviewChatMessage,
     setReviewChatMessages,
     setReviewChatProcessing,
-    appendReviewChatStreaming,
-    clearReviewChatStreaming,
     currentProjectId,
   } = useEditorStore();
 
   const wsRef = useRef<WebSocket | null>(null);
   const loadedRef = useRef<string | null>(null);
   const pendingRef = useRef<string | null>(null); // queued message while WS connects
+
+  // When CHAT_SSE is on, review chat runs over HTTP+SSE: hold the kind=review
+  // stream open and route sends to POST. The legacy per-hook WebSocket below is
+  // skipped entirely in that mode.
+  useReviewChatStream(CHAT_SSE);
 
   // Load chat history on reviewId change
   useEffect(() => {
@@ -143,9 +148,9 @@ export function useReviewChat() {
     return ws;
   }, [currentProjectId]);
 
-  // Pre-connect WebSocket on mount
+  // Pre-connect WebSocket on mount (legacy path only — SSE uses its own stream)
   useEffect(() => {
-    if (currentProjectId) ensureWs();
+    if (!CHAT_SSE && currentProjectId) ensureWs();
   }, [currentProjectId, ensureWs]);
 
   const sendMessage = useCallback((content: string) => {
@@ -159,6 +164,14 @@ export function useReviewChat() {
       timestamp: new Date(),
     });
     setReviewChatProcessing(true);
+
+    if (CHAT_SSE) {
+      // Hybrid path: start the run over HTTP; the open kind=review SSE stream
+      // delivers review_chat_thinking/delta/response.
+      const pid = useEditorStore.getState().currentProjectId;
+      if (pid) sendReviewMessageSSE(pid, reviewId, content);
+      return;
+    }
 
     const payload = JSON.stringify({
       type: "review_chat_message",
@@ -176,6 +189,22 @@ export function useReviewChat() {
   }, [reviewId, addReviewChatMessage, ensureWs, setReviewChatProcessing]);
 
   const stopStreaming = useCallback(() => {
+    if (CHAT_SSE) {
+      // No WS to close; save the partial and stop locally. The server task
+      // finishes on its own (review chat is short and uninterruptible in v1).
+      const store = useEditorStore.getState();
+      if (store.reviewChatStreaming) {
+        store.addReviewChatMessage({
+          id: `ai-${Date.now()}`,
+          role: "assistant",
+          content: store.reviewChatStreaming + "\n\n*(stopped)*",
+          timestamp: new Date(),
+        });
+      }
+      store.setReviewChatProcessing(false);
+      store.clearReviewChatStreaming();
+      return;
+    }
     // Close and reconnect to abort the current stream
     if (wsRef.current) {
       wsRef.current.close();

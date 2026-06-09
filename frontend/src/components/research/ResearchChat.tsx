@@ -9,7 +9,14 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { useWebSocket } from "@/hooks/useWebSocket";
+import { useWebSocketContext } from "@/components/WebSocketProvider";
+import { CHAT_SSE } from "@/lib/features";
+import {
+  useResearchChatStream,
+  sendResearchMessageSSE,
+  stopResearchSSE,
+  answerNowResearchSSE,
+} from "@/hooks/useChatStream";
 import ToolTimeline from "@/components/ToolTimeline";
 import FeedbackButtons from "@/components/FeedbackButtons";
 import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
@@ -176,7 +183,42 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     [onCitationClick]
   );
 
-  const { sendResearchMessage, sendStopResearch, sendAnswerNow, sendGetResearchStatus } = useWebSocket();
+  const ws = useWebSocketContext();
+  // Hold the research SSE stream open when CHAT_SSE is on (no-op otherwise); the
+  // four actions below route to HTTP POSTs in that case, else the WebSocket.
+  useResearchChatStream(CHAT_SSE);
+
+  const sendResearchMessage = useCallback(
+    (content: string, model?: string, editorContent?: string, paperId?: string) => {
+      if (CHAT_SSE) {
+        const p = useEditorStore.getState().currentProjectId;
+        if (p) sendResearchMessageSSE(p, content, paperId);
+      } else {
+        ws.sendResearchMessage(content, model, editorContent, paperId);
+      }
+    },
+    [ws],
+  );
+  const sendStopResearch = useCallback(() => {
+    if (CHAT_SSE) {
+      const p = useEditorStore.getState().currentProjectId;
+      if (p) stopResearchSSE(p);
+    } else {
+      ws.sendStopResearch();
+    }
+  }, [ws]);
+  const sendAnswerNow = useCallback(() => {
+    if (CHAT_SSE) {
+      const p = useEditorStore.getState().currentProjectId;
+      if (p) answerNowResearchSSE(p);
+    } else {
+      ws.sendAnswerNow();
+    }
+  }, [ws]);
+  const sendGetResearchStatus = useCallback(() => {
+    // Under SSE the stream replays research_status on connect — nothing to send.
+    if (!CHAT_SSE) ws.sendGetResearchStatus();
+  }, [ws]);
 
   // On mount (and after each reconnect), ask the backend whether a research
   // task is still running for this project. If yes, the WS handler flips
@@ -505,9 +547,12 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
               <Sparkles size={12} />
             </div>
             <div style={{ flex: 1, fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)" }} className="research-md">
-              {/* No citation map mid-stream — numbers render as plain [n] until the
-                  final message arrives with its map; the fail-safe never wrong-links. */}
-              <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(researchStreaming, researchPapers)}</ReactMarkdown>
+              {/* Stream as PLAIN TEXT (same as writing chat). Rendering ReactMarkdown +
+                  linkCitations on every token re-parses the entire growing string (O(n²))
+                  and freezes the tab on long answers (e.g. tables). The full markdown +
+                  citation map is applied once the final message arrives (the bubble in the
+                  message list above) — and there's no citation map mid-stream anyway. */}
+              <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{researchStreaming}</div>
             </div>
           </div>
         )}

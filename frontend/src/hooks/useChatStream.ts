@@ -1,0 +1,490 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import * as Y from "yjs";
+import { useEditorStore } from "@/store/editorStore";
+import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
+import {
+  openChatStream,
+  postChatRun,
+  postChatDecision,
+  postChatStop,
+  postResearchRun,
+  postResearchStop,
+  postResearchAnswerNow,
+  postReviewRun,
+  saveChatMessage,
+  saveSnapshot,
+  type ChatRunContext,
+} from "@/lib/api";
+import type { ChatMessageData } from "@/lib/types";
+
+/**
+ * Writing-mode AI chat over HTTP+SSE (hybrid Phase 2; gated by CHAT_SSE).
+ *
+ * The agent run lives server-side (POST /chat/run, keyed by thread_id); this hook
+ * holds a long-lived SSE viewport (GET /chat/stream) and dispatches each event to
+ * the SAME editor-store actions the WebSocket path uses, so the chat UI behaves
+ * identically. Accept/Reject/Stop are POSTs. The dispatch here is an ISOLATED
+ * re-implementation of the writing-mode cases from useWebSocket.onmessage — the WS
+ * path is deliberately left untouched so it remains the rollback until Phase 3.
+ *
+ * Module-level turn state (mirrors the refs the WS hook keeps): survives the
+ * review-banner remounting and lets the Accept action and the stream dispatch
+ * coordinate the rewind snapshot.
+ */
+let _editAppliedThisTurn = false;
+let _turnBaseline: { content: string; filePath: string; locked: boolean } | null = null;
+
+function dispatchChatSSE(data: Record<string, unknown>): void {
+  const store = useEditorStore.getState();
+  const type = data.type as string;
+
+  switch (type) {
+    case "stream_ready":
+      // Stream is live; the run may be POSTed. (The stream opens on chat-panel
+      // mount, well before the user sends, so no explicit gating is needed.)
+      break;
+
+    case "agent_message_delta":
+    case "agent_reasoning_delta":
+      store.appendStreamingContent((data.content as string) || "");
+      break;
+
+    case "tool_status":
+      store.addToolStep({
+        label: (data.step as string) || "Tool",
+        message: data.message as string,
+        color: (data.color as string) || "var(--accent-2)",
+        isSubItem: (data.is_sub_item as boolean) || false,
+      });
+      break;
+
+    case "compile_status": {
+      // SSE only carries AI-node progress (status is a node name); the
+      // collaborative-compile flavors still arrive over the WebSocket.
+      const status = data.status as string;
+      store.setCompilationStatus(status === "compile_pdf" ? "compiling" : "idle");
+      break;
+    }
+
+    case "edit_review": {
+      // Persist any narration streamed before the edit so the flow reads
+      // explanation → card → (accept) → next (mirrors the WS handler).
+      const narration = store.streamingContent?.trim();
+      if (narration) {
+        store.addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content: narration,
+          timestamp: new Date(),
+        });
+      }
+      store.clearStreamingContent();
+      // Lock the rewind baseline to the first edited file's pre-edit content.
+      if (!_turnBaseline?.locked) {
+        _turnBaseline = {
+          content: (data.original as string) || "",
+          filePath: data.file_path as string,
+          locked: true,
+        };
+      }
+      store.setUnifiedReview({
+        editId: data.edit_id as string,
+        tool: data.tool as string,
+        filePath: data.file_path as string,
+        diff: (data.diff as never) || [],
+        original: (data.original as string) || "",
+        proposed: (data.proposed as string) || "",
+        isNew: !!data.is_new,
+        failedHunks: (data.failed_hunks as number) ?? null,
+      });
+      store.setAgentProcessing(false);
+      break;
+    }
+
+    case "agent_response": {
+      store.clearStreamingContent();
+      store.clearToolSteps();
+      store.setUnifiedReview(null);
+      const startedAt = store.pendingResponseStartedAt;
+      store.setPendingResponseStartedAt(null);
+      const message = (data.message as string) || "";
+      const assistantMsg: ChatMessageData = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: message,
+        timestamp: new Date(),
+        durationMs: startedAt ? Date.now() - startedAt : undefined,
+      };
+      store.addMessage(assistantMsg);
+
+      const pid = store.currentProjectId;
+      if (pid) {
+        const didEdit = _editAppliedThisTurn;
+        const baseline = _turnBaseline;
+        _editAppliedThisTurn = false;
+        saveChatMessage(pid, "assistant", message)
+          .then(({ id: serverMsgId }) => {
+            store.setMessageServerId(assistantMsg.id, serverMsgId);
+            if (didEdit && baseline) {
+              saveSnapshot(pid, serverMsgId, baseline.content, baseline.filePath)
+                .then(() => store.markMessageHasSnapshot(assistantMsg.id))
+                .catch(console.error);
+            }
+          })
+          .catch(console.error);
+      }
+      store.setAgentProcessing(false);
+      break;
+    }
+
+    case "error": {
+      const code = data.code as string | undefined;
+      if (code === "stale_edit" || code === "no_pending_edit") {
+        store.setAgentProcessing(false);
+        break;
+      }
+      if (code === "out_of_credits") {
+        store.setAgentProcessing(false);
+        if (typeof window !== "undefined") window.location.assign("/billing");
+        break;
+      }
+      const msg =
+        code === "owner_no_credits"
+          ? (data.message as string) || "Project owner is out of credits."
+          : "Something went wrong. Please try again later.";
+      store.clearStreamingContent();
+      store.clearToolSteps();
+      const msgs = store.messages;
+      const last = msgs[msgs.length - 1];
+      if (!(last && last.role === "assistant" && last.content === msg)) {
+        store.addMessage({ id: crypto.randomUUID(), role: "assistant", content: msg, timestamp: new Date() });
+      }
+      store.setAgentProcessing(false);
+      break;
+    }
+
+    // ai_done / presence still arrive on the collaboration WebSocket — ignored here.
+    default:
+      break;
+  }
+}
+
+/** Capture the active file's pre-edit content as the rewind baseline (the
+ *  agent_thinking-equivalent the WS handler runs at turn start). */
+function seedTurnBaseline(): void {
+  _editAppliedThisTurn = false;
+  _turnBaseline = null;
+  const provider = activeCollabProviders.latex;
+  if (!provider) return;
+  const ap = useEditorStore.getState().activeFilePath;
+  const yt = provider.doc.getMap<Y.Text>(DOC_FILES_KEY).get(ap);
+  if (yt) _turnBaseline = { content: yt.toString(), filePath: ap, locked: false };
+}
+
+/** Send a writing-mode chat message over HTTP+SSE. The open stream delivers the run. */
+export async function sendChatMessageSSE(
+  projectId: string,
+  content: string,
+  context: ChatRunContext,
+  model?: string | null,
+  collectionRefs?: { project_id: string; paper_id?: string }[],
+): Promise<void> {
+  const store = useEditorStore.getState();
+  store.setAgentProcessing(true);
+  store.clearToolSteps();
+  store.setPendingResponseStartedAt(Date.now());
+  store.clearStreamingContent();
+  seedTurnBaseline();
+  try {
+    await postChatRun(projectId, content, context, model, collectionRefs);
+  } catch (e) {
+    // 402 redirects inside postChatRun; other failures surface as an error bubble.
+    store.setAgentProcessing(false);
+    const text = e instanceof Error ? e.message : "Failed to start chat";
+    store.addMessage({ id: crypto.randomUUID(), role: "assistant", content: text, timestamp: new Date() });
+  }
+}
+
+/** Accept / Reject a pending edit proposal over HTTP. Optimistically clears the
+ *  card and resumes the run; the next edit_review or agent_response confirms. */
+export async function decideChatSSE(
+  projectId: string,
+  editId: string,
+  decision: "accept" | "reject" | "accept_all",
+): Promise<void> {
+  const store = useEditorStore.getState();
+  if (decision !== "reject") _editAppliedThisTurn = true;
+  store.setUnifiedReview(null);
+  store.setAgentProcessing(true);
+  try {
+    await postChatDecision(projectId, editId, decision === "accept_all" ? "accept" : decision);
+  } catch {
+    /* benign — the run may have already moved on; stream events reconcile */
+  }
+}
+
+/** Stop the current turn over HTTP. */
+export async function stopChatSSE(projectId: string): Promise<void> {
+  const store = useEditorStore.getState();
+  try {
+    await postChatStop(projectId);
+  } finally {
+    store.setAgentProcessing(false);
+    store.clearStreamingContent();
+    store.clearToolSteps();
+  }
+}
+
+/**
+ * Holds the long-lived SSE stream open for the writing-mode chat thread and
+ * dispatches events. Reconnects with backoff; the run lives server-side so a drop
+ * loses nothing (the server replays the pending proposal on reconnect).
+ */
+export function useChatStream(enabled: boolean): void {
+  const currentProjectId = useEditorStore((s) => s.currentProjectId);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!enabled || !currentProjectId) return;
+    let stopped = false;
+    const ac = new AbortController();
+    abortRef.current = ac;
+
+    (async function loop() {
+      let delay = 1000;
+      while (!stopped) {
+        try {
+          for await (const ev of openChatStream(currentProjectId, "writing", ac.signal)) {
+            dispatchChatSSE(ev);
+          }
+        } catch {
+          /* stream dropped — reconnect below */
+        }
+        if (stopped) break;
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(delay * 2, 15000);
+      }
+    })();
+
+    return () => {
+      stopped = true;
+      ac.abort();
+      abortRef.current = null;
+    };
+  }, [enabled, currentProjectId]);
+}
+
+// ── Research chat over SSE (kind="research") ─────────────────────────────────
+// Mirrors the research-mode cases of useWebSocket.onmessage, dispatching to the
+// research-* store actions so ResearchChat behaves identically.
+
+function dispatchResearchSSE(data: Record<string, unknown>): void {
+  const store = useEditorStore.getState();
+  const type = data.type as string;
+  switch (type) {
+    case "stream_ready":
+      break;
+    case "agent_thinking":
+      store.setResearchProcessing(true);
+      store.clearResearchToolSteps();
+      break;
+    case "agent_message_delta":
+      if (store.isResearchProcessing) store.appendResearchStreaming((data.content as string) || "");
+      break;
+    case "tool_status":
+      if (store.isResearchProcessing) {
+        store.addResearchToolStep({
+          label: (data.step as string) || "Tool",
+          message: data.message as string,
+          color: (data.color as string) || "var(--accent-2)",
+          isSubItem: (data.is_sub_item as boolean) || false,
+        });
+      }
+      break;
+    case "research_chat_response": {
+      store.clearResearchToolSteps();
+      store.clearResearchStreaming();
+      const startedAt = store.pendingResponseStartedAt;
+      store.setPendingResponseStartedAt(null);
+      store.addResearchChatMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: (data.message as string) || "",
+        timestamp: new Date(),
+        citations: Array.isArray(data.citations) ? (data.citations as never) : undefined,
+        durationMs: startedAt ? Date.now() - startedAt : undefined,
+      });
+      store.setResearchProcessing(false);
+      break;
+    }
+    case "research_stopped":
+      store.clearResearchToolSteps();
+      store.clearResearchStreaming();
+      store.setResearchProcessing(false);
+      break;
+    case "research_paused": {
+      store.clearResearchToolSteps();
+      store.clearResearchStreaming();
+      const startedAt = store.pendingResponseStartedAt;
+      store.setPendingResponseStartedAt(null);
+      store.addResearchChatMessage({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content: (data.message as string) || "",
+        timestamp: new Date(),
+        durationMs: startedAt ? Date.now() - startedAt : undefined,
+      });
+      store.setResearchProcessing(false);
+      break;
+    }
+    case "research_status":
+      if (data.in_progress) store.setResearchProcessing(true);
+      break;
+    case "error": {
+      const code = data.code as string | undefined;
+      if (code === "out_of_credits") {
+        store.setResearchProcessing(false);
+        if (typeof window !== "undefined") window.location.assign("/billing");
+        break;
+      }
+      if (code === "research_in_progress") {
+        store.addResearchChatMessage({
+          id: crypto.randomUUID(), role: "assistant", content: (data.message as string) || "",
+          timestamp: new Date(),
+        });
+        store.setResearchProcessing(true);
+        break;
+      }
+      const msg =
+        code === "owner_no_credits"
+          ? (data.message as string) || "Project owner is out of credits."
+          : "Something went wrong. Please try again later.";
+      store.clearResearchStreaming();
+      store.addResearchChatMessage({ id: crypto.randomUUID(), role: "assistant", content: msg, timestamp: new Date() });
+      store.setResearchProcessing(false);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// ── Review chat over SSE (kind="review") ─────────────────────────────────────
+
+function dispatchReviewSSE(data: Record<string, unknown>): void {
+  const store = useEditorStore.getState();
+  const type = data.type as string;
+  switch (type) {
+    case "stream_ready":
+      break;
+    case "review_chat_thinking":
+      store.setReviewChatProcessing(true);
+      break;
+    case "review_chat_delta":
+      store.appendReviewChatStreaming((data.content as string) || "");
+      break;
+    case "review_chat_response":
+      store.setReviewChatProcessing(false);
+      store.clearReviewChatStreaming();
+      store.addReviewChatMessage({
+        id: `ai-${crypto.randomUUID()}`,
+        role: "assistant",
+        content: (data.content as string) || "",
+        timestamp: new Date(),
+      });
+      break;
+    case "error":
+      store.setReviewChatProcessing(false);
+      store.clearReviewChatStreaming();
+      store.addReviewChatMessage({
+        id: `err-${crypto.randomUUID()}`,
+        role: "assistant",
+        content: "Something went wrong. Please try again later.",
+        timestamp: new Date(),
+      });
+      break;
+    default:
+      break;
+  }
+}
+
+/** Generic SSE stream lifecycle for a given mode (research | review). Holds the
+ *  stream open and reconnects with backoff, dispatching via `dispatch`. */
+function useModeSSEStream(
+  kind: "research" | "review",
+  enabled: boolean,
+  dispatch: (data: Record<string, unknown>) => void,
+): void {
+  const currentProjectId = useEditorStore((s) => s.currentProjectId);
+  useEffect(() => {
+    if (!enabled || !currentProjectId) return;
+    let stopped = false;
+    const ac = new AbortController();
+    (async function loop() {
+      let delay = 1000;
+      while (!stopped) {
+        try {
+          for await (const ev of openChatStream(currentProjectId, kind, ac.signal)) {
+            dispatch(ev);
+          }
+        } catch {
+          /* dropped — reconnect */
+        }
+        if (stopped) break;
+        await new Promise((r) => setTimeout(r, delay));
+        delay = Math.min(delay * 2, 15000);
+      }
+    })();
+    return () => {
+      stopped = true;
+      ac.abort();
+    };
+  }, [enabled, currentProjectId, kind, dispatch]);
+}
+
+export function useResearchChatStream(enabled: boolean): void {
+  useModeSSEStream("research", enabled, dispatchResearchSSE);
+}
+
+export function useReviewChatStream(enabled: boolean): void {
+  useModeSSEStream("review", enabled, dispatchReviewSSE);
+}
+
+/** Send a research-chat message over HTTP+SSE. Builds model + chat history from
+ *  the store exactly like the WS sendResearchMessage did, so the call site is
+ *  just (projectId, content, paperId). */
+export async function sendResearchMessageSSE(
+  projectId: string,
+  content: string,
+  paperId?: string | null,
+): Promise<void> {
+  const store = useEditorStore.getState();
+  const history = store.researchChatMessages
+    .slice(-6)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }));
+  try {
+    await postResearchRun(projectId, {
+      content,
+      model: store.selectedModel,
+      paper_id: paperId,
+      chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
+    });
+  } catch {
+    store.setResearchProcessing(false);
+  }
+}
+
+export const stopResearchSSE = (projectId: string) => postResearchStop(projectId).catch(() => {});
+export const answerNowResearchSSE = (projectId: string) => postResearchAnswerNow(projectId).catch(() => {});
+
+/** Send a review-chat message over HTTP+SSE. */
+export async function sendReviewMessageSSE(projectId: string, reviewId: string, content: string): Promise<void> {
+  try {
+    await postReviewRun(projectId, reviewId, content);
+  } catch {
+    const store = useEditorStore.getState();
+    store.setReviewChatProcessing(false);
+  }
+}

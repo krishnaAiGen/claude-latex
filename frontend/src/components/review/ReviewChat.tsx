@@ -391,9 +391,10 @@ export default function ReviewChat() {
               <div style={{ flex: 1, minWidth: 0 }}>
                 {streamingContent ? (
                   <div className="chat-markdown" style={{ fontSize: 13.5, color: "var(--ink-2)", lineHeight: 1.6 }}>
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
-                      {preprocessLatex(streamingContent)}
-                    </ReactMarkdown>
+                    {/* Stream as PLAIN TEXT — re-parsing ReactMarkdown on every token
+                        re-parses the whole growing string (O(n²)) and freezes the tab on
+                        long answers. Markdown is applied to the finalized message above. */}
+                    <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{streamingContent}</div>
                     <span style={{ display: "inline-block", width: 6, height: 14, background: "var(--accent-3)", marginLeft: 1, animation: "blink 0.8s step-end infinite", verticalAlign: "text-bottom" }} />
                   </div>
                 ) : (

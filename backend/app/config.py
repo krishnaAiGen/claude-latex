@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     # legacy modify_latex / tool_agent / file_editor_agent routing is used.
     unified_agent: bool = False
 
+    # Hybrid transport rollout — when True, writing-mode AI chat runs over HTTP+SSE
+    # with the agent run decoupled from the connection (see app/routers/chat_stream.py),
+    # and the WebSocket carries only collaboration/presence. When False, chat stays on
+    # the WebSocket (the legacy `chat_message` path in ws.py). Off by default so the WS
+    # path remains the rollback until SSE is verified. Set CHAT_SSE=true in .env to enable.
+    chat_sse: bool = False
+
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
     docker_latex_image: str = "texlive/texlive:latest"

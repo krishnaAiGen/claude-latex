@@ -60,10 +60,19 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
 
   useEffect(() => { loadPapers(); }, [loadPapers]);
 
-  // Refresh when research processing ends
+  // Refresh when research processing ENDS — but only on a real true→false
+  // transition, not on the initial false (which would double-fetch on mount,
+  // adding to the load-time connection burst). The mount effect above already
+  // does the first load.
   const isProcessing = useEditorStore((s) => s.isResearchProcessing);
+  const wasProcessingRef = useRef(false);
   useEffect(() => {
-    if (!isProcessing) setTimeout(loadPapers, 1000);
+    const was = wasProcessingRef.current;
+    wasProcessingRef.current = isProcessing;
+    if (was && !isProcessing) {
+      const t = setTimeout(loadPapers, 1000);
+      return () => clearTimeout(t);
+    }
   }, [isProcessing, loadPapers]);
 
   // Compute tag counts
