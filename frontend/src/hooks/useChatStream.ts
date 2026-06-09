@@ -36,9 +36,60 @@ import type { ChatMessageData } from "@/lib/types";
 let _editAppliedThisTurn = false;
 let _turnBaseline: { content: string; filePath: string; locked: boolean } | null = null;
 
+// ── rAF-batched streaming deltas ─────────────────────────────────────────────
+// SSE drains over fetch+reader synchronously; when a stream arrives buffered
+// (proxy/VPN/nginx coalescing) the whole token burst would write the store once
+// per token in a single frame — re-rendering the chat tree each time → the tab
+// freezes (DevTools: a single 9.7s frame; a WebSocket fires one onmessage per
+// frame and never froze). Coalesce tokens and flush to the store ≤once per
+// animation frame, restoring that frame-paced cadence. Non-delta events
+// (finalize / stop / error) call flush() first so buffered text lands in the
+// store, in order, before the terminal action reads or clears it.
+function makeDeltaBatcher(apply: (chunk: string) => void) {
+  let buf = "";
+  let raf = 0;
+  const flush = () => {
+    raf = 0;
+    if (!buf) return;
+    const chunk = buf;
+    buf = "";
+    apply(chunk);
+  };
+  return {
+    push(s: string) {
+      if (!s) return;
+      buf += s;
+      if (raf) return;
+      if (typeof requestAnimationFrame === "undefined") flush(); // SSR: apply now
+      else raf = requestAnimationFrame(flush);
+    },
+    flush() {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      flush();
+    },
+  };
+}
+
+const writingBatcher = makeDeltaBatcher((c) => useEditorStore.getState().appendStreamingContent(c));
+const researchBatcher = makeDeltaBatcher((c) => useEditorStore.getState().appendResearchStreaming(c));
+const reviewBatcher = makeDeltaBatcher((c) => useEditorStore.getState().appendReviewChatStreaming(c));
+
+/** Flush any buffered review-stream tokens to the store immediately. Called by
+ *  the review Stop path, which reads the streaming buffer synchronously to save
+ *  the partial answer (it doesn't wait for a terminal SSE event). */
+export function flushReviewStream(): void {
+  reviewBatcher.flush();
+}
+
 function dispatchChatSSE(data: Record<string, unknown>): void {
-  const store = useEditorStore.getState();
   const type = data.type as string;
+  // Land buffered streaming text before any non-delta event so finalize /
+  // edit_review (reads streamingContent as narration) / error see it.
+  if (type !== "agent_message_delta" && type !== "agent_reasoning_delta") writingBatcher.flush();
+  const store = useEditorStore.getState();
 
   switch (type) {
     case "stream_ready":
@@ -48,7 +99,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
 
     case "agent_message_delta":
     case "agent_reasoning_delta":
-      store.appendStreamingContent((data.content as string) || "");
+      writingBatcher.push((data.content as string) || "");
       break;
 
     case "tool_status":
@@ -281,8 +332,9 @@ export function useChatStream(enabled: boolean): void {
 // research-* store actions so ResearchChat behaves identically.
 
 function dispatchResearchSSE(data: Record<string, unknown>): void {
-  const store = useEditorStore.getState();
   const type = data.type as string;
+  if (type !== "agent_message_delta") researchBatcher.flush();
+  const store = useEditorStore.getState();
   switch (type) {
     case "stream_ready":
       break;
@@ -291,7 +343,7 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
       store.clearResearchToolSteps();
       break;
     case "agent_message_delta":
-      if (store.isResearchProcessing) store.appendResearchStreaming((data.content as string) || "");
+      if (store.isResearchProcessing) researchBatcher.push((data.content as string) || "");
       break;
     case "tool_status":
       if (store.isResearchProcessing) {
@@ -374,8 +426,9 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
 // ── Review chat over SSE (kind="review") ─────────────────────────────────────
 
 function dispatchReviewSSE(data: Record<string, unknown>): void {
-  const store = useEditorStore.getState();
   const type = data.type as string;
+  if (type !== "review_chat_delta") reviewBatcher.flush();
+  const store = useEditorStore.getState();
   switch (type) {
     case "stream_ready":
       break;
@@ -383,7 +436,7 @@ function dispatchReviewSSE(data: Record<string, unknown>): void {
       store.setReviewChatProcessing(true);
       break;
     case "review_chat_delta":
-      store.appendReviewChatStreaming((data.content as string) || "");
+      reviewBatcher.push((data.content as string) || "");
       break;
     case "review_chat_response":
       store.setReviewChatProcessing(false);

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
 import { CHAT_SSE } from "@/lib/features";
-import { useReviewChatStream, sendReviewMessageSSE } from "@/hooks/useChatStream";
+import { useReviewChatStream, sendReviewMessageSSE, flushReviewStream } from "@/hooks/useChatStream";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
@@ -192,6 +192,8 @@ export function useReviewChat() {
     if (CHAT_SSE) {
       // No WS to close; save the partial and stop locally. The server task
       // finishes on its own (review chat is short and uninterruptible in v1).
+      // Flush any rAF-buffered tokens first so the saved partial is complete.
+      flushReviewStream();
       const store = useEditorStore.getState();
       if (store.reviewChatStreaming) {
         store.addReviewChatMessage({
