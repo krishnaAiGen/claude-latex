@@ -293,10 +293,21 @@ async def start_review(
     # Serialize concurrent review starts for this owner so the count → insert
     # below is atomic (no TOCTOU where two simultaneous POSTs both pass the cap).
     # Transaction-scoped lock, released at the db.commit() that persists the new
-    # Review row. Same key as usage_tracker.check_quota (which runs in its own
-    # session), so per-owner review starts and quota checks serialize cleanly.
+    # Review row.
+    #
+    # IMPORTANT: this lock MUST use a different key namespace from
+    # usage_tracker.check_quota, which also takes pg_advisory_xact_lock(hashtext(uid))
+    # but in its OWN session. We hold this lock and then call check_quota() below —
+    # if both used the same key, check_quota's separate session would wait forever
+    # for the lock this request holds (and this request can't release it until after
+    # check_quota returns): a self-deadlock that hangs POST /review indefinitely and,
+    # because the wedged connection keeps holding the lock, blocks every later
+    # check_quota for the same user (research/writing chat) too. The 'review_start:'
+    # prefix keeps the two locks independent so they never contend.
     await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:uid))").bindparams(uid=str(project.user_id))
+        text("SELECT pg_advisory_xact_lock(hashtext('review_start:' || :uid))").bindparams(
+            uid=str(project.user_id)
+        )
     )
 
     # Deep Review is a paid feature (Plus+). Speed Review is available to any
