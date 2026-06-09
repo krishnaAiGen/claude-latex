@@ -17,6 +17,7 @@ import {
   stopResearchSSE,
   answerNowResearchSSE,
 } from "@/hooks/useChatStream";
+import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
 import FeedbackButtons from "@/components/FeedbackButtons";
 import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
@@ -135,6 +136,29 @@ const ResearchMarkdown = memo(function ResearchMarkdown({
   );
 });
 
+// Live streaming bubble, rendered as markdown but re-parsed only when its
+// THROTTLED content changes (~10x/sec), not per token. memo means the ~60fps
+// store-driven re-renders of ResearchChat don't re-parse it; only a new throttled
+// snapshot does. No citation linking mid-stream — the [n]→paper map only arrives
+// with the finalized message (the bubble in the list above handles citations).
+const StreamingMarkdown = memo(function StreamingMarkdown({
+  content,
+  components,
+}: {
+  content: string;
+  components: ComponentProps<typeof ReactMarkdown>["components"];
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
+      components={components}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
+
 function makeMdComponents(onCitationClick?: (id: string) => void) {
   return {
     code: ({ className, children, ...props }: { className?: string; children?: React.ReactNode }) => {
@@ -209,6 +233,11 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     () => makeMdComponents(onCitationClick),
     [onCitationClick]
   );
+
+  // Throttle the live streaming text to ~10x/sec so the bubble renders markdown
+  // as it types without re-parsing the whole growing string per token (the O(n²)
+  // that froze the tab). Tokens still flow into the store at the pacer's rate.
+  const throttledStreaming = useThrottledValue(researchStreaming, 100);
 
   const ws = useWebSocketContext();
   // Hold the research SSE stream open when CHAT_SSE is on (no-op otherwise); the
@@ -574,12 +603,11 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
               <Sparkles size={12} />
             </div>
             <div style={{ flex: 1, fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)" }} className="research-md">
-              {/* Stream as PLAIN TEXT (same as writing chat). Rendering ReactMarkdown +
-                  linkCitations on every token re-parses the entire growing string (O(n²))
-                  and freezes the tab on long answers (e.g. tables). The full markdown +
-                  citation map is applied once the final message arrives (the bubble in the
-                  message list above) — and there's no citation map mid-stream anyway. */}
-              <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{researchStreaming}</div>
+              {/* Live markdown, re-parsed only ~10x/sec (throttledStreaming) so
+                  tables/bold/math render as they type without the per-token O(n²)
+                  re-parse that froze the tab. Citations are linked on the finalized
+                  message (above) — no [n]→paper map exists mid-stream. */}
+              <StreamingMarkdown content={throttledStreaming} components={mdComponents} />
             </div>
           </div>
         )}
