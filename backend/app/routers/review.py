@@ -290,37 +290,53 @@ async def start_review(
     owner_plan = owner.plan if owner else "free"
     limits = entitlements.limits_for(owner_plan)
 
-    # Serialize concurrent review starts for this owner so the count → insert
-    # below is atomic (no TOCTOU where two simultaneous POSTs both pass the cap).
-    # Transaction-scoped lock, released at the db.commit() that persists the new
-    # Review row.
-    #
-    # IMPORTANT: this lock MUST use a different key namespace from
-    # usage_tracker.check_quota, which also takes pg_advisory_xact_lock(hashtext(uid))
-    # but in its OWN session. We hold this lock and then call check_quota() below —
-    # if both used the same key, check_quota's separate session would wait forever
-    # for the lock this request holds (and this request can't release it until after
-    # check_quota returns): a self-deadlock that hangs POST /review indefinitely and,
-    # because the wedged connection keeps holding the lock, blocks every later
-    # check_quota for the same user (research/writing chat) too. The 'review_start:'
-    # prefix keeps the two locks independent so they never contend.
-    await db.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext('review_start:' || :uid))").bindparams(
-            uid=str(project.user_id)
-        )
-    )
-
     # Deep Review is a paid feature (Plus+). Speed Review is available to any
-    # plan with review budget — Free gets 1/month as a trial, so the combined
-    # cap below is the gate for Speed, not a feature flag. `mode` values are
-    # "speed" | "depth" | "novelty" | "rebuttal"; only speed/depth are capped,
-    # the rest are unrestricted.
+    # plan with review budget — Free gets 1/month as a trial. `mode` values are
+    # "speed" | "depth" | "novelty" | "rebuttal"; only speed/depth are capped.
+    # Cheap gate — needs no lock or reservation, so do it first.
     if body.mode == "depth":
         if not entitlements.has_feature(owner_plan, "deep_review"):
             raise HTTPException(
                 status_code=403,
                 detail="Deep Review requires a paid plan. Upgrade to Plus or Pro to unlock venue-specific RAG reviews.",
             )
+
+    # Check quota FIRST — bills against the project owner (caller == owner here).
+    # Done BEFORE acquiring the review_start advisory lock below, so this request
+    # never holds an advisory lock while check_quota opens a SECOND pool connection:
+    # that "lock held across a second-connection acquire" pattern can exhaust the
+    # 30-conn pool and deadlock under load. check_quota uses its own session + its
+    # own lock, both fully released here before we take ours.
+    from app.services.usage_tracker import check_quota, void_reservation
+    allowed, remaining, reason, reservation_id, _billed_uid = await check_quota(
+        user["id"], project_id=project_id
+    )
+    if not allowed:
+        # 402 + machine-readable `code` lets the frontend redirect to /billing
+        # (out_of_credits) or show a toast (owner_no_credits) without parsing
+        # the human message. `reason` is kept for telemetry.
+        if reason == "owner_not_paid":
+            code = "owner_no_credits"
+            msg = "Project owner is out of credits — top up to start a review."
+        elif reason == "no_coupon":
+            code = "out_of_credits"
+            msg = "You're out of credits. Redeem a coupon or pick a plan to start a review."
+        else:
+            code = "out_of_credits"
+            msg = "No credits remaining. Top up or add a coupon to continue."
+        raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
+
+    # Serialize concurrent review starts for this owner so the count → insert below
+    # is atomic (no TOCTOU where two simultaneous POSTs both pass the cap). Transaction-
+    # scoped, released at the db.commit() that persists the Review. Uses a DISTINCT
+    # 'review_start:' key namespace from check_quota's hashtext(uid) lock so the two
+    # never contend (sharing the key self-deadlocks — see git history). check_quota
+    # now also runs ABOVE this acquire, so we never hold this lock across it.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('review_start:' || :uid))").bindparams(
+            uid=str(project.user_id)
+        )
+    )
 
     # Separate Speed and Deep monthly caps, per account. Counted from the 1st of
     # the current calendar month across ALL projects the owner owns — simple and
@@ -348,6 +364,9 @@ async def start_review(
             )
             used_this_month = int(count_row.scalar() or 0)
             if used_this_month >= monthly_cap:
+                # Over the monthly cap — release the credits check_quota reserved above
+                # (it ran before this gate) so a capped attempt leaves no dangling hold.
+                await void_reservation(reservation_id)
                 noun = "review" if monthly_cap == 1 else "reviews"
                 raise HTTPException(
                     status_code=403,
@@ -356,29 +375,6 @@ async def start_review(
                         f"The counter resets on the 1st."
                     ),
                 )
-
-    # Check quota — bills against the project owner (and the only caller
-    # allowed past the ownership gate above is the owner themselves, so
-    # caller == biller here, but passing project_id keeps attribution
-    # consistent for future "editors can start reviews" relaxations).
-    from app.services.usage_tracker import check_quota, void_reservation
-    allowed, remaining, reason, reservation_id, _billed_uid = await check_quota(
-        user["id"], project_id=project_id
-    )
-    if not allowed:
-        # 402 + machine-readable `code` lets the frontend redirect to /billing
-        # (out_of_credits) or show a toast (owner_no_credits) without parsing
-        # the human message. `reason` is kept for telemetry.
-        if reason == "owner_not_paid":
-            code = "owner_no_credits"
-            msg = "Project owner is out of credits — top up to start a review."
-        elif reason == "no_coupon":
-            code = "out_of_credits"
-            msg = "You're out of credits. Redeem a coupon or pick a plan to start a review."
-        else:
-            code = "out_of_credits"
-            msg = "No credits remaining. Top up or add a coupon to continue."
-        raise HTTPException(status_code=402, detail={"code": code, "reason": reason, "message": msg})
 
     latex, _ = await aread_document(user["id"], project_id)
 
