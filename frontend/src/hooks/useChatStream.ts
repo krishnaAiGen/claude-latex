@@ -37,38 +37,62 @@ let _editAppliedThisTurn = false;
 let _turnBaseline: { content: string; filePath: string; locked: boolean } | null = null;
 
 // ── rAF-batched streaming deltas ─────────────────────────────────────────────
-// SSE drains over fetch+reader synchronously; when a stream arrives buffered
-// (proxy/VPN/nginx coalescing) the whole token burst would write the store once
-// per token in a single frame — re-rendering the chat tree each time → the tab
-// freezes (DevTools: a single 9.7s frame; a WebSocket fires one onmessage per
-// frame and never froze). Coalesce tokens and flush to the store ≤once per
-// animation frame, restoring that frame-paced cadence. Non-delta events
-// (finalize / stop / error) call flush() first so buffered text lands in the
-// store, in order, before the terminal action reads or clears it.
+// Typewriter pacer for streamed tokens.
+//
+// SSE drains over fetch+reader synchronously: when a network chunk carries several
+// events (or a proxy/VPN coalesces the stream) all those tokens arrive in one
+// microtask. Writing them to the store per token re-renders the chat tree per
+// token in a single frame → the tab freezes (DevTools: a 9.7s frame). But simply
+// flushing the *whole* backlog once per frame makes a burst appear as one snapshot
+// ("multiple lines at once"), because the upstream LLM provider streams in bursts
+// with 2–3s gaps (a WebSocket masked this by rendering each frame as fast
+// typewriter). So we hold a backlog and release a steady SLICE per frame: bursts
+// drip out smoothly and the gaps get filled by the draining backlog, while
+// per-frame work stays one bounded render (freeze fix preserved).
+//
+// Non-delta events (finalize / stop / error) call flush() to dump the remainder
+// immediately, so there is no trailing-text latency and the terminal action sees
+// the full streamed text before it reads or clears it.
 function makeDeltaBatcher(apply: (chunk: string) => void) {
-  let buf = "";
+  let backlog = "";
   let raf = 0;
-  const flush = () => {
-    raf = 0;
-    if (!buf) return;
-    const chunk = buf;
-    buf = "";
-    apply(chunk);
+  const tick = () => {
+    if (!backlog) {
+      raf = 0;
+      return;
+    }
+    // Release ~1/8 of the backlog per frame (min 2 chars): large bursts drain fast
+    // but smoothly; latency stays bounded; small backlogs still finish promptly.
+    const n = Math.max(2, Math.ceil(backlog.length / 8));
+    apply(backlog.slice(0, n));
+    backlog = backlog.slice(n);
+    raf = backlog && typeof requestAnimationFrame !== "undefined"
+      ? requestAnimationFrame(tick)
+      : 0;
   };
   return {
     push(s: string) {
       if (!s) return;
-      buf += s;
+      backlog += s;
       if (raf) return;
-      if (typeof requestAnimationFrame === "undefined") flush(); // SSR: apply now
-      else raf = requestAnimationFrame(flush);
+      if (typeof requestAnimationFrame === "undefined") {
+        const chunk = backlog; // SSR / no rAF: apply immediately
+        backlog = "";
+        apply(chunk);
+      } else {
+        raf = requestAnimationFrame(tick);
+      }
     },
     flush() {
       if (raf) {
         cancelAnimationFrame(raf);
         raf = 0;
       }
-      flush();
+      if (backlog) {
+        const chunk = backlog;
+        backlog = "";
+        apply(chunk);
+      }
     },
   };
 }
