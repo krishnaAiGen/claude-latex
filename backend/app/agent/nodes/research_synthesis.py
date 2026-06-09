@@ -82,6 +82,7 @@ Writing rules:
 - Use specific details from paper abstracts — never fabricate.
 - If a paper's abstract is unavailable, say so.
 - Write in well-formatted markdown.
+- For math, use $...$ for inline and $$...$$ for display equations — never use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters).
 - When brainstorming, reference specific papers by their [n].
 - Be honest about gaps — if the gathered set doesn't cover what the user asked for, say so explicitly and explain what's missing.
 - Do NOT propose further searches. The search phase is over."""
