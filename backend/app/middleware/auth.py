@@ -2,13 +2,12 @@ import sentry_sdk
 from fastapi import Depends, HTTPException, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_db
+from app.db import get_db, AsyncSessionLocal
 from app.services.auth import decode_token, get_user_by_id
 
 
 async def get_current_user(
     authorization: str = Header(default=""),
-    db: AsyncSession = Depends(get_db),
 ) -> dict:
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing or invalid authorization header")
@@ -18,23 +17,30 @@ async def get_current_user(
     if not payload or "sub" not in payload:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
-    user = await get_user_by_id(db, payload["sub"])
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+    # Short-lived session: the auth lookup needs the DB for only ~ms, so we do NOT
+    # take a request-scoped `Depends(get_db)` connection that FastAPI would hold for
+    # the WHOLE request. Long-lived SSE streams ( /chat/stream ) depend on this, and
+    # with the old pattern each open stream pinned a pooled connection idle-in-transaction
+    # for its entire lifetime (minutes) — exhausting the 30-connection pool. Opening +
+    # closing a short session here releases the connection right after auth.
+    async with AsyncSessionLocal() as db:
+        user = await get_user_by_id(db, payload["sub"])
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        result = {
+            "id": str(user.id),
+            "email": user.email,
+            "name": user.name,
+            "is_admin": user.is_admin,
+            "plan": user.plan,
+        }
 
     sentry_sdk.set_user({
-        "id": str(user.id),
-        "email": user.email,
-        "is_admin": user.is_admin,
+        "id": result["id"],
+        "email": result["email"],
+        "is_admin": result["is_admin"],
     })
-
-    return {
-        "id": str(user.id),
-        "email": user.email,
-        "name": user.name,
-        "is_admin": user.is_admin,
-        "plan": user.plan,
-    }
+    return result
 
 
 async def get_admin_user(user: dict = Depends(get_current_user)) -> dict:
