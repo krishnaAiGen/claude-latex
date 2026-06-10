@@ -20,6 +20,22 @@ services:
     depends_on:
       - redis
 
+  # Review pipeline worker (see docker-compose.yml for rationale). Routes here when
+  # REVIEW_USE_QUEUE=true; idle otherwise.
+  review-worker:
+    build: ./backend
+    command: ["arq", "app.workers.arq_worker.WorkerSettings"]
+    env_file: ./.env
+    environment:
+      - STORAGE_DIR=/app/storage
+      - DOCKER_LATEX_IMAGE=texlive/texlive:latest
+      - REDIS_URL=redis://redis:6379/0
+      - APP_URL=https://test.scholarsk.com
+    volumes:
+      - ./backend/storage:/app/storage
+    depends_on:
+      - redis
+
   latex-compiler:
     build: ./latex-compiler
     image: claude-latex-compiler

@@ -15,6 +15,7 @@ import numpy as np
 from openai import AsyncOpenAI
 
 from app.config import settings
+from app.services.executors import run_cpu
 
 logger = logging.getLogger("review.context_retriever")
 
@@ -26,6 +27,46 @@ BM25_WEIGHT = 0.4
 TOP_PARAGRAPHS = 3
 TOP_FINDINGS = 2
 TOP_BENCHMARKS = 2
+
+
+def _compute_hybrid_scores(
+    n: int,
+    query_vector: list[float] | None,
+    vectors: list,
+    bm25_b64: str | None,
+    search_query: str,
+) -> np.ndarray:
+    """Pure-CPU hybrid scoring (cosine + BM25). Kept sync (no async/DB) so it can
+    be offloaded via asyncio.to_thread — NumPy ops + BM25 unpickle/score block the
+    event loop otherwise."""
+    # Cosine similarity
+    if query_vector and vectors and len(vectors) == n:
+        vectors_np = np.array(vectors, dtype=np.float32)
+        query_np = np.array(query_vector, dtype=np.float32)
+        norms = np.linalg.norm(vectors_np, axis=1, keepdims=True)
+        norms[norms == 0] = 1
+        vectors_norm = vectors_np / norms
+        query_norm = query_np / (np.linalg.norm(query_np) + 1e-9)
+        cosine_scores = vectors_norm @ query_norm
+    else:
+        cosine_scores = np.zeros(n)
+
+    # BM25 keyword scores
+    if bm25_b64:
+        try:
+            bm25 = pickle.loads(base64.b64decode(bm25_b64))
+            tokenized_query = search_query.lower().split()
+            bm25_scores = np.array(bm25.get_scores(tokenized_query), dtype=np.float32)
+            bm25_max = bm25_scores.max()
+            if bm25_max > 0:
+                bm25_scores = bm25_scores / bm25_max  # normalize to 0-1
+        except Exception as e:
+            logger.warning("BM25 scoring failed: %s", e)
+            bm25_scores = np.zeros(n)
+    else:
+        bm25_scores = np.zeros(n)
+
+    return COSINE_WEIGHT * cosine_scores + BM25_WEIGHT * bm25_scores
 
 
 async def retrieve_context(
@@ -64,38 +105,12 @@ async def retrieve_context(
         query_vector = None
 
     # ── Step 3: Compute hybrid scores ────────────────────────────────────────
+    # NumPy cosine + BM25 unpickle/score are CPU-bound; run them off the event
+    # loop so a chat query can't freeze the server for other users.
     n = len(chunks)
-
-    # Cosine similarity
-    if query_vector and vectors and len(vectors) == n:
-        vectors_np = np.array(vectors, dtype=np.float32)
-        query_np = np.array(query_vector, dtype=np.float32)
-        # Normalize
-        norms = np.linalg.norm(vectors_np, axis=1, keepdims=True)
-        norms[norms == 0] = 1
-        vectors_norm = vectors_np / norms
-        query_norm = query_np / (np.linalg.norm(query_np) + 1e-9)
-        cosine_scores = vectors_norm @ query_norm
-    else:
-        cosine_scores = np.zeros(n)
-
-    # BM25 keyword scores
-    if bm25_b64:
-        try:
-            bm25 = pickle.loads(base64.b64decode(bm25_b64))
-            tokenized_query = search_query.lower().split()
-            bm25_scores = np.array(bm25.get_scores(tokenized_query), dtype=np.float32)
-            bm25_max = bm25_scores.max()
-            if bm25_max > 0:
-                bm25_scores = bm25_scores / bm25_max  # normalize to 0-1
-        except Exception as e:
-            logger.warning("BM25 scoring failed: %s", e)
-            bm25_scores = np.zeros(n)
-    else:
-        bm25_scores = np.zeros(n)
-
-    # Hybrid combination
-    final_scores = COSINE_WEIGHT * cosine_scores + BM25_WEIGHT * bm25_scores
+    final_scores = await run_cpu(
+        _compute_hybrid_scores, n, query_vector, vectors, bm25_b64, search_query
+    )
 
     # ── Step 4: Category-diverse top-K selection ─────────────────────────────
     selected = _select_diverse(chunks, final_scores, review_data)

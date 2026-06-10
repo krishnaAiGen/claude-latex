@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.research import ResearchPaper
 from app.review.knowledge_base import _detect_sections_pdf, _unwrap_pdf_lines
+from app.services.executors import run_cpu
 
 logger = logging.getLogger("paper_indexer")
 logger.setLevel(logging.INFO)
@@ -99,6 +100,13 @@ def _extract_sections(pdf_bytes: bytes) -> list[dict]:
     return sections
 
 
+def _build_bm25_b64(texts: list[str]) -> str:
+    """Pure-CPU: build + pickle + base64 a BM25 index. Sync (no async/DB) so it can
+    be offloaded via asyncio.to_thread."""
+    bm25 = BM25Okapi([t.lower().split() for t in texts])
+    return base64.b64encode(pickle.dumps(bm25)).decode("ascii")
+
+
 async def get_or_build_sections(paper: ResearchPaper, pdf_bytes: bytes, db: AsyncSession) -> dict:
     """Return sections payload for a paper, building and persisting lazily on first call."""
     if paper.sections_json:
@@ -113,12 +121,10 @@ async def get_or_build_sections(paper: ResearchPaper, pdf_bytes: bytes, db: Asyn
         for sec, emb in zip(sections, embeddings):
             sec["vector"] = emb
 
-    # Build BM25 index over section texts (same pattern as review knowledge_base)
+    # Build BM25 index over section texts (same pattern as review knowledge_base).
+    # Construction + pickle is CPU-bound — run it off the event loop.
     texts = [s["text"] for s in sections]
-    bm25_b64 = None
-    if texts:
-        bm25 = BM25Okapi([t.lower().split() for t in texts])
-        bm25_b64 = base64.b64encode(pickle.dumps(bm25)).decode("ascii")
+    bm25_b64 = await run_cpu(_build_bm25_b64, texts) if texts else None
 
     payload = {"sections": sections, "bm25_index": bm25_b64, "chunk_count": len(sections)}
     paper.sections_json = json.dumps(payload)

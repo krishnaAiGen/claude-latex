@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo, memo, type ComponentProps } from "react";
 import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -9,7 +9,15 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { useWebSocket } from "@/hooks/useWebSocket";
+import { useWebSocketContext } from "@/components/WebSocketProvider";
+import { CHAT_SSE } from "@/lib/features";
+import {
+  useResearchChatStream,
+  sendResearchMessageSSE,
+  stopResearchSSE,
+  answerNowResearchSSE,
+} from "@/hooks/useChatStream";
+import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
 import FeedbackButtons from "@/components/FeedbackButtons";
 import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
@@ -101,6 +109,56 @@ function linkCitations(
   });
 }
 
+// Memoized markdown bubble for FINALIZED messages. Without this, every streaming
+// token re-renders ResearchChat and re-parses ReactMarkdown + linkCitations for
+// EVERY prior message (research answers are long) — O(tokens × messages) → the tab
+// freezes. React.memo means a finalized message only re-parses when its own
+// content/citations or the paper map actually change, not on each token.
+const ResearchMarkdown = memo(function ResearchMarkdown({
+  content,
+  papers,
+  citations,
+  components,
+}: {
+  content: string;
+  papers: ResearchPaperData[];
+  citations?: CitationRef[];
+  components: ComponentProps<typeof ReactMarkdown>["components"];
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
+      components={components}
+    >
+      {linkCitations(content, papers, citations)}
+    </ReactMarkdown>
+  );
+});
+
+// Live streaming bubble, rendered as markdown but re-parsed only when its
+// THROTTLED content changes (~10x/sec), not per token. memo means the ~60fps
+// store-driven re-renders of ResearchChat don't re-parse it; only a new throttled
+// snapshot does. No citation linking mid-stream — the [n]→paper map only arrives
+// with the finalized message (the bubble in the list above handles citations).
+const StreamingMarkdown = memo(function StreamingMarkdown({
+  content,
+  components,
+}: {
+  content: string;
+  components: ComponentProps<typeof ReactMarkdown>["components"];
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
+      components={components}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
+
 function makeMdComponents(onCitationClick?: (id: string) => void) {
   return {
     code: ({ className, children, ...props }: { className?: string; children?: React.ReactNode }) => {
@@ -176,7 +234,47 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     [onCitationClick]
   );
 
-  const { sendResearchMessage, sendStopResearch, sendAnswerNow, sendGetResearchStatus } = useWebSocket();
+  // Throttle the live streaming text to ~10x/sec so the bubble renders markdown
+  // as it types without re-parsing the whole growing string per token (the O(n²)
+  // that froze the tab). Tokens still flow into the store at the pacer's rate.
+  const throttledStreaming = useThrottledValue(researchStreaming, 100);
+
+  const ws = useWebSocketContext();
+  // Hold the research SSE stream open when CHAT_SSE is on (no-op otherwise); the
+  // four actions below route to HTTP POSTs in that case, else the WebSocket.
+  useResearchChatStream(CHAT_SSE);
+
+  const sendResearchMessage = useCallback(
+    (content: string, model?: string, editorContent?: string, paperId?: string) => {
+      if (CHAT_SSE) {
+        const p = useEditorStore.getState().currentProjectId;
+        if (p) sendResearchMessageSSE(p, content, paperId);
+      } else {
+        ws.sendResearchMessage(content, model, editorContent, paperId);
+      }
+    },
+    [ws],
+  );
+  const sendStopResearch = useCallback(() => {
+    if (CHAT_SSE) {
+      const p = useEditorStore.getState().currentProjectId;
+      if (p) stopResearchSSE(p);
+    } else {
+      ws.sendStopResearch();
+    }
+  }, [ws]);
+  const sendAnswerNow = useCallback(() => {
+    if (CHAT_SSE) {
+      const p = useEditorStore.getState().currentProjectId;
+      if (p) answerNowResearchSSE(p);
+    } else {
+      ws.sendAnswerNow();
+    }
+  }, [ws]);
+  const sendGetResearchStatus = useCallback(() => {
+    // Under SSE the stream replays research_status on connect — nothing to send.
+    if (!CHAT_SSE) ws.sendGetResearchStatus();
+  }, [ws]);
 
   // On mount (and after each reconnect), ask the backend whether a research
   // task is still running for this project. If yes, the WS handler flips
@@ -447,7 +545,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                     </div>
                   )}
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(msg.content, researchPapers, msg.citations)}</ReactMarkdown>
+                    <ResearchMarkdown content={msg.content} papers={researchPapers} citations={msg.citations} components={mdComponents} />
                   </div>
                   <div style={{ display: "flex", gap: 4, marginTop: 2, alignItems: "center" }}>
                     <button
@@ -505,9 +603,11 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
               <Sparkles size={12} />
             </div>
             <div style={{ flex: 1, fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)" }} className="research-md">
-              {/* No citation map mid-stream — numbers render as plain [n] until the
-                  final message arrives with its map; the fail-safe never wrong-links. */}
-              <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={mdComponents}>{linkCitations(researchStreaming, researchPapers)}</ReactMarkdown>
+              {/* Live markdown, re-parsed only ~10x/sec (throttledStreaming) so
+                  tables/bold/math render as they type without the per-token O(n²)
+                  re-parse that froze the tab. Citations are linked on the finalized
+                  message (above) — no [n]→paper map exists mid-stream. */}
+              <StreamingMarkdown content={throttledStreaming} components={mdComponents} />
             </div>
           </div>
         )}

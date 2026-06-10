@@ -18,6 +18,7 @@ from openai import AsyncOpenAI
 from rank_bm25 import BM25Okapi
 
 from app.config import settings
+from app.services.executors import run_cpu
 
 logger = logging.getLogger("review.knowledge_base")
 
@@ -398,6 +399,18 @@ def _build_review_summary(
 
 # ── Main builder ──────────────────────────────────────────────────────────────
 
+def _build_bm25_b64(texts: list[str]) -> tuple[str, int]:
+    """Pure-CPU: tokenize, build the BM25 index, pickle + base64-encode it.
+
+    Kept sync (no async/DB/Redis) so it can be offloaded via asyncio.to_thread —
+    BM25Okapi construction + pickle.dumps over hundreds of chunks blocks the loop.
+    """
+    tokenized = [text.lower().split() for text in texts]
+    bm25 = BM25Okapi(tokenized)
+    bm25_bytes = pickle.dumps(bm25)
+    return base64.b64encode(bm25_bytes).decode("ascii"), len(bm25_bytes)
+
+
 async def build_knowledge_base(
     latex: str,
     findings_json: str | None,
@@ -416,12 +429,13 @@ async def build_knowledge_base(
     # 1. Detect if LaTeX or PDF-extracted text
     is_latex = "\\begin{document}" in latex or "\\section" in latex
 
-    # 2. Parse into paragraph chunks
+    # 2. Parse into paragraph chunks — regex over the whole document is CPU-bound,
+    #    so run it off the event loop (keeps the server responsive during a review).
     if is_latex:
-        paper_chunks = _parse_latex_sections(latex)
+        paper_chunks = await run_cpu(_parse_latex_sections, latex)
         logger.info("Parsed LaTeX: %d paragraph chunks", len(paper_chunks))
     else:
-        paper_chunks = _parse_pdf_sections(latex)
+        paper_chunks = await run_cpu(_parse_pdf_sections, latex)
         logger.info("Parsed PDF text: %d paragraph chunks", len(paper_chunks))
 
     # 3. Collect review chunks
@@ -453,12 +467,10 @@ async def build_knowledge_base(
         for chunk in all_chunks:
             chunk["vector"] = []
 
-    # 5. Build BM25 index
-    tokenized = [text.lower().split() for text in texts]
-    bm25 = BM25Okapi(tokenized)
-    bm25_bytes = pickle.dumps(bm25)
-    bm25_b64 = base64.b64encode(bm25_bytes).decode("ascii")
-    logger.info("Built BM25 index (%d bytes serialized)", len(bm25_bytes))
+    # 5. Build BM25 index — construction + pickle is CPU-bound (this was a primary
+    #    event-loop blocker that hung POST /review); run it on a worker thread.
+    bm25_b64, bm25_len = await run_cpu(_build_bm25_b64, texts)
+    logger.info("Built BM25 index (%d bytes serialized)", bm25_len)
 
     # 6. Build review summary
     review_summary = _build_review_summary(meta_json, findings_json, strengths_json, venue, topic)

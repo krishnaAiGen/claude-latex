@@ -29,6 +29,7 @@ import { ReviewAgentsPanel, ReviewFindingsPanel, ReviewBenchmarksPanel } from "@
 import { fetchDocument, fetchUsage } from "@/lib/api";
 import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
 import { useEntitlements } from "@/hooks/useEntitlements";
+import { WebSocketProvider } from "@/components/WebSocketProvider";
 
 // fetch project metadata including role, name, mode, owner plan, and a
 // boolean for whether the owner has spendable credits. Mode + owner_plan
@@ -167,8 +168,15 @@ export default function EditorPage() {
   // Research mode: own clean layout — no sidebar, no writing/review tabs.
   // Collections are editor+ only, so commenters/viewers get a locked notice
   // instead of the research workspace (mirrors the backend 403 on research endpoints).
-  if (appMode === "research") {
-    return (
+  // One WebSocketProvider wraps BOTH branches so the socket survives mode
+  // switches (the ternary swaps children; the provider stays mounted). It sits
+  // just above the editor tree — below the project-id gate — so its connect
+  // effect runs AFTER the collab providers register (React runs child effects
+  // before parent effects), which is what makes onopen see the providers and
+  // sync immediately instead of racing them.
+  return (
+    <WebSocketProvider>
+      {appMode === "research" ? (
       <div className="h-screen flex flex-col">
         <Toolbar />
         <div className="flex-1 flex overflow-hidden">
@@ -190,10 +198,7 @@ export default function EditorPage() {
           )}
         </div>
       </div>
-    );
-  }
-
-  return (
+      ) : (
     <div className="h-screen flex flex-col">
       <Toolbar />
 
@@ -305,5 +310,7 @@ export default function EditorPage() {
 
       <StatusBar />
     </div>
+      )}
+    </WebSocketProvider>
   );
 }

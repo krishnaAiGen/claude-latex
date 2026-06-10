@@ -1615,7 +1615,7 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             q_vec = (await _embed_texts([question]))[0]
 
             await step("Retrieving context", "Hybrid cosine + BM25 search…", "var(--accent-2)")
-            sections = retrieve_sections(payload, q_vec, question, None)
+            sections = await asyncio.to_thread(retrieve_sections, payload, q_vec, question, None)
             names = ", ".join(s["name"] for s in sections) or "none"
             await step("Context ready", f"Using: {names}", "var(--ok)")
 

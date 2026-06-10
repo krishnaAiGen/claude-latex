@@ -6,6 +6,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { saveChatMessage, getPdfUrl, saveSnapshot } from "@/lib/api";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 import { kindForTag, type CollabKind } from "@/lib/yjs-provider";
+import { CHAT_SSE } from "@/lib/features";
 import type { WSMessage, ChatMessageData } from "@/lib/types";
 import * as Y from "yjs";
 
@@ -77,6 +78,11 @@ export function useWebSocket() {
   // snapshot so Rewind restores the doc to before the turn (undo), not after.
   // `locked` marks that the first edit's original has been captured.
   const editTurnBaselineRef = useRef<{ content: string; filePath: string; locked: boolean } | null>(null);
+  // The project this socket is bound to. Subscribed (not getState) so the
+  // connect effect re-fires when the id becomes available / changes. The hook is
+  // owned by a stable provider mounted just above the editor tree; gating connect
+  // on this id keeps mount order safe and reconnects cleanly on project switch.
+  const currentProjectId = useEditorStore((s) => s.currentProjectId);
 
   // Use getState() inside handlers to avoid stale closures and dependency churn.
   // This keeps `connect` stable (no deps) so the useEffect doesn't re-run.
@@ -120,8 +126,14 @@ export function useWebSocket() {
       // proposal for this thread. If the user pressed Stop, drain it (cancel_chat)
       // so the dropped card stays dropped; otherwise (network drop) re-surface it
       // (get_chat_status).
+      //
+      // Skipped entirely under CHAT_SSE: chat (and its reconnect/replay) lives on
+      // the SSE stream then, so the WS must NOT also probe/deliver chat state —
+      // doing so would double-surface the edit card. The WS is collab-only here.
       try {
-        if (pendingStopRef.current) {
+        if (CHAT_SSE) {
+          // collab-only socket — nothing chat-related to reconcile.
+        } else if (pendingStopRef.current) {
           pendingStopRef.current = false;
           _pendingDecision = null;  // user abandoned via Stop — drop any queued decision
           ws.send(JSON.stringify({ type: "cancel_chat" }));
@@ -164,6 +176,13 @@ export function useWebSocket() {
         window.location.href = "/login";
         return;
       }
+      // Only the CURRENT socket may schedule a reconnect. On intentional
+      // teardown (effect cleanup nulls wsRef) or replacement (StrictMode's
+      // double-invoke / project switch points wsRef at a new socket), a late
+      // onclose from the old socket sees wsRef pointing elsewhere and bails —
+      // so we never spawn a zombie/duplicate connection. This is what stops the
+      // connect→"closed before established"→reconnect churn.
+      if (wsRef.current !== ws) return;
       // Clear any prior pending reconnect so rapid close events don't compound
       // into multiple overlapping reconnect timers (each of which re-probes the
       // suspended run via get_chat_status).
@@ -762,12 +781,20 @@ export function useWebSocket() {
   }, [connect]);
 
   useEffect(() => {
+    // Wait for the project id before connecting — connect() reads it to build
+    // the socket URL and bails without it. Re-running when it appears (or
+    // changes) keeps mount order safe and reconnects on project switch.
+    if (!currentProjectId) return;
     connect();
     return () => {
+      // Intentional teardown: cancel any pending reconnect and drop the handle.
+      // Nulling wsRef makes the closing socket's onclose a no-op (the
+      // wsRef.current === ws guard), so cleanup can't trigger a reconnect.
       clearTimeout(reconnectTimeout.current);
       wsRef.current?.close();
+      wsRef.current = null;
     };
-  }, [connect]);
+  }, [connect, currentProjectId]);
 
   const sendResearchMessage = useCallback(
     (content: string, model?: string, editorContent?: string, paperId?: string) => {

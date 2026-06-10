@@ -552,6 +552,7 @@ Writing rules:
 - Use specific details from paper abstracts — never fabricate
 - If a paper's abstract is unavailable, say so
 - Write in well-formatted markdown
+- For math, use $...$ for inline and $$...$$ for display equations — never use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)
 
 General rules:
 - PAPER BUDGET: You have a session cap of 50 papers. Stop searching as soon as you have enough to answer the user's request well — don't max out the cap. If the user explicitly asks for more (e.g. "find 100 papers"), index up to the cap; the user will be prompted to continue for more.
@@ -836,7 +837,9 @@ async def run_research_agent(
                     "You are a research assistant. The user has clicked 'Answer Now' "
                     "to get an analysis from the papers currently indexed in their collection. "
                     "Do not propose further searches. Be honest about what's missing if the "
-                    "indexed set is insufficient."
+                    "indexed set is insufficient. For math, use $...$ for inline and $$...$$ for "
+                    "display equations — never use \\(...\\) or \\[...\\] (the chat renderer only "
+                    "parses dollar delimiters)."
                 )
                 synth_human = (
                     f"User's original request: {original_query}\n\n"

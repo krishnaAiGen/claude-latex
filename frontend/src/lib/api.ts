@@ -54,6 +54,151 @@ async function check402(res: Response): Promise<void> {
   throw new Error(detail?.message || "Payment required");
 }
 
+// ── Hybrid SSE chat (Phase 2; behind CHAT_SSE) ───────────────────────────────
+// The agent run is decoupled from the connection: start it with postChatRun,
+// watch it via openChatStream (SSE), and drive Accept/Reject/Stop with the POST
+// helpers. All correlate by thread_id server-side (derived from the JWT + project).
+
+export interface ChatRunContext {
+  selected_text?: string;
+  selection_range?: { start_line: number; end_line: number };
+  selection_context?: string;
+  comment_line?: number;
+  comment_text?: string;
+  active_file_path?: string | null;
+  attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
+}
+
+/** Start (or restart) the writing-mode agent run. Returns once accepted; events
+ *  arrive on the open SSE stream. Throws on 401/402 (auth / out-of-credits). */
+export async function postChatRun(
+  projectId: string,
+  content: string,
+  context: ChatRunContext,
+  model?: string | null,
+  collectionRefs?: { project_id: string; paper_id?: string }[],
+): Promise<{ thread_id: string }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/run`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs }),
+  });
+  check401(res);
+  await check402(res);
+  if (!res.ok) {
+    let msg = "Failed to start chat";
+    try { const b = await res.json(); msg = b?.message || b?.detail || msg; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+/** Accept / Reject a pending edit proposal — resumes the checkpointed run. */
+export async function postChatDecision(
+  projectId: string,
+  editId: string,
+  decision: "accept" | "reject" | "accept_all",
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/decision`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ edit_id: editId, decision }),
+  });
+  check401(res);
+  // 409 (no_pending_edit / stale_edit) is benign — the run already moved on.
+  if (!res.ok && res.status !== 409) throw new Error("Decision failed");
+}
+
+/** Cancel the current turn. */
+export async function postChatStop(projectId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stop`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+  });
+  check401(res);
+}
+
+/** Start a research-chat run over HTTP+SSE (events arrive on the open kind=research stream). */
+export async function postResearchRun(
+  projectId: string,
+  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; chat_history?: string | null },
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/run`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(body),
+  });
+  check401(res);
+  await check402(res);
+  if (!res.ok) throw new Error("Failed to start research");
+}
+
+/** Stop the current research run. */
+export async function postResearchStop(projectId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/stop`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  check401(res);
+}
+
+/** Ask the research agent to answer now from current state. */
+export async function postResearchAnswerNow(projectId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/answer_now`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  check401(res);
+}
+
+/** Start a review-chat run over HTTP+SSE (events arrive on the open kind=review stream). */
+export async function postReviewRun(projectId: string, reviewId: string, content: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/chat/run`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ review_id: reviewId, content }),
+  });
+  check401(res);
+  await check402(res);
+  if (!res.ok) throw new Error("Failed to start review chat");
+}
+
+/** Open the long-lived SSE stream for a project's chat thread and yield each
+ *  event. The run lives server-side, so the caller can simply re-open this on
+ *  drop to resume (the server replays the pending interrupt on connect). Pass an
+ *  AbortSignal to close it. */
+export async function* openChatStream(
+  projectId: string,
+  kind: "writing" | "research" | "review" = "writing",
+  signal?: AbortSignal,
+): AsyncGenerator<Record<string, unknown>> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stream?kind=${kind}`, {
+    headers: authHeaders(),
+    signal,
+  });
+  check401(res);
+  if (!res.ok || !res.body) throw new Error("Failed to open chat stream");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() ?? "";
+    for (const part of parts) {
+      // SSE comments (": keepalive") and non-data lines are ignored.
+      const line = part.split("\n").find((l) => l.startsWith("data: "));
+      if (line) {
+        try { yield JSON.parse(line.slice(6)); } catch { /* skip malformed */ }
+      }
+    }
+  }
+}
+
 // Auth APIs
 
 export async function signupApi(body: {

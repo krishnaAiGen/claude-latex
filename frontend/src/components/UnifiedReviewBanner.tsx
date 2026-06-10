@@ -5,6 +5,8 @@ import { Check, X, Sparkles, FileText, Zap } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { sendEditDecision } from "@/hooks/useWebSocket";
+import { decideChatSSE } from "@/hooks/useChatStream";
+import { CHAT_SSE } from "@/lib/features";
 import type { UnifiedReview } from "@/lib/types";
 
 /**
@@ -114,6 +116,15 @@ function ReviewActions({
 
   const decide = (decision: "accept" | "reject" | "accept_all") => {
     if (decidedFor.current === review.editId) return;  // already decided this card
+    if (CHAT_SSE) {
+      // Hybrid path: decision is an HTTP POST. decideChatSSE clears the card and
+      // shows the spinner; the open SSE stream delivers the resumed run's events.
+      // A POST can't be silently dropped like a WS frame, so no retry state needed.
+      decidedFor.current = review.editId;
+      const pid = useEditorStore.getState().currentProjectId;
+      if (pid) decideChatSSE(pid, review.editId, decision);
+      return;
+    }
     const result = sendEditDecision(review.editId, decision);
     if (result === "not_sent") {
       // Frame dropped — socket wasn't OPEN. Do NOT clear the card or set the decided

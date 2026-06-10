@@ -684,7 +684,9 @@ async def ask_paper(
                 question_vector = question_vectors[0] if question_vectors else []
 
                 yield _step("Retrieving context", "Scoring sections with hybrid search (cosine + BM25)…", "var(--accent-2)")
-                context_sections = retrieve_sections(payload, question_vector, query_text, body.page)
+                context_sections = await asyncio.to_thread(
+                    retrieve_sections, payload, question_vector, query_text, body.page
+                )
 
                 # Dump full retrieved chunks to terminal for hallucination triage.
                 logger.info("[ASK] === retrieved %d chunks ===", len(context_sections))

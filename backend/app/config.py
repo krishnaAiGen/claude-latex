@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     # legacy modify_latex / tool_agent / file_editor_agent routing is used.
     unified_agent: bool = False
 
+    # Hybrid transport rollout — when True, writing-mode AI chat runs over HTTP+SSE
+    # with the agent run decoupled from the connection (see app/routers/chat_stream.py),
+    # and the WebSocket carries only collaboration/presence. When False, chat stays on
+    # the WebSocket (the legacy `chat_message` path in ws.py). Off by default so the WS
+    # path remains the rollback until SSE is verified. Set CHAT_SSE=true in .env to enable.
+    chat_sse: bool = False
+
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
     docker_latex_image: str = "texlive/texlive:latest"
@@ -101,8 +108,16 @@ class Settings(BaseSettings):
             )
         return v
 
-    # Redis / Celery
+    # Redis / arq
     redis_url: str = "redis://localhost:6379/0"
+
+    # When True, the review pipeline runs on the arq worker process (restart-safe,
+    # isolated from the web event loop) instead of in-process asyncio.create_task.
+    # Requires the arq worker to be running (see app/workers/arq_worker.py and the
+    # docker-compose `review-worker` service). Default off so reviews keep working
+    # in-process (non-blocking after the Phase-A to_thread hardening) until the
+    # worker is deployed and this flag is flipped per-environment.
+    review_use_queue: bool = False
 
     # Rate limiting (slowapi, Redis-backed so limits hold across workers/replicas).
     # Values are slowapi limit strings; ";"-separate multiple windows. Tune via env.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useMemo, useCallback, useEffect } from "react";
+import { useState, useRef, useMemo, useCallback, useEffect, memo, type ComponentProps } from "react";
 import { Send, Plus, Clock, Square, Copy, FileCode, Sparkles } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -10,6 +10,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { useReviewChat } from "@/hooks/useReviewChat";
 import { REVIEW_AGENTS, PAPER_SECTIONS } from "@/lib/reviewConstants";
 import { preprocessLatex } from "@/lib/preprocessLatex";
+import { useThrottledValue } from "@/hooks/useThrottledValue";
 import FeedbackButtons from "@/components/FeedbackButtons";
 
 interface ChatMsg {
@@ -117,6 +118,23 @@ const mdComponents = {
     return <code {...props}>{children}</code>;
   },
 };
+
+// Live streaming bubble, re-parsed only when its THROTTLED content changes
+// (~10x/sec) rather than per token — avoids the O(n²) re-parse of the whole
+// growing string that froze the tab. preprocessLatex matches the finalized render.
+const ReviewStreamingMarkdown = memo(function ReviewStreamingMarkdown({
+  content,
+  components,
+}: {
+  content: string;
+  components: ComponentProps<typeof ReactMarkdown>["components"];
+}) {
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={components}>
+      {preprocessLatex(content)}
+    </ReactMarkdown>
+  );
+});
 
 function ReviewChatMessage({ m, findings, benchmarks, feedbackContext }: {
   m: ChatMsg;
@@ -239,6 +257,8 @@ export default function ReviewChat() {
     currentProjectId,
   } = useEditorStore();
   const { messages: chatMessages, streamingContent, isProcessing, sendMessage: sendReviewMessage, stopStreaming } = useReviewChat();
+  // Throttle live streaming text to ~10x/sec for markdown re-parse (see ReviewStreamingMarkdown).
+  const throttledStreaming = useThrottledValue(streamingContent, 100);
   const [panelWidth, setPanelWidth] = useState(380);
   const resizingRef = useRef(false);
 
@@ -391,9 +411,10 @@ export default function ReviewChat() {
               <div style={{ flex: 1, minWidth: 0 }}>
                 {streamingContent ? (
                   <div className="chat-markdown" style={{ fontSize: 13.5, color: "var(--ink-2)", lineHeight: 1.6 }}>
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
-                      {preprocessLatex(streamingContent)}
-                    </ReactMarkdown>
+                    {/* Live markdown re-parsed only ~10x/sec (throttledStreaming) so
+                        formatting renders as it types without the per-token O(n²)
+                        re-parse that froze the tab. */}
+                    <ReviewStreamingMarkdown content={throttledStreaming} components={mdComponents} />
                     <span style={{ display: "inline-block", width: 6, height: 14, background: "var(--accent-3)", marginLeft: 1, animation: "blink 0.8s step-end infinite", verticalAlign: "text-bottom" }} />
                   </div>
                 ) : (

@@ -104,7 +104,10 @@ async def run_review_pipeline(
             logger.info("[review:%s] using cached results from %s", review_id, cache_path.name)
             rlog._write(f"\n[{rlog._ts()}] CACHE HIT — loading from {cache_path.name}")
 
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            # Disk read + big json.loads is blocking — run it off the event loop.
+            cached = await asyncio.to_thread(
+                lambda: json.loads(cache_path.read_text(encoding="utf-8"))
+            )
 
             await publish_event({"type": "pipeline", "stage": "start", "pct": 2, "message": "Loading cached review results…"})
             await publish_event({"type": "benchmark_progress", "stage": "benchmark_fetch", "pct": 10, "message": f"Using {len(cached.get('benchmarks', []))} cached benchmark papers"})

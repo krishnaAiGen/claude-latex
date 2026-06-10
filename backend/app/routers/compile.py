@@ -2,9 +2,9 @@ import asyncio
 import logging
 import os
 import shutil
-import subprocess
 import tempfile
 import uuid
+from pathlib import Path
 from dataclasses import asdict
 from datetime import datetime, timezone
 
@@ -321,8 +321,8 @@ async def compile_version(
     tmp = tempfile.mkdtemp()
     try:
         tex_path = os.path.join(tmp, "main.tex")
-        with open(tex_path, "w", encoding="utf-8") as f:
-            f.write(body.latex_content)
+        # Disk write/read are blocking — run them off the event loop.
+        await asyncio.to_thread(Path(tex_path).write_text, body.latex_content, "utf-8")
 
         returncode, log = await _run_pdflatex(tmp, tex_path)
         pdf_path = os.path.join(tmp, "main.pdf")
@@ -330,7 +330,7 @@ async def compile_version(
         if returncode != 0 or not os.path.exists(pdf_path):
             raise HTTPException(status_code=422, detail=f"Compilation failed:\n{log[-2000:]}")
 
-        pdf_bytes = open(pdf_path, "rb").read()
+        pdf_bytes = await asyncio.to_thread(Path(pdf_path).read_bytes)
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
@@ -352,7 +352,8 @@ async def synctex_lookup(
     """Inverse SyncTeX: map a PDF coordinate (page, x, y in PDF points) to a source line."""
     owner_id = await _get_owner_id(db, project_id, user["id"])
     cache_dir = get_cache_dir(owner_id, project_id)
-    tex_path = _find_main_tex(cache_dir)
+    # _find_main_tex walks the dir and reads .tex files — run it off the loop.
+    tex_path = await asyncio.to_thread(_find_main_tex, cache_dir)
     stem = os.path.splitext(os.path.basename(tex_path))[0]
     pdf_path = os.path.join(cache_dir, f"{stem}.pdf")
     synctex_path = os.path.join(cache_dir, f"{stem}.synctex.gz")
@@ -368,14 +369,22 @@ async def synctex_lookup(
         raise HTTPException(status_code=503, detail="synctex not available on server.")
 
     try:
-        result = subprocess.run(
-            [synctex_bin, "edit", "-o", f"{page}:{x}:{y}:{pdf_path}"],
-            capture_output=True, text=True, timeout=5,
+        # Async subprocess so the synctex lookup doesn't block the event loop.
+        proc = await asyncio.create_subprocess_exec(
+            synctex_bin, "edit", "-o", f"{page}:{x}:{y}:{pdf_path}",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
-        logger.debug("synctex returncode: %d stdout: %s", result.returncode, result.stdout[:300])
+        try:
+            stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            stdout_b = b""
+        stdout = stdout_b.decode(errors="replace")
+        logger.debug("synctex returncode: %s stdout: %s", proc.returncode, stdout[:300])
         result_line = None
         result_col = None
-        for ln in result.stdout.splitlines():
+        for ln in stdout.splitlines():
             if ln.startswith("Line:"):
                 try:
                     result_line = int(ln[5:])

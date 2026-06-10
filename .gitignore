@@ -37,6 +37,7 @@ migration/
 
 # Claude Code (local workspace)
 .claude/
+.test/
 
 # Storage & Cache
 backend/storage/
