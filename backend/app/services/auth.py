@@ -29,7 +29,7 @@ def hash_otp(otp: str) -> str:
     return hashlib.sha256(otp.encode()).hexdigest()
 
 
-def send_otp_email(email: str, otp: str, name: str | None = None) -> None:
+def send_otp_email(email: str, otp: str, name: str | None = None, purpose: str = "signup") -> None:
     if not settings.resend_api_key:
         logger.warning("RESEND_API_KEY not set — OTP email not sent (otp=%s)", otp)
         return
@@ -37,16 +37,24 @@ def send_otp_email(email: str, otp: str, name: str | None = None) -> None:
         import resend
         resend.api_key = settings.resend_api_key
         display = name or email.split("@")[0]
+        if purpose == "reset":
+            subject = "Reset your password"
+            heading = f"Hi {display} — reset your password"
+            intro = f"Use the code below to reset your password. It expires in {OTP_EXPIRY_MINUTES} minutes."
+        else:
+            subject = "Your verification code"
+            heading = f"Hi {display} — verify your email"
+            intro = f"Use the code below to complete sign-up. It expires in {OTP_EXPIRY_MINUTES} minutes."
         resend.Emails.send({
             "from": "noreply@thesailab.com",
             "to": email,
-            "subject": "Your verification code",
+            "subject": subject,
             "html": f"""<!DOCTYPE html>
 <html>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f8f8f8;margin:0;padding:40px 20px;">
   <div style="max-width:480px;margin:0 auto;background:#fff;border-radius:12px;padding:40px;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
-    <h1 style="font-size:22px;color:#111;margin:0 0 8px;">Hi {display} — verify your email</h1>
-    <p style="color:#666;font-size:14px;margin:0 0 28px;">Use the code below to complete sign-up. It expires in {OTP_EXPIRY_MINUTES} minutes.</p>
+    <h1 style="font-size:22px;color:#111;margin:0 0 8px;">{heading}</h1>
+    <p style="color:#666;font-size:14px;margin:0 0 28px;">{intro}</p>
     <div style="background:#f3f0ff;border:2px solid #7c3aed;border-radius:10px;padding:24px;text-align:center;letter-spacing:14px;font-size:40px;font-weight:700;font-family:monospace;color:#5b21b6;">
       {otp}
     </div>

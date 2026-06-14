@@ -236,6 +236,39 @@ export async function resendOtpApi(email: string) {
   return data;
 }
 
+export async function forgotPasswordApi(email: string) {
+  const res = await fetch(`${API_BASE}/api/auth/forgot-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  const data = await res.json().catch(() => ({ detail: "Failed to send reset code" }));
+  if (!res.ok) throw new Error(data.detail || "Failed to send reset code");
+  return data;
+}
+
+export async function verifyResetOtpApi(email: string, otp: string) {
+  const res = await fetch(`${API_BASE}/api/auth/verify-reset-otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, otp }),
+  });
+  const data = await res.json().catch(() => ({ detail: "Verification failed" }));
+  if (!res.ok) throw new Error(data.detail || "Verification failed");
+  return data;
+}
+
+export async function resetPasswordApi(email: string, otp: string, newPassword: string) {
+  const res = await fetch(`${API_BASE}/api/auth/reset-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, otp, new_password: newPassword }),
+  });
+  const data = await res.json().catch(() => ({ detail: "Password reset failed" }));
+  if (!res.ok) throw new Error(data.detail || "Password reset failed");
+  return data;
+}
+
 export async function loginApi(email: string, password: string) {
   const res = await fetch(`${API_BASE}/api/auth/login`, {
     method: "POST",
