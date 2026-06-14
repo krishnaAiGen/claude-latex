@@ -3,11 +3,11 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { GoogleLogin } from "@react-oauth/google";
-import { loginApi, googleAuthApi, signupApi, verifyOtpApi, resendOtpApi, submitOnboarding } from "@/lib/api";
+import { loginApi, googleAuthApi, signupApi, verifyOtpApi, resendOtpApi, submitOnboarding, forgotPasswordApi, verifyResetOtpApi, resetPasswordApi } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
 
 type Mode = "signin" | "signup";
-type AuthStep = "credentials" | "org" | "otp";
+type AuthStep = "credentials" | "org" | "otp" | "reset_email" | "reset_otp" | "reset_password";
 
 // User shape the auth APIs return — we only consume a subset, but typing this here
 // lets `redirectAfterAuth` decide whether to show the inline completion step.
@@ -96,7 +96,7 @@ function OtpInput({ value, onChange }: { value: string; onChange: (v: string) =>
   );
 }
 
-function ResendButton({ email, onResent }: { email: string; onResent: (msg: string) => void }) {
+function ResendButton({ email, onResent, onResend }: { email: string; onResent: (msg: string) => void; onResend?: (email: string) => Promise<unknown> }) {
   const [countdown, setCountdown] = useState(60);
   const [resending, setResending] = useState(false);
 
@@ -109,7 +109,7 @@ function ResendButton({ email, onResent }: { email: string; onResent: (msg: stri
   const handleResend = async () => {
     setResending(true);
     try {
-      await resendOtpApi(email);
+      await (onResend ?? resendOtpApi)(email);
       setCountdown(60);
       onResent("New code sent — check your inbox");
     } catch (e: unknown) {
@@ -175,6 +175,8 @@ export default function HeroAuthCard() {
   const [orgRole, setOrgRole] = useState("");
   const [institution, setInstitution] = useState("");
   const [otp, setOtp] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [err, setErr] = useState("");
@@ -219,7 +221,11 @@ export default function HeroAuthCard() {
     e.preventDefault();
     setErr(""); setInfo("");
 
-    if (mode === "signin") {
+    // The reset flow runs while mode stays "signin", so handle its steps before
+    // the sign-in branch below would otherwise intercept the submit.
+    const inResetFlow = authStep === "reset_email" || authStep === "reset_otp" || authStep === "reset_password";
+
+    if (mode === "signin" && !inResetFlow) {
       if (!email || !password) { setErr("Fill in all fields"); return; }
       if (!isValidEmail(email)) { setErr("Enter a valid email address"); return; }
       setLoading(true);
@@ -229,6 +235,49 @@ export default function HeroAuthCard() {
         redirectAfterAuth(data.user);
       } catch (e: unknown) {
         setErr(e instanceof Error ? e.message : "Sign in failed");
+      } finally { setLoading(false); }
+      return;
+    }
+
+    if (authStep === "reset_email") {
+      if (!email) { setErr("Enter your email"); return; }
+      if (!isValidEmail(email)) { setErr("Enter a valid email address"); return; }
+      setLoading(true);
+      try {
+        await forgotPasswordApi(email);
+        setOtp("");
+        setAuthStep("reset_otp");
+        setInfo(`If an account exists, we sent a 6-digit code to ${email}`);
+      } catch (e: unknown) {
+        setErr(e instanceof Error ? e.message : "Failed to send reset code");
+      } finally { setLoading(false); }
+      return;
+    }
+
+    if (authStep === "reset_otp") {
+      if (otp.length < 6) { setErr("Enter the 6-digit code from your email"); return; }
+      setLoading(true);
+      try {
+        await verifyResetOtpApi(email, otp);
+        setNewPassword("");
+        setConfirmPassword("");
+        setAuthStep("reset_password");
+      } catch (e: unknown) {
+        setErr(e instanceof Error ? e.message : "Verification failed");
+      } finally { setLoading(false); }
+      return;
+    }
+
+    if (authStep === "reset_password") {
+      if (newPassword.length < 8) { setErr("Password must be at least 8 characters"); return; }
+      if (newPassword !== confirmPassword) { setErr("Passwords don't match"); return; }
+      setLoading(true);
+      try {
+        const data = await resetPasswordApi(email, otp, newPassword);
+        setAuth(data.user, data.token);
+        redirectAfterAuth(data.user);
+      } catch (e: unknown) {
+        setErr(e instanceof Error ? e.message : "Password reset failed");
       } finally { setLoading(false); }
       return;
     }
@@ -290,7 +339,7 @@ export default function HeroAuthCard() {
         setErr(e instanceof Error ? e.message : "Verification failed");
       } finally { setLoading(false); }
     }
-  }, [mode, authStep, email, password, name, org, orgRole, institution, otp, completeProfile, setAuth, redirectAfterAuth, goAfterAuth, router]);
+  }, [mode, authStep, email, password, name, org, orgRole, institution, otp, newPassword, confirmPassword, completeProfile, setAuth, redirectAfterAuth, goAfterAuth, router]);
 
   // Skip the "Welcome back" short-circuit when we're mid-completion: a Google OAuth
   // user is technically logged in (setAuth already fired) but still owes us their org
@@ -326,6 +375,15 @@ export default function HeroAuthCard() {
 
   const steps: AuthStep[] = ["credentials", "org", "otp"];
   const currentStepIndex = steps.indexOf(authStep);
+  const inReset = authStep === "reset_email" || authStep === "reset_otp" || authStep === "reset_password";
+
+  // Leave the reset flow and return to the sign-in form.
+  const backToSignIn = () => {
+    setAuthStep("credentials");
+    setMode("signin");
+    setOtp(""); setNewPassword(""); setConfirmPassword("");
+    setErr(""); setInfo("");
+  };
 
   return (
     <form
@@ -391,8 +449,9 @@ export default function HeroAuthCard() {
       )}
 
       {/* Segmented control — Sign in / Create account. Hidden during inline profile
-          completion since the choice doesn't apply (the user is already authed). */}
-      {!completeProfile && (
+          completion since the choice doesn't apply (the user is already authed),
+          and during the password-reset flow which is its own self-contained path. */}
+      {!completeProfile && !inReset && (
       <div
         role="tablist"
         style={{
@@ -448,21 +507,27 @@ export default function HeroAuthCard() {
         }}
       >
         {completeProfile ? <>One more thing.</>
-          : mode === "signin" ? <>Sign in to your <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>workspace</em>.</>
-            : authStep === "credentials" ? <>Start a <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>draft</em>.</>
-              : authStep === "org" ? "Where do you write?"
-                : "Check your inbox."}
+          : authStep === "reset_email" ? <>Reset your <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>password</em>.</>
+            : authStep === "reset_otp" ? "Check your inbox."
+              : authStep === "reset_password" ? "Set a new password."
+                : mode === "signin" ? <>Sign in to your <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>workspace</em>.</>
+                  : authStep === "credentials" ? <>Start a <em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>draft</em>.</>
+                    : authStep === "org" ? "Where do you write?"
+                      : "Check your inbox."}
       </h2>
       <p style={{ color: "var(--ink-3)", fontSize: 13, lineHeight: 1.5, margin: "0 0 22px" }}>
         {completeProfile ? "Tell us where you work so we can route you to the right venue templates."
-          : mode === "signin" ? "Pick up a paper where you left off."
-            : authStep === "credentials" ? "500 one-time credits on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more."
-              : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
-                : info || `We emailed a 6-digit code to ${email}.`}
+          : authStep === "reset_email" ? "Enter your email and we'll send you a 6-digit code to reset your password."
+            : authStep === "reset_otp" ? (info || `We emailed a 6-digit code to ${email}.`)
+              : authStep === "reset_password" ? "Choose a new password for your account."
+                : mode === "signin" ? "Pick up a paper where you left off."
+                  : authStep === "credentials" ? "500 one-time credits on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more."
+                    : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
+                      : info || `We emailed a 6-digit code to ${email}.`}
       </p>
 
       {/* Step 1: credentials */}
-      {(mode === "signin" || authStep === "credentials") && (
+      {(mode === "signin" || authStep === "credentials") && !inReset && (
         <>
           {mode === "signup" && (
             <label className="fadein" style={{ display: "block", marginBottom: 14 }}>
@@ -495,7 +560,7 @@ export default function HeroAuthCard() {
               {mode === "signin" && (
                 <a
                   href="#"
-                  onClick={(e) => e.preventDefault()}
+                  onClick={(e) => { e.preventDefault(); setErr(""); setInfo(""); setOtp(""); setAuthStep("reset_email"); }}
                   style={{ color: "var(--accent)", textDecoration: "none", fontSize: 11, fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: ".06em" }}
                 >
                   Forgot?
@@ -584,8 +649,61 @@ export default function HeroAuthCard() {
         </div>
       )}
 
+      {/* Reset step 1: email */}
+      {authStep === "reset_email" && (
+        <label className="fadein" style={{ display: "block", marginBottom: 6 }}>
+          <div style={fieldLabelStyle}>Email</div>
+          <input
+            style={fieldInputStyle}
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="ada@analytic-engine.org"
+            autoFocus
+          />
+        </label>
+      )}
+
+      {/* Reset step 2: OTP */}
+      {authStep === "reset_otp" && (
+        <div className="fadein">
+          <OtpInput value={otp} onChange={setOtp} />
+          <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 8, marginTop: 18 }}>
+            <span style={{ fontSize: 12, color: "var(--ink-4)" }}>Didn&rsquo;t get it?</span>
+            <ResendButton email={email} onResend={forgotPasswordApi} onResent={(msg) => { setInfo(msg); setErr(""); }} />
+          </div>
+        </div>
+      )}
+
+      {/* Reset step 3: new password */}
+      {authStep === "reset_password" && (
+        <div className="fadein">
+          <label style={{ display: "block", marginBottom: 14 }}>
+            <div style={fieldLabelStyle}>New password</div>
+            <input
+              style={fieldInputStyle}
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="At least 8 characters"
+              autoFocus
+            />
+          </label>
+          <label style={{ display: "block", marginBottom: 6 }}>
+            <div style={fieldLabelStyle}>Confirm new password</div>
+            <input
+              style={fieldInputStyle}
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="••••••••"
+            />
+          </label>
+        </div>
+      )}
+
       {err && <div style={{ fontSize: 12, color: "var(--err)", marginTop: 10 }}>{err}</div>}
-      {!err && info && authStep !== "otp" && <div style={{ fontSize: 12, color: "var(--ok)", marginTop: 10 }}>{info}</div>}
+      {!err && info && authStep !== "otp" && authStep !== "reset_otp" && <div style={{ fontSize: 12, color: "var(--ok)", marginTop: 10 }}>{info}</div>}
 
       <button
         type="submit"
@@ -596,14 +714,30 @@ export default function HeroAuthCard() {
         {loading
           ? <><span className="td" /><span className="td" /><span className="td" /></>
           : completeProfile ? <>Finish setup →</>
-            : mode === "signin" ? <>Sign in →</>
-              : authStep === "credentials" ? <>Continue →</>
-                : authStep === "org" ? <>Send verification code →</>
-                  : <>Verify & enter →</>}
+            : authStep === "reset_email" ? <>Send reset code →</>
+              : authStep === "reset_otp" ? <>Verify code →</>
+                : authStep === "reset_password" ? <>Update password →</>
+                  : mode === "signin" ? <>Sign in →</>
+                    : authStep === "credentials" ? <>Continue →</>
+                      : authStep === "org" ? <>Send verification code →</>
+                        : <>Verify & enter →</>}
       </button>
 
+      {/* Back to sign in — visible throughout the password-reset flow */}
+      {inReset && (
+        <div style={{ textAlign: "center", marginTop: 16 }}>
+          <button
+            type="button"
+            onClick={backToSignIn}
+            style={{ background: "none", border: "none", cursor: "pointer", fontSize: 12, color: "var(--ink-3)", padding: 0, fontFamily: "var(--font-ui)" }}
+          >
+            ← Back to sign in
+          </button>
+        </div>
+      )}
+
       {/* OAuth — shown only on credentials step */}
-      {(mode === "signin" || authStep === "credentials") && (
+      {(mode === "signin" || authStep === "credentials") && !inReset && (
         <>
           <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "22px 0 16px", color: "var(--ink-4)", fontSize: 10, fontFamily: "var(--font-mono)", letterSpacing: ".12em" }}>
             <div style={{ flex: 1, height: 1, background: "var(--rule)" }} />

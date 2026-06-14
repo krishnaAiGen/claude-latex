@@ -22,6 +22,7 @@ from app.services.auth import (
     verify_google_token,
     set_otp,
     hash_otp,
+    hash_password,
     send_otp_email,
     OTP_MAX_ATTEMPTS,
     OTP_RESEND_COOLDOWN_SECONDS,
@@ -224,6 +225,102 @@ async def resend_otp(body: ResendOtpRequest, db: AsyncSession = Depends(get_db))
     otp = await set_otp(db, user)
     send_otp_email(body.email, otp, user.name)
     return {"message": "Verification code sent"}
+
+
+# ─── Forgot / reset password (OTP-based) ─────────────────────────────────────
+
+# Shared validation for the verify + reset steps. Returns the user on success or
+# raises the same HTTP errors as /auth/verify-otp. Does NOT clear the OTP — the
+# verify step is advisory and reset re-checks, so the code must survive both.
+async def _validate_reset_otp(db: AsyncSession, email: str, otp: str) -> User:
+    user = await get_user_by_email(db, email)
+    if not user or not user.otp_code or not user.otp_expires_at:
+        raise HTTPException(status_code=400, detail="Invalid or expired code — request a new one")
+
+    now = datetime.now(timezone.utc)
+    if now > user.otp_expires_at:
+        raise HTTPException(status_code=400, detail="Code expired — request a new one")
+    if user.otp_attempts >= OTP_MAX_ATTEMPTS:
+        raise HTTPException(status_code=429, detail="Too many incorrect attempts — request a new code")
+
+    if hash_otp(otp.strip()) != user.otp_code:
+        user.otp_attempts += 1
+        await db.commit()
+        remaining = OTP_MAX_ATTEMPTS - user.otp_attempts
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incorrect code — {remaining} attempt{'s' if remaining != 1 else ''} remaining",
+        )
+    return user
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+@router.post("/auth/forgot-password")
+@limiter.limit(settings.rate_limit_signup)
+async def forgot_password(request: Request, body: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+    # Generic response regardless of whether the account exists — don't leak which
+    # emails are registered. Only actually send a code when we have a matching user
+    # and the resend cooldown has elapsed.
+    generic = {"message": "If an account exists, a reset code has been sent"}
+    user = await get_user_by_email(db, body.email)
+    if not user:
+        return generic
+
+    now = datetime.now(timezone.utc)
+    if user.otp_last_sent_at:
+        elapsed = (now - user.otp_last_sent_at).total_seconds()
+        if elapsed < OTP_RESEND_COOLDOWN_SECONDS:
+            return generic
+
+    otp = await set_otp(db, user)
+    send_otp_email(body.email, otp, user.name, purpose="reset")
+    return generic
+
+
+class VerifyResetOtpRequest(BaseModel):
+    email: EmailStr
+    otp: str
+
+
+@router.post("/auth/verify-reset-otp")
+@limiter.limit(settings.rate_limit_verify_otp)
+async def verify_reset_otp(request: Request, body: VerifyResetOtpRequest, db: AsyncSession = Depends(get_db)):
+    # Validate the code without consuming it; the UI uses this to gate the
+    # new-password screen behind a correct code. /auth/reset-password re-checks.
+    await _validate_reset_otp(db, body.email, body.otp)
+    return {"valid": True}
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    otp: str
+    new_password: str
+
+
+@router.post("/auth/reset-password")
+@limiter.limit(settings.rate_limit_verify_otp)
+async def reset_password(request: Request, body: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    if len(body.new_password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+
+    user = await _validate_reset_otp(db, body.email, body.otp)
+
+    # ✓ Valid code — set the new password, confirm the email (the emailed code
+    # proves ownership), and clear the OTP so it can't be replayed.
+    user.password = hash_password(body.new_password)
+    user.is_verified = True
+    user.otp_code = None
+    user.otp_expires_at = None
+    user.otp_attempts = 0
+    user.otp_last_sent_at = None
+    await db.commit()
+    await db.refresh(user)
+
+    token = create_token(str(user.id))
+    return {"token": token, "user": _user_dict(user)}
 
 
 # ─── Login ────────────────────────────────────────────────────────────────────
