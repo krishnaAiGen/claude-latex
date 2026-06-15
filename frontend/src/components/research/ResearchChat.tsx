@@ -20,7 +20,9 @@ import {
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
 import FeedbackButtons from "@/components/FeedbackButtons";
-import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
+import { fetchResearchChatHistory, saveResearchChatHistory, fetchChats, createChat } from "@/lib/api";
+import { MULTI_CHAT } from "@/lib/features";
+import ResearchChatSwitcher from "./ResearchChatSwitcher";
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
 import type { ChatMessageData, CitationRef } from "@/lib/types";
@@ -209,6 +211,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     isResearchProcessing, setResearchProcessing,
     researchToolSteps, clearResearchToolSteps, researchPapers,
     researchEditorInstance,
+    setResearchChats, activeResearchChatId, setActiveResearchChatId,
     user,
     selectedModel,
     setSelectedModel,
@@ -365,12 +368,38 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     }
   }, [activePaper]);
 
-  // Load history whenever projectId changes — clears old messages first
+  // Multi-chat: load this project's research conversations and pick an active
+  // one (lazy-creating a default if none). No-op when the flag is off.
   useEffect(() => {
-    if (loadedProjectRef.current === projectId) return; // already loaded this project
-    loadedProjectRef.current = projectId;
-    setResearchChatMessages([]); // clear previous project's messages immediately
-    fetchResearchChatHistory(projectId).then((r) => {
+    if (!MULTI_CHAT || !projectId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { chats } = await fetchChats(projectId, "research");
+        if (cancelled) return;
+        if (chats.length === 0) {
+          const created = await createChat(projectId, { mode: "research", title: "Chat 1" });
+          if (cancelled) return;
+          setResearchChats([created]);
+          setActiveResearchChatId(created.id);
+        } else {
+          setResearchChats(chats);
+          const cur = useEditorStore.getState().activeResearchChatId;
+          if (!chats.some((c) => c.id === cur)) setActiveResearchChatId(chats[0].id);
+        }
+      } catch { /* ignore */ }
+    })();
+    return () => { cancelled = true; };
+  }, [projectId, setResearchChats, setActiveResearchChatId]);
+
+  // Load history when the project or active chat changes — clears old messages first.
+  useEffect(() => {
+    if (MULTI_CHAT && !activeResearchChatId) return; // wait for a chat selection
+    const key = MULTI_CHAT ? `${projectId}:${activeResearchChatId}` : projectId;
+    if (loadedProjectRef.current === key) return;
+    loadedProjectRef.current = key;
+    setResearchChatMessages([]); // clear previous conversation's messages immediately
+    fetchResearchChatHistory(projectId, MULTI_CHAT ? activeResearchChatId : undefined).then((r) => {
       if (r.messages.length > 0) {
         setResearchChatMessages(r.messages.map((m) => ({
           id: crypto.randomUUID(),
@@ -382,12 +411,13 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
         })));
       }
     }).catch(() => { });
-  }, [projectId, setResearchChatMessages]);
+  }, [projectId, activeResearchChatId, setResearchChatMessages]);
 
   // Persist chat history whenever messages change (debounced)
   useEffect(() => {
-    // Only save when we're fully loaded for this project and have messages
-    if (loadedProjectRef.current !== projectId || researchChatMessages.length === 0) return;
+    // Only save when we're fully loaded for this conversation and have messages
+    const key = MULTI_CHAT ? `${projectId}:${activeResearchChatId}` : projectId;
+    if (loadedProjectRef.current !== key || researchChatMessages.length === 0) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       saveResearchChatHistory(projectId, researchChatMessages.map((m) => ({
@@ -396,10 +426,10 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
         timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
         ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
         ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
-      })));
+      })), MULTI_CHAT ? activeResearchChatId : undefined);
     }, 1000);
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
-  }, [projectId, researchChatMessages]);
+  }, [projectId, activeResearchChatId, researchChatMessages]);
 
   // Auto-scroll
   useEffect(() => {
@@ -465,16 +495,20 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     <div style={{ height: "100%", display: "flex", flexDirection: "column", overflow: "hidden", background: "var(--bg)" }}>
       {/* Header */}
       <div style={{ padding: "10px 12px", borderBottom: "1px solid var(--rule)", display: "flex", flexDirection: "column", gap: 8 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)", display: "flex", alignItems: "center", gap: 6 }}>
-            <Sparkles size={13} style={{ color: "var(--accent)" }} />
-            Research assistant
+        {MULTI_CHAT ? (
+          <ResearchChatSwitcher projectId={projectId} />
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)", display: "flex", alignItems: "center", gap: 6 }}>
+              <Sparkles size={13} style={{ color: "var(--accent)" }} />
+              Research assistant
+            </div>
+            <div style={{ display: "flex", gap: 4 }}>
+              <button className="btn ghost icon sm" title="New chat"><Plus size={12} /></button>
+              <button className="btn ghost icon sm" title="More"><MoreHorizontal size={12} /></button>
+            </div>
           </div>
-          <div style={{ display: "flex", gap: 4 }}>
-            <button className="btn ghost icon sm" title="New chat"><Plus size={12} /></button>
-            <button className="btn ghost icon sm" title="More"><MoreHorizontal size={12} /></button>
-          </div>
-        </div>
+        )}
         <div style={{ fontSize: 10.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
           Search papers, brainstorm directions, draft sections — all in one conversation.
         </div>

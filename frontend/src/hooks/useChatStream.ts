@@ -199,7 +199,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
         const didEdit = _editAppliedThisTurn;
         const baseline = _turnBaseline;
         _editAppliedThisTurn = false;
-        saveChatMessage(pid, "assistant", message)
+        saveChatMessage(pid, "assistant", message, undefined, store.activeWritingChatId)
           .then(({ id: serverMsgId }) => {
             store.setMessageServerId(assistantMsg.id, serverMsgId);
             if (didEdit && baseline) {
@@ -265,6 +265,7 @@ export async function sendChatMessageSSE(
   context: ChatRunContext,
   model?: string | null,
   collectionRefs?: { project_id: string; paper_id?: string }[],
+  chatId?: string | null,
 ): Promise<void> {
   const store = useEditorStore.getState();
   store.setAgentProcessing(true);
@@ -273,7 +274,7 @@ export async function sendChatMessageSSE(
   store.clearStreamingContent();
   seedTurnBaseline();
   try {
-    await postChatRun(projectId, content, context, model, collectionRefs);
+    await postChatRun(projectId, content, context, model, collectionRefs, chatId ?? store.activeWritingChatId);
   } catch (e) {
     // 402 redirects inside postChatRun; other failures surface as an error bubble.
     store.setAgentProcessing(false);
@@ -294,7 +295,7 @@ export async function decideChatSSE(
   store.setUnifiedReview(null);
   store.setAgentProcessing(true);
   try {
-    await postChatDecision(projectId, editId, decision === "accept_all" ? "accept" : decision);
+    await postChatDecision(projectId, editId, decision === "accept_all" ? "accept" : decision, store.activeWritingChatId);
   } catch {
     /* benign — the run may have already moved on; stream events reconcile */
   }
@@ -304,7 +305,7 @@ export async function decideChatSSE(
 export async function stopChatSSE(projectId: string): Promise<void> {
   const store = useEditorStore.getState();
   try {
-    await postChatStop(projectId);
+    await postChatStop(projectId, store.activeWritingChatId);
   } finally {
     store.setAgentProcessing(false);
     store.clearStreamingContent();
@@ -319,10 +320,13 @@ export async function stopChatSSE(projectId: string): Promise<void> {
  */
 export function useChatStream(enabled: boolean): void {
   const currentProjectId = useEditorStore((s) => s.currentProjectId);
+  const activeChatId = useEditorStore((s) => s.activeWritingChatId);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!enabled || !currentProjectId) return;
+    // Don't open a stream for an optimistic placeholder chat — wait for its real id.
+    if (activeChatId?.startsWith("temp-")) return;
     let stopped = false;
     const ac = new AbortController();
     abortRef.current = ac;
@@ -331,7 +335,7 @@ export function useChatStream(enabled: boolean): void {
       let delay = 1000;
       while (!stopped) {
         try {
-          for await (const ev of openChatStream(currentProjectId, "writing", ac.signal)) {
+          for await (const ev of openChatStream(currentProjectId, "writing", ac.signal, activeChatId)) {
             dispatchChatSSE(ev);
           }
         } catch {
@@ -348,7 +352,7 @@ export function useChatStream(enabled: boolean): void {
       ac.abort();
       abortRef.current = null;
     };
-  }, [enabled, currentProjectId]);
+  }, [enabled, currentProjectId, activeChatId]);
 }
 
 // ── Research chat over SSE (kind="research") ─────────────────────────────────
@@ -495,6 +499,9 @@ function useModeSSEStream(
   dispatch: (data: Record<string, unknown>) => void,
 ): void {
   const currentProjectId = useEditorStore((s) => s.currentProjectId);
+  // Namespace the stream by the active conversation so each chat/session gets
+  // its own SSE channel (research → activeResearchChatId, review → session).
+  const activeId = useEditorStore((s) => (kind === "research" ? s.activeResearchChatId : s.activeReviewSessionId));
   useEffect(() => {
     if (!enabled || !currentProjectId) return;
     let stopped = false;
@@ -503,7 +510,7 @@ function useModeSSEStream(
       let delay = 1000;
       while (!stopped) {
         try {
-          for await (const ev of openChatStream(currentProjectId, kind, ac.signal)) {
+          for await (const ev of openChatStream(currentProjectId, kind, ac.signal, activeId)) {
             dispatch(ev);
           }
         } catch {
@@ -518,7 +525,7 @@ function useModeSSEStream(
       stopped = true;
       ac.abort();
     };
-  }, [enabled, currentProjectId, kind, dispatch]);
+  }, [enabled, currentProjectId, kind, dispatch, activeId]);
 }
 
 export function useResearchChatStream(enabled: boolean): void {
@@ -547,6 +554,7 @@ export async function sendResearchMessageSSE(
       model: store.selectedModel,
       paper_id: paperId,
       chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
+      chat_id: store.activeResearchChatId,
     });
   } catch {
     store.setResearchProcessing(false);
@@ -559,7 +567,7 @@ export const answerNowResearchSSE = (projectId: string) => postResearchAnswerNow
 /** Send a review-chat message over HTTP+SSE. */
 export async function sendReviewMessageSSE(projectId: string, reviewId: string, content: string): Promise<void> {
   try {
-    await postReviewRun(projectId, reviewId, content);
+    await postReviewRun(projectId, reviewId, content, useEditorStore.getState().activeReviewSessionId);
   } catch {
     const store = useEditorStore.getState();
     store.setReviewChatProcessing(false);

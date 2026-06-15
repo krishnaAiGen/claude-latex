@@ -14,3 +14,10 @@ export const SOURCE_CONTROL_ENABLED = false;
 // MUST match the backend `settings.chat_sse` flag. Driven by NEXT_PUBLIC_CHAT_SSE so
 // it can be toggled per-environment without a code change; defaults off (WS = rollback).
 export const CHAT_SSE = process.env.NEXT_PUBLIC_CHAT_SSE === "true";
+
+// MULTI_CHAT — multiple conversations per project (writing/research/review). When
+// false the UI shows a single chat per mode and the client uses the legacy flat
+// message routes (which resolve a single default chat server-side). Defaults ON;
+// set NEXT_PUBLIC_MULTI_CHAT="false" to roll back. Note: multi-chat writing runs
+// require CHAT_SSE=true (the legacy WS path stays single-chat).
+export const MULTI_CHAT = process.env.NEXT_PUBLIC_MULTI_CHAT !== "false";

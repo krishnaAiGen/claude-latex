@@ -441,16 +441,29 @@ async def save_content(
 # ─── Research Chat History (S3) ─────────────────────────────────────────────
 
 def _chat_history_key(user_id: str, project_id: str) -> str:
+    """Legacy single-thread key. Preserved so pre-multi-chat conversations are
+    inherited by the project's first/default research chat (copied to a per-chat
+    key when that chat is created — see app.routers.chats)."""
     return f"research/{user_id}/{project_id}/chat_history.json"
+
+
+def research_chat_key(user_id: str, project_id: str, chat_id: str | None) -> str:
+    """Per-chat key. Multi-chat: each research conversation gets its own S3 blob.
+    `chat_id=None` falls back to the legacy shared key."""
+    if not chat_id:
+        return _chat_history_key(user_id, project_id)
+    return f"research/{user_id}/{project_id}/chats/{chat_id}.json"
 
 
 @router.get("/projects/{project_id}/research/chat/history")
 async def get_chat_history(
     project_id: str,
+    chat_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return the project's shared research brainstorm thread.
+    """Return a research brainstorm thread (per `chat_id`, communal across
+    owner + editors).
 
     Research mode treats the chat as a communal log among owner + editors
     (different from writing/review chat, which is per-user private). All
@@ -465,7 +478,7 @@ async def get_chat_history(
         # is already gated to read-only by useEntitlements.
         return {"messages": []}
 
-    key = _chat_history_key(owner_id, project_id)
+    key = research_chat_key(owner_id, project_id, chat_id)
     try:
         data = json.loads((await aget_object_bytes(key)).decode("utf-8"))
         return {"messages": data.get("messages", [])}
@@ -481,10 +494,11 @@ class SaveChatHistoryRequest(BaseModel):
 async def save_chat_history(
     project_id: str,
     body: SaveChatHistoryRequest,
+    chat_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Append to the project's shared brainstorm thread.
+    """Append to a research brainstorm thread (per `chat_id`).
 
     Same write target as read: the owner's S3 key. Editors writing to the
     same key means a brainstorm conversation a collaborator starts shows
@@ -495,7 +509,7 @@ async def save_chat_history(
     if role not in ("owner", "editor"):
         raise HTTPException(status_code=403, detail="Viewers can't write to the research brainstorm.")
 
-    key = _chat_history_key(owner_id, project_id)
+    key = research_chat_key(owner_id, project_id, chat_id)
     await aput_object_bytes(key, json.dumps({"messages": body.messages}).encode("utf-8"), "application/json")
     return {"status": "saved"}
 

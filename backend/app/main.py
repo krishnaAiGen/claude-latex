@@ -19,7 +19,7 @@ if settings.sentry_dsn:
         send_default_pii=True,
     )
 
-from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream
+from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream, chats
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
@@ -32,6 +32,7 @@ import app.models.feedback  # noqa: F401 — registers message_feedback table wi
 import app.models.collab  # noqa: F401 — registers collab_documents + compile_jobs tables with Base.metadata
 import app.models.payment  # noqa: F401 — registers payments table with Base.metadata
 import app.models.chat_snapshot  # noqa: F401 — registers chat_snapshots table with Base.metadata
+import app.models.chat_conversation  # noqa: F401 — registers chats table with Base.metadata
 import app.models.support  # noqa: F401 — registers support_requests table with Base.metadata
 from app.services.venue_index import load_venues
 from app.services.usage_tracker import run_reservation_sweeper
@@ -75,6 +76,7 @@ app.include_router(document.router, prefix="/api")
 app.include_router(compile.router, prefix="/api")
 app.include_router(files.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
+app.include_router(chats.router, prefix="/api")  # multi-chat registry (writing + research)
 app.include_router(chat_stream.router, prefix="/api")  # SSE chat (hybrid, behind settings.chat_sse)
 app.include_router(collaboration.router, prefix="/api")
 app.include_router(review.router, prefix="/api")

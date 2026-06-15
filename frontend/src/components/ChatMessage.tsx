@@ -6,7 +6,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
-import { User, Sparkles, Code, Copy, Check, ChevronDown, ChevronUp, RotateCcw, Loader2 } from "lucide-react";
+import { User, Sparkles, Code, Copy, Check, ChevronDown, ChevronUp, RotateCcw, Loader2, GitFork } from "lucide-react";
 import type { ChatMessageData } from "@/lib/types";
 import { preprocessLatex } from "@/lib/preprocessLatex";
 import { formatDuration } from "@/lib/formatDuration";
@@ -313,6 +313,9 @@ interface ChatMessageProps {
   projectId?: string | null;
   /** Called when the user clicks the rewind button on an assistant message with a snapshot. */
   onRewind?: (messageId: string) => Promise<void>;
+  /** Called when the user picks "Fork from here" — branches a new chat copying
+   *  the conversation up to (and including) this message. */
+  onFork?: (messageId: string) => void;
 }
 
 // Markdown component map for assistant messages — extracted so we don't recompute on each render.
@@ -380,10 +383,11 @@ const ASSISTANT_MD_COMPONENTS = {
   ),
 };
 
-export default function ChatMessage({ message, priorMessages, model, projectId, onRewind }: ChatMessageProps) {
+export default function ChatMessage({ message, priorMessages, model, projectId, onRewind, onFork }: ChatMessageProps) {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
   const [isRewinding, setIsRewinding] = useState(false);
+  const [forkMenu, setForkMenu] = useState<{ x: number; y: number } | null>(null);
 
   const handleCopyMessage = () => {
     navigator.clipboard.writeText(message.content).then(() => {
@@ -402,6 +406,7 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
   return (
     <div
       className="px-4 py-3 animate-fadeIn"
+      onContextMenu={onFork ? (e) => { e.preventDefault(); setForkMenu({ x: e.clientX, y: e.clientY }); } : undefined}
       style={{
         display: "flex",
         gap: 10,
@@ -409,6 +414,24 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
         flexDirection: isUser ? "row-reverse" : "row",
       }}
     >
+      {forkMenu && onFork && (
+        <>
+          <div onClick={() => setForkMenu(null)} onContextMenu={(e) => { e.preventDefault(); setForkMenu(null); }} style={{ position: "fixed", inset: 0, zIndex: 60 }} />
+          <div
+            style={{
+              position: "fixed", left: forkMenu.x, top: forkMenu.y, zIndex: 61, minWidth: 170,
+              background: "var(--bg-1)", border: "1px solid var(--rule)", borderRadius: 8, boxShadow: "0 8px 28px rgba(0,0,0,.22)", overflow: "hidden",
+            }}
+          >
+            <button
+              onClick={() => { setForkMenu(null); onFork(message.id); }}
+              style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "9px 12px", border: "none", background: "transparent", cursor: "pointer", fontSize: 13, color: "var(--ink)", textAlign: "left" }}
+            >
+              <GitFork size={14} /> Fork from here
+            </button>
+          </div>
+        </>
+      )}
       {/* Avatar — flips side automatically via flex direction */}
       <div
         className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0 mt-0.5"
@@ -565,6 +588,29 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
             >
               {copied ? <Check size={11} /> : <Copy size={11} />}
               {copied ? "Copied" : "Copy"}
+            </button>
+          )}
+          {onFork && (
+            <button
+              onClick={() => onFork(message.id)}
+              title="Fork a new chat from this point (copies the conversation up to here)"
+              style={{
+                appearance: "none",
+                border: "1px solid var(--rule)",
+                borderRadius: 6,
+                background: "var(--paper)",
+                cursor: "pointer",
+                padding: "2px 6px",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                fontSize: 11,
+                color: "var(--ink-3)",
+                transition: "color .15s",
+              }}
+            >
+              <GitFork size={11} />
+              Fork
             </button>
           )}
         </div>

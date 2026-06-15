@@ -22,6 +22,7 @@ import OutlinePanel from "@/components/OutlinePanel";
 import ActivityBar from "@/components/ActivityBar";
 import SourceControlPanel from "@/components/SourceControlPanel";
 import WritingPaperIndexPanel from "@/components/WritingPaperIndexPanel";
+import ChatListPanel from "@/components/ChatListPanel";
 import ReviewModeWrapper from "@/components/review/ReviewModeWrapper";
 import ResearchModeWrapper from "@/components/research/ResearchModeWrapper";
 import ReviewChat from "@/components/review/ReviewChat";
@@ -242,6 +243,7 @@ export default function EditorPage() {
                 {SOURCE_CONTROL_ENABLED && appMode !== "review" && leftTab === "source"   && <SourceControlPanel projectId={projectId} />}
                 {SOURCE_CONTROL_ENABLED && appMode !== "review" && leftTab === "history"  && <HistoryPanel projectId={projectId} />}
                 {appMode !== "review" && leftTab === "papers"   && canUseCollections && <WritingPaperIndexPanel projectId={projectId} />}
+                {appMode !== "review" && leftTab === "chats"    && <ChatListPanel projectId={projectId} />}
                 {/* Review mode panels */}
                 {appMode === "review" && leftTab === "review-agents"     && <ReviewAgentsPanel />}
                 {appMode === "review" && leftTab === "review-findings"   && <ReviewFindingsPanel />}

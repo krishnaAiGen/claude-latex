@@ -8,6 +8,8 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { useEditorStore } from "@/store/editorStore";
 import { useReviewChat } from "@/hooks/useReviewChat";
+import { MULTI_CHAT } from "@/lib/features";
+import ReviewChatSwitcher from "@/components/review/ReviewChatSwitcher";
 import { REVIEW_AGENTS, PAPER_SECTIONS } from "@/lib/reviewConstants";
 import { preprocessLatex } from "@/lib/preprocessLatex";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
@@ -359,16 +361,22 @@ export default function ReviewChat() {
       <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0 }}>
       {/* Header */}
       <div style={{ padding: "10px 12px 8px", borderBottom: "1px solid var(--rule)", background: "var(--bg-2)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>Review assistant</div>
-          <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginTop: 1 }}>
-            {isAgentProcessing ? "thinking…" : "knows your review + benchmarks"}
-          </div>
-        </div>
-        <div style={{ display: "flex", gap: 4 }}>
-          <button className="btn ghost icon sm" title="New chat"><Plus size={14} /></button>
-          <button className="btn ghost icon sm" title="History"><Clock size={14} /></button>
-        </div>
+        {MULTI_CHAT ? (
+          <ReviewChatSwitcher />
+        ) : (
+          <>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>Review assistant</div>
+              <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginTop: 1 }}>
+                {isAgentProcessing ? "thinking…" : "knows your review + benchmarks"}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 4 }}>
+              <button className="btn ghost icon sm" title="New chat"><Plus size={14} /></button>
+              <button className="btn ghost icon sm" title="History"><Clock size={14} /></button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Context strip */}

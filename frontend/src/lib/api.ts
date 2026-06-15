@@ -77,11 +77,12 @@ export async function postChatRun(
   context: ChatRunContext,
   model?: string | null,
   collectionRefs?: { project_id: string; paper_id?: string }[],
+  chatId?: string | null,
 ): Promise<{ thread_id: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/run`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs }),
+    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs, chat_id: chatId }),
   });
   check401(res);
   await check402(res);
@@ -98,11 +99,12 @@ export async function postChatDecision(
   projectId: string,
   editId: string,
   decision: "accept" | "reject" | "accept_all",
+  chatId?: string | null,
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/decision`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ edit_id: editId, decision }),
+    body: JSON.stringify({ edit_id: editId, decision, chat_id: chatId }),
   });
   check401(res);
   // 409 (no_pending_edit / stale_edit) is benign — the run already moved on.
@@ -110,8 +112,9 @@ export async function postChatDecision(
 }
 
 /** Cancel the current turn. */
-export async function postChatStop(projectId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stop`, {
+export async function postChatStop(projectId: string, chatId?: string | null): Promise<void> {
+  const qs = chatId ? `?chat_id=${encodeURIComponent(chatId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stop${qs}`, {
     method: "POST",
     headers: jsonAuthHeaders(),
   });
@@ -121,7 +124,7 @@ export async function postChatStop(projectId: string): Promise<void> {
 /** Start a research-chat run over HTTP+SSE (events arrive on the open kind=research stream). */
 export async function postResearchRun(
   projectId: string,
-  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; chat_history?: string | null },
+  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; chat_history?: string | null; chat_id?: string | null },
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/run`, {
     method: "POST",
@@ -152,11 +155,11 @@ export async function postResearchAnswerNow(projectId: string): Promise<void> {
 }
 
 /** Start a review-chat run over HTTP+SSE (events arrive on the open kind=review stream). */
-export async function postReviewRun(projectId: string, reviewId: string, content: string): Promise<void> {
+export async function postReviewRun(projectId: string, reviewId: string, content: string, sessionId?: string | null): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/chat/run`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ review_id: reviewId, content }),
+    body: JSON.stringify({ review_id: reviewId, content, session_id: sessionId }),
   });
   check401(res);
   await check402(res);
@@ -171,8 +174,10 @@ export async function* openChatStream(
   projectId: string,
   kind: "writing" | "research" | "review" = "writing",
   signal?: AbortSignal,
+  chatId?: string | null,
 ): AsyncGenerator<Record<string, unknown>> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stream?kind=${kind}`, {
+  const qs = chatId ? `&chat_id=${encodeURIComponent(chatId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stream?kind=${kind}${qs}`, {
     headers: authHeaders(),
     signal,
   });
@@ -730,8 +735,16 @@ export async function listSharedProjects(): Promise<{ projects: Project[]; share
 
 // Chat APIs (project-scoped)
 
-export async function fetchChatMessages(projectId: string) {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/messages`, { headers: authHeaders() });
+/** Base path for a project's chat messages — chat-scoped when chatId is given,
+ *  else the legacy flat path (single default chat). */
+function chatMessagesPath(projectId: string, chatId?: string | null): string {
+  return chatId
+    ? `${API_BASE}/api/projects/${projectId}/chats/${chatId}/messages`
+    : `${API_BASE}/api/projects/${projectId}/chat/messages`;
+}
+
+export async function fetchChatMessages(projectId: string, chatId?: string | null) {
+  const res = await fetch(chatMessagesPath(projectId, chatId), { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to fetch chat messages");
   return res.json();
 }
@@ -741,8 +754,9 @@ export async function saveChatMessage(
   role: string,
   content: string,
   context?: object,
+  chatId?: string | null,
 ): Promise<{ id: string }> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/messages`, {
+  const res = await fetch(chatMessagesPath(projectId, chatId), {
     method: "POST",
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ role, content, context }),
@@ -752,6 +766,87 @@ export async function saveChatMessage(
   const data = await res.json();
   invalidateChatMessages(projectId);
   return data;
+}
+
+// ─── Multi-chat registry (writing + research) ────────────────────────────────
+
+export async function fetchChats(
+  projectId: string,
+  mode: "writing" | "research" = "writing",
+): Promise<{ chats: import("./types").ChatSummary[] }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chats?mode=${mode}`, { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch chats");
+  const data = await res.json();
+  // Normalize snake_case → the ChatSummary shape the store uses.
+  return {
+    chats: (data.chats || []).map((c: Record<string, unknown>) => ({
+      id: c.id as string,
+      mode: c.mode as "writing" | "research",
+      title: c.title as string,
+      collectionRefs: (c.collection_refs as ChatSummaryRefs) ?? null,
+      forkedFromChatId: (c.forked_from_chat_id as string) ?? null,
+      createdAt: (c.created_at as string) ?? null,
+      lastMessageAt: (c.last_message_at as string) ?? null,
+    })),
+  };
+}
+
+type ChatSummaryRefs = { project_id: string; paper_id?: string }[] | null;
+
+export async function createChat(
+  projectId: string,
+  body: { title?: string; mode?: "writing" | "research"; collection_refs?: { project_id: string; paper_id?: string }[] },
+): Promise<import("./types").ChatSummary> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chats`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ mode: "writing", ...body }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to create chat");
+  const c = await res.json();
+  return {
+    id: c.id, mode: c.mode, title: c.title,
+    collectionRefs: c.collection_refs ?? null,
+    forkedFromChatId: c.forked_from_chat_id ?? null,
+    createdAt: c.created_at ?? null, lastMessageAt: c.last_message_at ?? null,
+  };
+}
+
+export async function renameChat(projectId: string, chatId: string, title: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chats/${chatId}`, {
+    method: "PATCH",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ title }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to rename chat");
+}
+
+export async function deleteChat(projectId: string, chatId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chats/${chatId}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to delete chat");
+}
+
+export async function forkChat(
+  projectId: string,
+  chatId: string,
+  messageId: string,
+): Promise<import("./types").ChatSummary> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chats/${chatId}/fork`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ message_id: messageId }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to fork chat");
+  const c = await res.json();
+  return {
+    id: c.id, mode: c.mode, title: c.title,
+    collectionRefs: c.collection_refs ?? null,
+    forkedFromChatId: c.forked_from_chat_id ?? null,
+    createdAt: c.created_at ?? null, lastMessageAt: c.last_message_at ?? null,
+  };
 }
 
 export async function saveSnapshot(
@@ -785,8 +880,8 @@ export async function getSnapshot(
   return res.json();
 }
 
-export async function clearChatMessages(projectId: string) {
-  await fetch(`${API_BASE}/api/projects/${projectId}/chat/messages`, {
+export async function clearChatMessages(projectId: string, chatId?: string | null) {
+  await fetch(chatMessagesPath(projectId, chatId), {
     method: "DELETE",
     headers: authHeaders(),
   });
@@ -1098,16 +1193,65 @@ type SavedChatMessage = {
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
 };
 
-export async function fetchResearchChatHistory(projectId: string): Promise<{ messages: SavedChatMessage[] }> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, { headers: authHeaders() });
+export async function fetchResearchChatHistory(projectId: string, chatId?: string | null): Promise<{ messages: SavedChatMessage[] }> {
+  const qs = chatId ? `?chat_id=${encodeURIComponent(chatId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history${qs}`, { headers: authHeaders() });
   check401(res); if (!res.ok) return { messages: [] };
   return res.json();
 }
 
-export async function saveResearchChatHistory(projectId: string, messages: SavedChatMessage[]): Promise<void> {
-  await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, {
+export async function saveResearchChatHistory(projectId: string, messages: SavedChatMessage[], chatId?: string | null): Promise<void> {
+  const qs = chatId ? `?chat_id=${encodeURIComponent(chatId)}` : "";
+  await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history${qs}`, {
     method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ messages }),
   }).catch(() => {});
+}
+
+// ─── Review chat sessions (multiple chats per review) ────────────────────────
+
+export async function fetchReviewSessions(
+  projectId: string,
+  reviewId: string,
+): Promise<{ sessions: import("./types").ReviewChatSession[] }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/${reviewId}/chats`, { headers: authHeaders() });
+  check401(res); if (!res.ok) return { sessions: [] };
+  const data = await res.json();
+  return {
+    sessions: (data.sessions || []).map((s: Record<string, unknown>) => ({
+      id: s.id as string,
+      title: s.title as string,
+      forkedFromSessionId: (s.forked_from_session_id as string) ?? null,
+      lastMessageAt: (s.last_message_at as string) ?? null,
+    })),
+  };
+}
+
+export async function createReviewSession(
+  projectId: string,
+  reviewId: string,
+  title?: string,
+): Promise<import("./types").ReviewChatSession> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/${reviewId}/chats`, {
+    method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify({ title }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to create review chat");
+  const s = await res.json();
+  return { id: s.id, title: s.title, forkedFromSessionId: s.forked_from_session_id ?? null };
+}
+
+export async function forkReviewSession(
+  projectId: string,
+  reviewId: string,
+  sessionId: string,
+  messageId: string,
+): Promise<import("./types").ReviewChatSession> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/review/${reviewId}/chats/fork?session_id=${encodeURIComponent(sessionId)}`,
+    { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify({ message_id: messageId }) },
+  );
+  check401(res); if (!res.ok) throw new Error("Failed to fork review chat");
+  const s = await res.json();
+  return { id: s.id, title: s.title, forkedFromSessionId: s.forked_from_session_id ?? null };
 }
 
 export interface ResearchHighlight {

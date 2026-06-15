@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
-import { CHAT_SSE } from "@/lib/features";
+import { CHAT_SSE, MULTI_CHAT } from "@/lib/features";
+import { fetchReviewSessions } from "@/lib/api";
 import { useReviewChatStream, sendReviewMessageSSE, flushReviewStream } from "@/hooks/useChatStream";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -30,6 +31,9 @@ export function useReviewChat() {
     setReviewChatMessages,
     setReviewChatProcessing,
     currentProjectId,
+    activeReviewSessionId,
+    setReviewChatSessions,
+    setActiveReviewSessionId,
   } = useEditorStore();
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -41,15 +45,37 @@ export function useReviewChat() {
   // skipped entirely in that mode.
   useReviewChatStream(CHAT_SSE);
 
-  // Load chat history on reviewId change
+  // Multi-chat: load this review's chat sessions and pick an active one (the
+  // server returns a default "Main" session when none exists yet).
   useEffect(() => {
-    if (!reviewId || !currentProjectId || loadedRef.current === reviewId) return;
-    loadedRef.current = reviewId;
+    if (!MULTI_CHAT || !reviewId || !currentProjectId) return;
+    let cancelled = false;
+    fetchReviewSessions(currentProjectId, reviewId)
+      .then(({ sessions }) => {
+        if (cancelled) return;
+        setReviewChatSessions(sessions);
+        const cur = useEditorStore.getState().activeReviewSessionId;
+        if (sessions.length > 0 && !sessions.some((s) => s.id === cur)) {
+          setActiveReviewSessionId(sessions[0].id);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [reviewId, currentProjectId, setReviewChatSessions, setActiveReviewSessionId]);
+
+  // Load chat history on reviewId / active-session change
+  useEffect(() => {
+    if (!reviewId || !currentProjectId) return;
+    if (MULTI_CHAT && !activeReviewSessionId) return; // wait for a session
+    const key = MULTI_CHAT ? `${reviewId}:${activeReviewSessionId}` : reviewId;
+    if (loadedRef.current === key) return;
+    loadedRef.current = key;
 
     const token = getToken();
     if (!token) return;
 
-    fetch(`${API_BASE}/api/projects/${currentProjectId}/review/${reviewId}/chat`, {
+    const qs = MULTI_CHAT && activeReviewSessionId ? `?session_id=${encodeURIComponent(activeReviewSessionId)}` : "";
+    fetch(`${API_BASE}/api/projects/${currentProjectId}/review/${reviewId}/chat${qs}`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then(r => r.ok ? r.json() : [])
@@ -62,7 +88,7 @@ export function useReviewChat() {
         })));
       })
       .catch(() => setReviewChatMessages([]));
-  }, [reviewId, currentProjectId, setReviewChatMessages]);
+  }, [reviewId, currentProjectId, activeReviewSessionId, setReviewChatMessages]);
 
   // Ensure WebSocket is connected (pre-connect on mount)
   const ensureWs = useCallback((): WebSocket | null => {
@@ -177,6 +203,7 @@ export function useReviewChat() {
       type: "review_chat_message",
       review_id: reviewId,
       content,
+      session_id: useEditorStore.getState().activeReviewSessionId,
     });
 
     const ws = ensureWs();

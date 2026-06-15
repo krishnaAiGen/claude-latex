@@ -17,6 +17,7 @@ from app.db import Base
 
 # Import all models so Base.metadata knows about them
 import app.models.user  # noqa: F401
+import app.models.chat_conversation  # noqa: F401
 import app.models.review  # noqa: F401
 import app.models.payment  # noqa: F401
 import app.models.subscription  # noqa: F401

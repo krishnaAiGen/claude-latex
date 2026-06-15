@@ -22,6 +22,8 @@ import type {
   ReviewConfig,
   UsageSummary,
   ResearchPaperData,
+  ChatSummary,
+  ReviewChatSession,
 } from "@/lib/types";
 
 interface AuthUser {
@@ -104,6 +106,31 @@ interface EditorStore {
   // assistant-finalize to compute durationMs, then cleared. Single field is
   // safe because writing and research modes are mutually exclusive.
   pendingResponseStartedAt: number | null;
+
+  // Multi-chat: the project's writing-mode conversations + the active one.
+  // (Research uses researchChats/activeResearchChatId; review uses
+  // reviewChatSessions/activeReviewSessionId.)
+  writingChats: ChatSummary[];
+  activeWritingChatId: string | null;
+  setWritingChats: (chats: ChatSummary[]) => void;
+  addWritingChat: (chat: ChatSummary) => void;
+  updateWritingChat: (id: string, patch: Partial<ChatSummary>) => void;
+  removeWritingChat: (id: string) => void;
+  setActiveWritingChatId: (id: string | null) => void;
+
+  researchChats: ChatSummary[];
+  activeResearchChatId: string | null;
+  setResearchChats: (chats: ChatSummary[]) => void;
+  addResearchChat: (chat: ChatSummary) => void;
+  updateResearchChat: (id: string, patch: Partial<ChatSummary>) => void;
+  removeResearchChat: (id: string) => void;
+  setActiveResearchChatId: (id: string | null) => void;
+
+  reviewChatSessions: ReviewChatSession[];
+  activeReviewSessionId: string | null;
+  setReviewChatSessions: (sessions: ReviewChatSession[]) => void;
+  addReviewChatSession: (s: ReviewChatSession) => void;
+  setActiveReviewSessionId: (id: string | null) => void;
 
   // Editor selection
   selectedText: string | null;
@@ -247,8 +274,8 @@ interface EditorStore {
   setLockedPaper: (paper: { id: string; title: string } | null) => void;
 
   // Left sidebar
-  leftTab: "files" | "comments" | "outline" | "source" | "history" | "papers" | "review-agents" | "review-findings" | "review-benchmarks";
-  setLeftTab: (tab: "files" | "comments" | "outline" | "source" | "history" | "papers" | "review-agents" | "review-findings" | "review-benchmarks") => void;
+  leftTab: "files" | "comments" | "outline" | "source" | "history" | "papers" | "chats" | "review-agents" | "review-findings" | "review-benchmarks";
+  setLeftTab: (tab: "files" | "comments" | "outline" | "source" | "history" | "papers" | "chats" | "review-agents" | "review-findings" | "review-benchmarks") => void;
   setSidebarOpen: (open: boolean) => void;
 
   // Model
@@ -358,6 +385,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     currentProjectOwnerPlan: null,
     currentProjectOwnerHasCredits: false,
     messages: [], latexContent: "", fileTree: [],
+    // Multi-chat: clear the previous project's conversations + active selection.
+    writingChats: [], activeWritingChatId: null,
+    researchChats: [], activeResearchChatId: null,
+    reviewChatSessions: [], activeReviewSessionId: null,
     pdfUrl: null, compilationStatus: "idle",
     mainContent: "", mainContentLoaded: false,
     // Clear in-flight streaming/processing so a previous project's response
@@ -398,6 +429,58 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   isAgentProcessing: false,
   streamingContent: "",
   pendingResponseStartedAt: null,
+
+  // ── Multi-chat ───────────────────────────────────────────────────────────
+  writingChats: [],
+  activeWritingChatId: null,
+  setWritingChats: (chats) => set({ writingChats: chats }),
+  addWritingChat: (chat) => set((s) => ({ writingChats: [chat, ...s.writingChats.filter((c) => c.id !== chat.id)] })),
+  updateWritingChat: (id, patch) =>
+    set((s) => ({ writingChats: s.writingChats.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
+  removeWritingChat: (id) => set((s) => ({ writingChats: s.writingChats.filter((c) => c.id !== id) })),
+  // Switching conversations swaps the active thread: clear the visible messages
+  // (reloaded by useChat) and reset all in-flight turn state so a prior chat's
+  // stream can't bleed into the new one.
+  setActiveWritingChatId: (id) =>
+    set({
+      activeWritingChatId: id,
+      messages: [],
+      streamingContent: "",
+      isAgentProcessing: false,
+      toolSteps: [],
+      pendingResponseStartedAt: null,
+      unifiedReview: null,
+      messageServerIds: {},
+    }),
+
+  researchChats: [],
+  activeResearchChatId: null,
+  setResearchChats: (chats) => set({ researchChats: chats }),
+  addResearchChat: (chat) => set((s) => ({ researchChats: [chat, ...s.researchChats.filter((c) => c.id !== chat.id)] })),
+  updateResearchChat: (id, patch) =>
+    set((s) => ({ researchChats: s.researchChats.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
+  removeResearchChat: (id) => set((s) => ({ researchChats: s.researchChats.filter((c) => c.id !== id) })),
+  setActiveResearchChatId: (id) =>
+    set({
+      activeResearchChatId: id,
+      researchChatMessages: [],
+      researchStreaming: "",
+      isResearchProcessing: false,
+      researchToolSteps: [],
+      pendingResponseStartedAt: null,
+    }),
+
+  reviewChatSessions: [],
+  activeReviewSessionId: null,
+  setReviewChatSessions: (sessions) => set({ reviewChatSessions: sessions }),
+  addReviewChatSession: (s2) => set((s) => ({ reviewChatSessions: [s2, ...s.reviewChatSessions.filter((x) => x.id !== s2.id)] })),
+  setActiveReviewSessionId: (id) =>
+    set({
+      activeReviewSessionId: id,
+      reviewChatMessages: [],
+      reviewChatStreaming: "",
+      isReviewChatProcessing: false,
+    }),
 
   selectedText: null,
   selectionRange: null,

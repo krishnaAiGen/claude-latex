@@ -28,7 +28,7 @@ import traceback
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, AIMessage
 from langgraph.types import Command
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -37,7 +37,8 @@ import app.agent.graph as agent_module
 from app.config import settings
 from app.db import AsyncSessionLocal
 from app.middleware.auth import get_current_user
-from app.models.user import Project, User
+from app.models.user import Project, User, ChatMessage
+from app.models.chat_conversation import Chat
 from app.routers.ws import (
     _MutedWS,
     _REVIEW_FIELDS,
@@ -168,11 +169,52 @@ class ChatRunBody(BaseModel):
     context: dict = {}
     model: str | None = None
     collection_refs: list[dict] | None = None
+    chat_id: str | None = None
 
 
 class ChatDecisionBody(BaseModel):
     edit_id: str
     decision: str = "reject"  # "accept" | "reject" | "accept_all"
+    chat_id: str | None = None
+
+
+def _thread_id(user_id: str, project_id: str, chat_id: str | None) -> str:
+    """LangGraph checkpoint / SSE-channel key. Multi-chat namespaces the thread
+    by chat so each conversation has an independent run + checkpoint. Omitting
+    chat_id yields the legacy 2-part key (the single default chat / WS path)."""
+    return f"{user_id}_{project_id}_{chat_id}" if chat_id else f"{user_id}_{project_id}"
+
+
+async def _seed_history(chat_id: str, content: str) -> list | None:
+    """For a fresh thread (forked/new chat with an empty checkpoint), rebuild the
+    conversation from the chat's persisted messages so the agent has context.
+    Returns the LangGraph `messages` list (prior turns + the current human turn),
+    or None when there's nothing to seed."""
+    try:
+        async with AsyncSessionLocal() as db:
+            rows = (
+                await db.execute(
+                    select(ChatMessage)
+                    .where(ChatMessage.chat_id == chat_id)
+                    .order_by(ChatMessage.created_at.asc())
+                )
+            ).scalars().all()
+    except Exception:
+        return None
+    prior = list(rows)
+    # The frontend persists the current user turn before calling /run, so the
+    # last row is usually the message we're about to process — drop it to avoid
+    # duplicating the current HumanMessage below.
+    if prior and prior[-1].role == "user" and (prior[-1].content or "").strip() == (content or "").strip():
+        prior = prior[:-1]
+    if not prior:
+        return None
+    seeded = [
+        HumanMessage(content=m.content) if m.role == "user" else AIMessage(content=m.content)
+        for m in prior
+    ]
+    seeded.append(HumanMessage(content=content))
+    return seeded
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -221,11 +263,21 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
 
     model = entitlements.gate_model(caller_plan, body.model)
 
+    # The chat may be permanently scoped to a paper collection (started via
+    # "new chat with collection"); fall back to that when the turn didn't carry
+    # explicit refs, so the whole conversation stays closed-corpus.
+    raw_refs = body.collection_refs
+    if not raw_refs and body.chat_id:
+        async with AsyncSessionLocal() as cdb:
+            chat_row = await cdb.get(Chat, body.chat_id)
+            if chat_row is not None and chat_row.collection_refs:
+                raw_refs = chat_row.collection_refs
+
     # Resolve /research/... mentions to a closed corpus (ownership-checked).
     collection_refs = None
-    if body.collection_refs:
+    if raw_refs:
         async with AsyncSessionLocal() as ref_db:
-            collection_refs, ref_err = await _resolve_collection_refs(body.collection_refs, user_id, ref_db)
+            collection_refs, ref_err = await _resolve_collection_refs(raw_refs, user_id, ref_db)
         if ref_err:
             return JSONResponse({"type": "error", "message": ref_err}, status_code=400)
 
@@ -242,16 +294,19 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
             code, msg = "out_of_credits", "You've used all your credits. Top up or enter a new coupon code to continue."
         return JSONResponse({"type": "error", "code": code, "reason": reason, "message": msg}, status_code=402)
 
-    thread_id = f"{user_id}_{project_id}"
+    thread_id = _thread_id(user_id, project_id, body.chat_id)
     config = {"configurable": {"thread_id": thread_id}}
 
     # A new instruction abandons any pending proposal still parked in the
     # checkpoint (drain-reject, silent) so the run starts clean. Mirrors ws.py.
     _cancelled_proposals.discard(thread_id)
     graph = agent_module.agent_graph
+    checkpoint_empty = True
     try:
         stale = await graph.aget_state(config) if graph is not None else None
         stale_interrupts = getattr(stale, "interrupts", None) if stale else None
+        stale_msgs = (getattr(stale, "values", None) or {}).get("messages") if stale else None
+        checkpoint_empty = not stale_msgs
         if stale_interrupts:
             drain_edit_id = (getattr(stale_interrupts[0], "value", None) or {}).get("edit_id")
             await _drain_reject(_MutedWS(), graph, config, drain_edit_id)
@@ -261,10 +316,17 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
     latex_content, _ = await aread_document(owner_id, project_id)
     await broadcast_to_project(project_id, {"type": "ai_thinking", "user_id": user_id, "user_name": user_name})
 
+    # Seed history on a fresh thread (e.g. a forked chat) so the agent remembers
+    # the copied conversation; otherwise just send the current human turn and let
+    # LangGraph hydrate prior turns from the checkpoint.
+    seeded_messages = None
+    if checkpoint_empty and body.chat_id:
+        seeded_messages = await _seed_history(body.chat_id, content)
+
     # Same initial_state shape as the WS handler (ws.py). Persistent memory fields
     # are omitted so LangGraph hydrates them from the checkpoint via thread_id.
     initial_state: dict = {
-        "messages": [HumanMessage(content=content)],
+        "messages": seeded_messages or [HumanMessage(content=content)],
         "latex_content": latex_content,
         "user_instruction": content,
         "selected_text": context.get("selected_text"),
@@ -312,7 +374,7 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
 
     user_id = str(user["id"])
-    thread_id = f"{user_id}_{project_id}"
+    thread_id = _thread_id(user_id, project_id, body.chat_id)
     config = {"configurable": {"thread_id": thread_id}}
     graph = agent_module.agent_graph
     if graph is None:
@@ -344,14 +406,14 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
 
 
 @router.post("/projects/{project_id}/chat/stop")
-async def chat_stop(project_id: str, user: dict = Depends(get_current_user)):
+async def chat_stop(project_id: str, chat_id: str | None = None, user: dict = Depends(get_current_user)):
     """Hard-cancel the current turn: cancel the running segment and roll the thread
     back to the last completed checkpoint (same discard logic as ws.py cancel_chat)."""
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
 
     user_id = str(user["id"])
-    thread_id = f"{user_id}_{project_id}"
+    thread_id = _thread_id(user_id, project_id, chat_id)
     config = {"configurable": {"thread_id": thread_id}}
 
     task = _run_tasks.pop(thread_id, None)
@@ -380,6 +442,7 @@ async def chat_stream(
     project_id: str,
     request: Request,
     kind: str = "writing",
+    chat_id: str | None = None,
     user: dict = Depends(get_current_user),
 ):
     """Long-lived SSE viewport onto a project's chat thread for one mode
@@ -391,7 +454,7 @@ async def chat_stream(
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
 
     user_id = str(user["id"])
-    thread_id = f"{user_id}_{project_id}"
+    thread_id = _thread_id(user_id, project_id, chat_id)
     channel = thread_id if kind == "writing" else f"{kind}:{thread_id}"
     config = {"configurable": {"thread_id": thread_id}}
 
@@ -460,6 +523,7 @@ class ResearchRunBody(BaseModel):
     editor_content: str | None = None
     paper_id: str | None = None
     chat_history: str | None = None  # JSON string, matching the WS payload
+    chat_id: str | None = None
 
 
 @router.post("/projects/{project_id}/research/chat/run")
@@ -471,7 +535,7 @@ async def research_chat_run(project_id: str, body: ResearchRunBody, user: dict =
         urow = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     caller_plan = urow.plan if urow else "free"
 
-    shim = _PublisherWS(f"research:{user_id}_{project_id}")
+    shim = _PublisherWS(f"research:{_thread_id(user_id, project_id, body.chat_id)}")
     data = {
         "content": body.content,
         "model": body.model,
@@ -517,6 +581,7 @@ async def research_chat_answer_now(project_id: str, user: dict = Depends(get_cur
 class ReviewRunBody(BaseModel):
     review_id: str
     content: str
+    session_id: str | None = None
 
 
 @router.post("/projects/{project_id}/review/chat/run")
@@ -524,8 +589,9 @@ async def review_chat_run(project_id: str, body: ReviewRunBody, user: dict = Dep
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
     user_id = str(user["id"])
-    shim = _PublisherWS(f"review:{user_id}_{project_id}")
-    data = {"review_id": body.review_id, "content": body.content}
+    channel = f"review:{_thread_id(user_id, project_id, body.session_id)}"
+    shim = _PublisherWS(channel)
+    data = {"review_id": body.review_id, "content": body.content, "session_id": body.session_id}
 
     async def _task():
         ws_ctx.set(shim)
@@ -533,7 +599,7 @@ async def review_chat_run(project_id: str, body: ReviewRunBody, user: dict = Dep
             await _handle_review_chat(shim, data, user_id)
         except Exception:
             traceback.print_exc()
-            _publish(f"review:{user_id}_{project_id}", {"type": "error", "message": "Something went wrong."})
+            _publish(channel, {"type": "error", "message": "Something went wrong."})
 
     asyncio.create_task(_task())
     return {"ok": True}

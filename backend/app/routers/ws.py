@@ -1349,10 +1349,12 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
     """Handle a review_chat_message WebSocket event."""
     from app.models.review import Review, ReviewChatMessage
     from app.review.chat_agent import run_review_chat_stream
+    from app.routers.review import resolve_or_create_default_session
     from uuid import uuid4
 
     review_id = data.get("review_id", "")
     content = data.get("content", "")
+    session_id = data.get("session_id")
 
     if not review_id or not content:
         await ws.send_text(json.dumps({"type": "error", "message": "Missing review_id or content"}))
@@ -1413,10 +1415,17 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
 
             review_summary = kb.get("review_summary", "")
 
-            # Load conversation history
+            # Resolve the chat session (creates the default "Main" session if the
+            # caller didn't pass one). Each session is an independent thread under
+            # the review.
+            sid = await resolve_or_create_default_session(db, review_id, user_id, session_id)
+
+            # Load conversation history (this session only)
             history_result = await db.execute(
                 select(ReviewChatMessage)
                 .where(ReviewChatMessage.review_id == review_id)
+                .where(ReviewChatMessage.session_id == sid)
+                .where(ReviewChatMessage.user_id == user_id)
                 .order_by(ReviewChatMessage.created_at.asc())
             )
             history_msgs = history_result.scalars().all()
@@ -1433,6 +1442,7 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
             user_msg = ReviewChatMessage(
                 id=str(uuid4()),
                 review_id=review_id,
+                session_id=sid,
                 user_id=user_id,
                 role="user",
                 content=content,
@@ -1466,6 +1476,7 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
             assistant_msg = ReviewChatMessage(
                 id=str(uuid4()),
                 review_id=review_id,
+                session_id=sid,
                 user_id=user_id,
                 role="assistant",
                 content=full_response,

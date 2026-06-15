@@ -26,11 +26,37 @@ class Review(Base):
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
+class ReviewChatSession(Base):
+    """A named chat thread within a review.
+
+    Each review has one or more chat sessions; the default ("Main") session is
+    the review's native chat. Forking a conversation creates an additional
+    session. All sessions are review-aware because the review agent loads the
+    review's findings/benchmarks regardless of session.
+    """
+
+    __tablename__ = "review_chat_sessions"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(default="Main")
+    forked_from_session_id: Mapped[str | None] = mapped_column(default=None)
+    created_at: Mapped[datetime] = mapped_column(server_default=text("NOW()"))
+    updated_at: Mapped[datetime] = mapped_column(server_default=text("NOW()"))
+    last_message_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
 class ReviewChatMessage(Base):
     __tablename__ = "review_chat_messages"
 
     id: Mapped[str] = mapped_column(primary_key=True)
     review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"), index=True)
+    # Multi-chat: which session this message belongs to. Nullable so legacy rows
+    # and the resolve-or-create-default path keep working.
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("review_chat_sessions.id", ondelete="CASCADE"), nullable=True, index=True, default=None
+    )
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     role: Mapped[str]         # "user" | "assistant"
     content: Mapped[str]

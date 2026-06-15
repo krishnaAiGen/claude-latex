@@ -1,12 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { Folder, MessageSquare, AlignLeft, GitBranch, Clock, BarChart2, List, BookOpen, BookMarked } from "lucide-react";
+import { Folder, MessageSquare, AlignLeft, GitBranch, Clock, BarChart2, List, BookOpen, BookMarked, MessagesSquare } from "lucide-react";
 import type { AppMode } from "@/lib/types";
-import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
+import { SOURCE_CONTROL_ENABLED, MULTI_CHAT } from "@/lib/features";
 import { useEntitlements } from "@/hooks/useEntitlements";
 
-type WritingTabId = "files" | "comments" | "outline" | "source" | "history" | "papers";
+type WritingTabId = "files" | "comments" | "outline" | "source" | "history" | "papers" | "chats";
 type ReviewTabId = "review-agents" | "review-findings" | "review-benchmarks";
 export type TabId = WritingTabId | ReviewTabId;
 
@@ -33,6 +33,9 @@ const WRITING_TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [
       ] as { id: TabId; label: string; Icon: React.ElementType }[])
     : []),
   { id: "papers", label: "Paper Index", Icon: BookMarked },
+  ...(MULTI_CHAT
+    ? ([{ id: "chats", label: "Chats", Icon: MessagesSquare }] as { id: TabId; label: string; Icon: React.ElementType }[])
+    : []),
 ];
 
 const REVIEW_TABS: { id: TabId; label: string; Icon: React.ElementType }[] = [

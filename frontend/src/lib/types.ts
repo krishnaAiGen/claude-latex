@@ -215,6 +215,28 @@ export interface ChatMessageData {
   hasSnapshot?: boolean;
 }
 
+// A conversation within a project (writing or research mode). Review mode uses
+// ReviewChatSession (its messages live in a separate table).
+export interface ChatSummary {
+  id: string;
+  mode: "writing" | "research";
+  title: string;
+  collectionRefs?: { project_id: string; paper_id?: string }[] | null;
+  forkedFromChatId?: string | null;
+  createdAt?: string | null;
+  lastMessageAt?: string | null;
+  // True while an optimistic chat awaits its server id (instant create UX).
+  pending?: boolean;
+}
+
+// A chat thread within a single review.
+export interface ReviewChatSession {
+  id: string;
+  title: string;
+  forkedFromSessionId?: string | null;
+  lastMessageAt?: string | null;
+}
+
 export interface AgentResponse {
   type: "agent_response";
   message: string;

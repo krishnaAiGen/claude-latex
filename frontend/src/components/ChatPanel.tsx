@@ -8,6 +8,8 @@ import { useEntitlements } from "@/hooks/useEntitlements";
 import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
 import ToolTimeline, { ScholarStatus } from "./ToolTimeline";
+import ChatSwitcherHeader from "./ChatSwitcherHeader";
+import { MULTI_CHAT } from "@/lib/features";
 import { getSnapshot } from "@/lib/api";
 import * as Y from "yjs";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
@@ -52,6 +54,23 @@ export default function ChatPanel() {
       console.error("Failed to load snapshot for message", serverId);
     }
   }, [currentProjectId, messageServerIds, startReview]);
+
+  // Fork: branch a new chat from this message, copying the conversation up to it.
+  // The forked chat's id (a DB UUID) is what the backend expects; history-loaded
+  // messages already carry their server id, and the active chat's persisted
+  // messages map 1:1, so we look up the server id when we have a client→server map.
+  const handleFork = useCallback(async (clientMsgId: string) => {
+    const pid = useEditorStore.getState().currentProjectId;
+    const chatId = useEditorStore.getState().activeWritingChatId;
+    if (!pid || !chatId) return;
+    const serverId = useEditorStore.getState().messageServerIds[clientMsgId] ?? clientMsgId;
+    try {
+      const { forkWritingChat } = await import("@/lib/chatActions");
+      await forkWritingChat(pid, chatId, serverId);
+    } catch (e) {
+      console.error("Failed to fork chat", e);
+    }
+  }, []);
 
   // Track if user scrolled up (to prevent forced auto-scroll)
   const handleScroll = useCallback(() => {
@@ -114,7 +133,11 @@ export default function ChatPanel() {
         }}
       >
         <Sparkles size={14} style={{ color: "var(--ok)" }} />
-        <span>Latex AI Assistant</span>
+        {MULTI_CHAT && currentProjectId ? (
+          <ChatSwitcherHeader projectId={currentProjectId} />
+        ) : (
+          <span>Latex AI Assistant</span>
+        )}
       </div>
 
       {/* Messages */}
@@ -156,6 +179,7 @@ export default function ChatPanel() {
             model={selectedModel}
             projectId={currentProjectId}
             onRewind={canRewind ? handleRewind : undefined}
+            onFork={MULTI_CHAT && currentProjectId ? handleFork : undefined}
           />
         ))}
 

@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.user import ChatMessage
+from app.models.chat_conversation import Chat
 from app.models.chat_snapshot import ChatSnapshot
 from app.services import entitlements
 
@@ -25,27 +27,24 @@ class SnapshotRequest(BaseModel):
     file_path: str = "main.tex"
 
 
-@router.get("/projects/{project_id}/chat/messages")
-async def list_messages(
-    project_id: str,
-    user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    result = await db.execute(
+async def _list_for(project_id: str, chat_id: str | None, user: dict, db: AsyncSession) -> dict:
+    """Fetch messages for a project, optionally narrowed to one chat. When
+    chat_id is None this is the legacy "all messages in project" behavior."""
+    stmt = (
         select(ChatMessage)
         .where(ChatMessage.user_id == user["id"], ChatMessage.project_id == project_id)
         .order_by(ChatMessage.created_at.asc())
     )
-    messages = result.scalars().all()
+    if chat_id is not None:
+        stmt = stmt.where(ChatMessage.chat_id == chat_id)
+    messages = (await db.execute(stmt)).scalars().all()
 
     # Batch-fetch which message_ids have snapshots (one query, not N).
     snapshot_ids: set[uuid.UUID] = set()
     if messages:
         msg_ids = [m.id for m in messages]
         snap_result = await db.execute(
-            select(ChatSnapshot.message_id).where(
-                ChatSnapshot.message_id.in_(msg_ids)
-            )
+            select(ChatSnapshot.message_id).where(ChatSnapshot.message_id.in_(msg_ids))
         )
         snapshot_ids = {row[0] for row in snap_result.all()}
 
@@ -64,40 +63,80 @@ async def list_messages(
     }
 
 
-@router.post("/projects/{project_id}/chat/messages")
-async def save_message(
-    project_id: str,
-    body: SaveMessageRequest,
-    user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
+async def _save_for(project_id: str, chat_id: str | None, body: SaveMessageRequest, user: dict, db: AsyncSession) -> dict:
+    # Legacy (no chat_id): resolve-or-create the project's default chat so every
+    # message still gets a home conversation.
+    if chat_id is None:
+        from app.routers.chats import resolve_or_create_default_chat
+
+        chat = await resolve_or_create_default_chat(db, project_id, str(user["id"]), "writing")
+        chat_id = str(chat.id)
+
     msg = ChatMessage(
         user_id=user["id"],
         project_id=project_id,
+        chat_id=chat_id,
         role=body.role,
         content=body.content,
         context=body.context,
     )
     db.add(msg)
+    # Bump the chat's recency so the list sorts correctly.
+    chat_row = await db.get(Chat, chat_id)
+    if chat_row is not None:
+        now = datetime.now(timezone.utc)
+        chat_row.last_message_at = now
+        chat_row.updated_at = now
     await db.commit()
     await db.refresh(msg)
     return {"id": str(msg.id)}
 
 
-@router.delete("/projects/{project_id}/chat/messages")
-async def clear_messages(
-    project_id: str,
-    user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    await db.execute(
-        delete(ChatMessage).where(
-            ChatMessage.user_id == user["id"],
-            ChatMessage.project_id == project_id,
-        )
+async def _clear_for(project_id: str, chat_id: str | None, user: dict, db: AsyncSession) -> dict:
+    stmt = delete(ChatMessage).where(
+        ChatMessage.user_id == user["id"], ChatMessage.project_id == project_id
     )
+    if chat_id is not None:
+        stmt = stmt.where(ChatMessage.chat_id == chat_id)
+    await db.execute(stmt)
     await db.commit()
     return {"cleared": True}
+
+
+# ── Legacy flat routes (single default chat) ────────────────────────────────────
+
+
+@router.get("/projects/{project_id}/chat/messages")
+async def list_messages(project_id: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await _list_for(project_id, None, user, db)
+
+
+@router.post("/projects/{project_id}/chat/messages")
+async def save_message(project_id: str, body: SaveMessageRequest, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await _save_for(project_id, None, body, user, db)
+
+
+@router.delete("/projects/{project_id}/chat/messages")
+async def clear_messages(project_id: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await _clear_for(project_id, None, user, db)
+
+
+# ── Chat-scoped routes (multi-chat) ─────────────────────────────────────────────
+
+
+@router.get("/projects/{project_id}/chats/{chat_id}/messages")
+async def list_chat_messages(project_id: str, chat_id: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await _list_for(project_id, chat_id, user, db)
+
+
+@router.post("/projects/{project_id}/chats/{chat_id}/messages")
+async def save_chat_message(project_id: str, chat_id: str, body: SaveMessageRequest, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await _save_for(project_id, chat_id, body, user, db)
+
+
+@router.delete("/projects/{project_id}/chats/{chat_id}/messages")
+async def clear_chat_messages(project_id: str, chat_id: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await _clear_for(project_id, chat_id, user, db)
 
 
 @router.post(

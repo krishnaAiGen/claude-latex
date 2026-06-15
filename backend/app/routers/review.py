@@ -687,16 +687,170 @@ async def export_review_pdf(
     )
 
 
+# ── Review Chat Sessions (multiple chats per review) ──────────────────────────
+
+async def resolve_or_create_default_session(
+    db: AsyncSession, review_id: str, user_id: str, session_id: str | None = None
+) -> str:
+    """Return a valid session id for (review, user), creating the default "Main"
+    session when none is supplied / found. Used so legacy callers and the
+    resolve-on-save path always land in a real session."""
+    from app.models.review import ReviewChatSession
+    from uuid import uuid4
+
+    if session_id:
+        sess = await db.get(ReviewChatSession, session_id)
+        if sess is not None and sess.review_id == review_id:
+            return session_id
+    existing = (
+        await db.execute(
+            select(ReviewChatSession)
+            .where(ReviewChatSession.review_id == review_id)
+            .where(ReviewChatSession.user_id == user_id)
+            .order_by(ReviewChatSession.created_at.asc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing.id
+    sess = ReviewChatSession(id=str(uuid4()), review_id=review_id, user_id=user_id, title="Main")
+    db.add(sess)
+    await db.commit()
+    return sess.id
+
+
+@router.get("/projects/{project_id}/review/{review_id}/chats")
+async def list_review_sessions(
+    project_id: str,
+    review_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List the caller's chat sessions for a review (always at least one)."""
+    from app.models.review import ReviewChatSession
+    rows = (
+        await db.execute(
+            select(ReviewChatSession)
+            .where(ReviewChatSession.review_id == review_id)
+            .where(ReviewChatSession.user_id == user["id"])
+            .order_by(
+                ReviewChatSession.last_message_at.desc().nullslast(),
+                ReviewChatSession.created_at.asc(),
+            )
+        )
+    ).scalars().all()
+    if not rows:
+        sid = await resolve_or_create_default_session(db, review_id, str(user["id"]))
+        return {"sessions": [{"id": sid, "title": "Main", "forked_from_session_id": None}]}
+    return {
+        "sessions": [
+            {
+                "id": s.id,
+                "title": s.title,
+                "forked_from_session_id": s.forked_from_session_id,
+                "created_at": s.created_at.isoformat() if s.created_at else None,
+                "last_message_at": s.last_message_at.isoformat() if s.last_message_at else None,
+            }
+            for s in rows
+        ]
+    }
+
+
+class CreateReviewSessionRequest(BaseModel):
+    title: str | None = None
+
+
+@router.post("/projects/{project_id}/review/{review_id}/chats")
+async def create_review_session(
+    project_id: str,
+    review_id: str,
+    body: CreateReviewSessionRequest,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Start a fresh chat session for a review. Review-aware by construction —
+    the review agent always loads the review's findings/benchmarks."""
+    from app.models.review import ReviewChatSession
+    from uuid import uuid4
+    sess = ReviewChatSession(
+        id=str(uuid4()),
+        review_id=review_id,
+        user_id=user["id"],
+        title=(body.title or "New chat").strip()[:255] or "New chat",
+    )
+    db.add(sess)
+    await db.commit()
+    return {"id": sess.id, "title": sess.title, "forked_from_session_id": None}
+
+
+class ForkReviewSessionRequest(BaseModel):
+    message_id: str
+
+
+@router.post("/projects/{project_id}/review/{review_id}/chats/fork")
+async def fork_review_session(
+    project_id: str,
+    review_id: str,
+    body: ForkReviewSessionRequest,
+    session_id: str = Query(...),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fork a review chat at a message into a new session, copying the history
+    up to (and including) that message."""
+    from app.models.review import ReviewChatSession, ReviewChatMessage
+    from uuid import uuid4
+
+    target = await db.get(ReviewChatMessage, body.message_id)
+    new_sess = ReviewChatSession(
+        id=str(uuid4()),
+        review_id=review_id,
+        user_id=user["id"],
+        title="Fork",
+        forked_from_session_id=session_id,
+    )
+    db.add(new_sess)
+    await db.commit()
+
+    if target is not None and target.session_id == session_id and target.user_id == str(user["id"]):
+        rows = (
+            await db.execute(
+                select(ReviewChatMessage)
+                .where(ReviewChatMessage.session_id == session_id)
+                .where(ReviewChatMessage.user_id == user["id"])
+                .where(ReviewChatMessage.created_at <= target.created_at)
+                .order_by(ReviewChatMessage.created_at.asc())
+            )
+        ).scalars().all()
+        for m in rows:
+            db.add(
+                ReviewChatMessage(
+                    id=str(uuid4()),
+                    review_id=review_id,
+                    session_id=new_sess.id,
+                    user_id=m.user_id,
+                    role=m.role,
+                    content=m.content,
+                    context=m.context,
+                    created_at=m.created_at,
+                )
+            )
+        await db.commit()
+    return {"id": new_sess.id, "title": new_sess.title, "forked_from_session_id": session_id}
+
+
 # ── Review Chat Messages ──────────────────────────────────────────────────────
 
 @router.get("/projects/{project_id}/review/{review_id}/chat")
 async def list_review_chat(
     project_id: str,
     review_id: str,
+    session_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """List the CURRENT USER's chat messages for a review.
+    """List the CURRENT USER's chat messages for a review, optionally scoped to
+    one session.
 
     Each collaborator has their own private AI conversation per review.
     Owners and other invited editors should never see each other's chats —
@@ -705,12 +859,15 @@ async def list_review_chat(
     frontend already renders whatever it receives, so no UI change is needed.
     """
     from app.models.review import ReviewChatMessage
-    result = await db.execute(
+    stmt = (
         select(ReviewChatMessage)
         .where(ReviewChatMessage.review_id == review_id)
         .where(ReviewChatMessage.user_id == user["id"])
         .order_by(ReviewChatMessage.created_at.asc())
     )
+    if session_id is not None:
+        stmt = stmt.where(ReviewChatMessage.session_id == session_id)
+    result = await db.execute(stmt)
     messages = result.scalars().all()
     return [
         {
@@ -732,12 +889,14 @@ async def save_review_chat_message(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Save a chat message for a review."""
+    """Save a chat message for a review (resolving the session)."""
     from app.models.review import ReviewChatMessage
     from uuid import uuid4
+    sid = await resolve_or_create_default_session(db, review_id, str(user["id"]), body.get("session_id"))
     msg = ReviewChatMessage(
         id=str(uuid4()),
         review_id=review_id,
+        session_id=sid,
         user_id=user["id"],
         role=body.get("role", "user"),
         content=body.get("content", ""),
@@ -752,10 +911,11 @@ async def save_review_chat_message(
 async def clear_review_chat(
     project_id: str,
     review_id: str,
+    session_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Clear the CURRENT USER's chat history for a review.
+    """Clear the CURRENT USER's chat history for a review (optionally one session).
 
     Mirrors the privacy contract of the list endpoint: a user can only wipe
     their own conversation, never another collaborator's. Without the
@@ -764,11 +924,14 @@ async def clear_review_chat(
     """
     from app.models.review import ReviewChatMessage
     from sqlalchemy import delete
-    await db.execute(
+    stmt = (
         delete(ReviewChatMessage)
         .where(ReviewChatMessage.review_id == review_id)
         .where(ReviewChatMessage.user_id == user["id"])
     )
+    if session_id is not None:
+        stmt = stmt.where(ReviewChatMessage.session_id == session_id)
+    await db.execute(stmt)
     await db.commit()
     return {"cleared": True}
 

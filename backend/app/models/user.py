@@ -87,6 +87,9 @@ class Project(Base):
 
     user: Mapped["User"] = relationship(back_populates="projects")
     chat_messages: Mapped[list["ChatMessage"]] = relationship(back_populates="project", cascade="all, delete-orphan")
+    chats: Mapped[list["Chat"]] = relationship(  # noqa: F821
+        "Chat", cascade="all, delete-orphan", back_populates="project"
+    )
 
 
 class ChatMessage(Base):
@@ -95,6 +98,12 @@ class ChatMessage(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    # Multi-chat: which conversation this message belongs to. Nullable so legacy
+    # rows and the resolve-or-create-default path keep working; populated for all
+    # new messages.
+    chat_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("chats.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -104,3 +113,4 @@ class ChatMessage(Base):
 
     user: Mapped["User"] = relationship(back_populates="chat_messages")
     project: Mapped["Project"] = relationship(back_populates="chat_messages")
+    chat: Mapped["Chat"] = relationship("Chat", back_populates="messages")  # noqa: F821
