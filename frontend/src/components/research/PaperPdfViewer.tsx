@@ -12,6 +12,9 @@ pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 export interface HighlightTarget { quote: string; page: number; }
 export interface PdfHighlight { id: string; quote: string; page: number; color: string; }
 
+const MIN_SCALE = 0.5;
+const MAX_SCALE = 4;
+
 interface Props {
   url: string;
   token: string;
@@ -58,8 +61,26 @@ function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
   while ((n = walker.nextNode())) nodes.push(n as Text);
 
   const full = nodes.map((nd) => nd.textContent ?? "").join("");
-  const idx = full.indexOf(quote);
-  if (idx === -1) return null;
+
+  // The pdf.js text layer joins spans with NO separator, while a user's selection
+  // (or a saved quote) carries the whitespace at word/line boundaries. So an exact
+  // indexOf almost always fails on multi-word/multi-line quotes. Match on the
+  // whitespace-STRIPPED text of both sides and map the hit back to original
+  // character offsets via `map` (normalized index → original index).
+  let norm = "";
+  const map: number[] = [];
+  for (let i = 0; i < full.length; i++) {
+    if (!/\s/.test(full[i])) { norm += full[i]; map.push(i); }
+  }
+  const normQuote = quote.replace(/\s+/g, "");
+  if (!normQuote) return null;
+
+  let nIdx = norm.indexOf(normQuote);
+  if (nIdx === -1) nIdx = norm.toLowerCase().indexOf(normQuote.toLowerCase());
+  if (nIdx === -1) return null;
+
+  const idx = map[nIdx];
+  const endIdx = map[nIdx + normQuote.length - 1] + 1; // exclusive original end
 
   let charCount = 0;
   let startNode: Text | null = null, endNode: Text | null = null;
@@ -67,7 +88,7 @@ function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
   for (const nd of nodes) {
     const len = nd.textContent?.length ?? 0;
     if (!startNode && charCount + len > idx) { startNode = nd; startOffset = idx - charCount; }
-    if (startNode && charCount + len >= idx + quote.length) { endNode = nd; endOffset = idx + quote.length - charCount; break; }
+    if (startNode && charCount + len >= endIdx) { endNode = nd; endOffset = endIdx - charCount; break; }
     charCount += len;
   }
   if (!startNode || !endNode) return null;
@@ -90,11 +111,16 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
   const [downloadingHl, setDownloadingHl] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [overlayRects, setOverlayRects] = useState<{ left: number; top: number; width: number; height: number; color: string; id: string }[]>([]);
+  // Transient highlight painted when jumping to a note's source text.
+  const [flashRects, setFlashRects] = useState<{ left: number; top: number; width: number; height: number }[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
   const downloadWrapRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef(page);
+  const scaleRef = useRef(scale);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSelectionRef = useRef<{ text: string } | null>(null);
   pageRef.current = page;
+  scaleRef.current = scale;
 
   // Fetch PDF blob with auth header
   useEffect(() => {
@@ -145,13 +171,25 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
   }, []);
 
   const doHighlight = useCallback((quote: string) => {
-    const textLayer = containerRef.current?.querySelector(".react-pdf__Page__textContent");
-    if (!textLayer || !quote) return;
+    const container = containerRef.current;
+    const textLayer = container?.querySelector(".react-pdf__Page__textContent");
+    if (!container || !textLayer || !quote) return;
     const range = buildTextNodeRange(textLayer, quote);
     if (!range) return;
 
     window.getSelection()?.removeAllRanges();
     window.getSelection()?.addRange(range);
+
+    // Paint a transient highlight so the note's source is clearly visible even
+    // after the browser selection clears on the next click.
+    const base = container.getBoundingClientRect();
+    setFlashRects(
+      Array.from(range.getClientRects()).map((r) => ({
+        left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height,
+      })),
+    );
+    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setFlashRects([]), 2600);
 
     // Scroll selection into view
     const rect = range.getBoundingClientRect();
@@ -161,6 +199,34 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
       const parentRect = scrollable.getBoundingClientRect();
       scrollable.scrollBy({ top: rect.top - parentRect.top - 120, behavior: "smooth" });
     }
+  }, []);
+
+  // Pinch-to-zoom: trackpad pinch fires `wheel` with ctrlKey (Chrome/Firefox) and
+  // `gesture*` events on Safari. We attach native non-passive listeners so
+  // preventDefault works (React's onWheel is passive and can't block the gesture).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const clamp = (v: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, +v.toFixed(2)));
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return; // normal scroll — let it pan
+      e.preventDefault();
+      setScale((s) => clamp(s - e.deltaY * 0.01));
+    };
+    let gestureStart = 1;
+    const onGestureStart = (e: Event) => { e.preventDefault(); gestureStart = scaleRef.current; };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      setScale(clamp(gestureStart * (e as unknown as { scale: number }).scale));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("gesturestart", onGestureStart as EventListener);
+    el.addEventListener("gesturechange", onGestureChange as EventListener);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("gesturestart", onGestureStart as EventListener);
+      el.removeEventListener("gesturechange", onGestureChange as EventListener);
+    };
   }, []);
 
   // Paint persistent highlight overlays for the current page. Each highlight's
@@ -378,13 +444,13 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
           <ChevronRight size={13} />
         </button>
         <span style={{ flex: 1 }} />
-        <button onClick={() => setScale((s) => Math.max(0.5, +(s - 0.25).toFixed(2)))} className="btn ghost sm icon" title="Zoom out" disabled={scale <= 0.5}>
+        <button onClick={() => setScale((s) => Math.max(MIN_SCALE, +(s - 0.25).toFixed(2)))} className="btn ghost sm icon" title="Zoom out" disabled={scale <= MIN_SCALE}>
           <ZoomOut size={13} />
         </button>
-        <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-3)", minWidth: 38, textAlign: "center" }}>
+        <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-3)", minWidth: 38, textAlign: "center" }} title="Pinch on a trackpad or ⌘/Ctrl-scroll to zoom">
           {Math.round(scale * 100)}%
         </span>
-        <button onClick={() => setScale((s) => Math.min(2.5, +(s + 0.25).toFixed(2)))} className="btn ghost sm icon" title="Zoom in" disabled={scale >= 2.5}>
+        <button onClick={() => setScale((s) => Math.min(MAX_SCALE, +(s + 0.25).toFixed(2)))} className="btn ghost sm icon" title="Zoom in" disabled={scale >= MAX_SCALE}>
           <ZoomIn size={13} />
         </button>
         <span style={{ width: 1, height: 16, background: "var(--rule)", margin: "0 2px" }} />
@@ -436,15 +502,19 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
         onMouseUp={handleMouseUp}
         onContextMenu={handleContextMenu}
         onClick={handleContainerClick}
+        onScroll={() => requestAnimationFrame(computeOverlays)}
         style={{
           position: "relative",
           background: "var(--paper)",
           border: "1px solid var(--rule)",
           borderRadius: 10,
           boxShadow: "var(--shadow-1)",
-          overflow: "hidden",
+          // `auto` so a zoomed page can be panned horizontally; `safe center`
+          // keeps the page centered when it fits but falls back to flex-start
+          // (left-aligned, fully scrollable) once it overflows.
+          overflow: "auto",
           display: "flex",
-          justifyContent: "center",
+          justifyContent: "safe center",
           minHeight: 200,
           userSelect: "text",
         }}
@@ -477,6 +547,19 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
               }}
             />
           ))}
+          {/* Transient "jump to note" flash highlight */}
+          {flashRects.map((r, i) => (
+            <div
+              key={`flash-${i}`}
+              style={{
+                position: "absolute", left: r.left - 2, top: r.top - 1, width: r.width + 4, height: r.height + 2,
+                background: "color-mix(in oklab, var(--accent) 35%, transparent)",
+                border: "1px solid var(--accent)", borderRadius: 3,
+                animation: "pdf-flash 2.6s ease-out forwards",
+              }}
+            />
+          ))}
+          <style>{`@keyframes pdf-flash { 0%,55% { opacity: 1; } 100% { opacity: 0; } }`}</style>
         </div>
       </div>
 

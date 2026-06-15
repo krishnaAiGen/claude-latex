@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare } from "lucide-react";
+import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare, Trash2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl, downloadHighlightedPdf } from "@/lib/api";
@@ -216,6 +216,10 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const removeHighlight = useCallback((id: string) => {
     setHighlights((hs) => hs.filter((h) => h.id !== id));
     setHlRemovePopup(null);
+  }, []);
+
+  const removeNote = useCallback((id: string) => {
+    setNotes((ns) => ns.filter((n) => n.id !== id));
   }, []);
 
   const handleDownloadHighlighted = useCallback(async () => {
@@ -811,6 +815,19 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                     <span style={{ fontSize: 9.5, color: "var(--accent)", fontFamily: "var(--font-mono)", fontWeight: 600 }}>p.{n.page}</span>
                   )}
                   <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{n.time}</span>
+                  <button
+                    title="Delete note"
+                    onClick={(e) => { e.stopPropagation(); removeNote(n.id); }}
+                    style={{
+                      appearance: "none", border: "none", background: "transparent", cursor: "pointer",
+                      color: "var(--ink-4)", padding: 2, marginLeft: 2, display: "grid", placeItems: "center",
+                      borderRadius: 4, flexShrink: 0, lineHeight: 0,
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.color = "var(--err)"; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.color = "var(--ink-4)"; }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
                 </div>
                 {n.quote && (
                   <div style={{
