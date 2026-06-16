@@ -156,15 +156,16 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
       .catch(() => {});
   }, [url, token]);
 
-  // Measure width + the available viewport height (the scroll pane fills the
-  // space below it). Recompute on resize.
+  // Measure the page width, and give the reading pane a generous height. The
+  // viewer sits at the bottom of the article (below the title + abstract), so we
+  // size to a large share of the window rather than the space below its top
+  // (which would be tiny before scrolling).
   useLayoutEffect(() => {
     const measure = () => {
       const el = scrollRef.current;
       if (!el) return;
       setPageWidth(el.clientWidth - 2);
-      const top = el.getBoundingClientRect().top;
-      setViewportH(Math.max(320, window.innerHeight - top - 24));
+      setViewportH(Math.max(560, Math.round(window.innerHeight * 0.85)));
     };
     measure();
     window.addEventListener("resize", measure);
