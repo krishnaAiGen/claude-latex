@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
@@ -14,6 +14,9 @@ export interface PdfHighlight { id: string; quote: string; page: number; color: 
 
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 4;
+const GAP = 16;          // vertical gap between pages (px, at committed scale)
+const OVERSCAN = 2;      // pages rendered above/below the viewport
+const DEFAULT_ASPECT = 1.3; // height/width until page 1 reports its real ratio
 
 interface Props {
   url: string;
@@ -25,11 +28,14 @@ interface Props {
   canHighlight?: boolean;
   hasHighlights?: boolean;
   onTextSelect?: (quote: string, page: number) => void;
-  onAskWithAI?: (quote: string, page: number) => void;
+  onAskWithAI?: (quote: string, page: number, anchor?: { x: number; y: number }) => void;
   onHighlight?: (quote: string, page: number, colorId: string) => void;
   onRemoveHighlight?: (id: string) => void;
   onDownloadHighlighted?: () => Promise<void>;
 }
+
+type Rect = { page: number; left: number; top: number; width: number; height: number };
+type OverlayRect = Rect & { color: string; id: string };
 
 const dlMenuItemStyle: React.CSSProperties = {
   appearance: "none", border: "none", background: "transparent", width: "100%",
@@ -38,7 +44,6 @@ const dlMenuItemStyle: React.CSSProperties = {
   whiteSpace: "nowrap", textAlign: "left",
 };
 
-// Save a Blob to disk via a temporary object-URL anchor.
 function triggerBlobDownload(blob: Blob, filename: string) {
   const objUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -50,10 +55,9 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
 }
 
-// Locate a quote within a rendered react-pdf text layer and return a DOM Range
-// spanning it (or null). Shared by the jump-to-note selection and the persistent
-// highlight overlays — the text layer joins many <span>s, so we walk text nodes
-// and map a flat character index back to (node, offset) pairs.
+// Locate a quote in a rendered text layer → DOM Range. The text layer joins
+// spans with NO separator while a quote carries whitespace, so we match on the
+// whitespace-stripped text and map the hit back to original offsets.
 function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
   const walker = document.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
@@ -61,12 +65,6 @@ function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
   while ((n = walker.nextNode())) nodes.push(n as Text);
 
   const full = nodes.map((nd) => nd.textContent ?? "").join("");
-
-  // The pdf.js text layer joins spans with NO separator, while a user's selection
-  // (or a saved quote) carries the whitespace at word/line boundaries. So an exact
-  // indexOf almost always fails on multi-word/multi-line quotes. Match on the
-  // whitespace-STRIPPED text of both sides and map the hit back to original
-  // character offsets via `map` (normalized index → original index).
   let norm = "";
   const map: number[] = [];
   for (let i = 0; i < full.length; i++) {
@@ -80,7 +78,7 @@ function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
   if (nIdx === -1) return null;
 
   const idx = map[nIdx];
-  const endIdx = map[nIdx + normQuote.length - 1] + 1; // exclusive original end
+  const endIdx = map[nIdx + normQuote.length - 1] + 1;
 
   let charCount = 0;
   let startNode: Text | null = null, endNode: Text | null = null;
@@ -101,63 +99,156 @@ function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
 export default function PaperPdfViewer({ url, token, title, highlightTarget, highlights = [], colors = [], canHighlight = false, hasHighlights = false, onTextSelect, onAskWithAI, onHighlight, onRemoveHighlight, onDownloadHighlighted }: Props) {
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
-  const [scale, setScale] = useState(1.0);
+  // committedScale = the scale the canvases are actually rendered at.
+  // previewScale = the live (pinch) scale shown via a cheap CSS transform; it is
+  // committed to a real re-render only after the gesture settles.
+  const [committedScale, setCommittedScale] = useState(1);
+  const [previewScale, setPreviewScale] = useState(1);
   const [pageWidth, setPageWidth] = useState(640);
+  const [pageAspect, setPageAspect] = useState(DEFAULT_ASPECT);
+  const [viewportH, setViewportH] = useState(600);
+  const [scrollTop, setScrollTop] = useState(0);
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [selectionPopup, setSelectionPopup] = useState<{ x: number; y: number; text: string } | null>(null);
   const [removePopup, setRemovePopup] = useState<{ x: number; y: number; id: string } | null>(null);
-  const [highlightPending, setHighlightPending] = useState<string | null>(null);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
   const [downloadingHl, setDownloadingHl] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [overlayRects, setOverlayRects] = useState<{ left: number; top: number; width: number; height: number; color: string; id: string }[]>([]);
-  // Transient highlight painted when jumping to a note's source text.
-  const [flashRects, setFlashRects] = useState<{ left: number; top: number; width: number; height: number }[]>([]);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [overlayRects, setOverlayRects] = useState<OverlayRect[]>([]);
+  const [flashRects, setFlashRects] = useState<Rect[]>([]);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
   const downloadWrapRef = useRef<HTMLDivElement>(null);
-  const pageRef = useRef(page);
-  const scaleRef = useRef(scale);
+  const pageEls = useRef<Map<number, HTMLDivElement>>(new Map());
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const overlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = useRef(0);
   const lastSelectionRef = useRef<{ text: string } | null>(null);
-  pageRef.current = page;
-  scaleRef.current = scale;
+  const selectionPageRef = useRef(1);
+  const prevCommittedRef = useRef(1);
+  const previewScaleRef = useRef(1);
+  const committedScaleRef = useRef(1);
+  previewScaleRef.current = previewScale;
+  committedScaleRef.current = committedScale;
+
+  const committedWidth = Math.max(1, Math.floor(pageWidth * committedScale));
+  const slotH = committedWidth * pageAspect + GAP;
+  const totalH = Math.max(viewportH, numPages * slotH);
+
+  // Visible window (+ overscan). Only these pages mount a real <Page> canvas.
+  const firstIdx = Math.max(0, Math.floor(scrollTop / slotH) - OVERSCAN);
+  const lastIdx = Math.min(numPages - 1, Math.floor((scrollTop + viewportH) / slotH) + OVERSCAN);
+  const visiblePages: number[] = [];
+  for (let p = firstIdx + 1; p <= lastIdx + 1; p++) visiblePages.push(p);
 
   // Fetch PDF blob with auth header
   useEffect(() => {
     setPdfBlob(null);
     setPage(1);
     setNumPages(0);
+    setScrollTop(0);
+    pageEls.current.clear();
     fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
       .then((r) => { if (!r.ok) throw new Error("fetch failed"); return r.blob(); })
       .then(setPdfBlob)
       .catch(() => {});
   }, [url, token]);
 
-  // Measure container width
-  useEffect(() => {
+  // Measure the page width, and give the reading pane a generous height. The
+  // viewer sits at the bottom of the article (below the title + abstract), so we
+  // size to a large share of the window rather than the space below its top
+  // (which would be tiny before scrolling).
+  useLayoutEffect(() => {
     const measure = () => {
-      if (containerRef.current) setPageWidth(containerRef.current.clientWidth - 2);
+      const el = scrollRef.current;
+      if (!el) return;
+      setPageWidth(el.clientWidth - 2);
+      setViewportH(Math.max(560, Math.round(window.innerHeight * 0.85)));
     };
     measure();
+    window.addEventListener("resize", measure);
     const ro = new ResizeObserver(measure);
-    if (containerRef.current) ro.observe(containerRef.current);
-    return () => ro.disconnect();
+    if (scrollRef.current) ro.observe(scrollRef.current);
+    return () => { window.removeEventListener("resize", measure); ro.disconnect(); };
+  }, [pdfBlob]);
+
+  // Keep the same document position when the committed scale changes (so zooming
+  // doesn't jump to a different page). Layout has already re-flowed at the new
+  // scale here; scrollTop still holds the old number, so scale it by the ratio.
+  useLayoutEffect(() => {
+    const ratio = committedScale / prevCommittedRef.current;
+    prevCommittedRef.current = committedScale;
+    const el = scrollRef.current;
+    if (el && ratio !== 1) {
+      el.scrollTop = el.scrollTop * ratio;
+      setScrollTop(el.scrollTop);
+    }
+  }, [committedScale]);
+
+  const applyScale = useCallback((v: number) => {
+    const clamped = Math.min(MAX_SCALE, Math.max(MIN_SCALE, +v.toFixed(3)));
+    setPreviewScale(clamped);
+    setCommittedScale(clamped);
   }, []);
 
-  // Navigate to page + queue highlight when highlightTarget changes
+  const goToPage = useCallback((p: number) => {
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: (p - 1) * slotH, behavior: "smooth" });
+  }, [slotH]);
+
+  const computeOverlays = useCallback(() => {
+    const rects: OverlayRect[] = [];
+    for (const hl of highlights) {
+      const wrap = pageEls.current.get(hl.page);
+      const textLayer = wrap?.querySelector(".react-pdf__Page__textContent");
+      if (!wrap || !textLayer) continue;
+      const range = buildTextNodeRange(textLayer, hl.quote);
+      if (!range) continue;
+      const base = wrap.getBoundingClientRect();
+      for (const r of Array.from(range.getClientRects())) {
+        rects.push({ page: hl.page, left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height, color: hl.color, id: hl.id });
+      }
+    }
+    setOverlayRects(rects);
+  }, [highlights]);
+
+  const doHighlight = useCallback((quote: string, targetPage: number): boolean => {
+    const wrap = pageEls.current.get(targetPage);
+    const textLayer = wrap?.querySelector(".react-pdf__Page__textContent");
+    if (!wrap || !textLayer || !quote) return false;
+    const range = buildTextNodeRange(textLayer, quote);
+    if (!range) return false;
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    const base = wrap.getBoundingClientRect();
+    setFlashRects(Array.from(range.getClientRects()).map((r) => ({
+      page: targetPage, left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height,
+    })));
+    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setFlashRects([]), 2600);
+    (range.startContainer.parentElement as HTMLElement | null)?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    return true;
+  }, []);
+
+  // Jump to a note's source: scroll its page into the window, then highlight
+  // (retrying until that page's text layer has rendered).
   useEffect(() => {
     if (!highlightTarget) return;
-    setHighlightPending(highlightTarget.quote);
-    if (page !== highlightTarget.page) setPage(highlightTarget.page);
-    // If already on the right page, trigger highlight after short delay for render
-    else setTimeout(() => doHighlight(highlightTarget.quote), 80);
+    const { quote, page: tp } = highlightTarget;
+    const el = scrollRef.current;
+    if (el) { el.scrollTop = Math.max(0, (tp - 1) * slotH - 8); setScrollTop(el.scrollTop); }
+    let tries = 0;
+    const attempt = () => { if (doHighlight(quote, tp)) return; if (tries++ < 15) setTimeout(attempt, 180); };
+    setTimeout(attempt, 220);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightTarget]);
 
-  // Dismiss popups on outside click. The download menu must only close on a
-  // genuine outside click (ref contains-check) — closing it on every mousedown
-  // would unmount the menu items before their click fires, so the download
-  // handlers would never run.
+  // Re-paint overlays when the highlight set changes.
+  useEffect(() => { computeOverlays(); }, [highlights, committedScale, scrollTop, computeOverlays]);
+
+  // Dismiss popups on outside click.
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       setSelectionPopup(null);
@@ -170,54 +261,28 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
-  const doHighlight = useCallback((quote: string) => {
-    const container = containerRef.current;
-    const textLayer = container?.querySelector(".react-pdf__Page__textContent");
-    if (!container || !textLayer || !quote) return;
-    const range = buildTextNodeRange(textLayer, quote);
-    if (!range) return;
-
-    window.getSelection()?.removeAllRanges();
-    window.getSelection()?.addRange(range);
-
-    // Paint a transient highlight so the note's source is clearly visible even
-    // after the browser selection clears on the next click.
-    const base = container.getBoundingClientRect();
-    setFlashRects(
-      Array.from(range.getClientRects()).map((r) => ({
-        left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height,
-      })),
-    );
-    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-    flashTimerRef.current = setTimeout(() => setFlashRects([]), 2600);
-
-    // Scroll selection into view
-    const rect = range.getBoundingClientRect();
-    const scrollable = containerRef.current?.closest("[style*='overflow: auto']") ??
-                       containerRef.current?.parentElement?.parentElement;
-    if (scrollable) {
-      const parentRect = scrollable.getBoundingClientRect();
-      scrollable.scrollBy({ top: rect.top - parentRect.top - 120, behavior: "smooth" });
-    }
-  }, []);
-
-  // Pinch-to-zoom: trackpad pinch fires `wheel` with ctrlKey (Chrome/Firefox) and
-  // `gesture*` events on Safari. We attach native non-passive listeners so
-  // preventDefault works (React's onWheel is passive and can't block the gesture).
+  // Pinch-to-zoom: update the live preview scale (cheap CSS transform, no canvas
+  // re-render) and commit a real re-render only after the gesture settles.
   useEffect(() => {
-    const el = containerRef.current;
+    const el = scrollRef.current;
     if (!el) return;
-    const clamp = (v: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, +v.toFixed(2)));
+    const clamp = (v: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, +v.toFixed(3)));
+    const scheduleCommit = () => {
+      if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = setTimeout(() => setCommittedScale(previewScaleRef.current), 170);
+    };
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey) return; // normal scroll — let it pan
+      if (!e.ctrlKey) return; // normal scroll → let it pan vertically
       e.preventDefault();
-      setScale((s) => clamp(s - e.deltaY * 0.01));
+      setPreviewScale((s) => clamp(s - e.deltaY * 0.01));
+      scheduleCommit();
     };
     let gestureStart = 1;
-    const onGestureStart = (e: Event) => { e.preventDefault(); gestureStart = scaleRef.current; };
+    const onGestureStart = (e: Event) => { e.preventDefault(); gestureStart = committedScaleRef.current; };
     const onGestureChange = (e: Event) => {
       e.preventDefault();
-      setScale(clamp(gestureStart * (e as unknown as { scale: number }).scale));
+      setPreviewScale(clamp(gestureStart * (e as unknown as { scale: number }).scale));
+      scheduleCommit();
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     el.addEventListener("gesturestart", onGestureStart as EventListener);
@@ -229,65 +294,52 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
     };
   }, []);
 
-  // Paint persistent highlight overlays for the current page. Each highlight's
-  // quote is located in the text layer; its client rects (one per visual line)
-  // are converted to coordinates relative to the page container and drawn as
-  // semi-transparent colored boxes under the (transparent) selectable text.
-  const computeOverlays = useCallback(() => {
-    const container = containerRef.current;
-    const textLayer = container?.querySelector(".react-pdf__Page__textContent");
-    if (!container || !textLayer) { setOverlayRects([]); return; }
-    const base = container.getBoundingClientRect();
-    const rects: { left: number; top: number; width: number; height: number; color: string; id: string }[] = [];
-    for (const hl of highlights) {
-      if (hl.page !== pageRef.current) continue;
-      const range = buildTextNodeRange(textLayer, hl.quote);
-      if (!range) continue;
-      for (const r of Array.from(range.getClientRects())) {
-        rects.push({ left: r.left - base.left, top: r.top - base.top, width: r.width, height: r.height, color: hl.color, id: hl.id });
-      }
-    }
-    setOverlayRects(rects);
-  }, [highlights]);
+  const handleScroll = useCallback(() => {
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      const el = scrollRef.current;
+      if (!el) return;
+      const st = el.scrollTop;
+      setScrollTop(st);
+      if (slotH > 0) setPage(Math.min(numPages, Math.max(1, Math.floor((st + viewportH * 0.3) / slotH) + 1)));
+    });
+  }, [slotH, numPages, viewportH]);
 
-  // Click (not a text selection) on an existing highlight → offer to remove it.
-  // We hit-test against the overlay rects so the highlight layer can stay
-  // pointer-events:none and never interfere with text selection.
   const handleContainerClick = useCallback((e: React.MouseEvent) => {
     if (!canHighlight || !onRemoveHighlight) return;
-    if ((window.getSelection()?.toString().trim().length ?? 0) > 0) return; // mid-selection
-    const container = containerRef.current;
-    if (!container) return;
-    const base = container.getBoundingClientRect();
+    if ((window.getSelection()?.toString().trim().length ?? 0) > 0) return;
+    const wrapEl = (e.target as HTMLElement).closest("[data-pagewrap]") as HTMLElement | null;
+    if (!wrapEl) return;
+    const p = Number(wrapEl.getAttribute("data-pagewrap"));
+    const base = wrapEl.getBoundingClientRect();
     const x = e.clientX - base.left, y = e.clientY - base.top;
-    const hit = overlayRects.find((r) => x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height);
+    const hit = overlayRects.find((r) => r.page === p && x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height);
     if (hit) { e.stopPropagation(); setRemovePopup({ x: e.clientX, y: e.clientY, id: hit.id }); }
   }, [canHighlight, onRemoveHighlight, overlayRects]);
 
-  const handleRenderSuccess = useCallback(() => {
-    if (highlightPending) {
-      setTimeout(() => {
-        doHighlight(highlightPending);
-        setHighlightPending(null);
-      }, 50);
-    }
-    setTimeout(computeOverlays, 30);
-  }, [highlightPending, doHighlight, computeOverlays]);
+  const handlePageRender = useCallback(() => {
+    if (overlayTimerRef.current) clearTimeout(overlayTimerRef.current);
+    overlayTimerRef.current = setTimeout(computeOverlays, 50);
+  }, [computeOverlays]);
 
-  // Re-paint overlays when the highlight set or page changes without a re-render
-  // (e.g. a new highlight added while already on the page).
-  useEffect(() => { computeOverlays(); }, [highlights, page, scale, computeOverlays]);
-
-  // Capture selection on mouseup (before Chrome can clear it on right-click)
   const handleMouseUp = useCallback(() => {
     const sel = window.getSelection();
     const text = sel?.toString().trim() ?? "";
     lastSelectionRef.current = text.length >= 4 ? { text } : null;
+    let node: Node | null = sel?.focusNode ?? null;
+    while (node && node !== scrollRef.current) {
+      if (node instanceof HTMLElement && node.hasAttribute("data-pagewrap")) {
+        selectionPageRef.current = Number(node.getAttribute("data-pagewrap")) || selectionPageRef.current;
+        break;
+      }
+      node = node.parentNode;
+    }
   }, []);
 
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
     const saved = lastSelectionRef.current;
-    if (!saved) return; // nothing selected — show browser default menu
+    if (!saved) return;
     e.preventDefault();
     setSelectionPopup({ x: e.clientX, y: e.clientY, text: saved.text });
   }, []);
@@ -295,7 +347,7 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
   const handleMakeNote = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     if (!selectionPopup || !onTextSelect) return;
-    onTextSelect(selectionPopup.text, pageRef.current);
+    onTextSelect(selectionPopup.text, selectionPageRef.current);
     setSelectionPopup(null);
     window.getSelection()?.removeAllRanges();
   }, [selectionPopup, onTextSelect]);
@@ -303,14 +355,14 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
   const handleAskWithAI = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     if (!selectionPopup || !onAskWithAI) return;
-    onAskWithAI(selectionPopup.text, pageRef.current);
+    onAskWithAI(selectionPopup.text, selectionPageRef.current, { x: selectionPopup.x, y: selectionPopup.y });
     setSelectionPopup(null);
     window.getSelection()?.removeAllRanges();
   }, [selectionPopup, onAskWithAI]);
 
   const handleHighlight = useCallback((colorId: string) => {
     if (!selectionPopup || !onHighlight) return;
-    onHighlight(selectionPopup.text, pageRef.current, colorId);
+    onHighlight(selectionPopup.text, selectionPageRef.current, colorId);
     setSelectionPopup(null);
     window.getSelection()?.removeAllRanges();
   }, [selectionPopup, onHighlight]);
@@ -334,54 +386,29 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
     }
   }, [onDownloadHighlighted]);
 
-  const scaledWidth = Math.floor(pageWidth * scale);
+  // Live transform ratio for the pinch preview (1 when committed).
+  const previewRatio = previewScale / committedScale;
 
   return (
     <div style={{ marginTop: 20 }}>
-      {/* Selection popup — portalled to body to escape overflow:hidden ancestors */}
+      {/* Selection popup */}
       {selectionPopup && typeof document !== "undefined" && createPortal(
         <div
           onMouseDown={(e) => e.stopPropagation()}
           style={{
-            position: "fixed",
-            left: selectionPopup.x,
-            top: selectionPopup.y - 48,
-            zIndex: 99999,
-            background: "var(--ink)",
-            borderRadius: 8,
-            display: "flex",
-            alignItems: "stretch",
-            boxShadow: "var(--shadow-2)",
-            overflow: "hidden",
-            pointerEvents: "all",
+            position: "fixed", left: selectionPopup.x, top: selectionPopup.y - 48, zIndex: 99999,
+            background: "var(--ink)", borderRadius: 8, display: "flex", alignItems: "stretch",
+            boxShadow: "var(--shadow-2)", overflow: "hidden", pointerEvents: "all",
           }}
         >
-          <button
-            onClick={handleMakeNote}
-            style={{
-              appearance: "none", border: "none", background: "transparent",
-              color: "var(--bg)", padding: "6px 11px", fontSize: 11.5,
-              fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer",
-              display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap",
-            }}
-          >
-            <StickyNote size={12} />
-            Make note
+          <button onClick={handleMakeNote} style={{ appearance: "none", border: "none", background: "transparent", color: "var(--bg)", padding: "6px 11px", fontSize: 11.5, fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}>
+            <StickyNote size={12} /> Make note
           </button>
           {onAskWithAI && (
             <>
               <span style={{ width: 1, background: "color-mix(in oklab, var(--bg) 20%, transparent)", flexShrink: 0 }} />
-              <button
-                onClick={handleAskWithAI}
-                style={{
-                  appearance: "none", border: "none", background: "transparent",
-                  color: "oklch(80% 0.15 280)", padding: "6px 11px", fontSize: 11.5,
-                  fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer",
-                  display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap",
-                }}
-              >
-                <Sparkles size={12} />
-                Ask with AI
+              <button onClick={handleAskWithAI} style={{ appearance: "none", border: "none", background: "transparent", color: "oklch(80% 0.15 280)", padding: "6px 11px", fontSize: 11.5, fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}>
+                <Sparkles size={12} /> Ask with AI
               </button>
             </>
           )}
@@ -391,15 +418,7 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
               <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 11px" }}>
                 <Highlighter size={12} style={{ color: "var(--bg)" }} />
                 {colors.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => handleHighlight(c.id)}
-                    title={`Highlight — ${c.label}`}
-                    style={{
-                      appearance: "none", border: "1px solid color-mix(in oklab, var(--bg) 30%, transparent)",
-                      width: 14, height: 14, borderRadius: 4, padding: 0, background: c.color, cursor: "pointer",
-                    }}
-                  />
+                  <button key={c.id} onClick={() => handleHighlight(c.id)} title={`Highlight — ${c.label}`} style={{ appearance: "none", border: "1px solid color-mix(in oklab, var(--bg) 30%, transparent)", width: 14, height: 14, borderRadius: 4, padding: 0, background: c.color, cursor: "pointer" }} />
                 ))}
               </div>
             </>
@@ -413,13 +432,7 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
         <button
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); onRemoveHighlight(removePopup.id); setRemovePopup(null); }}
-          style={{
-            position: "fixed", left: removePopup.x, top: removePopup.y - 42, zIndex: 99999,
-            appearance: "none", border: "none", background: "var(--ink)", color: "var(--bg)",
-            borderRadius: 8, padding: "6px 11px", fontSize: 11.5, fontFamily: "var(--font-ui)",
-            fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5,
-            whiteSpace: "nowrap", boxShadow: "var(--shadow-2)", pointerEvents: "all",
-          }}
+          style={{ position: "fixed", left: removePopup.x, top: removePopup.y - 42, zIndex: 99999, appearance: "none", border: "none", background: "var(--ink)", color: "var(--bg)", borderRadius: 8, padding: "6px 11px", fontSize: 11.5, fontFamily: "var(--font-ui)", fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap", boxShadow: "var(--shadow-2)", pointerEvents: "all" }}
         >
           <Highlighter size={12} /> Remove highlight
         </button>,
@@ -427,60 +440,39 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
       )}
 
       {/* Navigation bar */}
-      <div style={{
-        position: "sticky", top: 0, zIndex: 4, marginBottom: 14,
-        background: "var(--paper)", border: "1px solid var(--rule)",
-        borderRadius: 9, padding: "7px 12px",
-        display: "flex", alignItems: "center", gap: 6,
-        boxShadow: "var(--shadow-1)",
-      }}>
-        <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1} className="btn ghost sm icon" title="Previous page">
+      <div style={{ marginBottom: 12, background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 9, padding: "7px 12px", display: "flex", alignItems: "center", gap: 6, boxShadow: "var(--shadow-1)" }}>
+        <button onClick={() => goToPage(Math.max(1, page - 1))} disabled={page <= 1} className="btn ghost sm icon" title="Previous page">
           <ChevronLeft size={13} />
         </button>
         <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-3)", minWidth: 76, textAlign: "center" }}>
           {numPages ? `${page} / ${numPages}` : "loading…"}
         </span>
-        <button onClick={() => setPage((p) => Math.min(numPages, p + 1))} disabled={page >= numPages} className="btn ghost sm icon" title="Next page">
+        <button onClick={() => goToPage(Math.min(numPages, page + 1))} disabled={page >= numPages} className="btn ghost sm icon" title="Next page">
           <ChevronRight size={13} />
         </button>
         <span style={{ flex: 1 }} />
-        <button onClick={() => setScale((s) => Math.max(MIN_SCALE, +(s - 0.25).toFixed(2)))} className="btn ghost sm icon" title="Zoom out" disabled={scale <= MIN_SCALE}>
+        <button onClick={() => applyScale(committedScale - 0.2)} className="btn ghost sm icon" title="Zoom out" disabled={committedScale <= MIN_SCALE}>
           <ZoomOut size={13} />
         </button>
         <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-3)", minWidth: 38, textAlign: "center" }} title="Pinch on a trackpad or ⌘/Ctrl-scroll to zoom">
-          {Math.round(scale * 100)}%
+          {Math.round(previewScale * 100)}%
         </span>
-        <button onClick={() => setScale((s) => Math.min(MAX_SCALE, +(s + 0.25).toFixed(2)))} className="btn ghost sm icon" title="Zoom in" disabled={scale >= MAX_SCALE}>
+        <button onClick={() => applyScale(committedScale + 0.2)} className="btn ghost sm icon" title="Zoom in" disabled={committedScale >= MAX_SCALE}>
           <ZoomIn size={13} />
         </button>
         <span style={{ width: 1, height: 16, background: "var(--rule)", margin: "0 2px" }} />
         <div style={{ position: "relative" }} ref={downloadWrapRef}>
-          <button
-            className="btn ghost sm icon"
-            title="Download PDF"
-            disabled={!pdfBlob || downloadingHl}
-            onClick={() => setDownloadMenuOpen((o) => !o)}
-            style={{ display: "flex", alignItems: "center", gap: 2 }}
-          >
+          <button className="btn ghost sm icon" title="Download PDF" disabled={!pdfBlob || downloadingHl} onClick={() => setDownloadMenuOpen((o) => !o)} style={{ display: "flex", alignItems: "center", gap: 2 }}>
             {downloadingHl ? <Loader2 size={13} style={{ animation: "spin .8s linear infinite" }} /> : <Download size={13} />}
             <ChevronDown size={10} />
           </button>
           {downloadMenuOpen && (
-            <div style={{
-              position: "absolute", top: "calc(100% + 4px)", right: 0, zIndex: 6,
-              background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 8,
-              boxShadow: "var(--shadow-2)", overflow: "hidden", minWidth: 168,
-            }}>
+            <div style={{ position: "absolute", top: "calc(100% + 4px)", right: 0, zIndex: 6, background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 8, boxShadow: "var(--shadow-2)", overflow: "hidden", minWidth: 168 }}>
               <button onClick={handleDownloadOriginal} style={dlMenuItemStyle}>
                 <Download size={12} /> Original PDF
               </button>
               {onDownloadHighlighted && (
-                <button
-                  onClick={handleDownloadHighlighted}
-                  disabled={!hasHighlights}
-                  title={hasHighlights ? undefined : "No highlights on this PDF yet"}
-                  style={{ ...dlMenuItemStyle, opacity: hasHighlights ? 1 : 0.45, cursor: hasHighlights ? "pointer" : "not-allowed" }}
-                >
+                <button onClick={handleDownloadHighlighted} disabled={!hasHighlights} title={hasHighlights ? undefined : "No highlights on this PDF yet"} style={{ ...dlMenuItemStyle, opacity: hasHighlights ? 1 : 0.45, cursor: hasHighlights ? "pointer" : "not-allowed" }}>
                   <Highlighter size={12} /> With highlights
                 </button>
               )}
@@ -496,76 +488,68 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
         </div>
       )}
 
-      {/* PDF page — mouseup captures selection, right-click shows popup */}
+      {/* Virtualized, self-scrolling page stack */}
       <div
-        ref={containerRef}
+        ref={scrollRef}
+        onScroll={handleScroll}
         onMouseUp={handleMouseUp}
         onContextMenu={handleContextMenu}
         onClick={handleContainerClick}
-        onScroll={() => requestAnimationFrame(computeOverlays)}
         style={{
-          position: "relative",
-          background: "var(--paper)",
-          border: "1px solid var(--rule)",
-          borderRadius: 10,
-          boxShadow: "var(--shadow-1)",
-          // `auto` so a zoomed page can be panned horizontally; `safe center`
-          // keeps the page centered when it fits but falls back to flex-start
-          // (left-aligned, fully scrollable) once it overflows.
-          overflow: "auto",
-          display: "flex",
-          justifyContent: "safe center",
-          minHeight: 200,
-          userSelect: "text",
+          position: "relative", height: viewportH, overflow: "auto",
+          background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 10,
+          boxShadow: "var(--shadow-1)", userSelect: "text",
         }}
       >
         {!pdfBlob ? <PageSkeleton /> : (
           <Document
             file={pdfBlob}
-            onLoadSuccess={({ numPages: n }) => { setNumPages(n); }}
+            onLoadSuccess={(pdf) => {
+              setNumPages(pdf.numPages);
+              pdf.getPage(1).then((pg) => {
+                const vp = pg.getViewport({ scale: 1 });
+                if (vp.width) setPageAspect(vp.height / vp.width);
+              }).catch(() => {});
+            }}
             loading={<PageSkeleton />}
             error={<ErrorState />}
           >
-            <Page
-              pageNumber={page}
-              width={scaledWidth}
-              renderTextLayer
-              renderAnnotationLayer
-              loading={<PageSkeleton />}
-              onRenderSuccess={handleRenderSuccess}
-            />
+            {/* Spacer establishes the full scroll height; only visible pages mount. */}
+            <div ref={innerRef} style={{ position: "relative", height: totalH, width: "100%", transform: previewRatio !== 1 ? `scale(${previewRatio})` : undefined, transformOrigin: `50% ${scrollTop}px`, willChange: previewRatio !== 1 ? "transform" : undefined }}>
+              {visiblePages.map((p) => (
+                <div
+                  key={p}
+                  data-pagewrap={p}
+                  ref={(el) => { if (el) pageEls.current.set(p, el); else pageEls.current.delete(p); }}
+                  style={{ position: "absolute", top: (p - 1) * slotH, left: "50%", transform: "translateX(-50%)", width: committedWidth }}
+                >
+                  <Page
+                    pageNumber={p}
+                    width={committedWidth}
+                    renderTextLayer
+                    renderAnnotationLayer
+                    loading={<div style={{ height: committedWidth * pageAspect, display: "grid", placeItems: "center" }}><Loader2 size={18} style={{ animation: "spin .8s linear infinite", color: "var(--ink-4)" }} /></div>}
+                    onRenderSuccess={handlePageRender}
+                  />
+                  <div style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 1 }}>
+                    {overlayRects.filter((r) => r.page === p).map((r, idx) => (
+                      <div key={idx} style={{ position: "absolute", left: r.left, top: r.top, width: r.width, height: r.height, background: r.color, opacity: 0.45, mixBlendMode: "multiply", borderRadius: 2 }} />
+                    ))}
+                    {flashRects.filter((r) => r.page === p).map((r, idx) => (
+                      <div key={`flash-${idx}`} style={{ position: "absolute", left: r.left - 2, top: r.top - 1, width: r.width + 4, height: r.height + 2, background: "color-mix(in oklab, var(--accent) 35%, transparent)", border: "1px solid var(--accent)", borderRadius: 3, animation: "pdf-flash 2.6s ease-out forwards" }} />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
           </Document>
         )}
-        {/* Persistent highlight overlays — painted under the transparent text layer */}
-        <div style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 1 }}>
-          {overlayRects.map((r, i) => (
-            <div
-              key={i}
-              style={{
-                position: "absolute", left: r.left, top: r.top, width: r.width, height: r.height,
-                background: r.color, opacity: 0.45, mixBlendMode: "multiply", borderRadius: 2,
-              }}
-            />
-          ))}
-          {/* Transient "jump to note" flash highlight */}
-          {flashRects.map((r, i) => (
-            <div
-              key={`flash-${i}`}
-              style={{
-                position: "absolute", left: r.left - 2, top: r.top - 1, width: r.width + 4, height: r.height + 2,
-                background: "color-mix(in oklab, var(--accent) 35%, transparent)",
-                border: "1px solid var(--accent)", borderRadius: 3,
-                animation: "pdf-flash 2.6s ease-out forwards",
-              }}
-            />
-          ))}
-          <style>{`@keyframes pdf-flash { 0%,55% { opacity: 1; } 100% { opacity: 0; } }`}</style>
-        </div>
+        <style>{`@keyframes pdf-flash { 0%,55% { opacity: 1; } 100% { opacity: 0; } } @keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </div>
 
       {numPages > 0 && (
         <div style={{ marginTop: 8, textAlign: "center", fontSize: 10.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
-          Select text · right-click to {canHighlight ? "highlight, " : ""}make a note or ask AI · {numPages} pages
+          Scroll to read · select text + right-click to {canHighlight ? "highlight, " : ""}make a note or ask AI · {numPages} pages
         </div>
       )}
     </div>
