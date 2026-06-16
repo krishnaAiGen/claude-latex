@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { Sparkles, X, Send, Loader2 } from "lucide-react";
 import { askPaperQuestion } from "@/lib/api";
 import { useEditorStore } from "@/store/editorStore";
@@ -12,10 +13,16 @@ interface Props {
   selectedText: string;
   page: number;
   abstract?: string;
+  // Viewport coords (the cursor / selection) to float the panel near. When
+  // provided the panel is a fixed popover there instead of pinned to the top of
+  // the reading column.
+  anchor?: { x: number; y: number };
   onClose: () => void;
 }
 
-export default function AskWithAIPanel({ projectId, paperId, selectedText, page, abstract, onClose }: Props) {
+const PANEL_W = 440;
+
+export default function AskWithAIPanel({ projectId, paperId, selectedText, page, abstract, anchor, onClose }: Props) {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [indexing, setIndexing] = useState(false);
@@ -98,8 +105,18 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
     if (e.key === "Escape") onClose();
   }, [submit, onClose]);
 
-  return (
-    <div style={{
+  // Floating-popover placement at the cursor (clamped to the viewport) when an
+  // anchor is given; otherwise the original top-pinned card.
+  const anchored = !!anchor && typeof window !== "undefined";
+  const left = anchor ? Math.max(8, Math.min(anchor.x, (typeof window !== "undefined" ? window.innerWidth : 1200) - PANEL_W - 8)) : 0;
+  const top = anchor ? Math.max(8, Math.min(anchor.y + 8, (typeof window !== "undefined" ? window.innerHeight : 800) - 240)) : 0;
+
+  const card = (
+    <div style={anchored ? {
+      position: "fixed", left, top, width: PANEL_W, maxWidth: "calc(100vw - 16px)", zIndex: 99999,
+      background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 12,
+      boxShadow: "0 12px 32px -8px rgba(26,24,20,0.28), 0 1px 0 rgba(255,255,255,0.5) inset",
+    } : {
       position: "absolute", top: 80, left: "50%", transform: "translateX(-50%)",
       width: "min(480px, 90%)", zIndex: 200,
       background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 12,
@@ -167,4 +184,17 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
       )}
     </div>
   );
+
+  // Anchored popover: portal to body (escapes the reading column's overflow) with
+  // a click-away backdrop. Otherwise render in place (top-pinned).
+  if (anchored) {
+    return createPortal(
+      <>
+        <div onMouseDown={onClose} style={{ position: "fixed", inset: 0, zIndex: 99998 }} />
+        {card}
+      </>,
+      document.body,
+    );
+  }
+  return card;
 }

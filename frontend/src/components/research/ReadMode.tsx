@@ -100,7 +100,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [askAIContext, setAskAIContext] = useState<{ text: string; page: number } | null>(null);
+  const [askAIContext, setAskAIContext] = useState<{ text: string; page: number; x?: number; y?: number } | null>(null);
   const [abstractPopup, setAbstractPopup] = useState<{ x: number; y: number; text: string } | null>(null);
   const [hlRemovePopup, setHlRemovePopup] = useState<{ x: number; y: number; id: string } | null>(null);
   const lastAbstractSelRef = useRef<string | null>(null);
@@ -203,8 +203,8 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     setTimeout(() => noteTextareaRef.current?.focus(), 50);
   }, []);
 
-  const handleAskWithAI = useCallback((quote: string, page: number) => {
-    setAskAIContext({ text: quote, page });
+  const handleAskWithAI = useCallback((quote: string, page: number, anchor?: { x: number; y: number }) => {
+    setAskAIContext({ text: quote, page, x: anchor?.x, y: anchor?.y });
   }, []);
 
   // page > 0 → PDF page; page === 0 → abstract.
@@ -547,6 +547,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               selectedText={askAIContext.text}
               page={askAIContext.page}
               abstract={!paper.has_pdf ? (paper.abstract ?? undefined) : undefined}
+              anchor={askAIContext.x != null && askAIContext.y != null ? { x: askAIContext.x, y: askAIContext.y } : undefined}
               onClose={() => setAskAIContext(null)}
             />
           )}
