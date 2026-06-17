@@ -702,6 +702,14 @@ export function useWebSocket() {
           }
           break;
         }
+
+        case "research_papers_updated": {
+          // Collection changed server-side (e.g. post-answer prune). Trigger a
+          // Library refetch — covers the race where the prune finishes after the
+          // isResearchProcessing true→false refetch window.
+          store.bumpResearchPapersVersion();
+          break;
+        }
       }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps

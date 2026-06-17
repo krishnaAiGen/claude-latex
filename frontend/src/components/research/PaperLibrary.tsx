@@ -58,7 +58,10 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
     fetchAllResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
   }, [projectId, setResearchPapers]);
 
-  useEffect(() => { loadPapers(); }, [loadPapers]);
+  // Refetch on mount AND whenever the backend bumps the version (post-answer
+  // prune deletes uncited papers server-side).
+  const researchPapersVersion = useEditorStore((s) => s.researchPapersVersion);
+  useEffect(() => { loadPapers(); }, [loadPapers, researchPapersVersion]);
 
   // Refresh when research processing ENDS — but only on a real true→false
   // transition, not on the initial false (which would double-fetch on mount,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from contextvars import ContextVar
 from uuid import uuid4
 
@@ -77,6 +78,14 @@ _pause_context: dict[str, str] = {}
 # Reset at the top of each run; checked inside search_and_index against settings.research_paper_budget.
 _session_indexed_count: dict[str, int] = {}
 
+# Per-session list of paper ids inserted during the current run. These are the
+# ONLY candidates for the post-answer background prune (papers from earlier turns
+# are never touched). Reset at the top of run_research_agent — but NOT in
+# synthesize_from_collection, so the ids from a paused run survive into the
+# "Write the analysis" path and get pruned there too. Cleared by
+# prune_uncited_papers once it has run.
+_session_indexed_ids: dict[str, list[str]] = {}
+
 # Per-session citation registry: project_id -> {paper_id(str): citation_number(int)}.
 # We hand the model a STABLE bracketed number for every paper it sees (start
 # collection, search results, collection summary) and tell it to cite by that
@@ -108,6 +117,72 @@ def _citation_map(project_id: str) -> list[dict]:
     """[{n, id}] for everything cited-able this run — shipped to the client."""
     reg = _citation_registry.get(project_id, {})
     return [{"n": n, "id": pid} for pid, n in reg.items()]
+
+
+# Matches one bracketed citation group: [12] or [1, 2, 3].
+_CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+
+
+async def prune_uncited_papers(project_id: str, answer_text: str) -> int:
+    """Delete the papers THIS run added that the answer didn't cite.
+
+    Runs AFTER the answer has been streamed (see the caller in ws.py), so it
+    adds no user-perceived latency. Only this run's insertions
+    (`_session_indexed_ids`) are candidates — papers from earlier turns are
+    never touched. User-invested papers (pinned, noted, manually uploaded, or
+    with a fetched PDF / indexed sections) are protected in the DELETE itself.
+    Returns the number of rows removed.
+    """
+    candidate_ids = set(_session_indexed_ids.get(project_id, []))
+    if not candidate_ids:
+        return 0
+
+    # Resolve the [n] actually present in the answer back to paper ids.
+    cited_nums: set[int] = set()
+    for grp in _CITE_RE.findall(answer_text or ""):
+        for part in grp.split(","):
+            cited_nums.add(int(part.strip()))
+    num_to_id = {entry["n"]: entry["id"] for entry in _citation_map(project_id)}
+    cited_ids = {num_to_id[n] for n in cited_nums if n in num_to_id}
+
+    to_delete = candidate_ids - cited_ids
+    if not to_delete:
+        _session_indexed_ids[project_id] = []
+        return 0
+
+    async def _do_delete() -> int:
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(
+                delete(ResearchPaper).where(
+                    ResearchPaper.project_id == project_id,
+                    ResearchPaper.id.in_(to_delete),
+                    # Protect anything the user invested in. AI-added, unpinned,
+                    # un-noted, no PDF, and not yet section-indexed only.
+                    ResearchPaper.added_by == "ai",
+                    ResearchPaper.pinned.is_(False),
+                    ResearchPaper.user_notes.is_(None),
+                    ResearchPaper.has_pdf.is_(False),
+                    ResearchPaper.sections_json.is_(None),
+                )
+            )
+            await db.commit()
+            return result.rowcount or 0
+
+    pruned = await with_deadlock_retry(_do_delete)
+    _session_indexed_ids[project_id] = []
+    if (rlog := _rlog_ctx.get()):
+        try:
+            rlog.log_phase(
+                "prune", "n/a",
+                details=f"candidates={len(candidate_ids)} cited={len(cited_ids)} pruned={pruned}",
+            )
+        except Exception:
+            pass
+    logger.info(
+        "pruned %d uncited papers (project=%s, candidates=%d, cited=%d)",
+        pruned, project_id[:8], len(candidate_ids), len(cited_ids),
+    )
+    return pruned
 
 
 class _BudgetExceeded(Exception):
@@ -353,6 +428,10 @@ async def search_and_index(
         rlog.log_index(indexed, len(papers) - indexed)
 
     _session_indexed_count[pid] = _session_indexed_count.get(pid, 0) + indexed
+    # Record this run's inserted ids as prune candidates. Conflict-skipped ids
+    # (rare; we dedupe by title pre-insert) just become no-op deletes later.
+    if enriched:
+        _session_indexed_ids.setdefault(pid, []).extend(str(r["id"]) for r in enriched)
     if _session_indexed_count[pid] >= settings.research_paper_budget:
         raise _BudgetExceeded(
             f"Budget of {settings.research_paper_budget} papers reached "
@@ -738,6 +817,7 @@ async def synthesize_from_collection(
     return {
         "response_message": final_text or "(no answer produced)",
         "citations": _citation_map(project_id),
+        "prune": True,   # tool-less answer produced → prune this session's uncited adds
     }
 
 
@@ -754,6 +834,7 @@ async def run_research_agent(
     clear_cancel_flag(project_id)
     clear_answer_now_flag(project_id)
     _session_indexed_count[project_id] = 0
+    _session_indexed_ids[project_id] = []
     _reset_citation_registry(project_id)
     _current_project_id_ctx.set(project_id)
     rlog = ResearchLogger(project_id, user_instruction)
@@ -1167,4 +1248,5 @@ async def run_research_agent(
         # number→paper_id map for every paper the model could cite this turn;
         # the client resolves [n] citations against it (see ResearchChat).
         "citations": _citation_map(project_id),
+        "prune": True,   # answer produced → prune this run's uncited adds (post-response)
     }

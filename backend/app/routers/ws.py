@@ -1816,7 +1816,7 @@ async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, run
     # from the client could not be read until the agent finished. The task itself
     # owns sending the final response over the same socket.
     async def _run_and_respond():
-        from app.agent.nodes.research_agent import clear_cancel_flag
+        from app.agent.nodes.research_agent import clear_cancel_flag, prune_uncited_papers
         try:
             result = await runner()
             await ws.send_text(json.dumps({
@@ -1827,6 +1827,13 @@ async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, run
                 "citations": result.get("citations", []),
             }))
             print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
+            # Background prune AFTER the answer is sent — zero added latency. Drops
+            # this run's uncited papers (protected ones survive); only on a real
+            # answer (the pause-card return omits "prune").
+            if result.get("prune"):
+                pruned = await prune_uncited_papers(project_id, result.get("response_message", ""))
+                if pruned:
+                    await ws.send_text(json.dumps({"type": "research_papers_updated"}))
         except asyncio.CancelledError:
             try:
                 await ws.send_text(json.dumps({"type": "research_stopped", "message": "Research stopped."}))

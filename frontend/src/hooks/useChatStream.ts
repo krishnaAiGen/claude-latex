@@ -417,6 +417,10 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
       store.setResearchProcessing(false);
       break;
     }
+    case "research_papers_updated":
+      // Collection changed server-side (post-answer prune) — refetch the Library.
+      store.bumpResearchPapersVersion();
+      break;
     case "research_status":
       if (data.in_progress) store.setResearchProcessing(true);
       break;
