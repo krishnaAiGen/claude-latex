@@ -1,10 +1,17 @@
-"""Lazy PDF section indexer for "Ask with AI" feature.
+"""Lazy PDF chunk indexer for the "Ask with AI" feature.
 
-Extracts named sections from a PDF, embeds each section with text-embedding-3-small,
-and stores the result as JSON in research_papers.sections_json.
+Extracts named sections from a PDF, splits each section into overlapping chunks,
+embeds each chunk with a hosted embedding model (OpenRouter), and stores the
+result as JSON in research_papers.sections_json.
 
-Reuses section detection and embedding logic from app.review.knowledge_base.
-Uses hybrid retrieval (cosine similarity + BM25) like the review system.
+Retrieval is a two-stage funnel:
+  1. hybrid candidate generation (cosine similarity + BM25) — runs on-box, cheap;
+  2. optional cross-encoder reranking via a hosted reranker API (Cohere/Voyage/Jina)
+     — runs off-box, behind a config-driven interface so a self-hosted SIE score
+     endpoint could replace it later without code changes.
+
+All ML inference (embeddings, reranking) is off-box; the host only parses/chunks
+PDFs and runs numpy/BM25 scoring.
 """
 from __future__ import annotations
 
@@ -15,6 +22,7 @@ import logging
 import pickle
 
 import fitz  # PyMuPDF
+import httpx
 import numpy as np
 from openai import AsyncOpenAI
 from rank_bm25 import BM25Okapi
@@ -28,13 +36,20 @@ from app.services.executors import run_cpu
 logger = logging.getLogger("paper_indexer")
 logger.setLevel(logging.INFO)
 
+# Bump when the chunking/embedding scheme changes so cached payloads are lazily
+# rebuilt on the next "Ask" instead of serving stale (or wrong-dimension) vectors.
+INDEX_VERSION = 2
+
 
 async def _embed_texts(texts: list[str]) -> list[list[float]]:
+    """Embed texts via the hosted embedding model (OpenRouter). Used for both
+    chunk indexing and question embedding — must use the same model so vectors
+    are comparable."""
     client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
     all_embeddings: list[list[float]] = []
     for i in range(0, len(texts), 100):
         batch = texts[i : i + 100]
-        response = await client.embeddings.create(model="openai/text-embedding-3-small", input=batch)
+        response = await client.embeddings.create(model=settings.embed_model, input=batch)
         all_embeddings.extend([e.embedding for e in response.data])
     return all_embeddings
 
@@ -63,7 +78,7 @@ def _extract_sections(pdf_bytes: bytes) -> list[dict]:
 
     if not raw_sections:
         logger.warning(
-            "[CHUNKING] no sections detected — using whole paper as one chunk (chars=%d)",
+            "[CHUNKING] no sections detected — using whole paper as one section (chars=%d)",
             len(full_text),
         )
         return [{"name": "paper", "text": full_text, "page_start": 1, "page_end": num_pages}]
@@ -100,6 +115,65 @@ def _extract_sections(pdf_bytes: bytes) -> list[dict]:
     return sections
 
 
+def _chunk_text(text: str, max_chars: int, overlap: int) -> list[str]:
+    """Split text into overlapping windows, preferring paragraph/sentence breaks.
+
+    Smaller chunks make both embedding and retrieval more precise: a question
+    matches a focused passage instead of an averaged-over whole section vector.
+    """
+    text = text.strip()
+    if not text:
+        return []
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks: list[str] = []
+    n = len(text)
+    start = 0
+    half = max_chars // 2
+    while start < n:
+        end = min(start + max_chars, n)
+        if end < n:
+            window = text[start:end]
+            # Prefer a paragraph break in the back half of the window; else a
+            # sentence end; else a hard cut at max_chars.
+            brk = window.rfind("\n\n")
+            if brk < half:
+                brk = max(
+                    window.rfind(". "), window.rfind(".\n"),
+                    window.rfind("? "), window.rfind("! "),
+                )
+            if brk >= half:
+                end = start + brk + 1
+        chunk = text[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        if end >= n:
+            break
+        start = max(end - overlap, start + 1)
+    return chunks
+
+
+def _sections_to_chunks(sections: list[dict], max_chars: int, overlap: int) -> list[dict]:
+    """Expand each section into one or more overlapping chunks, inheriting the
+    parent section's name and page range."""
+    chunks: list[dict] = []
+    for sec in sections:
+        pieces = _chunk_text(sec["text"], max_chars, overlap)
+        for piece in pieces:
+            chunks.append({
+                "name": sec["name"],
+                "text": piece,
+                "page_start": sec["page_start"],
+                "page_end": sec["page_end"],
+            })
+    logger.info(
+        "[CHUNKING] expanded %d sections → %d chunks (max_chars=%d overlap=%d)",
+        len(sections), len(chunks), max_chars, overlap,
+    )
+    return chunks
+
+
 def _build_bm25_b64(texts: list[str]) -> str:
     """Pure-CPU: build + pickle + base64 a BM25 index. Sync (no async/DB) so it can
     be offloaded via asyncio.to_thread."""
@@ -108,114 +182,130 @@ def _build_bm25_b64(texts: list[str]) -> str:
 
 
 async def get_or_build_sections(paper: ResearchPaper, pdf_bytes: bytes, db: AsyncSession) -> dict:
-    """Return sections payload for a paper, building and persisting lazily on first call."""
+    """Return the chunk payload for a paper, building and persisting lazily on first
+    call. Rebuilds when the cached payload predates the current chunking/embedding
+    scheme (index_version) or was embedded with a different model."""
     if paper.sections_json:
-        return json.loads(paper.sections_json)
+        cached = json.loads(paper.sections_json)
+        if cached.get("index_version") == INDEX_VERSION and cached.get("embed_model") == settings.embed_model:
+            return cached
+        logger.info(
+            "Re-indexing paper %s — stale payload (index_version=%s embed_model=%s)",
+            paper.id, cached.get("index_version"), cached.get("embed_model"),
+        )
 
-    logger.info("Indexing paper %s — extracting sections and embedding", paper.id)
+    logger.info("Indexing paper %s — extracting sections, chunking and embedding", paper.id)
     # PyMuPDF parsing is CPU-bound — run it off the event loop.
     sections = await asyncio.to_thread(_extract_sections, pdf_bytes)
+    chunks = _sections_to_chunks(sections, settings.chunk_max_chars, settings.chunk_overlap_chars)
 
-    if sections:
-        embeddings = await _embed_texts([s["text"] for s in sections])
-        for sec, emb in zip(sections, embeddings):
-            sec["vector"] = emb
+    if chunks:
+        embeddings = await _embed_texts([c["text"] for c in chunks])
+        for chunk, emb in zip(chunks, embeddings):
+            chunk["vector"] = emb
 
-    # Build BM25 index over section texts (same pattern as review knowledge_base).
-    # Construction + pickle is CPU-bound — run it off the event loop.
-    texts = [s["text"] for s in sections]
+    # Build BM25 index over chunk texts. Construction + pickle is CPU-bound —
+    # run it off the event loop.
+    texts = [c["text"] for c in chunks]
     bm25_b64 = await run_cpu(_build_bm25_b64, texts) if texts else None
 
-    payload = {"sections": sections, "bm25_index": bm25_b64, "chunk_count": len(sections)}
+    payload = {
+        "chunks": chunks,
+        "bm25_index": bm25_b64,
+        "chunk_count": len(chunks),
+        "index_version": INDEX_VERSION,
+        "embed_model": settings.embed_model,
+    }
     paper.sections_json = json.dumps(payload)
     await db.commit()
 
-    logger.info("Indexed %d sections for paper %s", len(sections), paper.id)
+    logger.info("Indexed %d chunks for paper %s", len(chunks), paper.id)
     return payload
 
 
-def retrieve_sections(payload: dict, question_vector: list[float], query_text: str, page: int | None) -> list[dict]:
-    """Build context using abstract anchoring + hybrid retrieval (cosine + BM25).
+def retrieve_sections(
+    payload: dict,
+    question_vector: list[float],
+    query_text: str,
+    page: int | None,
+    candidate_k: int = 3,
+) -> tuple[list[dict], list[dict]]:
+    """Hybrid candidate generation. Returns ``(pinned, candidates)``:
 
-    Always includes:
-    - The abstract (if found)
-    - The section containing the selected page (if page provided)
+    - ``pinned``     — the abstract chunk + the chunk covering the selected page,
+      always kept (callers place these ahead of everything else).
+    - ``candidates`` — the top ``candidate_k`` non-pinned chunks by hybrid score
+      (0.6·cosine + 0.4·BM25). When reranking is enabled the caller passes a wider
+      ``candidate_k`` and reranks this list; otherwise it uses it directly.
 
-    Then fills remaining budget with top-3 hybrid-scored sections so that
-    keyword-specific matches (e.g. a symbol like β defined in a setup section)
-    are found even when semantic similarity alone misses them.
+    Callers build the final context as ``pinned + candidates`` (after any rerank).
     """
-    sections = payload.get("sections", [])
+    chunks = payload.get("chunks", [])
     bm25_b64 = payload.get("bm25_index")
 
     logger.info(
-        "[RETRIEVAL] query=%r page=%s candidates=%d",
-        query_text[:200], page, len(sections),
+        "[RETRIEVAL] query=%r page=%s candidate_k=%d chunks=%d",
+        query_text[:200], page, candidate_k, len(chunks),
     )
 
-    if not sections:
-        logger.warning("[RETRIEVAL] no sections in payload — returning empty")
-        return []
+    if not chunks:
+        logger.warning("[RETRIEVAL] no chunks in payload — returning empty")
+        return [], []
 
     pinned: list[dict] = []
-    pinned_names: set[str] = set()
+    pinned_idx: set[int] = set()
 
-    # Always include abstract
-    for sec in sections:
-        if "abstract" in sec["name"]:
-            pinned.append(sec)
-            pinned_names.add(sec["name"])
+    # Always include the abstract (first abstract chunk).
+    for i, c in enumerate(chunks):
+        if "abstract" in c["name"]:
+            pinned.append(c)
+            pinned_idx.add(i)
             logger.info(
                 "[RETRIEVAL]   PIN-abstract '%s' (pages %d-%d, %d chars)",
-                sec["name"], sec["page_start"], sec["page_end"], len(sec["text"]),
+                c["name"], c["page_start"], c["page_end"], len(c["text"]),
             )
             break
 
-    # Include section covering the selected page
+    # Include the chunk covering the selected page.
     if page is not None:
-        for sec in sections:
-            if sec["name"] not in pinned_names and sec["page_start"] <= page <= sec["page_end"]:
-                pinned.append(sec)
-                pinned_names.add(sec["name"])
+        for i, c in enumerate(chunks):
+            if i not in pinned_idx and c["page_start"] <= page <= c["page_end"]:
+                pinned.append(c)
+                pinned_idx.add(i)
                 logger.info(
                     "[RETRIEVAL]   PIN-page=%d '%s' (pages %d-%d, %d chars)",
-                    page, sec["name"], sec["page_start"], sec["page_end"], len(sec["text"]),
+                    page, c["name"], c["page_start"], c["page_end"], len(c["text"]),
                 )
                 break
 
-    # Hybrid retrieval over remaining sections
-    remaining = [s for s in sections if s["name"] not in pinned_names]
-    if not remaining:
-        logger.info(
-            "[RETRIEVAL] DONE final_sections=%s (only pinned)",
-            [s["name"] for s in pinned],
-        )
-        return pinned
+    remaining_idx = [i for i in range(len(chunks)) if i not in pinned_idx]
+    if not remaining_idx:
+        logger.info("[RETRIEVAL] DONE pinned=%d candidates=0 (only pinned)", len(pinned))
+        return pinned, []
 
-    n = len(remaining)
+    n = len(remaining_idx)
 
-    # Cosine similarity
-    if question_vector and any(s.get("vector") for s in remaining):
+    # Cosine similarity over remaining chunks.
+    if question_vector and any(chunks[i].get("vector") for i in remaining_idx):
         q = np.array(question_vector, dtype=np.float32)
         q = q / (np.linalg.norm(q) + 1e-9)
-        vecs = np.array([s.get("vector") or [0.0] * len(question_vector) for s in remaining], dtype=np.float32)
+        vecs = np.array(
+            [chunks[i].get("vector") or [0.0] * len(question_vector) for i in remaining_idx],
+            dtype=np.float32,
+        )
         norms = np.linalg.norm(vecs, axis=1, keepdims=True)
         norms[norms == 0] = 1
         cosine_scores = (vecs / norms) @ q
     else:
         cosine_scores = np.zeros(n)
-        logger.warning("[RETRIEVAL] cosine disabled — no question_vector or section vectors")
+        logger.warning("[RETRIEVAL] cosine disabled — no question_vector or chunk vectors")
 
-    # BM25 keyword scores
+    # BM25 keyword scores over remaining chunks.
     if bm25_b64 and query_text:
         try:
             bm25 = pickle.loads(base64.b64decode(bm25_b64))
-            # Score only the remaining (non-pinned) sections
-            remaining_names = {s["name"] for s in remaining}
-            all_sections = payload.get("sections", [])
-            remaining_indices_in_all = [i for i, s in enumerate(all_sections) if s["name"] in remaining_names]
             all_scores = np.array(bm25.get_scores(query_text.lower().split()), dtype=np.float32)
-            bm25_scores = all_scores[remaining_indices_in_all]
+            bm25_scores = all_scores[remaining_idx]
             bm25_max = bm25_scores.max()
             if bm25_max > 0:
                 bm25_scores = bm25_scores / bm25_max
@@ -225,26 +315,78 @@ def retrieve_sections(payload: dict, question_vector: list[float], query_text: s
     else:
         bm25_scores = np.zeros(n)
 
-    # Hybrid combination — same weights as review system (0.6 cosine + 0.4 BM25)
+    # Hybrid combination — same weights as the review system (0.6 cosine + 0.4 BM25).
     final_scores = 0.6 * cosine_scores + 0.4 * bm25_scores
 
-    # Log every candidate, sorted descending by hybrid
     order = np.argsort(final_scores)[::-1]
-    for rank, i in enumerate(order):
-        marker = " ← PICK" if rank < 3 else ""
+    for rank, j in enumerate(order):
+        marker = " ← PICK" if rank < candidate_k else ""
+        ci = remaining_idx[j]
         logger.info(
             "[RETRIEVAL]   rank=%d '%s' cosine=%.3f bm25=%.3f hybrid=%.3f%s",
-            rank + 1, remaining[i]["name"],
-            float(cosine_scores[i]), float(bm25_scores[i]), float(final_scores[i]),
+            rank + 1, chunks[ci]["name"],
+            float(cosine_scores[j]), float(bm25_scores[j]), float(final_scores[j]),
             marker,
         )
 
-    top_indices = order[:3]
-    for i in top_indices:
-        pinned.append(remaining[i])
-
+    candidates = [chunks[remaining_idx[j]] for j in order[:candidate_k]]
     logger.info(
-        "[RETRIEVAL] DONE final_sections=%s",
-        [(s["name"], len(s["text"])) for s in pinned],
+        "[RETRIEVAL] DONE pinned=%d candidates=%d",
+        len(pinned), len(candidates),
     )
-    return pinned
+    return pinned, candidates
+
+
+async def rerank_chunks(query: str, candidates: list[dict], top_k: int) -> list[dict]:
+    """Rerank candidate chunks with a hosted cross-encoder and keep the top_k.
+
+    Provider is config-driven (Cohere by default; Voyage/Jina drop-in). On any
+    error the caller falls back to the hybrid ordering — chat never breaks if the
+    reranker API is down. Returns chunks ordered by descending relevance.
+    """
+    if not candidates:
+        return []
+    docs = [c["text"] for c in candidates]
+    provider = (settings.rerank_provider or "cohere").lower()
+
+    if provider == "voyage":
+        url = settings.rerank_base_url or "https://api.voyageai.com/v1/rerank"
+        body = {"query": query, "documents": docs, "model": settings.rerank_model, "top_k": top_k}
+    elif provider == "jina":
+        url = settings.rerank_base_url or "https://api.jina.ai/v1/rerank"
+        body = {"model": settings.rerank_model, "query": query, "documents": docs, "top_n": top_k}
+    else:  # cohere (default)
+        url = settings.rerank_base_url or "https://api.cohere.com/v2/rerank"
+        body = {"model": settings.rerank_model, "query": query, "documents": docs, "top_n": top_k}
+
+    headers = {
+        "Authorization": f"Bearer {settings.rerank_api_key}",
+        "Content-Type": "application/json",
+    }
+    print(f"[RERANK] → provider={provider} model={settings.rerank_model} candidates={len(candidates)} top_k={top_k} url={url}")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(url, json=body, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+
+    # Cohere/Jina → "results"; Voyage → "data". Both carry {index, relevance_score}.
+    results = data.get("results") or data.get("data") or []
+    ranked: list[dict] = []
+    for r in results:
+        idx = r.get("index")
+        if isinstance(idx, int) and 0 <= idx < len(candidates):
+            ranked.append(candidates[idx])
+        if len(ranked) >= top_k:
+            break
+
+    if not ranked:
+        print(f"[RERANK] ✗ empty/unrecognized response — falling back to hybrid order (kept {min(top_k, len(candidates))})")
+        logger.warning("[RERANK] empty/unrecognized response — falling back to hybrid order")
+        return candidates[:top_k]
+
+    print(f"[RERANK] ✓ {provider}/{settings.rerank_model} reranked {len(candidates)}→{len(ranked)}")
+    logger.info(
+        "[RERANK] provider=%s model=%s reranked %d→%d",
+        provider, settings.rerank_model, len(candidates), len(ranked),
+    )
+    return ranked

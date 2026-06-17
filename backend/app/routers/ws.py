@@ -1514,7 +1514,7 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
     billed (to the project owner). They were absent in the original — leaving
     these calls unbilled — which is why the caller now passes them.
     """
-    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
+    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts
     from app.models.research import ResearchPaper
     from app.services.s3_store import get_s3
     from app.config import settings
@@ -1597,7 +1597,9 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             messages = [
                 {"role": "system", "content": (
                     "You are a research assistant. Answer using the provided paper abstract. "
-                    "If the abstract lacks enough detail, say so clearly."
+                    "If the abstract lacks enough detail, say so clearly. "
+                    "For math, use $...$ for inline and $$...$$ for display equations — never "
+                    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
                 )},
                 {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
             ]
@@ -1621,8 +1623,22 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             await step("Embedding question", "Computing semantic vector…", "var(--accent-2)")
             q_vec = (await _embed_texts([question]))[0]
 
+            rerank_on = settings.rerank_enabled and bool(settings.rerank_api_key)
+            candidate_k = settings.rerank_candidates if rerank_on else 3
             await step("Retrieving context", "Hybrid cosine + BM25 search…", "var(--accent-2)")
-            sections = await asyncio.to_thread(retrieve_sections, payload, q_vec, question, None)
+            pinned, candidates = await asyncio.to_thread(
+                retrieve_sections, payload, q_vec, question, None, candidate_k
+            )
+            print(f"[paper-chat] path=chat rerank_enabled={settings.rerank_enabled} key_set={bool(settings.rerank_api_key)} candidate_k={candidate_k} pinned={len(pinned)} candidates={len(candidates)}")
+            if rerank_on and candidates:
+                await step("Reranking", f"Scoring {len(candidates)} passages with cross-encoder…", "var(--accent-2)")
+                try:
+                    candidates = await rerank_chunks(question, candidates, settings.rerank_top_k)
+                except Exception as rr_err:
+                    print(f"[paper-chat] rerank failed, using hybrid order: {rr_err}")
+                    candidates = candidates[: settings.rerank_top_k]
+            sections = pinned + candidates
+            print(f"[paper-chat] final context chunks={len(sections)} (pinned={len(pinned)} + selected={len(candidates)})")
             names = ", ".join(s["name"] for s in sections) or "none"
             await step("Context ready", f"Using: {names}", "var(--ok)")
 
@@ -1631,7 +1647,9 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
                 {"role": "system", "content": (
                     "You are a research assistant. Answer using ONLY the provided paper context. "
                     "Cite section names when drawing from different parts. "
-                    "If the answer isn't in the context, say so."
+                    "If the answer isn't in the context, say so. "
+                    "For math, use $...$ for inline and $$...$$ for display equations — never "
+                    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
                 )},
                 {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
             ]
