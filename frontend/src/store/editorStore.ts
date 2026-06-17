@@ -220,6 +220,10 @@ interface EditorStore {
 
   // Research mode
   researchPapers: ResearchPaperData[];
+  // Bumped when the backend signals the collection changed server-side (e.g. the
+  // post-answer prune deleted uncited papers). PaperLibrary watches this to refetch.
+  researchPapersVersion: number;
+  bumpResearchPapersVersion: () => void;
   researchLibraryFilters: {
     query: string; filter: string; sortBy: string;
     advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string; advPaperType: string; advCoreRank: string;
@@ -530,6 +534,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   // Research mode
   researchPapers: [],
+  researchPapersVersion: 0,
   researchLibraryFilters: { query: "", filter: "all", sortBy: "relevance", advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "", advPaperType: "", advCoreRank: "" },
   setResearchLibraryFilters: (f) => set((s) => ({ researchLibraryFilters: { ...s.researchLibraryFilters, ...f } })),
   researchChatMode: "plan",
@@ -539,6 +544,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   researchEditorInstance: null,
   lockedPaper: null,
   setResearchPapers: (papers) => set({ researchPapers: papers }),
+  bumpResearchPapersVersion: () => set((s) => ({ researchPapersVersion: s.researchPapersVersion + 1 })),
   addResearchPaper: (paper) => set((s) => ({ researchPapers: [paper, ...s.researchPapers] })),
   removeResearchPaper: (id) => set((s) => ({ researchPapers: s.researchPapers.filter((p) => p.id !== id) })),
   setResearchChatMode: (mode) => set({ researchChatMode: mode }),

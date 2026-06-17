@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from contextvars import ContextVar
 from uuid import uuid4
 
@@ -77,6 +78,14 @@ _pause_context: dict[str, str] = {}
 # Reset at the top of each run; checked inside search_and_index against settings.research_paper_budget.
 _session_indexed_count: dict[str, int] = {}
 
+# Per-session list of paper ids inserted during the current run. These are the
+# ONLY candidates for the post-answer background prune (papers from earlier turns
+# are never touched). Reset at the top of run_research_agent — but NOT in
+# synthesize_from_collection, so the ids from a paused run survive into the
+# "Write the analysis" path and get pruned there too. Cleared by
+# prune_uncited_papers once it has run.
+_session_indexed_ids: dict[str, list[str]] = {}
+
 # Per-session citation registry: project_id -> {paper_id(str): citation_number(int)}.
 # We hand the model a STABLE bracketed number for every paper it sees (start
 # collection, search results, collection summary) and tell it to cite by that
@@ -108,6 +117,72 @@ def _citation_map(project_id: str) -> list[dict]:
     """[{n, id}] for everything cited-able this run — shipped to the client."""
     reg = _citation_registry.get(project_id, {})
     return [{"n": n, "id": pid} for pid, n in reg.items()]
+
+
+# Matches one bracketed citation group: [12] or [1, 2, 3].
+_CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+
+
+async def prune_uncited_papers(project_id: str, answer_text: str) -> int:
+    """Delete the papers THIS run added that the answer didn't cite.
+
+    Runs AFTER the answer has been streamed (see the caller in ws.py), so it
+    adds no user-perceived latency. Only this run's insertions
+    (`_session_indexed_ids`) are candidates — papers from earlier turns are
+    never touched. User-invested papers (pinned, noted, manually uploaded, or
+    with a fetched PDF / indexed sections) are protected in the DELETE itself.
+    Returns the number of rows removed.
+    """
+    candidate_ids = set(_session_indexed_ids.get(project_id, []))
+    if not candidate_ids:
+        return 0
+
+    # Resolve the [n] actually present in the answer back to paper ids.
+    cited_nums: set[int] = set()
+    for grp in _CITE_RE.findall(answer_text or ""):
+        for part in grp.split(","):
+            cited_nums.add(int(part.strip()))
+    num_to_id = {entry["n"]: entry["id"] for entry in _citation_map(project_id)}
+    cited_ids = {num_to_id[n] for n in cited_nums if n in num_to_id}
+
+    to_delete = candidate_ids - cited_ids
+    if not to_delete:
+        _session_indexed_ids[project_id] = []
+        return 0
+
+    async def _do_delete() -> int:
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(
+                delete(ResearchPaper).where(
+                    ResearchPaper.project_id == project_id,
+                    ResearchPaper.id.in_(to_delete),
+                    # Protect anything the user invested in. AI-added, unpinned,
+                    # un-noted, no PDF, and not yet section-indexed only.
+                    ResearchPaper.added_by == "ai",
+                    ResearchPaper.pinned.is_(False),
+                    ResearchPaper.user_notes.is_(None),
+                    ResearchPaper.has_pdf.is_(False),
+                    ResearchPaper.sections_json.is_(None),
+                )
+            )
+            await db.commit()
+            return result.rowcount or 0
+
+    pruned = await with_deadlock_retry(_do_delete)
+    _session_indexed_ids[project_id] = []
+    if (rlog := _rlog_ctx.get()):
+        try:
+            rlog.log_phase(
+                "prune", "n/a",
+                details=f"candidates={len(candidate_ids)} cited={len(cited_ids)} pruned={pruned}",
+            )
+        except Exception:
+            pass
+    logger.info(
+        "pruned %d uncited papers (project=%s, candidates=%d, cited=%d)",
+        pruned, project_id[:8], len(candidate_ids), len(cited_ids),
+    )
+    return pruned
 
 
 class _BudgetExceeded(Exception):
@@ -353,6 +428,10 @@ async def search_and_index(
         rlog.log_index(indexed, len(papers) - indexed)
 
     _session_indexed_count[pid] = _session_indexed_count.get(pid, 0) + indexed
+    # Record this run's inserted ids as prune candidates. Conflict-skipped ids
+    # (rare; we dedupe by title pre-insert) just become no-op deletes later.
+    if enriched:
+        _session_indexed_ids.setdefault(pid, []).extend(str(r["id"]) for r in enriched)
     if _session_indexed_count[pid] >= settings.research_paper_budget:
         raise _BudgetExceeded(
             f"Budget of {settings.research_paper_budget} papers reached "
@@ -576,6 +655,172 @@ Respecting user constraints:
 - BULK REMOVE: When removing multiple papers, always use remove_papers_from_collection with a list of titles in one call."""
 
 
+# ─── Tool-less synthesis ─────────────────────────────────────────────────────
+
+# Shared "no further searches" instruction for the synthesis-only path. No
+# tools are bound to the LLM here, so this branch CANNOT search by construction
+# — that is the whole point of routing the pause-card "A) Write the analysis"
+# button (and the mid-run "Answer Now" interrupt) through it.
+_SYNTH_SYSTEM_PROMPT = (
+    "You are a research assistant. The user has chosen to get an analysis from "
+    "the papers currently indexed in their collection. Do not propose further "
+    "searches — the search phase is over. Be honest about what's missing if the "
+    "indexed set is insufficient. "
+    "CITATIONS: every paper below has a leading [n] citation number — ALWAYS "
+    "cite using that exact bracketed number, e.g. \"as shown in [12]\". Only "
+    "cite numbers that actually appear below; never invent one. "
+    "For math, use $...$ for inline and $$...$$ for display equations — never "
+    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
+)
+
+
+async def synthesize_from_collection(
+    project_id: str,
+    user_instruction: str,
+    model: str | None = None,
+    chat_history: list | None = None,
+) -> dict:
+    """Tool-less synthesis over the papers already indexed for this project.
+
+    No ReAct loop and no search tools are bound, so this path CANNOT search —
+    it can only write from what's already in the collection. Used by the
+    pause-card "A) Write the analysis" button (post-pause, when
+    run_research_agent has already returned and there is no live loop to
+    interrupt) and shared by the mid-run "Answer Now" handler. Streams tokens
+    to the WebSocket via agent_message_delta and returns
+    {response_message, citations}.
+    """
+    _current_project_id_ctx.set(project_id)
+    rlog = ResearchLogger(project_id, f"[answer-now] {user_instruction}")
+    _rlog_ctx.set(rlog)
+
+    model_name = model or settings.research_tool_model
+    is_hybrid = (model_name == HYBRID_MODEL_ID)
+
+    # Pull the whole collection, most-cited first, and ensure every paper has a
+    # stable [n]. The registry may already be warm from the paused run, in which
+    # case _cite_num is idempotent and the numbers stay consistent with what the
+    # pause card and collection injection already showed the user.
+    async with AsyncSessionLocal() as db:
+        rows = await db.execute(
+            select(
+                ResearchPaper.id, ResearchPaper.title, ResearchPaper.authors,
+                ResearchPaper.year, ResearchPaper.venue, ResearchPaper.citations,
+                ResearchPaper.abstract,
+            )
+            .where(ResearchPaper.project_id == project_id)
+            .order_by(ResearchPaper.citations.desc().nullslast())
+        )
+        papers = rows.all()
+
+    total = len(papers)
+    paper_lines = "\n".join(
+        f"[{_cite_num(project_id, r[0])}] {r[1]} "
+        f"({(r[2].split(',')[0] if r[2] else '?')}, {r[3] or '?'}) — "
+        f"{r[4] or '?'}, {r[5] or 0} citations\n"
+        f"  Abstract: {(r[6] or '')[:400]}"
+        for r in papers[:40]
+    ) or "  (collection is empty)"
+
+    ws = None
+    try:
+        from app.routers.ws import ws_ctx
+        ws = ws_ctx.get()
+    except Exception:
+        pass
+
+    history_block = ""
+    if chat_history:
+        history_block = "Previous conversation:\n" + "\n".join(
+            f"{'User' if m.get('role') == 'user' else 'Assistant'}: {(m.get('content') or '')[:400]}"
+            for m in chat_history
+        ) + "\n\n"
+    synth_human = (
+        f"{history_block}"
+        f"User's request: {user_instruction}\n\n"
+        f"Papers currently indexed ({total}, leading [n] is the citation number):\n"
+        f"{paper_lines}\n\n"
+        f"Write a clear, structured answer to the request using only the papers "
+        f"above. If the request can't be fully answered from what's indexed, say "
+        f"so explicitly and explain what's missing."
+    )
+
+    final_text = ""
+    final_msg = None
+    accumulated_chunk = None  # fallback usage source if on_chat_model_end is skipped
+    # try/finally — guarantees billing even on CancelledError (Stop pressed
+    # mid-synthesis). The provider already charged for streamed tokens.
+    try:
+        if is_hybrid:
+            # Hybrid: synthesis runs on V4 Flash, which bills itself
+            # (research_synthesis source, SYNTH_MODEL id) and forwards tokens.
+            rlog.log_phase("answer_now_synthesis", SYNTH_MODEL, details=f"papers={total}")
+            print(f"[RESEARCH-AGENT] phase=answer_now_synthesis papers={total} model={SYNTH_MODEL}")
+            final_text = await synthesize_with_v4_flash(
+                user_content=f"{_SYNTH_SYSTEM_PROMPT}\n\n---\n{synth_human}",
+                ws=ws,
+                rlog=rlog,
+            )
+        else:
+            from app.services.openrouter_extras import openrouter_extra_body
+            extras = openrouter_extra_body(model_name)
+            llm_kwargs: dict = {"extra_body": extras} if extras else {}
+            llm = ChatOpenAI(
+                model=model_name,
+                api_key=settings.openrouter_api_key,
+                base_url=settings.openrouter_base_url,
+                max_tokens=settings.research_max_tokens,
+                **llm_kwargs,
+            )
+            async for event in llm.astream_events(
+                [SystemMessage(content=_SYNTH_SYSTEM_PROMPT), HumanMessage(content=synth_human)],
+                version="v2",
+            ):
+                kind = event.get("event")
+                if kind == "on_chat_model_stream":
+                    chunk = event.get("data", {}).get("chunk")
+                    if chunk and hasattr(chunk, "content"):
+                        accumulated_chunk = (
+                            chunk if accumulated_chunk is None else accumulated_chunk + chunk
+                        )
+                        text_ = extract_chunk_text(chunk.content)
+                        if text_:
+                            final_text += text_
+                            if ws:
+                                try:
+                                    await ws.send_text(json.dumps(
+                                        {"type": "agent_message_delta", "content": text_}
+                                    ))
+                                except Exception:
+                                    pass
+                elif kind == "on_chat_model_end":
+                    output = event.get("data", {}).get("output")
+                    if output is not None:
+                        final_msg = output
+    finally:
+        # Hybrid already billed inside synthesize_with_v4_flash; single-model
+        # bills the synthesis output here under a distinct source.
+        if not is_hybrid:
+            from app.services.usage_tracker import track_llm_response
+            bill_target = final_msg or accumulated_chunk
+            if bill_target is not None:
+                try:
+                    await track_llm_response(
+                        "research", "research_agent_answer_now", model_name, bill_target
+                    )
+                except Exception:
+                    logger.warning("track_llm_response failed for answer_from_collection", exc_info=True)
+        rlog.log_final(len(final_text), 0, 0, 1)
+        rlog.close()
+        clear_answer_now_flag(project_id)
+
+    return {
+        "response_message": final_text or "(no answer produced)",
+        "citations": _citation_map(project_id),
+        "prune": True,   # tool-less answer produced → prune this session's uncited adds
+    }
+
+
 # ─── Agent Runner ────────────────────────────────────────────────────────────
 
 async def run_research_agent(
@@ -589,6 +834,7 @@ async def run_research_agent(
     clear_cancel_flag(project_id)
     clear_answer_now_flag(project_id)
     _session_indexed_count[project_id] = 0
+    _session_indexed_ids[project_id] = []
     _reset_citation_registry(project_id)
     _current_project_id_ctx.set(project_id)
     rlog = ResearchLogger(project_id, user_instruction)
@@ -775,6 +1021,29 @@ async def run_research_agent(
         is_budget_exceeded = isinstance(exc, _BudgetExceeded)
         is_answer_now = isinstance(exc, _AnswerNowRequested)
         if is_answer_now or type(exc).__name__ == "GraphRecursionError" or is_budget_exceeded:
+            # ─── Answer Now branch ─────────────────────────────────────────
+            # User clicked "Answer Now" mid-run. Bill the in-flight loop
+            # messages (already charged by the provider), then hand off to the
+            # shared tool-less synthesis — which CANNOT search. Handled first
+            # because it doesn't need the pause-card stats computed below.
+            if is_answer_now:
+                from app.services.usage_tracker import track_llm_response
+                bill_source_loop = "research_tool_loop" if is_hybrid else "research_agent"
+                for m in messages:
+                    if hasattr(m, "type") and m.type == "ai":
+                        try:
+                            await track_llm_response("research", bill_source_loop, loop_model, m)
+                        except Exception:
+                            logger.warning("track_llm_response failed for in-loop msg on answer_now", exc_info=True)
+                rlog.log_phase("answer_now_handoff", model_name, details=f"in_flight_msgs={len(messages)}")
+                rlog.close()
+                return await synthesize_from_collection(
+                    project_id=project_id,
+                    user_instruction=user_instruction,
+                    model=model_name,
+                    chat_history=chat_history,
+                )
+
             # Query DB for rich collection stats
             try:
                 async with AsyncSessionLocal() as db:
@@ -827,105 +1096,6 @@ async def run_research_agent(
                 for t, v, y, c in top_papers
             ) or "  (none yet)"
             query_lines = "\n".join(f"  - {q}" for q in queries_run) or "  (none recorded)"
-
-            # ─── Answer Now branch ─────────────────────────────────────────
-            # User clicked the "Answer Now" button — stream a synthesis from
-            # the indexed papers using the same model the run was using.
-            # No pause card, no follow-up turn needed.
-            if is_answer_now:
-                synth_system = (
-                    "You are a research assistant. The user has clicked 'Answer Now' "
-                    "to get an analysis from the papers currently indexed in their collection. "
-                    "Do not propose further searches. Be honest about what's missing if the "
-                    "indexed set is insufficient. For math, use $...$ for inline and $$...$$ for "
-                    "display equations — never use \\(...\\) or \\[...\\] (the chat renderer only "
-                    "parses dollar delimiters)."
-                )
-                synth_human = (
-                    f"User's original request: {original_query}\n\n"
-                    f"Searches you ran so far: {', '.join(queries_run) or '(none recorded)'}\n\n"
-                    f"Papers currently indexed ({total}, top by citation):\n{paper_lines}\n\n"
-                    f"Write a clear, structured answer to the original request using only the "
-                    f"papers above. If the request can't be fully answered from what's indexed, "
-                    f"say so explicitly and explain what's missing."
-                )
-
-                final_text = ""
-                final_msg = None
-                accumulated_chunk = None  # fallback usage source if on_chat_model_end is skipped
-                # try/finally — guarantees billing even on CancelledError (Stop pressed
-                # mid-synthesis). The provider already charged for streamed tokens;
-                # we record them against the user's quota regardless of how we exit.
-                try:
-                    if is_hybrid:
-                        # Hybrid: route Answer-Now synthesis through V4 Flash —
-                        # it does its own billing internally (research_synthesis
-                        # source, SYNTH_MODEL id) and forwards tokens to ws.
-                        rlog.log_phase("answer_now_synthesis", SYNTH_MODEL, details=f"papers={total}")
-                        print(f"[RESEARCH-AGENT] phase=answer_now_synthesis papers={total} model={SYNTH_MODEL}")
-                        final_text = await synthesize_with_v4_flash(
-                            user_content=f"{synth_system}\n\n---\n{synth_human}",
-                            ws=ws,
-                            rlog=rlog,
-                        )
-                    else:
-                        async for event in llm.astream_events(
-                            [SystemMessage(content=synth_system), HumanMessage(content=synth_human)],
-                            version="v2",
-                        ):
-                            kind = event.get("event")
-                            if kind == "on_chat_model_stream":
-                                chunk = event.get("data", {}).get("chunk")
-                                if chunk and hasattr(chunk, "content"):
-                                    # Accumulate chunks as a fallback in case on_chat_model_end
-                                    # is never delivered (CancelledError mid-stream).
-                                    accumulated_chunk = (
-                                        chunk if accumulated_chunk is None else accumulated_chunk + chunk
-                                    )
-                                    text = extract_chunk_text(chunk.content)
-                                    if text:
-                                        final_text += text
-                                        if ws:
-                                            try:
-                                                await ws.send_text(json.dumps(
-                                                    {"type": "agent_message_delta", "content": text}
-                                                ))
-                                            except Exception:
-                                                pass
-                            elif kind == "on_chat_model_end":
-                                output = event.get("data", {}).get("output")
-                                if output is not None:
-                                    final_msg = output
-                finally:
-                    # Always bill — propagates CancelledError after recording usage.
-                    from app.services.usage_tracker import track_llm_response
-                    bill_source_loop = "research_tool_loop" if is_hybrid else "research_agent"
-                    for m in messages:
-                        if hasattr(m, "type") and m.type == "ai":
-                            try:
-                                await track_llm_response("research", bill_source_loop, loop_model, m)
-                            except Exception:
-                                logger.warning("track_llm_response failed for in-loop msg on answer_now", exc_info=True)
-                    # Hybrid mode: synthesize_with_v4_flash already recorded its
-                    # own TokenUsage (research_synthesis source, V4 Flash id),
-                    # so we skip the LangChain bill_target path entirely.
-                    if not is_hybrid:
-                        # Prefer the final on_chat_model_end output; fall back to accumulated
-                        # chunks (still carries usage_metadata in most provider SDKs).
-                        bill_target = final_msg or accumulated_chunk
-                        if bill_target is not None:
-                            try:
-                                await track_llm_response("research", "research_agent_answer_now", model_name, bill_target)
-                            except Exception:
-                                logger.warning("track_llm_response failed for answer_now synthesis", exc_info=True)
-                    rlog.log_final(len(final_text), len(messages), 0, len(messages) + 1)
-                    rlog.close()
-                    clear_answer_now_flag(project_id)
-
-                return {
-                    "response_message": final_text or "(no answer produced)",
-                    "messages": [AIMessage(content=final_text)],
-                }
 
             pause_reason = "paper budget" if is_budget_exceeded else "step limit"
             pause_summary = (
@@ -1078,4 +1248,5 @@ async def run_research_agent(
         # number→paper_id map for every paper the model could cite this turn;
         # the client resolves [n] citations against it (see ResearchChat).
         "citations": _citation_map(project_id),
+        "prune": True,   # answer produced → prune this run's uncited adds (post-response)
     }

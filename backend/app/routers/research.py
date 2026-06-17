@@ -583,7 +583,7 @@ async def ask_paper(
 ):
     from fastapi.responses import StreamingResponse
     from openai import AsyncOpenAI
-    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
+    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts
 
     await _require_research_access(db, project_id, user["id"])
 
@@ -653,7 +653,9 @@ async def ask_paper(
                         "content": (
                             "You are a research assistant helping a user understand a scientific paper. "
                             "You only have the abstract available. Answer based on it. "
-                            "If the answer isn't covered by the abstract, say so clearly."
+                            "If the answer isn't covered by the abstract, say so clearly. "
+                            "For math, use $...$ for inline and $$...$$ for display equations — never "
+                            "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
                         ),
                     },
                     {
@@ -673,20 +675,31 @@ async def ask_paper(
 
                 pdf_bytes = await aget_object_bytes(_pdf_key(paper_id))
                 payload = await get_or_build_sections(paper, pdf_bytes, db)
-                sections = payload.get("sections", [])
 
                 if needs_index:
-                    yield _step("Indexed", f"{len(sections)} sections extracted and embedded", "var(--ok)")
+                    yield _step("Indexed", f"{payload.get('chunk_count', 0)} chunks extracted and embedded", "var(--ok)")
 
                 yield _step("Embedding question", "Computing semantic vector for your query…", "var(--accent-2)")
-                query_text = f"{body.question} {body.selected_text or ''}"
+                query_text = f"{body.question} {body.selected_text or ''}".strip()
                 question_vectors = await _embed_texts([body.question])
                 question_vector = question_vectors[0] if question_vectors else []
 
-                yield _step("Retrieving context", "Scoring sections with hybrid search (cosine + BM25)…", "var(--accent-2)")
-                context_sections = await asyncio.to_thread(
-                    retrieve_sections, payload, question_vector, query_text, body.page
+                rerank_on = settings.rerank_enabled and bool(settings.rerank_api_key)
+                candidate_k = settings.rerank_candidates if rerank_on else 3
+                yield _step("Retrieving context", "Scoring passages with hybrid search (cosine + BM25)…", "var(--accent-2)")
+                pinned, candidates = await asyncio.to_thread(
+                    retrieve_sections, payload, question_vector, query_text, body.page, candidate_k
                 )
+                print(f"[ASK] path=ask-with-ai rerank_enabled={settings.rerank_enabled} key_set={bool(settings.rerank_api_key)} candidate_k={candidate_k} pinned={len(pinned)} candidates={len(candidates)}")
+                if rerank_on and candidates:
+                    yield _step("Reranking", f"Scoring {len(candidates)} passages with cross-encoder…", "var(--accent-2)")
+                    try:
+                        candidates = await rerank_chunks(query_text, candidates, settings.rerank_top_k)
+                    except Exception as rr_err:
+                        print(f"[ASK] rerank failed, using hybrid order: {rr_err}")
+                        candidates = candidates[: settings.rerank_top_k]
+                context_sections = pinned + candidates
+                print(f"[ASK] final context chunks={len(context_sections)} (pinned={len(pinned)} + selected={len(candidates)})")
 
                 # Dump full retrieved chunks to terminal for hallucination triage.
                 logger.info("[ASK] === retrieved %d chunks ===", len(context_sections))
@@ -709,7 +722,9 @@ async def ask_paper(
                             "You are a research assistant helping a user understand a scientific paper. "
                             "Answer using ONLY the provided paper context. "
                             "Cite section names (e.g. 'In the Methodology section…') when drawing from different parts. "
-                            "If the answer isn't in the context, say so rather than guessing."
+                            "If the answer isn't in the context, say so rather than guessing. "
+                            "For math, use $...$ for inline and $$...$$ for display equations — never "
+                            "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
                         ),
                     },
                     {

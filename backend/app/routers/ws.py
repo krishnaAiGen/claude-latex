@@ -653,6 +653,13 @@ async def websocket_endpoint(
                 await _handle_research_chat(ws, data, user_id, project_id, caller_plan)
                 continue
 
+            # ── Pause-card "A) Write the analysis": tool-less synthesis over
+            #    the existing collection. Distinct from research_chat_message
+            #    so it can never spawn a search-capable ReAct loop. ──
+            if msg_type == "answer_from_collection":
+                await _handle_answer_from_collection(ws, data, user_id, project_id, caller_plan)
+                continue
+
             # ── Research status query (used by ResearchChat on mount to
             #    re-surface a ghost run after a page reload — the new WS has
             #    no awareness of a task that's still streaming against the
@@ -1507,7 +1514,7 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
     billed (to the project owner). They were absent in the original — leaving
     these calls unbilled — which is why the caller now passes them.
     """
-    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, _embed_texts
+    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts
     from app.models.research import ResearchPaper
     from app.services.s3_store import get_s3
     from app.config import settings
@@ -1590,7 +1597,9 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             messages = [
                 {"role": "system", "content": (
                     "You are a research assistant. Answer using the provided paper abstract. "
-                    "If the abstract lacks enough detail, say so clearly."
+                    "If the abstract lacks enough detail, say so clearly. "
+                    "For math, use $...$ for inline and $$...$$ for display equations — never "
+                    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
                 )},
                 {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
             ]
@@ -1614,8 +1623,22 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             await step("Embedding question", "Computing semantic vector…", "var(--accent-2)")
             q_vec = (await _embed_texts([question]))[0]
 
+            rerank_on = settings.rerank_enabled and bool(settings.rerank_api_key)
+            candidate_k = settings.rerank_candidates if rerank_on else 3
             await step("Retrieving context", "Hybrid cosine + BM25 search…", "var(--accent-2)")
-            sections = await asyncio.to_thread(retrieve_sections, payload, q_vec, question, None)
+            pinned, candidates = await asyncio.to_thread(
+                retrieve_sections, payload, q_vec, question, None, candidate_k
+            )
+            print(f"[paper-chat] path=chat rerank_enabled={settings.rerank_enabled} key_set={bool(settings.rerank_api_key)} candidate_k={candidate_k} pinned={len(pinned)} candidates={len(candidates)}")
+            if rerank_on and candidates:
+                await step("Reranking", f"Scoring {len(candidates)} passages with cross-encoder…", "var(--accent-2)")
+                try:
+                    candidates = await rerank_chunks(question, candidates, settings.rerank_top_k)
+                except Exception as rr_err:
+                    print(f"[paper-chat] rerank failed, using hybrid order: {rr_err}")
+                    candidates = candidates[: settings.rerank_top_k]
+            sections = pinned + candidates
+            print(f"[paper-chat] final context chunks={len(sections)} (pinned={len(pinned)} + selected={len(candidates)})")
             names = ", ".join(s["name"] for s in sections) or "none"
             await step("Context ready", f"Using: {names}", "var(--ok)")
 
@@ -1624,7 +1647,9 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
                 {"role": "system", "content": (
                     "You are a research assistant. Answer using ONLY the provided paper context. "
                     "Cite section names when drawing from different parts. "
-                    "If the answer isn't in the context, say so."
+                    "If the answer isn't in the context, say so. "
+                    "For math, use $...$ for inline and $$...$$ for display equations — never "
+                    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
                 )},
                 {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
             ]
@@ -1682,6 +1707,66 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     if not content:
         return
 
+    await _spawn_research_task(
+        ws, user_id, project_id,
+        runner=lambda: run_research_agent(
+            project_id=project_id,
+            user_instruction=content,
+            model=model,
+            editor_content=editor_content,
+            chat_history=chat_history,
+        ),
+        log_label=f"Query: {content[:100]}",
+    )
+
+
+async def _handle_answer_from_collection(ws: WebSocket, data: dict, user_id: str, project_id: str, caller_plan: str = "free") -> None:
+    """Handle an `answer_from_collection` WebSocket event — the pause-card
+    "A) Write the analysis" button.
+
+    Routes to the tool-less `synthesize_from_collection`, which has NO search
+    tools bound and therefore cannot search. This is distinct from
+    `research_chat_message`, which would spawn a fresh ReAct loop that can
+    search again.
+    """
+    from app.agent.nodes.research_agent import synthesize_from_collection
+
+    model = entitlements.gate_model(caller_plan, data.get("model"))
+    chat_history_raw = data.get("chat_history")
+    try:
+        chat_history = json.loads(chat_history_raw) if chat_history_raw else None
+    except json.JSONDecodeError:
+        chat_history = None
+    instruction = data.get("content") or "Write the analysis from the papers already in the collection."
+
+    await _spawn_research_task(
+        ws, user_id, project_id,
+        runner=lambda: synthesize_from_collection(
+            project_id=project_id,
+            user_instruction=instruction,
+            model=model,
+            chat_history=chat_history,
+        ),
+        log_label="Answer from collection (tool-less synthesis)",
+    )
+
+
+async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, runner, log_label: str = "") -> None:
+    """Shared scaffolding for research background runs (full ReAct loop and
+    tool-less synthesis alike): in-flight guard, owner-billed quota reservation,
+    usage context vars, a fire-and-forget task that runs `runner()` and emits the
+    `research_chat_response`, and reservation release in the finally.
+
+    `runner` is a zero-arg async callable returning {response_message, citations}.
+    """
+    from app.services.usage_tracker import (
+        check_quota,
+        void_reservation,
+        usage_user_id_ctx,
+        usage_project_id_ctx,
+        usage_billed_user_id_ctx,
+    )
+
     # Reject if an agent run is already in flight for this project. Without
     # this, two rapid messages spawn parallel agent runs that race on
     # research_papers inserts (deadlock). `task.done()` covers crashed/cancelled
@@ -1713,7 +1798,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
         return
 
     print(f"\n[research-chat] User: {user_id[:8]}... | Project: {project_id[:8]}...")
-    print(f"[research-chat] Query: {content[:100]}")
+    if log_label:
+        print(f"[research-chat] {log_label}")
 
     await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Researching..."}))
 
@@ -1730,15 +1816,9 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     # from the client could not be read until the agent finished. The task itself
     # owns sending the final response over the same socket.
     async def _run_and_respond():
-        from app.agent.nodes.research_agent import clear_cancel_flag
+        from app.agent.nodes.research_agent import clear_cancel_flag, prune_uncited_papers
         try:
-            result = await run_research_agent(
-                project_id=project_id,
-                user_instruction=content,
-                model=model,
-                editor_content=editor_content,
-                chat_history=chat_history,
-            )
+            result = await runner()
             await ws.send_text(json.dumps({
                 "type": "research_chat_response",
                 "message": result.get("response_message", ""),
@@ -1747,6 +1827,13 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
                 "citations": result.get("citations", []),
             }))
             print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
+            # Background prune AFTER the answer is sent — zero added latency. Drops
+            # this run's uncited papers (protected ones survive); only on a real
+            # answer (the pause-card return omits "prune").
+            if result.get("prune"):
+                pruned = await prune_uncited_papers(project_id, result.get("response_message", ""))
+                if pruned:
+                    await ws.send_text(json.dumps({"type": "research_papers_updated"}))
         except asyncio.CancelledError:
             try:
                 await ws.send_text(json.dumps({"type": "research_stopped", "message": "Research stopped."}))
@@ -1764,8 +1851,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             _active_research_tasks.pop(project_id, None)
             clear_cancel_flag(project_id)
             # Release the reservation. Real usage rows (including partial bills
-            # from the run_research_agent CancelledError handler) are already
-            # written by the agent itself.
+            # from the agent's own CancelledError handler) are already written
+            # by the agent itself.
             await void_reservation(reservation_id)
 
     task = asyncio.create_task(_run_and_respond())

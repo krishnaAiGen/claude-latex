@@ -686,6 +686,7 @@ export function useWebSocket() {
             content: data.message,
             timestamp: new Date(),
             durationMs: startedAt ? Date.now() - startedAt : undefined,
+            pauseCard: true,   // render real A)/B) buttons, not just the markdown
           });
           store.setResearchProcessing(false);
           break;
@@ -699,6 +700,14 @@ export function useWebSocket() {
           if (data.in_progress && store.appMode === "research") {
             store.setResearchProcessing(true);
           }
+          break;
+        }
+
+        case "research_papers_updated": {
+          // Collection changed server-side (e.g. post-answer prune). Trigger a
+          // Library refetch — covers the race where the prune finishes after the
+          // isResearchProcessing true→false refetch window.
+          store.bumpResearchPapersVersion();
           break;
         }
       }
@@ -826,10 +835,25 @@ export function useWebSocket() {
     wsRef.current.send(JSON.stringify({ type: "answer_now" }));
   }, []);
 
+  // Pause-card "A) Write the analysis": route to the tool-less synthesis path
+  // (no search tools bound) instead of a fresh, search-capable ReAct loop.
+  const sendAnswerFromCollection = useCallback((model?: string) => {
+    if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+    const payload: Record<string, string> = {
+      type: "answer_from_collection",
+      model: model || useEditorStore.getState().selectedModel,
+    };
+    const history = useEditorStore.getState().researchChatMessages
+      .slice(-6)
+      .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }));
+    if (history.length > 0) payload.chat_history = JSON.stringify(history);
+    wsRef.current.send(JSON.stringify(payload));
+  }, []);
+
   const sendGetResearchStatus = useCallback(() => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) return;
     wsRef.current.send(JSON.stringify({ type: "get_research_status" }));
   }, []);
 
-  return { sendMessage, sendResearchMessage, sendStopResearch, sendAnswerNow, sendGetResearchStatus, stopStream };
+  return { sendMessage, sendResearchMessage, sendStopResearch, sendAnswerNow, sendAnswerFromCollection, sendGetResearchStatus, stopStream };
 }

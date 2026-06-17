@@ -12,6 +12,7 @@ import {
   postResearchRun,
   postResearchStop,
   postResearchAnswerNow,
+  postResearchAnswerFromCollection,
   postReviewRun,
   saveChatMessage,
   saveSnapshot,
@@ -411,10 +412,15 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
         content: (data.message as string) || "",
         timestamp: new Date(),
         durationMs: startedAt ? Date.now() - startedAt : undefined,
+        pauseCard: true,   // render real A)/B) buttons, not just the markdown
       });
       store.setResearchProcessing(false);
       break;
     }
+    case "research_papers_updated":
+      // Collection changed server-side (post-answer prune) — refetch the Library.
+      store.bumpResearchPapersVersion();
+      break;
     case "research_status":
       if (data.in_progress) store.setResearchProcessing(true);
       break;
@@ -555,6 +561,19 @@ export async function sendResearchMessageSSE(
 
 export const stopResearchSSE = (projectId: string) => postResearchStop(projectId).catch(() => {});
 export const answerNowResearchSSE = (projectId: string) => postResearchAnswerNow(projectId).catch(() => {});
+
+/** Pause-card "A": tool-less synthesis from the existing collection over SSE. */
+export const answerFromCollectionSSE = (projectId: string, model?: string) => {
+  const store = useEditorStore.getState();
+  const history = store.researchChatMessages
+    .slice(-6)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }));
+  store.setResearchProcessing(true);
+  return postResearchAnswerFromCollection(projectId, {
+    model: model || store.selectedModel,
+    chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
+  }).catch(() => store.setResearchProcessing(false));
+};
 
 /** Send a review-chat message over HTTP+SSE. */
 export async function sendReviewMessageSSE(projectId: string, reviewId: string, content: string): Promise<void> {

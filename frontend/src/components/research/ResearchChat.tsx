@@ -16,6 +16,7 @@ import {
   sendResearchMessageSSE,
   stopResearchSSE,
   answerNowResearchSSE,
+  answerFromCollectionSSE,
 } from "@/hooks/useChatStream";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
@@ -271,6 +272,15 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
       ws.sendAnswerNow();
     }
   }, [ws]);
+  // Pause-card "A": tool-less synthesis from the existing collection.
+  const sendAnswerFromCollection = useCallback((model?: string) => {
+    if (CHAT_SSE) {
+      const p = useEditorStore.getState().currentProjectId;
+      if (p) answerFromCollectionSSE(p, model);
+    } else {
+      ws.sendAnswerFromCollection(model);
+    }
+  }, [ws]);
   const sendGetResearchStatus = useCallback(() => {
     // Under SSE the stream replays research_status on connect — nothing to send.
     if (!CHAT_SSE) ws.sendGetResearchStatus();
@@ -323,6 +333,22 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     // they see will be the synthesis pass, not more ReAct reasoning.
     appendResearchStreaming("\n\n---\n*Answering from current collection…*\n\n");
   }, [sendAnswerNow, appendResearchStreaming]);
+
+  // Pause-card "A) Write the analysis": run a tool-less synthesis over the
+  // current collection. Routes through answer_from_collection, which has no
+  // search tools bound — so it cannot start searching again.
+  const handlePauseAnswer = useCallback(() => {
+    setResearchProcessing(true);
+    setPendingResponseStartedAt(Date.now());
+    sendAnswerFromCollection();
+  }, [sendAnswerFromCollection, setResearchProcessing, setPendingResponseStartedAt]);
+
+  // Pause-card "B) Continue searching": resume the normal search-capable loop.
+  const handlePauseContinue = useCallback(() => {
+    setResearchProcessing(true);
+    setPendingResponseStartedAt(Date.now());
+    sendResearchMessage("Continue searching for more papers");
+  }, [sendResearchMessage, setResearchProcessing, setPendingResponseStartedAt]);
   const [input, setInput] = useState("");
   const [slashPicker, setSlashPicker] = useState<{ query: string } | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -547,6 +573,28 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
                     <ResearchMarkdown content={msg.content} papers={researchPapers} citations={msg.citations} components={mdComponents} />
                   </div>
+                  {msg.pauseCard && (
+                    <div style={{ display: "flex", gap: 8, marginTop: 4, flexWrap: "wrap" }}>
+                      <button
+                        onClick={handlePauseAnswer}
+                        disabled={isResearchProcessing}
+                        title="Write the analysis from the papers already collected — no further searching"
+                        className="btn sm accent"
+                        style={{ padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: 5 }}
+                      >
+                        <Sparkles size={11} /> Write the analysis
+                      </button>
+                      <button
+                        onClick={handlePauseContinue}
+                        disabled={isResearchProcessing}
+                        title="Keep searching for more papers"
+                        className="btn sm"
+                        style={{ padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: 5 }}
+                      >
+                        <Telescope size={11} /> Continue searching
+                      </button>
+                    </div>
+                  )}
                   <div style={{ display: "flex", gap: 4, marginTop: 2, alignItems: "center" }}>
                     <button
                       onClick={() => handleCopy(msg.id, msg.content)}

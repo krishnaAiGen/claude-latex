@@ -151,6 +151,23 @@ class Settings(BaseSettings):
     research_paper_budget: int = 50
     research_max_tokens: int = 32_768
 
+    # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
+    # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted
+    # cross-encoder API (Cohere by default; Voyage/Jina are drop-in via the flags),
+    # called behind a config-driven interface so a self-hosted SIE box could replace
+    # it later without code changes. All inference is off-box — the 2 vCPU host only
+    # parses/chunks PDFs and runs cheap numpy/BM25 candidate scoring.
+    embed_model: str = "openai/text-embedding-3-small"  # OpenRouter embedding model for chunks + question
+    chunk_max_chars: int = 1600          # ~400 tokens per chunk window
+    chunk_overlap_chars: int = 320       # ~80 token overlap between adjacent chunks
+    rerank_enabled: bool = False         # Safe rollout — off until a reranker key is set
+    rerank_provider: str = "cohere"      # "cohere" | "voyage" | "jina"
+    rerank_model: str = "rerank-v3.5"    # Provider-specific model id
+    rerank_api_key: str = ""             # Reranker provider API key
+    rerank_base_url: str = ""            # Optional override (e.g. self-hosted SIE score endpoint)
+    rerank_candidates: int = 16          # Hybrid candidate pool size handed to the reranker
+    rerank_top_k: int = 5                # Reranked chunks kept for LLM context
+
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar
     review_benchmark_speed: int = 25     # Target benchmark papers for speed review (20-30)
