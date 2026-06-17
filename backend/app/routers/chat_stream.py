@@ -46,6 +46,7 @@ from app.routers.ws import (
     _drain_reject,
     _drive_run,
     _finalize_unified,
+    _handle_answer_from_collection,
     _handle_research_chat,
     _handle_review_chat,
     _resolve_collection_refs,
@@ -506,6 +507,28 @@ async def research_chat_answer_now(project_id: str, user: dict = Depends(get_cur
     from app.agent.nodes.research_agent import set_answer_now_flag
 
     set_answer_now_flag(project_id)
+    return {"ok": True}
+
+
+@router.post("/projects/{project_id}/research/chat/answer_from_collection")
+async def research_chat_answer_from_collection(project_id: str, body: ResearchRunBody, user: dict = Depends(get_current_user)):
+    """SSE counterpart of the WS `answer_from_collection` event — the pause-card
+    "A) Write the analysis" button. Routes to the tool-less synthesis path,
+    which cannot search (no tools bound)."""
+    if not settings.chat_sse:
+        return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
+    user_id = str(user["id"])
+    async with AsyncSessionLocal() as db:
+        urow = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    caller_plan = urow.plan if urow else "free"
+
+    shim = _PublisherWS(f"research:{user_id}_{project_id}")
+    data = {
+        "content": body.content,
+        "model": body.model,
+        "chat_history": body.chat_history,
+    }
+    await _handle_answer_from_collection(shim, data, user_id, project_id, caller_plan)
     return {"ok": True}
 
 

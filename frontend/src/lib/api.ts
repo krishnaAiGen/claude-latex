@@ -151,6 +151,21 @@ export async function postResearchAnswerNow(projectId: string): Promise<void> {
   check401(res);
 }
 
+/** Pause-card "A": tool-less synthesis from the existing collection (cannot search). */
+export async function postResearchAnswerFromCollection(
+  projectId: string,
+  body: { content?: string; model?: string | null; chat_history?: string | null },
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/answer_from_collection`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(body),
+  });
+  check401(res);
+  await check402(res);
+  if (!res.ok) throw new Error("Failed to start synthesis");
+}
+
 /** Start a review-chat run over HTTP+SSE (events arrive on the open kind=review stream). */
 export async function postReviewRun(projectId: string, reviewId: string, content: string): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/chat/run`, {

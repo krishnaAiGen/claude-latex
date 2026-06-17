@@ -209,6 +209,10 @@ export interface ChatMessageData {
   // Snapshot of tool-step timeline frozen into a stopped/paused assistant message.
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
   kind?: "divider";
+  // Research mode: marks the assistant message as a paused ReAct run. The
+  // renderer shows real A)/B) buttons instead of relying on the markdown text —
+  // A routes to a tool-less synthesis that cannot search, B resumes searching.
+  pauseCard?: boolean;
   // Wall-clock ms from user-message send → assistant-message finalize. Surfaced as
   // a subtle footer chip so model-vs-model latency is visible while benchmarking.
   durationMs?: number;
