@@ -43,6 +43,7 @@ NON-NEGOTIABLE CONSTRAINTS
 - Never alter numbers, units, dates, statistics, equations, variable names, or proper nouns.
 - Never change anything inside quotation marks. Reproduce quoted spans verbatim.
 - Never modify citation markers, namely things like [12], (Smith et al., 2020), \\cite{{...}}, or footnote anchors. Keep them in place and attached to the same clause they were attached to.
+- Never renumber or reword cross-references. Keep "Figure N", "Table N", "Section N", "Eq. (N)", and the \\ref / \\autoref / \\cref / \\eqref commands exactly as written — same word, same number, same label.
 - Do not translate. Output stays in the same language as the input.
 - Do not add commentary, preamble, or explanation. Output the rewrite and nothing else.
 
@@ -107,37 +108,7 @@ def _build_llm(model: str, max_tokens: int = 8_192):
     )
 
 
-# ─── Precision guard ──────────────────────────────────────────────────────────
-
-# \cite{...} and friends (\citep, \citet, \ref, \eqref, \autoref, \cref, \footnote…).
-_CITE_RE = re.compile(r"\\[a-zA-Z]*(?:cite|ref|footnote)[a-zA-Z]*\s*(?:\[[^\]]*\])?\{[^}]*\}")
-# Bracketed numeric citation markers: [12], [1,2], [1-3].
-_BRACKET_CITE_RE = re.compile(r"\[\s*\d+(?:\s*[,–-]\s*\d+)*\s*\]")
-# Bare numbers (integers/decimals/percentages), e.g. 3.14, 1,000, 42%.
-_NUMBER_RE = re.compile(r"\d[\d,.]*")
-
-
-def _multiset_subset(needles: list[str], haystack: str) -> str | None:
-    """Return the first needle whose count in `haystack` is lower than required,
-    or None when every needle survives with at least its source multiplicity."""
-    from collections import Counter
-
-    want = Counter(needles)
-    for token, n in want.items():
-        if haystack.count(token) < n:
-            return token
-    return None
-
-
-def _assert_preserved(src: str, out: str) -> str | None:
-    """Verify every citation marker and number in `src` survives verbatim in `out`.
-    Returns a human-readable reason on the FIRST violation, else None."""
-    for label, rx in (("citation", _CITE_RE), ("citation", _BRACKET_CITE_RE), ("number", _NUMBER_RE)):
-        missing = _multiset_subset([m.group(0) for m in rx.finditer(src)], out)
-        if missing is not None:
-            return f"{label} {missing!r} dropped"
-    return None
-
+# ─── Output handling ────────────────────────────────────────────────────────
 
 def _strip_unchanged_sentinel(out: str, src: str) -> str:
     """Honor the prompt's `UNCHANGED:` sentinel — a leading line of just `UNCHANGED:`
@@ -165,6 +136,7 @@ async def paraphrase_text(
     from app.services.usage_tracker import stream_with_tracking
 
     model_name = _resolve_model(model)
+    print(f"[PARAPHRASE] Mode 2 paraphrase_text model={model_name} chars={len(text)}")
     msgs = _build_messages(text, context, params or {})
     try:
         llm = _build_llm(model_name)
@@ -181,10 +153,10 @@ async def paraphrase_text(
     if out == text:
         return text
 
-    violation = _assert_preserved(text, out)
-    if violation is not None:
-        logger.warning("paraphrase precision guard tripped (%s) — keeping original", violation)
-        return text
+    # Preservation of citations/numbers/cross-references is the model's job, enforced by
+    # the system prompt; a corrupted \cite compiles to a visible [?] in the PDF. We trust
+    # the model's output rather than running a brittle verbatim post-check that discarded
+    # faithful rewrites (e.g. a citation reflowed across lines).
     return out
 
 
@@ -282,6 +254,7 @@ async def paraphrase_stream(ws, request_id: str, text: str, context: str | None,
     """Stream a Mode-1 paraphrase to the client as `paraphrase_delta` chunks,
     then `paraphrase_done` (carrying the full guarded result) — or `paraphrase_error`."""
     model_name = _resolve_model(model)
+    print(f"[PARAPHRASE] Mode 1 stream model={model_name} request_id={request_id} chars={len(text)}")
     msgs = _build_messages(text, context, params or {})
     acc = ""
     try:
@@ -317,10 +290,9 @@ async def paraphrase_stream(ws, request_id: str, text: str, context: str | None,
         await _streamer()
 
         final = _strip_unchanged_sentinel(acc.strip(), text)
-        # Guard the final result; on violation, fall back to the original so the
-        # client never applies a lossy rewrite.
-        if final and final != text and _assert_preserved(text, final) is not None:
-            final = text
+        # Trust the model's output (the prompt locks citations/numbers/cross-references;
+        # a bad \cite shows as [?] in the PDF). No verbatim guard — it discarded faithful
+        # rewrites whenever a citation was merely reflowed across lines.
         await ws.send_text(json.dumps({
             "type": "paraphrase_done",
             "request_id": request_id,

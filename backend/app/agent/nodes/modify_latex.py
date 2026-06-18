@@ -435,7 +435,7 @@ async def modify_latex(state: AgentState) -> dict:
             final_doc = await paraphrase_added_blocks(
                 latex, final_doc, pp.get("params") or {}, primary_model
             )
-            print("[MODIFY] Mode 2 paraphrase second pass applied to added prose")
+            print(f"[MODIFY] Mode 2 paraphrase second pass applied to added prose (model={primary_model})")
         except Exception as e:
             print(f"[MODIFY] paraphrase second pass skipped: {e}")
 

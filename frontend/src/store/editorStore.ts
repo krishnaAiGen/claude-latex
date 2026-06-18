@@ -304,7 +304,7 @@ interface EditorStore {
   paraphraserParams: ParaphraserParams;
   setParaphraserEnabled: (on: boolean) => void;
   setParaphraserParams: (patch: Partial<ParaphraserParams>) => void;
-  // Transient in-flight Mode 1 paraphrase, surfaced by ParaphraseReviewCard.
+  // Transient in-flight Mode 1 paraphrase, surfaced by ParaphraseReviewBanner.
   paraphrase: ParaphraseState | null;
   setParaphrase: (p: ParaphraseState | null) => void;
   appendParaphraseResult: (chunk: string) => void;

@@ -170,6 +170,7 @@ async def answer_question(state: AgentState) -> dict:
     pp = state.get("paraphrase") or {}
     if pp.get("enabled") and isinstance(answer, str) and answer.strip():
         from app.agent.nodes.paraphrase import paraphrase_text
+        print(f"[ANSWER] Mode 2 paraphrase second pass (model={model})")
         try:
             answer = await paraphrase_text(answer, None, pp.get("params") or {}, model)
         except Exception as e:

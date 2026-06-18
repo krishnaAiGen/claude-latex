@@ -3,7 +3,7 @@ import { activeWebSocket } from "@/hooks/useWebSocket";
 
 /**
  * Kick off a Mode 1 (on-demand) paraphrase: stash the in-flight state so
- * ParaphraseReviewCard renders, then send the request over the existing WebSocket.
+ * ParaphraseReviewBanner renders, then send the request over the existing WebSocket.
  *
  * `range` is the source span (absolute CodeMirror offsets) to replace on Accept, or
  * null when the PDF→source mapping was low-confidence (the card then offers copy-only).

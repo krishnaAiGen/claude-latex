@@ -1777,7 +1777,13 @@ async def _handle_paraphrase_request(ws: WebSocket, data: dict, user_id: str, pr
         return
     context_text = data.get("context")
     params = data.get("params") or {}
-    model = entitlements.gate_model(caller_plan, data.get("model"))
+    requested_model = data.get("model")
+    model = entitlements.gate_model(caller_plan, requested_model)
+    if requested_model and model != requested_model:
+        # The user's plan can't select the requested model — gate_model downgraded it
+        # (same rule the chat path uses). Log it so the substitution isn't a mystery.
+        print(f"[PARAPHRASE] Mode 1 model gated: requested={requested_model} → {model} (plan={caller_plan})")
+    print(f"[PARAPHRASE] Mode 1 request_id={request_id} model={model} chars={len(text)}")
 
     allowed, _, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
     if not allowed:
