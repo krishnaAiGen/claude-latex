@@ -41,7 +41,7 @@ const PLANS: PlanCard[] = [
     annualTotal: 0,
     credits: 500,
     highlights: [
-      "500 one-time credits",
+      "500 one-time credits (50-100 conversations)",
       "DeepSeek V4 Flash only",
       "All three modes — Research, Writing, Review",
       "AI while credits last — 1 Speed Review/mo (Deep is paid)",
@@ -106,7 +106,7 @@ export default function BillingPage() {
   // constants below while loading or if the request fails.
   const [pricing, setPricing] = useState<PricingResponse | null>(null);
   useEffect(() => {
-    getPricing().then(setPricing).catch(() => {});
+    getPricing().then(setPricing).catch(() => { });
   }, []);
   const symbol = pricing?.symbol ?? "$";
   // Plan amounts in the active currency, falling back to the hardcoded USD plan.

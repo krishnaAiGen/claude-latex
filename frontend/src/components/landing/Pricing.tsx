@@ -25,7 +25,7 @@ const PLANS: Plan[] = [
     period: "",
     cta: "Start free",
     features: [
-      "500 one-time credits",
+      "500 one-time credits (50-100 conversations)",
       "DeepSeek V4 Flash only",
       "All three modes — Research, Writing, Review",
       "AI access while credits last — 1 Speed Review/mo, Deep is paid",
