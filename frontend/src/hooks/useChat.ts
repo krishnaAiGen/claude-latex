@@ -94,7 +94,7 @@ export function useChat() {
         // useChatStream) delivers events; sendChatMessageSSE handles the
         // processing/streaming reset + rewind baseline.
         if (!pid) return;
-        const { selectedModel, activeFilePath } = useEditorStore.getState();
+        const { selectedModel, activeFilePath, paraphraserEnabled, paraphraserParams } = useEditorStore.getState();
         const refs = overrideContext?.collection_refs?.map(({ project_id, paper_id }) => ({
           project_id,
           ...(paper_id ? { paper_id } : {}),
@@ -110,6 +110,20 @@ export function useChat() {
             comment_text: overrideContext?.comment_text,
             active_file_path: activeFilePath,
             attachments: overrideContext?.attachments,
+            // Mode 2 — same flag as the WS path; omitted when off (zero-overhead bypass).
+            ...(paraphraserEnabled
+              ? {
+                  paraphrase: {
+                    enabled: true,
+                    params: {
+                      intensity: paraphraserParams.intensity,
+                      register: paraphraserParams.register,
+                      reading_level: paraphraserParams.readingLevel,
+                      preserve_terms: paraphraserParams.preserveTerms,
+                    },
+                  },
+                }
+              : {}),
           },
           selectedModel,
           refs,

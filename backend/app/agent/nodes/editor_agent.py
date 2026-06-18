@@ -147,7 +147,12 @@ async def editor_agent(state: AgentState) -> dict:
 
     # Bind editing-tool context. Re-runs on every resume (node re-executes from
     # the top), so the tools always have fresh owner/project/applied-set state.
-    approval.set_run_context(owner_id, project_id, active_file)
+    # Fold the run model into the Mode 2 paraphrase config so edit_file's second
+    # pass uses the same model as the edit itself.
+    _pp = state.get("paraphrase") or None
+    if _pp and _pp.get("enabled"):
+        _pp = {**_pp, "model": state.get("model") or settings.heavy_model}
+    approval.set_run_context(owner_id, project_id, active_file, paraphrase=_pp)
 
     # ── Citation mode selection (mirrors tool_agent: collection > index-first > web) ──
     refs = state.get("collection_refs") or []

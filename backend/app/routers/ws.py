@@ -631,7 +631,7 @@ async def websocket_endpoint(
             # `chat_message` is the writing-mode AI handler; the other two
             # carry their own mode names. We key off project.source (the actual
             # mode of the room) so any future role/mode combos route correctly.
-            if msg_type in ("chat_message", "review_chat_message", "research_chat_message"):
+            if msg_type in ("chat_message", "review_chat_message", "research_chat_message", "paraphrase_request"):
                 from app.services.entitlements import capabilities
                 project_mode = project.source if project else "writing"
                 caps = capabilities(user_role, project_mode)
@@ -658,6 +658,12 @@ async def websocket_endpoint(
             #    so it can never spawn a search-capable ReAct loop. ──
             if msg_type == "answer_from_collection":
                 await _handle_answer_from_collection(ws, data, user_id, project_id, caller_plan)
+                continue
+
+            # ── AI Paraphraser, Mode 1 (on-demand): rephrase a selection. A
+            #    dedicated one-shot streaming call — not the agent loop. ──
+            if msg_type == "paraphrase_request":
+                await _handle_paraphrase_request(ws, data, user_id, project_id, caller_plan)
                 continue
 
             # ── Research status query (used by ResearchChat on mount to
@@ -962,6 +968,8 @@ async def websocket_endpoint(
                 "selection_context": context.get("selection_context"),
                 "comment_line": context.get("comment_line"),
                 "comment_text": context.get("comment_text"),
+                # AI Paraphraser Mode 2 flag (absent/None → disabled bypass).
+                "paraphrase": context.get("paraphrase"),
                 "user_id": owner_id,
                 "project_id": project_id,
                 "model": model,
@@ -1749,6 +1757,51 @@ async def _handle_answer_from_collection(ws: WebSocket, data: dict, user_id: str
         ),
         log_label="Answer from collection (tool-less synthesis)",
     )
+
+
+async def _handle_paraphrase_request(ws: WebSocket, data: dict, user_id: str, project_id: str, caller_plan: str = "free") -> None:
+    """Mode 1 — on-demand paraphrase of a selection. Quota-checked, billed to the
+    project owner, streamed back as `paraphrase_delta` → `paraphrase_done`."""
+    from app.agent.nodes.paraphrase import paraphrase_stream
+    from app.services.usage_tracker import (
+        check_quota,
+        void_reservation,
+        usage_user_id_ctx,
+        usage_project_id_ctx,
+        usage_billed_user_id_ctx,
+    )
+
+    request_id = data.get("request_id") or ""
+    text = data.get("text") or ""
+    if not text.strip():
+        return
+    context_text = data.get("context")
+    params = data.get("params") or {}
+    model = entitlements.gate_model(caller_plan, data.get("model"))
+
+    allowed, _, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
+    if not allowed:
+        code = "owner_no_credits" if reason == "owner_not_paid" else "out_of_credits"
+        await ws.send_text(json.dumps({
+            "type": "paraphrase_error", "request_id": request_id, "code": code,
+            "message": "Out of credits — paraphrasing is paused.",
+        }))
+        return
+
+    usage_user_id_ctx.set(user_id)
+    usage_project_id_ctx.set(project_id)
+    usage_billed_user_id_ctx.set(billed_uid)
+
+    async def _run():
+        try:
+            await paraphrase_stream(ws, request_id, text, context_text, params, model)
+        except Exception as e:  # safety net — the stream already sends its own error
+            sentry_sdk.capture_exception(e)
+        finally:
+            await void_reservation(reservation_id)
+
+    # Fire-and-forget so the WS read loop stays responsive while tokens stream.
+    asyncio.create_task(_run())
 
 
 async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, runner, log_label: str = "") -> None:

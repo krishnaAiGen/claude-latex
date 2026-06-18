@@ -24,6 +24,42 @@ import type {
   ResearchPaperData,
 } from "@/lib/types";
 
+export interface ParaphraserParams {
+  intensity: "light" | "moderate" | "heavy";
+  register: string;
+  readingLevel: string;
+  preserveTerms: boolean;
+}
+
+export interface ParaphraseState {
+  requestId: string;
+  status: "streaming" | "done" | "error";
+  originalText: string;
+  result: string;
+  // Source span to replace on Accept: absolute CodeMirror offsets. Null when the
+  // PDF→source mapping was low-confidence (copy-only fallback).
+  range: { from: number; to: number } | null;
+  error?: string;
+}
+
+const DEFAULT_PARAPHRASER_PARAMS: ParaphraserParams = {
+  intensity: "moderate",
+  register: "academic",
+  readingLevel: "graduate",
+  preserveTerms: true,
+};
+
+function loadParaphraserParams(): ParaphraserParams {
+  if (typeof window === "undefined") return DEFAULT_PARAPHRASER_PARAMS;
+  try {
+    const raw = localStorage.getItem("paraphraserParams");
+    if (raw) return { ...DEFAULT_PARAPHRASER_PARAMS, ...JSON.parse(raw) };
+  } catch {
+    /* ignore corrupt value */
+  }
+  return DEFAULT_PARAPHRASER_PARAMS;
+}
+
 interface AuthUser {
   id: string;
   email: string;
@@ -258,6 +294,20 @@ interface EditorStore {
   // Model
   selectedModel: string;
   setSelectedModel: (model: string) => void;
+
+  // ── AI Paraphraser (editor setting) ──────────────────────────────────────
+  // Toggle arms BOTH modes: Mode 1 (on-demand selection paraphrase) shows its
+  // affordances, and Mode 2 (auto-paraphrase of AI-generated text) is sent with
+  // each chat_message. OFF → zero-overhead bypass (today's behavior). Persisted
+  // to localStorage, like `theme`.
+  paraphraserEnabled: boolean;
+  paraphraserParams: ParaphraserParams;
+  setParaphraserEnabled: (on: boolean) => void;
+  setParaphraserParams: (patch: Partial<ParaphraserParams>) => void;
+  // Transient in-flight Mode 1 paraphrase, surfaced by ParaphraseReviewCard.
+  paraphrase: ParaphraseState | null;
+  setParaphrase: (p: ParaphraseState | null) => void;
+  appendParaphraseResult: (chunk: string) => void;
 
   // File sidebar
   sidebarOpen: boolean;
@@ -620,6 +670,25 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   selectedModel: "deepseek/deepseek-v4-flash",
   setSelectedModel: (model) => set({ selectedModel: model }),
+
+  // AI Paraphraser — default OFF so out-of-the-box behavior is unchanged.
+  paraphraserEnabled:
+    typeof window !== "undefined" && localStorage.getItem("paraphraserEnabled") === "true",
+  paraphraserParams: loadParaphraserParams(),
+  setParaphraserEnabled: (on) => {
+    if (typeof window !== "undefined") localStorage.setItem("paraphraserEnabled", String(on));
+    set({ paraphraserEnabled: on });
+  },
+  setParaphraserParams: (patch) =>
+    set((s) => {
+      const next = { ...s.paraphraserParams, ...patch };
+      if (typeof window !== "undefined") localStorage.setItem("paraphraserParams", JSON.stringify(next));
+      return { paraphraserParams: next };
+    }),
+  paraphrase: null,
+  setParaphrase: (p) => set({ paraphrase: p }),
+  appendParaphraseResult: (chunk) =>
+    set((s) => (s.paraphrase ? { paraphrase: { ...s.paraphrase, result: s.paraphrase.result + chunk } } : {})),
 
   sidebarOpen: true,
   fileTree: [],

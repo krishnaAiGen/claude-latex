@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from "react";
-import { ZoomIn, ZoomOut, FileCode, Copy, Check, Sparkles } from "lucide-react";
+import { ZoomIn, ZoomOut, FileCode, Copy, Check, Sparkles, Wand2 } from "lucide-react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
 import { expandWithContext, expandWithOffsets } from "@/lib/selectionContext";
+import { startParaphrase } from "@/lib/paraphrase";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
 
@@ -158,6 +159,37 @@ function findSourceSpan(selectedText: string, sentence: string, source: string):
   return { line: regionLine, col: null, length: 0, word: firstWord };
 }
 
+/** Absolute character offset of a (1-based line, 1-based col) in `source` — matches
+ *  CodeMirror's absolute document offsets, so a paraphrase can be spliced precisely. */
+function lineColToOffset(source: string, line: number, col: number): number {
+  const lines = source.split("\n");
+  let off = 0;
+  for (let i = 0; i < line - 1 && i < lines.length; i++) off += lines[i].length + 1; // +1 = \n
+  return off + (col - 1);
+}
+
+/** Map a PDF selection to an EXACT replaceable source span `{from,to}` (absolute
+ *  offsets) plus the matched source slice. Conservative on purpose: it only returns a
+ *  range when the selected phrase is found verbatim on a single source line within the
+ *  located region — so we never risk replacing the wrong text. Multi-line / fuzzy
+ *  selections return null and the caller falls back to copy-only. */
+function findSourceRange(
+  selectedText: string,
+  sentence: string,
+  source: string,
+): { from: number; to: number; text: string } | null {
+  const span = findSourceSpan(selectedText, sentence, source);
+  if (!span) return null;
+  const lines = source.split("\n");
+  const lo = Math.max(1, span.line - 1);
+  const hi = Math.min(lines.length, span.line + 3);
+  const phrase = selectedText.trim();
+  const hit = locateInLines(lines, lo, hi, phrase);
+  if (!hit) return null; // not verbatim on one line → copy-only fallback
+  const from = lineColToOffset(source, hit.line, hit.col);
+  return { from, to: from + hit.length, text: source.slice(from, from + hit.length) };
+}
+
 /** Flat character offset of (node, offset) within `root`'s concatenated text — the
  *  same indexing as `root.textContent` — by walking text nodes in document order.
  *  Lets us anchor context to the ACTUAL clicked occurrence rather than the first
@@ -223,7 +255,7 @@ function revealSourceFromSelection(text: string, sentence: string): void {
 }
 
 export default function PdfPreviewPanel() {
-  const { pdfUrl, pdfTimestamp, compilationStatus, myRole, setPdfUrl } = useEditorStore();
+  const { pdfUrl, pdfTimestamp, compilationStatus, myRole, setPdfUrl, paraphraserEnabled } = useEditorStore();
   const [numPages, setNumPages] = useState(0);
   const [zoom, setZoom] = useState(1.0);
   const [renderZoom, setRenderZoom] = useState(1.0);
@@ -434,6 +466,21 @@ export default function PdfPreviewPanel() {
     setCtxMenu(null);
   }, [ctxMenu]);
 
+  // "Paraphrase with AI" action — map the PDF selection back to the .tex source so
+  // the SOURCE (with \cite{}/math) is paraphrased and can be applied in place. When
+  // the mapping isn't confident we paraphrase the visible text copy-only (range=null).
+  const paraphraseWithAI = useCallback(() => {
+    if (!ctxMenu) return;
+    const source = useEditorStore.getState().latexContent;
+    const mapped = findSourceRange(ctxMenu.text, ctxMenu.sentence, source);
+    startParaphrase({
+      text: mapped ? mapped.text : ctxMenu.text,
+      context: ctxMenu.context,
+      range: mapped ? { from: mapped.from, to: mapped.to } : null,
+    });
+    setCtxMenu(null);
+  }, [ctxMenu]);
+
   // "Copy text" action
   const copyText = useCallback(() => {
     if (!ctxMenu) return;
@@ -601,6 +648,30 @@ export default function PdfPreviewPanel() {
               <Sparkles size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
               Ask with AI
             </button>
+            {paraphraserEnabled && (
+              <button
+                onClick={paraphraseWithAI}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  width: "100%",
+                  padding: "7px 12px",
+                  fontSize: 13,
+                  color: "var(--ink)",
+                  background: "transparent",
+                  border: "none",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  textAlign: "left",
+                }}
+                onMouseEnter={e => { e.currentTarget.style.background = "var(--bg-2)"; }}
+                onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
+              >
+                <Wand2 size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                Paraphrase with AI
+              </button>
+            )}
             <button
               onClick={goToSource}
               style={{

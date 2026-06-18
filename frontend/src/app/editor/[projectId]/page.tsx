@@ -14,6 +14,7 @@ import PdfPreviewPanel from "@/components/PdfPreviewPanel";
 import ChatPanel from "@/components/ChatPanel";
 import FileSidebar from "@/components/FileSidebar";
 import Toolbar from "@/components/Toolbar";
+import ParaphraseReviewCard from "@/components/ParaphraseReviewCard";
 import StatusBar from "@/components/StatusBar";
 import PullBanner from "@/components/PullBanner";
 import HistoryPanel from "@/components/HistoryPanel";
@@ -309,6 +310,7 @@ export default function EditorPage() {
       </div>
 
       <StatusBar />
+      <ParaphraseReviewCard />
     </div>
       )}
     </WebSocketProvider>

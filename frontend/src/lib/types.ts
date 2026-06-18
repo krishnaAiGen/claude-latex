@@ -375,6 +375,9 @@ export type WSMessage =
   | { type: "agent_thinking"; content: string }
   | { type: "agent_message_delta"; content: string }
   | { type: "agent_reasoning_delta"; content: string }
+  | { type: "paraphrase_delta"; request_id: string; content: string }
+  | { type: "paraphrase_done"; request_id: string; result: string }
+  | { type: "paraphrase_error"; request_id: string; message?: string; code?: string }
   | AgentResponse
   | {
       type: "compile_status";

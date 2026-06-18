@@ -43,6 +43,11 @@ _project_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("_appr_pro
 _active_file_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
     "_appr_active_file", default=""
 )
+# AI Paraphraser Mode 2 config for this run: {"enabled": bool, "params": {...}} or
+# None (disabled — zero-overhead bypass). Set at node entry, re-set on resume.
+_paraphrase_ctx: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "_appr_paraphrase", default=None
+)
 
 # Edit-ids already resolved (accepted or rejected) for a run, keyed by project_id.
 # MODULE-LEVEL on purpose: the editor_agent node re-executes from its top on every
@@ -53,24 +58,34 @@ _active_file_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
 # Cleared by clear_resolved() when the run completes.
 _resolved_edits: dict[str, set[str]] = {}
 
+# Mode 2 paraphrase is a non-deterministic LLM call, but `edit_file` re-runs from
+# the top on every interrupt resume — so we MUST return the same paraphrased udiff
+# each time or the derived edit_id would drift and the gate would re-fire. Cache the
+# result keyed by (project_id, original-edit-id). Module-level (survives resumes);
+# cleared by clear_resolved() when the run completes.
+_paraphrased_udiffs: dict[str, dict[str, str]] = {}
+
 
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {"list_project_files", "read_file", "read_section", "paper_search", "collection_search"}
 MUTATING_TOOLS = {"edit_file", "create_file"}
 
 
-def set_run_context(owner_id: str, project_id: str, active_file_path: str | None = None) -> None:
+def set_run_context(owner_id: str, project_id: str, active_file_path: str | None = None,
+                    paraphrase: dict | None = None) -> None:
     """Bind per-run context for the editing tools. Call at the TOP of the agent
     node so it re-binds on every resume."""
     _owner_id_ctx.set(owner_id)
     _project_id_ctx.set(project_id)
     _active_file_ctx.set(active_file_path or "")
+    _paraphrase_ctx.set(paraphrase)
 
 
 def clear_resolved(project_id: str) -> None:
     """Drop the resolved-edits guard for a project once its run completes, so the
     next turn starts fresh."""
     _resolved_edits.pop(project_id, None)
+    _paraphrased_udiffs.pop(project_id, None)
 
 
 def stable_edit_id(tool_name: str, args: dict) -> str:
@@ -262,6 +277,26 @@ async def edit_file(path: str, udiff: str) -> str:
     """
     owner_id = _owner_id_ctx.get()
     project_id = _project_id_ctx.get()
+
+    # ── Mode 2: paraphrase the added (`+`) prose of the diff (precise second pass)
+    #    BEFORE anything downstream uses it, so the previewed AND applied change are
+    #    the same text. Cached by the original udiff's edit-id so re-runs on resume
+    #    are deterministic (a fresh LLM call would drift edit_id and re-fire the gate).
+    pp = _paraphrase_ctx.get()
+    if pp and pp.get("enabled"):
+        from app.agent.nodes.paraphrase import paraphrase_udiff_additions
+
+        orig_key = stable_edit_id("edit_file", {"path": path, "udiff": udiff})
+        cache = _paraphrased_udiffs.setdefault(project_id, {})
+        if orig_key not in cache:
+            try:
+                cache[orig_key] = await paraphrase_udiff_additions(
+                    udiff, pp.get("params") or {}, pp.get("model")
+                )
+            except Exception as e:
+                logger.warning("edit_file paraphrase skipped: %s", e)
+                cache[orig_key] = udiff
+        udiff = cache[orig_key]
 
     # ── PURE prefix (safe to re-run on resume) ──
     original = await _read_current_text(owner_id, project_id, path)

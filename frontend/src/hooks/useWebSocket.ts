@@ -293,6 +293,32 @@ export function useWebSocket() {
           store.appendStreamingContent(data.content);
           break;
 
+        // ── AI Paraphraser, Mode 1 (on-demand). Guard on request_id so a stale
+        //    reply can't clobber a newer paraphrase. ──
+        case "paraphrase_delta": {
+          const p = store.paraphrase;
+          if (p && p.requestId === data.request_id && p.status === "streaming") {
+            store.appendParaphraseResult(data.content);
+          }
+          break;
+        }
+        case "paraphrase_done": {
+          const p = store.paraphrase;
+          if (p && p.requestId === data.request_id) {
+            // The server sends the final, precision-guarded result — trust it over
+            // the streamed accumulation (which may include a stripped sentinel line).
+            store.setParaphrase({ ...p, status: "done", result: data.result ?? p.result });
+          }
+          break;
+        }
+        case "paraphrase_error": {
+          const p = store.paraphrase;
+          if (p && p.requestId === data.request_id) {
+            store.setParaphrase({ ...p, status: "error", error: data.message });
+          }
+          break;
+        }
+
         case "agent_response": {
           store.clearStreamingContent();
           store.clearToolSteps();
@@ -732,10 +758,25 @@ export function useWebSocket() {
     ) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
 
-      const { selectedModel, activeFilePath } = useEditorStore.getState();
+      const { selectedModel, activeFilePath, paraphraserEnabled, paraphraserParams } = useEditorStore.getState();
       const { collection_refs, ...ctx } = context || {};
       // Include active file path so the backend routes non-main edits to file_editor_agent.
       (ctx as Record<string, unknown>).active_file_path = activeFilePath;
+      // AI Paraphraser Mode 2 — single chokepoint: every chat send (chat input,
+      // comment "Fix with AI", compile-error fix) rides through here, so attaching
+      // the flag once arms auto-paraphrase everywhere. OFF → omitted entirely
+      // (backend treats a missing field as disabled → zero-overhead bypass).
+      if (paraphraserEnabled) {
+        (ctx as Record<string, unknown>).paraphrase = {
+          enabled: true,
+          params: {
+            intensity: paraphraserParams.intensity,
+            register: paraphraserParams.register,
+            reading_level: paraphraserParams.readingLevel,
+            preserve_terms: paraphraserParams.preserveTerms,
+          },
+        };
+      }
       const payload: Record<string, unknown> = {
         type: "chat_message",
         content,
