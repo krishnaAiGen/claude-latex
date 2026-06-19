@@ -1,8 +1,8 @@
 "use client";
 
 const STATS = [
-  { label: "Before ScholarSK", value: "~12 wks", sub: "paper to submission", tone: "bad" as const },
-  { label: "With ScholarSK", value: "~6 hrs", sub: "research → reviewed draft", tone: "good" as const },
+  { label: "Before Sagitra", value: "~12 wks", sub: "paper to submission", tone: "bad" as const },
+  { label: "With Sagitra", value: "~6 hrs", sub: "research → reviewed draft", tone: "good" as const },
   { label: "Reject rate ↓", value: "−47%", sub: "after venue-calibrated review", tone: "good" as const },
 ];
 

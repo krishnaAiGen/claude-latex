@@ -425,6 +425,20 @@ async def modify_latex(state: AgentState) -> dict:
             "messages": [AIMessage(content=partial_msg)],
         }
 
+    # --- Mode 2: auto-paraphrase the newly added prose (precise second pass) ---
+    # Only the added delta is rewritten, and only on the happy path (no failed/
+    # truncated hunks). Disabled → this is skipped entirely (zero overhead).
+    pp = state.get("paraphrase") or {}
+    if pp.get("enabled") and final_doc != latex:
+        from app.agent.nodes.paraphrase import paraphrase_added_blocks
+        try:
+            final_doc = await paraphrase_added_blocks(
+                latex, final_doc, pp.get("params") or {}, primary_model
+            )
+            print(f"[MODIFY] Mode 2 paraphrase second pass applied to added prose (model={primary_model})")
+        except Exception as e:
+            print(f"[MODIFY] paraphrase second pass skipped: {e}")
+
     # --- Happy path ---
     changed = final_doc != latex
     diff = compute_diff(latex, final_doc) if changed else None

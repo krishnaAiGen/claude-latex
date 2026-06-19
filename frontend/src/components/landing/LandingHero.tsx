@@ -69,7 +69,7 @@ export default function LandingHero() {
             }}
           >
             Stop hunting for papers across thirty tabs, writing sections paragraph by paragraph, and guessing what reviewers will say.{" "}
-            <b style={{ color: "var(--ink)" }}>ScholarSK</b> is the AI-powered research workspace where{" "}
+            <b style={{ color: "var(--ink)" }}>Sagitra</b> is the AI-powered research workspace where{" "}
             <b style={{ color: "var(--ink)" }}>discovery, writing, and peer review</b> happen in one place — connected by a shared knowledge layer.
           </p>
 
@@ -82,7 +82,7 @@ export default function LandingHero() {
                 document.getElementById("auth-card")?.scrollIntoView({ behavior: "smooth" });
               }}
             >
-              Try ScholarSK free <span className="arr">→</span>
+              Try Sagitra free <span className="arr">→</span>
             </a>
             <Link
               className="lhs-btn-teal"
@@ -103,12 +103,12 @@ export default function LandingHero() {
 
           <div className="hook-card">
             <div className="hook bad">
-              <div className="h-label">Before ScholarSK</div>
+              <div className="h-label">Before Sagitra</div>
               <div className="h-num">~12 wks</div>
               <div className="h-cap">paper to submission</div>
             </div>
             <div className="hook">
-              <div className="h-label">With ScholarSK</div>
+              <div className="h-label">With Sagitra</div>
               <div className="h-num" style={{ color: "var(--accent-ink)" }}>~6 hrs</div>
               <div className="h-cap">research → reviewed draft</div>
             </div>

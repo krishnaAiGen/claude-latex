@@ -82,7 +82,7 @@ function ResearchMock() {
     <div className="mockup">
       <div className="mock-head">
         <div className="mock-dots"><span /><span /><span /></div>
-        scholarsk.app/research
+        sagitra.app/research
         <span className="mock-right">Research mode · 154 indexed</span>
       </div>
       <div className="research-mock">
@@ -159,7 +159,7 @@ function WritingMock() {
     <div className="mockup">
       <div className="mock-head">
         <div className="mock-dots"><span /><span /><span /></div>
-        scholarsk.app/writing
+        sagitra.app/writing
         <span className="mock-right">main.tex · +22 lines</span>
       </div>
       <div className="writing-mock">
@@ -209,7 +209,7 @@ function ReviewMock() {
     <div className="mockup">
       <div className="mock-head">
         <div className="mock-dots"><span /><span /><span /></div>
-        scholarsk.app/review
+        sagitra.app/review
         <span className="mock-right">IEEE INFOCOM · 4 agents</span>
       </div>
       <div className="review-mock">
@@ -289,7 +289,7 @@ export default function ModeSections() {
                 <em>Get hundreds of papers indexed instantly.</em>
               </h3>
               <p>
-                Type a question in plain English. ScholarSK searches ICML, NeurIPS, ICLR, CCS — or any other venue — and
+                Type a question in plain English. Sagitra searches ICML, NeurIPS, ICLR, CCS — or any other venue — and
                 indexes every paper into your shared knowledge layer. Then it analyzes key themes, builds a detailed table with
                 methodology, results, and gaps, and suggests future research directions.
               </p>
@@ -350,7 +350,7 @@ export default function ModeSections() {
                 <em>Get publication-ready LaTeX,</em> auto-cited.
               </h3>
               <p>
-                Ask ScholarSK to draft a section. It searches your indexed papers, writes publication-ready LaTeX, and
+                Ask Sagitra to draft a section. It searches your indexed papers, writes publication-ready LaTeX, and
                 generates BibTeX entries linked to your references file. Review every change in a clean diff view, then accept
                 or reject. Push to main with built-in versioning — no work is ever lost.
               </p>
@@ -409,7 +409,7 @@ export default function ModeSections() {
                 <em>before the reviewers do.</em>
               </h3>
               <p>
-                Pick a target venue from 32,000+ conferences and journals. ScholarSK pulls recently accepted papers from that
+                Pick a target venue from 32,000+ conferences and journals. Sagitra pulls recently accepted papers from that
                 venue, finds ones in your domain, and builds a benchmark. Four specialist agents — Novelty, Soundness, Rigor,
                 Clarity — compare your draft and stream their reasoning live. A meta-reviewer synthesizes everything into an
                 overall score with cited evidence.

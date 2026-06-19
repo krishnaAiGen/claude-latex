@@ -67,6 +67,8 @@ export interface ChatRunContext {
   comment_text?: string;
   active_file_path?: string | null;
   attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
+  // AI Paraphraser Mode 2 (auto-paraphrase generated text). Omitted → disabled.
+  paraphrase?: { enabled: boolean; params: { intensity: string; register: string; reading_level: string; preserve_terms: boolean } };
 }
 
 /** Start (or restart) the writing-mode agent run. Returns once accepted; events

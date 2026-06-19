@@ -273,6 +273,7 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "selection_context": context.get("selection_context"),
         "comment_line": context.get("comment_line"),
         "comment_text": context.get("comment_text"),
+        "paraphrase": context.get("paraphrase"),
         "user_id": owner_id,
         "project_id": project_id,
         "model": model,

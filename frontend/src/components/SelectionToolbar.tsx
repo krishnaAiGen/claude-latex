@@ -1,14 +1,18 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { Code2, MessageSquare, Sparkles, X, CornerDownRight } from "lucide-react";
+import { Code2, MessageSquare, Sparkles, X, CornerDownRight, Wand2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { createComment } from "@/lib/api";
+import { editorViewRef } from "@/hooks/useDocument";
+import { startParaphrase } from "@/lib/paraphrase";
 
 export default function SelectionToolbar() {
   const {
     selectedText,
     selectionRange,
+    selectionContext,
+    paraphraserEnabled,
     myRole,
     currentProjectId,
     setSelectedText,
@@ -41,6 +45,18 @@ export default function SelectionToolbar() {
     setShowCommentInput(false);
     window.dispatchEvent(new CustomEvent("focus-chat", { detail: { text: selectedText } }));
   }, [selectedText]);
+
+  const handleParaphrase = useCallback(() => {
+    if (!selectedText) return;
+    // Exact source span comes straight from the live editor selection (absolute
+    // offsets) — the on-accept replace dispatches against these.
+    const view = editorViewRef.current;
+    const sel = view?.state.selection.main;
+    const range = sel && !sel.empty ? { from: sel.from, to: sel.to } : null;
+    startParaphrase({ text: selectedText, context: selectionContext, range });
+    // Clear the selection bar; the floating review card takes over.
+    setSelectedText(null, null);
+  }, [selectedText, selectionContext, setSelectedText]);
 
   const handleSubmitComment = useCallback(async () => {
     if (!commentDraft.trim() || !currentProjectId || !selectionRange) return;
@@ -104,6 +120,11 @@ export default function SelectionToolbar() {
         <button className="btn sm" style={{ gap: 5 }} onClick={handleAskAI}>
           <Sparkles size={12} /> Ask AI
         </button>
+        {paraphraserEnabled && (
+          <button className="btn sm" style={{ gap: 5 }} onClick={handleParaphrase} title="Paraphrase with AI">
+            <Wand2 size={12} /> Paraphrase
+          </button>
+        )}
         <button className="btn icon ghost sm" onClick={clearSelection}>
           <X size={12} />
         </button>

@@ -24,6 +24,12 @@ class AgentState(TypedDict):
     comment_line: int | None
     comment_text: str | None
 
+    # AI Paraphraser (Mode 2: auto-paraphrase generated text). When `enabled`,
+    # writing nodes run their generated delta through the shared paraphraser as a
+    # precise second pass. Absent/None → disabled (zero-overhead bypass, today's
+    # behavior). `params` carries {intensity, register, reading_level, preserve_terms}.
+    paraphrase: dict | None  # {enabled: bool, params: {...}}
+
     # Attachments (PDF text or image base64)
     attachments: list[dict] | None  # [{id, filename, file_type, content}]
 

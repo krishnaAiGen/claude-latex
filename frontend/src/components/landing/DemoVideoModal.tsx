@@ -29,7 +29,7 @@ export default function DemoVideoModal({ onClose }: { onClose: () => void }) {
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="ScholarSK product demo video"
+      aria-label="Sagitra product demo video"
       style={{
         position: "fixed",
         inset: 0,

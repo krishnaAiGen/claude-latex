@@ -235,6 +235,9 @@ class Settings(BaseSettings):
         "https://scholarsk.com",
         "https://www.scholarsk.com",
         "https://test.scholarsk.com",
+        "https://sagitra.com",
+        "https://www.sagitra.com",
+        "https://test.sagitra.com",
     ]
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}

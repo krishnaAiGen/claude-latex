@@ -13,7 +13,7 @@ export default function FinalCTA() {
           <span className="pulse" /> Stop guessing. Start publishing.
         </div>
         <h2>
-          Try <em>ScholarSK</em> today.
+          Try <em>Sagitra</em> today.
         </h2>
         <p>
           Free for the first paper. No card required. From research question to submission in one workspace.

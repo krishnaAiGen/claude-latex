@@ -161,6 +161,7 @@ _TIER_RANK: dict[str, int] = {"free": 0, "plus": 1, "pro": 2, "unlimited": 3}
 # bypassed by spelling.
 MODEL_MIN_TIER: dict[str, str] = {
     "deepseek/deepseek-v4-flash": "free",
+    "openai/gpt-4.1-nano": "free",
     "deepseek/deepseek-v4-pro": "plus",
     "google/gemini-3-flash-preview": "plus",
     "moonshotai/kimi-k2.6": "plus",

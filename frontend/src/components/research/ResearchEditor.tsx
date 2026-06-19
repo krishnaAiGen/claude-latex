@@ -445,8 +445,8 @@ export default function ResearchEditor({ projectId }: Props) {
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
 <meta charset="utf-8">
 <meta name="ProgId" content="Word.Document">
-<meta name="Generator" content="ScholarSky Research Editor">
-<meta name="Originator" content="ScholarSky Research Editor">
+<meta name="Generator" content="Sagitra Research Editor">
+<meta name="Originator" content="Sagitra Research Editor">
 <title>research-notes</title>
 <!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom><w:DoNotOptimizeForBrowser/></w:WordDocument></xml><![endif]-->
 <style>${exportStyles}</style>

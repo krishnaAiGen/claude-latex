@@ -3,7 +3,7 @@
 const STATS = [
   { num: "32,000+", label: "Venues indexed", desc: "Conferences and journals across every academic discipline. CORE A*, SJR Q1, MAGNA — all in." },
   { num: "2.8M", label: "Papers indexed", desc: "Annotated and cross-linked into shared knowledge graphs each month." },
-  { num: "−47%", label: "Median time-to-submit", desc: "Compared to the user's own pre-ScholarSK workflow on their last 3 papers." },
+  { num: "−47%", label: "Median time-to-submit", desc: "Compared to the user's own pre-Sagitra workflow on their last 3 papers." },
 ];
 
 const DISCIPLINES = [

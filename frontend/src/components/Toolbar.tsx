@@ -17,6 +17,7 @@ import PresenceStack from "@/components/PresenceStack";
 import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
 import TokenUsageDropdown from "@/components/TokenUsageDropdown";
+import EditorSettingsMenu from "@/components/EditorSettingsMenu";
 
 // 3-bar network-strength indicator. Used twice per dropdown row (reasoning
 // + speed) so users can pick by trade-off, not just by tier+price.
@@ -463,6 +464,9 @@ export default function Toolbar() {
             New Review
           </button>
         )}
+
+        {/* Editor settings (AI Paraphraser + future editor settings) */}
+        <EditorSettingsMenu />
 
         {/* User menu dropdown */}
         {user && (

@@ -162,9 +162,23 @@ async def answer_question(state: AgentState) -> dict:
 
     usage = getattr(response, "usage_metadata", None) or {}
     print(f"[ANSWER] Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
+
+    answer = response.content
+    # Mode 2: when the AI Paraphraser toggle is on, run the generated prose through
+    # the paraphraser as a precise second pass. `agent_response` on the client
+    # replaces the streamed draft with this final message. Disabled → bypassed.
+    pp = state.get("paraphrase") or {}
+    if pp.get("enabled") and isinstance(answer, str) and answer.strip():
+        from app.agent.nodes.paraphrase import paraphrase_text
+        print(f"[ANSWER] Mode 2 paraphrase second pass (model={model})")
+        try:
+            answer = await paraphrase_text(answer, None, pp.get("params") or {}, model)
+        except Exception as e:
+            print(f"[ANSWER] paraphrase second pass skipped: {e}")
+
     return {
-        "response_message": response.content,
-        "messages": [AIMessage(content=response.content)],
+        "response_message": answer,
+        "messages": [AIMessage(content=answer)],
     }
 
 

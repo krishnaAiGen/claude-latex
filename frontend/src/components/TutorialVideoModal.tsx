@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
 
-// ScholarSK product tutorial — full walkthrough (~35 min) hosted on YouTube.
+// Sagitra product tutorial — full walkthrough (~35 min) hosted on YouTube.
 // Kept as a constant rather than a prop because there's only one canonical tutorial.
 const TUTORIAL_YOUTUBE_ID = "dO3pGXBfNn4";
 
@@ -30,7 +30,7 @@ export default function TutorialVideoModal({ onClose }: { onClose: () => void })
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="ScholarSK tutorial video"
+      aria-label="Sagitra tutorial video"
       style={{
         position: "fixed",
         inset: 0,
@@ -59,7 +59,7 @@ export default function TutorialVideoModal({ onClose }: { onClose: () => void })
       >
         <iframe
           src={`https://www.youtube.com/embed/${TUTORIAL_YOUTUBE_ID}?rel=0&autoplay=1`}
-          title="ScholarSK tutorial"
+          title="Sagitra tutorial"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
           allowFullScreen
           style={{ width: "100%", height: "100%", border: 0, display: "block" }}
