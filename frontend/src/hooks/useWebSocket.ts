@@ -598,6 +598,20 @@ export function useWebSocket() {
           }));
           break;
 
+        case "file_renamed": {
+          // A collaborator renamed a file or folder. If our open file IS it or lives
+          // inside a renamed folder, follow it to the new path (prefix swap) so the
+          // editor rebinds (seeds from S3); then refresh the tree.
+          const activePath = store.activeFilePath;
+          if (activePath === data.old_path || activePath.startsWith(data.old_path + "/")) {
+            store.setActiveFile(data.new_path + activePath.slice(data.old_path.length));
+          }
+          window.dispatchEvent(new CustomEvent("project-files-changed", {
+            detail: { path: data.new_path },
+          }));
+          break;
+        }
+
         // ── Unified editor agent (Claude-Code-style interleaved approval) ──
         case "edit_review": {
           // A mutating tool paused for review. Show the diff inline; the user

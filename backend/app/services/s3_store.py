@@ -146,6 +146,50 @@ def delete_file(user_id: str, project_id: str, path: str) -> None:
         s3.delete_object(Bucket=settings.s3_bucket, Key=prefix)
 
 
+def rename_path(user_id: str, project_id: str, old_path: str, new_path: str) -> None:
+    """Move a file OR a folder within the project. S3 has no native rename, so we
+    server-side copy then delete. A folder is a key-prefix: every object beneath
+    `old_path/` (including the zero-byte folder marker) is moved to `new_path/`."""
+    s3 = get_s3()
+    base = _prefix(user_id, project_id)
+    old_key = base + old_path
+    new_key = base + new_path
+
+    # Folder if anything lives under `old_path/` (mirrors delete_file's detection).
+    resp = s3.list_objects_v2(Bucket=settings.s3_bucket, Prefix=old_key + "/", MaxKeys=1)
+    if resp.get("KeyCount", 0) > 0:
+        old_pfx, new_pfx = old_key + "/", new_key + "/"
+        paginator = s3.get_paginator("list_objects_v2")
+        # Copy every object to the new prefix, then delete the originals.
+        for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=old_pfx):
+            for obj in page.get("Contents", []):
+                src = obj["Key"]
+                dst = new_pfx + src[len(old_pfx):]
+                s3.copy_object(
+                    Bucket=settings.s3_bucket,
+                    CopySource={"Bucket": settings.s3_bucket, "Key": src},
+                    Key=dst,
+                )
+        for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=old_pfx):
+            objects = [{"Key": o["Key"]} for o in page.get("Contents", [])]
+            if objects:
+                s3.delete_objects(Bucket=settings.s3_bucket, Delete={"Objects": objects})
+        return
+
+    # Single file: copy then delete (404 → FileNotFoundError, like read_file).
+    try:
+        s3.copy_object(
+            Bucket=settings.s3_bucket,
+            CopySource={"Bucket": settings.s3_bucket, "Key": old_key},
+            Key=new_key,
+        )
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("NoSuchKey", "404", "NoSuchObject"):
+            raise FileNotFoundError(f"File not found: {old_path}")
+        raise
+    s3.delete_object(Bucket=settings.s3_bucket, Key=old_key)
+
+
 def delete_project_files(user_id: str, project_id: str) -> None:
     """Delete ALL files for a project from S3."""
     s3 = get_s3()
