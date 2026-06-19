@@ -39,6 +39,7 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "deepseek/deepseek-v4-pro": (1.521, 3.042),
     "deepseek/deepseek-v4.0-pro": (1.521, 3.042),  # alias
     "deepseek/deepseek-v4-flash": (0.15, 0.30),
+    "openai/gpt-4.1-nano": (0.10, 0.40),
     "anthropic/claude-sonnet-4-6": (3.0, 15.0),
     "anthropic/claude-sonnet-4.6": (3.0, 15.0),  # alias
     "anthropic/claude-opus-4.6": (6.0, 30.0),

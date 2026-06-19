@@ -564,6 +564,7 @@ ALLOWED_ASK_MODELS: set[str] = {
     "anthropic/claude-sonnet-4.6",
     "deepseek/deepseek-v4-pro",
     "deepseek/deepseek-v4-flash",
+    "openai/gpt-4.1-nano",
     "moonshotai/kimi-k2.6",
     "google/gemini-3-flash-preview",
 }
