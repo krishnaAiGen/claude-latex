@@ -10,7 +10,7 @@ export default function Mark({ size = 28 }: { size?: number }) {
         <span>S</span>
       </div>
       <div className="mark-name">
-        Scholar<em>SK</em>
+        Sagitra
       </div>
     </div>
   );

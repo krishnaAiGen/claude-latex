@@ -492,7 +492,7 @@ export default function DashboardPage() {
               <span>S</span>
             </div>
             <span style={{ fontFamily: "var(--font-serif)", fontSize: 16, color: "var(--ink-2)" }}>
-              Scholar<em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>SK</em>
+              Sagitra
             </span>
           </div>
           <div className="chip" style={{ background: "transparent", fontSize: 12 }}>Workspace · Personal</div>
