@@ -308,6 +308,14 @@ async def rename_file(project_id: str, body: RenameRequest, user: dict = Depends
         if os.path.exists(old_local):
             os.makedirs(os.path.dirname(new_local), exist_ok=True)
             os.rename(old_local, new_local)
+        # Notify collaborators so their file tree refreshes and anyone with the old
+        # path open follows it to the new path (mirrors the file_created broadcast).
+        from app.services.collab_session import get_session
+        sess = get_session(project_id)
+        if sess is not None:
+            await sess.broadcast_json({
+                "type": "file_renamed", "old_path": body.old_path, "new_path": body.new_path,
+            })
         return {"path": body.new_path}
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="File not found")

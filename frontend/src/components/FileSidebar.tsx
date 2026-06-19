@@ -8,11 +8,14 @@ import {
   createFile,
   createFolder,
   deleteFile,
+  renameFile,
+  writeFile,
   uploadFile,
   readFile,
 } from "@/lib/api";
 import { getToken } from "@/lib/auth";
-import FileTreeItem from "./FileTreeItem";
+import { flushEditorSave } from "@/hooks/useDocument";
+import FileTreeItem, { isOpenableTextFile } from "./FileTreeItem";
 
 // Helper: recursively read all files from a dropped directory entry
 async function readEntryFiles(
@@ -51,7 +54,7 @@ interface UploadProgress {
 }
 
 export default function FileSidebar() {
-  const { fileTree, setFileTree, toggleSidebar, currentProjectId, activeFilePath, setLatexContent, setSavedContent } = useEditorStore();
+  const { fileTree, setFileTree, toggleSidebar, currentProjectId, activeFilePath, setActiveFile, setLatexContent, setSavedContent } = useEditorStore();
   const [creating, setCreating] = useState<"file" | "folder" | null>(null);
   const [newName, setNewName] = useState("");
   const [creatingFile, setCreatingFile] = useState(false);
@@ -142,6 +145,33 @@ export default function FileSidebar() {
       }
     },
     [loadTree, currentProjectId, activeFilePath, setLatexContent, setSavedContent]
+  );
+
+  const handleRename = useCallback(
+    async (oldPath: string, newPath: string) => {
+      if (!currentProjectId || oldPath === newPath) return;
+      // The open file is affected if it IS the renamed path, or lives inside a
+      // renamed folder. Remap its path by swapping the old prefix for the new one.
+      const active = activeFilePath;
+      const affected = active === oldPath || active.startsWith(oldPath + "/");
+      try {
+        // If the open TEXT file moves, persist its live buffer first — the backend
+        // rename copies from S3, so flush so the new path gets the latest bytes.
+        // Media files (PDF/image) have no editor buffer; writing latexContent into
+        // them would corrupt the binary, so only flush+write for text files.
+        if (affected && isOpenableTextFile(active)) {
+          flushEditorSave();
+          await writeFile(currentProjectId, active, useEditorStore.getState().latexContent);
+        }
+        await renameFile(currentProjectId, oldPath, newPath);
+        loadTree();
+        // Follow the rename so the editor rebinds to the new path (seeds from S3).
+        if (affected) setActiveFile(newPath + active.slice(oldPath.length));
+      } catch (e) {
+        console.error(e);
+      }
+    },
+    [currentProjectId, activeFilePath, loadTree, setActiveFile]
   );
 
   // Shared upload helper with progress tracking
@@ -466,6 +496,7 @@ export default function FileSidebar() {
             node={node}
             depth={0}
             onDelete={handleDelete}
+            onRename={handleRename}
             onRefresh={loadTree}
           />
         ))}

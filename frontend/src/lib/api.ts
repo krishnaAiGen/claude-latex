@@ -526,6 +526,19 @@ export async function deleteFile(projectId: string, path: string): Promise<void>
   invalidateFileTree(projectId);
 }
 
+export async function renameFile(projectId: string, oldPath: string, newPath: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/files/rename`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to rename file");
+  const data = await res.json();
+  invalidateFileTree(projectId);
+  return data.path;
+}
+
 export async function uploadFile(projectId: string, file: File, parentPath: string = ""): Promise<string> {
   const formData = new FormData();
   formData.append("file", file);

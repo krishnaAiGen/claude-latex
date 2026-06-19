@@ -12,6 +12,8 @@ import {
   Trash2,
   FilePlus,
   Upload,
+  Pencil,
+  Loader2,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { uploadFile, createFile } from "@/lib/api";
@@ -22,6 +24,7 @@ interface FileTreeItemProps {
   node: FileNode;
   depth: number;
   onDelete: (path: string) => void;
+  onRename: (oldPath: string, newPath: string) => void | Promise<void>;
   onRefresh: () => void;
 }
 
@@ -46,12 +49,35 @@ function getFileIcon(name: string) {
   return <File size={14} style={{ color: "var(--ink-3)" }} />;
 }
 
-export default function FileTreeItem({ node, depth, onDelete, onRefresh }: FileTreeItemProps) {
+export default function FileTreeItem({ node, depth, onDelete, onRename, onRefresh }: FileTreeItemProps) {
   const [expanded, setExpanded] = useState(true);
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFileName, setNewFileName] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameName, setRenameName] = useState(node.name);
+  const [renameInFlight, setRenameInFlight] = useState(false);
   const { activeFilePath, setActiveFile, currentProjectId } = useEditorStore();
   const isActive = node.type === "file" && node.path === activeFilePath;
+
+  // Submit a rename: keep the file in its current folder, swap only the last
+  // path segment. No-op if blank or unchanged. Shows a spinner until the rename
+  // (network + S3 move) resolves.
+  const submitRename = useCallback(async () => {
+    const name = renameName.trim();
+    setRenaming(false);
+    if (!name || name === node.name) {
+      setRenameName(node.name);
+      return;
+    }
+    const slash = node.path.lastIndexOf("/");
+    const parent = slash >= 0 ? node.path.slice(0, slash + 1) : "";
+    setRenameInFlight(true);
+    try {
+      await onRename(node.path, parent + name);
+    } finally {
+      setRenameInFlight(false);
+    }
+  }, [renameName, node.name, node.path, onRename]);
 
   const handleClick = useCallback(() => {
     if (node.type === "folder") {
@@ -136,8 +162,27 @@ export default function FileTreeItem({ node, depth, onDelete, onRefresh }: FileT
           getFileIcon(node.name)
         )}
 
-        {/* Name */}
-        <span className="flex-1 truncate">{node.name}</span>
+        {/* Name (inline rename input when renaming) */}
+        {renaming ? (
+          <input
+            autoFocus
+            value={renameName}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setRenameName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") submitRename();
+              if (e.key === "Escape") {
+                setRenaming(false);
+                setRenameName(node.name);
+              }
+            }}
+            onBlur={submitRename}
+            className="flex-1 min-w-0 px-1 py-0 text-xs rounded border outline-none"
+            style={{ backgroundColor: "var(--paper)", borderColor: "var(--accent)", color: "var(--ink)" }}
+          />
+        ) : (
+          <span className="flex-1 truncate">{node.name}</span>
+        )}
 
         {/* Folder actions: upload into, new file */}
         {node.type === "folder" && (
@@ -167,6 +212,21 @@ export default function FileTreeItem({ node, depth, onDelete, onRefresh }: FileT
             </button>
           </>
         )}
+
+        {/* Rename button (files and folders) — spinner while the rename is in flight */}
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            setRenameName(node.name);
+            setRenaming(true);
+          }}
+          disabled={renameInFlight}
+          className={`${renameInFlight ? "opacity-100" : "opacity-0 group-hover:opacity-100"} p-0.5 rounded transition-opacity duration-150`}
+          style={{ color: "var(--ink-3)" }}
+          title="Rename"
+        >
+          {renameInFlight ? <Loader2 size={12} className="animate-spin" /> : <Pencil size={12} />}
+        </button>
 
         {/* Delete button */}
         <button
@@ -216,6 +276,7 @@ export default function FileTreeItem({ node, depth, onDelete, onRefresh }: FileT
               node={child}
               depth={depth + 1}
               onDelete={onDelete}
+              onRename={onRename}
               onRefresh={onRefresh}
             />
           ))}

@@ -64,9 +64,13 @@ def delete_path(user_id: str, project_id: str, path: str) -> None:
 
 
 def rename_path(user_id: str, project_id: str, old_path: str, new_path: str) -> None:
-    data = s3_store.read_file(user_id, project_id, old_path)
-    s3_store.write_file(user_id, project_id, new_path, data)
-    s3_store.delete_file(user_id, project_id, old_path)
+    """Move a file or folder. Both paths are validated against traversal/escape
+    before any S3 work; s3_store.rename_path handles the file-vs-folder split."""
+    old_norm = _validate_segment(old_path, "old_path")
+    new_norm = _validate_segment(new_path, "new_path")
+    if not old_norm or not new_norm or new_norm.endswith("/"):
+        raise ValueError("Invalid rename path")
+    s3_store.rename_path(user_id, project_id, old_norm, new_norm)
 
 
 def save_upload(user_id: str, project_id: str, filename: str, parent_path: str, data: bytes) -> str:
