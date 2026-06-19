@@ -359,17 +359,35 @@ export default function PdfPreviewPanel() {
   }, [pdfFile]);
 
   // Zoom (Bug 2): pages reflow when renderZoom changes (Page width prop), which
-  // would otherwise drop scroll position. Re-pin to the anchor after the reflow
-  // paints. (Compile uses a different trigger — renderZoom is unchanged there.)
+  // would otherwise drop scroll position. Re-pin to the anchor AFTER the reflow
+  // settles — not after a single frame. react-pdf re-renders each page's canvas
+  // asynchronously, so the container's scrollHeight grows over several frames; a
+  // one-rAF restore measured stale page positions (and, when zooming in, a not-
+  // yet-grown scrollHeight that clamped the target scrollTop) — which is what
+  // made it jump to page 1 / a different page. Poll until the height has changed
+  // from its pre-reflow value and then held steady for a frame (safety cap at
+  // ~30 frames), then re-pin. (Compile reflows via a document swap — renderZoom
+  // is unchanged there — and restores via handlePageLoadSuccess instead.)
   useLayoutEffect(() => {
     const pending = pendingRestoreRef.current;
     if (!pending) return;
-    const raf = requestAnimationFrame(() => {
-      if (pendingRestoreRef.current === pending) {
-        restoreAnchor(pending);
-        pendingRestoreRef.current = null;
+    const el = containerRef.current;
+    if (!el) { pendingRestoreRef.current = null; return; }
+    const startH = el.scrollHeight;
+    let raf = 0, frames = 0, lastH = startH, steady = 0;
+    const tick = () => {
+      const h = el.scrollHeight;
+      if (h !== lastH) { lastH = h; steady = 0; } else { steady++; }
+      if ((h !== startH && steady >= 1) || frames++ > 30) {
+        if (pendingRestoreRef.current === pending) {
+          restoreAnchor(pending);
+          pendingRestoreRef.current = null;
+        }
+        return;
       }
-    });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [renderZoom, restoreAnchor]);
 
