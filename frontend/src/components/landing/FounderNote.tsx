@@ -19,7 +19,7 @@ export default function FounderNote() {
         <p style={{ fontSize: 15, color: "var(--ink-2)", lineHeight: 1.6, margin: "0 0 10px" }}>
           <strong style={{ color: "var(--ink)" }}>Built by a researcher, for researchers.</strong>{" "}
           Krishna Yadav — 11 peer-reviewed papers at venues like AAAI, INFOCOM, and Computer &amp;
-          Security, with 550+ citations. ScholarSK is the workflow I wanted for my own research.
+          Security, with 550+ citations. Sagitra is the workflow I wanted for my own research.
         </p>
         <div style={{ fontSize: 13, color: "var(--ink-3)", display: "flex", gap: 14, justifyContent: "center", alignItems: "center", flexWrap: "wrap" }}>
           <a href={SCHOLAR_URL} target="_blank" rel="noopener noreferrer" style={linkStyle}>

@@ -49,7 +49,7 @@ export default function OldWay() {
                   <div className="ba-num">12+ wks</div>
                 </div>
                 <div className="ba-card good">
-                  <div className="ba-label">With ScholarSK</div>
+                  <div className="ba-label">With Sagitra</div>
                   <div className="ba-num">~6 hrs</div>
                 </div>
               </div>

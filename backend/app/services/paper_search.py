@@ -312,7 +312,7 @@ async def fetch_abstract_openalex(doi: str | None, title: str = "") -> dict | No
             resp = await client.get(
                 f"{_OA_WORKS_URL}/doi:{clean_doi}",
                 params=params,
-                headers={"User-Agent": "academic-os/1.0 (mailto:support@scholarsk.com)"},
+                headers={"User-Agent": "academic-os/1.0 (mailto:support@sagitra.com)"},
             )
             if resp.status_code in (404, 403):
                 logger.info("[OA] Not found: '%s'", short_title)

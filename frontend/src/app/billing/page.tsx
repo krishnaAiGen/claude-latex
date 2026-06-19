@@ -178,7 +178,7 @@ export default function BillingPage() {
       const result = await startCheckout({
         plan_id: packId,            // a pack id; backend prices it server-side
         billing_cycle: "monthly",   // ignored for packs
-        name: "ScholarSK",
+        name: "Sagitra",
         description: "Credit pack",
         prefill: user ? { name: user.name ?? undefined, email: user.email ?? undefined } : undefined,
         themeColor: "#4f46e5",
@@ -246,7 +246,7 @@ export default function BillingPage() {
       const result = await startSubscriptionCheckout({
         plan_id: planId as "plus" | "pro",
         billing_cycle: billingCycle,
-        name: "ScholarSK",
+        name: "Sagitra",
         description: `${plan.name} plan (${billingCycle}, auto-renews)`,
         prefill: user
           ? { name: user.name ?? undefined, email: user.email ?? undefined }

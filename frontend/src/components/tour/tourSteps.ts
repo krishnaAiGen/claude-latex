@@ -18,7 +18,7 @@ export const TOUR_STEPS: TourStep[] = [
     anchor: null,
     title: "Quick tour?",
     body:
-      "ScholarSK has three modes: Research, Writing, Review. " +
+      "Sagitra has three modes: Research, Writing, Review. " +
       "~60 seconds to see how they fit together.",
   },
   {

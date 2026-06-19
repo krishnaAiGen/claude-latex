@@ -126,7 +126,7 @@ async def crossref_lookup(doi: str) -> dict:
     Returns empty dict on failure (never raises).
     """
     url = f"https://api.crossref.org/works/{doi}"
-    headers = {"User-Agent": "academic-os/1.0 (mailto:support@scholarsk.com)"}
+    headers = {"User-Agent": "academic-os/1.0 (mailto:support@sagitra.com)"}
     try:
         async with httpx.AsyncClient(timeout=6.0) as client:
             r = await client.get(url, headers=headers)

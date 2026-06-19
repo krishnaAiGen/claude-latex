@@ -459,7 +459,7 @@ export default function DashboardPage() {
             color: "var(--ink-2)",
           }}
         >
-          <span>Enjoying ScholarSK? We&apos;d love your feedback.</span>
+          <span>Enjoying Sagitra? We&apos;d love your feedback.</span>
           <button
             onClick={() => router.push("/settings#review")}
             style={{

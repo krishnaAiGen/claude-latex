@@ -397,7 +397,7 @@ export default function SettingsPage() {
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}>
             <Star size={16} style={{ color: "var(--warn)" }} />
             <h2 style={{ fontSize: 14, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".05em", fontFamily: "var(--font-mono)", color: "var(--ink-2)", margin: 0 }}>
-              Rate ScholarSK
+              Rate Sagitra
             </h2>
           </div>
 
