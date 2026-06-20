@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef } from "react";
+import { useScrollReveal } from "./useScrollReveal";
 import LandingNav from "./LandingNav";
 import LandingHero from "./LandingHero";
 import OldWay from "./OldWay";
@@ -15,6 +16,7 @@ import LandingFooter from "./LandingFooter";
 
 export default function LandingPage() {
   const scrollRef = useRef<HTMLDivElement>(null);
+  useScrollReveal(scrollRef);
 
   return (
     <div

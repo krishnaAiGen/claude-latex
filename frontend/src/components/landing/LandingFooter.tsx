@@ -47,6 +47,7 @@ export default function LandingFooter() {
       <div style={{ maxWidth: 1240, margin: "0 auto", padding: "48px 32px 24px" }}>
         <div
           className="footer-grid"
+          data-reveal-group
           style={{
             display: "grid",
             gridTemplateColumns: "1.5fr 1fr 1fr 1fr",
@@ -55,14 +56,14 @@ export default function LandingFooter() {
             borderBottom: "1px solid var(--rule)",
           }}
         >
-          <div>
+          <div data-reveal-item style={{ "--reveal-i": 0 } as React.CSSProperties}>
             <Mark size={26} />
             <p style={{ fontSize: 13, color: "var(--ink-3)", lineHeight: 1.55, margin: "16px 0 0", maxWidth: 320 }}>
               The AI-native academic OS for researchers. Read, write, and review — all in one workspace.
             </p>
           </div>
-          {COLUMNS.map((col) => (
-            <div key={col.title}>
+          {COLUMNS.map((col, i) => (
+            <div key={col.title} data-reveal-item style={{ "--reveal-i": i + 1 } as React.CSSProperties}>
               <div
                 style={{
                   fontFamily: "var(--font-mono)",

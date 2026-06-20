@@ -51,7 +51,7 @@ export default function ThreeModesIntro() {
   return (
     <section className="lhs-section surface">
       <div className="lhs-section-inner">
-        <div className="lhs-sec-head" style={{ textAlign: "center", margin: "0 auto 64px" }}>
+        <div className="lhs-sec-head" data-reveal style={{ textAlign: "center", margin: "0 auto 64px" }}>
           <div className="lhs-kicker" style={{ justifyContent: "center" }}>
             <span className="pulse" />
             Three modes · one shared brain
@@ -64,14 +64,16 @@ export default function ThreeModesIntro() {
             Every paper, note, citation, and insight carries seamlessly across modes.
           </p>
         </div>
-        <div className="modes-grid">
-          {MODES.map((m) => (
+        <div className="modes-grid" data-reveal-group>
+          {MODES.map((m, i) => (
             <a
               key={m.cls}
               href={`#${m.target}`}
               onClick={(e) => handleClick(e, m.target)}
               className={`mode-card ${m.cls}`}
               aria-label={`${m.foot} — jump to detail section`}
+              data-reveal-item
+              style={{ "--reveal-i": i } as React.CSSProperties}
             >
               <div className="mc-tag"><span className="mcd" />{m.tag}</div>
               <h3>{m.title}</h3>

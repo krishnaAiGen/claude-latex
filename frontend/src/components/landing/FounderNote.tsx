@@ -15,7 +15,7 @@ const linkStyle: React.CSSProperties = {
 export default function FounderNote() {
   return (
     <section style={{ padding: "8px 24px 48px", textAlign: "center" }}>
-      <div style={{ maxWidth: 640, margin: "0 auto" }}>
+      <div data-reveal style={{ maxWidth: 640, margin: "0 auto" }}>
         <p style={{ fontSize: 15, color: "var(--ink-2)", lineHeight: 1.6, margin: "0 0 10px" }}>
           <strong style={{ color: "var(--ink)" }}>Built by a researcher, for researchers.</strong>{" "}
           Krishna Yadav — 11 peer-reviewed papers at venues like AAAI, INFOCOM, and Computer &amp;
