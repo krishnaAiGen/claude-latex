@@ -8,7 +8,7 @@ export default function FinalCTA() {
 
   return (
     <section className="cta">
-      <div className="cta-inner">
+      <div className="cta-inner" data-reveal>
         <div className="cta-kicker">
           <span className="pulse" /> Stop guessing. Start publishing.
         </div>

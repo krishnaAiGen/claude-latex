@@ -19,7 +19,7 @@ export default function SocialProof() {
   return (
     <section className="proof">
       <div className="proof-inner">
-        <div className="lhs-sec-head" style={{ textAlign: "center", margin: "0 auto 16px" }}>
+        <div className="lhs-sec-head" data-reveal style={{ textAlign: "center", margin: "0 auto 16px" }}>
           <div className="lhs-kicker" style={{ justifyContent: "center" }}>
             <span className="pulse" /> Trusted by researchers worldwide
           </div>
@@ -32,9 +32,9 @@ export default function SocialProof() {
           </p>
         </div>
 
-        <div className="proof-stats">
-          {STATS.map((s) => (
-            <div key={s.label} className="pstat">
+        <div className="proof-stats" data-reveal-group>
+          {STATS.map((s, i) => (
+            <div key={s.label} className="pstat" data-reveal-item style={{ "--reveal-i": i } as React.CSSProperties}>
               <div className="pn"><span className="accent">{s.num}</span></div>
               <div className="pl">{s.label}</div>
               <div className="pd">{s.desc}</div>
@@ -42,9 +42,9 @@ export default function SocialProof() {
           ))}
         </div>
 
-        <div className="disciplines">
-          {DISCIPLINES.map((d) => (
-            <div key={d.name} className="disc">
+        <div className="disciplines" data-reveal-group>
+          {DISCIPLINES.map((d, i) => (
+            <div key={d.name} className="disc" data-reveal-item style={{ "--reveal-i": i } as React.CSSProperties}>
               <div className="di">{d.icon}</div>
               <div className="dn">{d.name}</div>
               <div className="dc">{d.count}</div>

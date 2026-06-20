@@ -5,7 +5,7 @@ export default function KnowledgeLayer() {
     <section className="lhs-section knowledge">
       <div className="lhs-section-inner">
         <div className="know-grid">
-          <div className="know-content">
+          <div className="know-content" data-reveal>
             <div className="lhs-kicker"><span className="pulse" /> The shared knowledge layer</div>
             <h2>
               One brain. <em>Three modes.</em> Zero context loss.
@@ -23,7 +23,7 @@ export default function KnowledgeLayer() {
             </div>
           </div>
 
-          <div className="know-diagram">
+          <div className="know-diagram" data-reveal>
             <svg className="kd-line" viewBox="0 0 600 560" preserveAspectRatio="none">
               <defs>
                 <linearGradient id="lhs-lg1" x1="0%" y1="0%" x2="100%" y2="100%">

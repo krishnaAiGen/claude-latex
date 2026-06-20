@@ -1198,6 +1198,41 @@ body {
 .rise               { animation: rise .55s var(--spring) both; }
 .fadein             { animation: fadeIn .4s var(--ease) both; }
 
+/* ── Scroll-triggered reveal (login/landing page) ──────────────────────────
+   Hidden state is scoped under .reveal-enabled, which is only added by JS
+   (see useScrollReveal). Without JS the page renders fully visible.
+
+   Two patterns:
+   • [data-reveal]        — a standalone block that fades + slides up as one.
+   • [data-reveal-group]  — a container (not itself hidden) whose
+                            [data-reveal-item] children cascade in with a stagger
+                            once the group scrolls into view. */
+.reveal-enabled [data-reveal],
+.reveal-enabled [data-reveal-group] [data-reveal-item] {
+  opacity: 0;
+  transform: translateY(20px);
+  transition: opacity .6s var(--ease), transform .6s var(--spring);
+  will-change: opacity, transform;
+}
+.reveal-enabled [data-reveal].is-visible {
+  opacity: 1;
+  transform: none;
+}
+.reveal-enabled [data-reveal-group].is-visible [data-reveal-item] {
+  opacity: 1;
+  transform: none;
+  transition-delay: calc(var(--reveal-i, 0) * 70ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-enabled [data-reveal],
+  .reveal-enabled [data-reveal-group] [data-reveal-item] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
 /* Caret for typing animation */
 .caret {
   display: inline-block;

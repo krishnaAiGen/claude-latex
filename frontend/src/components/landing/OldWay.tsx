@@ -5,7 +5,7 @@ export default function OldWay() {
     <section className="lhs-section">
       <div className="lhs-section-inner">
         <div className="problem-grid">
-          <div>
+          <div data-reveal>
             <div className="lhs-kicker">
               <span className="pulse warn" />
               The status quo
@@ -20,7 +20,7 @@ export default function OldWay() {
               Guess what reviewers will say. Submit. Wait. Get rejected on something a reviewer would have flagged in five minutes.
             </p>
           </div>
-          <div className="problem-stack">
+          <div className="problem-stack" data-reveal>
             <div className="timeline">
               <div className="tl-head">Paper lifecycle · the old way</div>
               <div className="tl-row">

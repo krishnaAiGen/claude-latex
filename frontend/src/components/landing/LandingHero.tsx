@@ -36,12 +36,13 @@ export default function LandingHero() {
             maxWidth: 720,
           }}
         >
-          <div className="lhs-kicker" style={{ marginBottom: 0 }}>
+          <div className="lhs-kicker animate-fadeInUp" style={{ marginBottom: 0, animationDelay: "0.05s" }}>
             <span className="pulse" />
             now in public beta · v1.0
           </div>
 
           <h1
+            className="animate-fadeInUp"
             style={{
               fontFamily: "var(--font-serif)",
               fontWeight: 500,
@@ -50,6 +51,7 @@ export default function LandingHero() {
               letterSpacing: "-0.03em",
               margin: "24px 0 0",
               color: "var(--ink)",
+              animationDelay: "0.12s",
             }}
           >
             From research question to{" "}
@@ -59,13 +61,14 @@ export default function LandingHero() {
           </h1>
 
           <p
-            className="lead"
+            className="lead animate-fadeInUp"
             style={{
               marginTop: 28,
               fontSize: 18,
               lineHeight: 1.55,
               color: "var(--ink-2)",
               maxWidth: 560,
+              animationDelay: "0.2s",
             }}
           >
             Stop hunting for papers across thirty tabs, writing sections paragraph by paragraph, and guessing what reviewers will say.{" "}
@@ -73,7 +76,7 @@ export default function LandingHero() {
             <b style={{ color: "var(--ink)" }}>discovery, writing, and peer review</b> happen in one place — connected by a shared knowledge layer.
           </p>
 
-          <div style={{ marginTop: 32, display: "flex", gap: 12, flexWrap: "wrap" }}>
+          <div className="animate-fadeInUp" style={{ marginTop: 32, display: "flex", gap: 12, flexWrap: "wrap", animationDelay: "0.28s" }}>
             <a
               className="lhs-btn-dark"
               href="#auth-card"
@@ -101,7 +104,7 @@ export default function LandingHero() {
             </a>
           </div>
 
-          <div className="hook-card">
+          <div className="hook-card animate-fadeInUp" style={{ animationDelay: "0.36s" }}>
             <div className="hook bad">
               <div className="h-label">Before Sagitra</div>
               <div className="h-num">~12 wks</div>

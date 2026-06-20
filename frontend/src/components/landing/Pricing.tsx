@@ -96,7 +96,7 @@ export default function Pricing() {
           alignItems: "center",
         }}
       >
-        <div>
+        <div data-reveal>
           <div className="rule-label" style={{ marginBottom: 16, maxWidth: 200 }}>
             <span>get started</span>
           </div>
@@ -147,17 +147,20 @@ export default function Pricing() {
 
         <div
           className="plans-grid"
+          data-reveal-group
           style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 20 }}
         >
-          {PLANS.map((p) => {
+          {PLANS.map((p, i) => {
             const isPro = p.tier === "pro";
             const isPlus = p.tier === "plus";
             const accentColor = isPro ? "var(--accent)" : isPlus ? "var(--accent)" : "var(--ink-3)";
             return (
               <div
                 key={p.name}
-                className="card rise"
+                className="card"
+                data-reveal-item
                 style={{
+                  "--reveal-i": i,
                   padding: 24,
                   display: "flex",
                   flexDirection: "column",
@@ -174,7 +177,7 @@ export default function Pricing() {
                   background: isPro
                     ? "color-mix(in oklab, var(--accent) 4%, var(--paper))"
                     : "var(--paper)",
-                }}
+                } as React.CSSProperties}
               >
                 {p.badge && (
                   <span style={{

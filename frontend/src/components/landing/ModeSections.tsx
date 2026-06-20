@@ -280,7 +280,7 @@ export default function ModeSections() {
       {/* RESEARCH DETAIL */}
       <section className="lhs-section" id="research">
         <div className="lhs-section-inner">
-          <div className="detail">
+          <div className="detail" data-reveal>
             <div className="copy">
               <div className="lhs-kicker"><span className="pulse" /> Mode 01 · Research</div>
               <h3>
@@ -340,7 +340,7 @@ export default function ModeSections() {
       {/* WRITING DETAIL */}
       <section className="lhs-section" id="writing" style={{ background: "linear-gradient(180deg, var(--bg), oklch(97% .025 80))" }}>
         <div className="lhs-section-inner">
-          <div className="detail rev">
+          <div className="detail rev" data-reveal>
             <WritingMock />
             <div className="copy">
               <div className="lhs-kicker"><span className="pulse amber" /> Mode 02 · Writing</div>
@@ -400,7 +400,7 @@ export default function ModeSections() {
       {/* REVIEW DETAIL */}
       <section className="lhs-section" id="review">
         <div className="lhs-section-inner">
-          <div className="detail">
+          <div className="detail" data-reveal>
             <div className="copy">
               <div className="lhs-kicker"><span className="pulse slate" /> Mode 03 · Review</div>
               <h3>
