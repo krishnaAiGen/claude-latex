@@ -607,6 +607,11 @@ async def websocket_endpoint(
                 # the triggering client's active editor file. Missing or empty
                 # falls back to main.tex on the backend (legacy clients).
                 req_file_path = data.get("file_path") or None
+                # The triggering client's live editor buffer. Used as the
+                # authoritative compile source so the PDF reflects exactly what
+                # the user sees, regardless of Yjs sync state. Empty/missing
+                # falls back to the server Y.Doc / S3 (legacy clients).
+                req_content = data.get("content") or None
                 # Import lazily to avoid a circular import (compile.py imports
                 # from collab_session, which is fine; but compile.py also wants
                 # broadcast_to_project from this module).
@@ -618,6 +623,7 @@ async def websocket_endpoint(
                         triggered_by=user_id,
                         triggered_by_name=user_name,
                         file_path=req_file_path,
+                        client_content=req_content,
                     )
                 )
                 continue

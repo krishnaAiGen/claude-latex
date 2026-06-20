@@ -115,6 +115,7 @@ async def run_collab_compile(
     triggered_by: str,
     triggered_by_name: str,
     file_path: str | None = None,
+    client_content: str | None = None,
 ) -> None:
     """Materialize the live Y.Doc text for `file_path` and run pdflatex, then
     broadcast the result to every collaborator on this project.
@@ -145,7 +146,16 @@ async def run_collab_compile(
 
     target_file = file_path or "main.tex"
     session = get_session(project_id)
-    if session is None:
+    if client_content:
+        # The triggering client sent its live editor buffer. That buffer is the
+        # only copy guaranteed correct in every failure mode — pre-sync editing
+        # (Yjs handshake not done), an orphan Y.Text, or a write that reached S3
+        # but not the Y.Doc. In all of those the server Y.Doc can be
+        # stale-but-non-empty, so materialize_file_text below would silently
+        # compile the wrong text. Use the buffer verbatim as the compile source;
+        # the Y.Doc is reconciled to match inside the compile lock (see below).
+        latex_content = client_content
+    elif session is None:
         # No active CRDT session — fall back to reading from S3. Without an
         # active session we don't have per-file CRDT state to consult, so
         # honor the requested file_path by reading it directly from S3.
@@ -206,6 +216,24 @@ async def run_collab_compile(
             "triggered_by_name": triggered_by_name,
             "job_id": job_id,
         })
+
+        # Reconcile the triggering client's buffer into the live Y.Doc so the
+        # doc — and everything that reads it (the AI agent, search, the next
+        # compile, the S3 sync below) — converges with what we're about to
+        # compile. Gated to the sole-collaborator case: replace_file_text does a
+        # whole-document delete+insert, which would clobber a concurrent peer's
+        # edits if anyone else were connected. With >1 client we still compiled
+        # the correct buffer above and leave normal CRDT convergence to heal the
+        # doc. No-ops when the Y.Doc already matches (returns None). Inside the
+        # lock so it's serialized with other compiles. Never fails the compile.
+        if client_content and session is not None and len(session.clients) <= 1:
+            try:
+                update_bytes = session.replace_file_text(target_file, client_content)
+                if update_bytes:
+                    await session.broadcast_update(update_bytes, exclude_ws=None)
+                    session.schedule_snapshot()
+            except Exception as e:
+                print(f"[COMPILE-SYNC] Y.Doc reconcile failed: {e!r}")
 
         # Persist the live text to S3 first so the compiler reads the right thing.
         # compile_latex() writes the target .tex into the local cache_dir itself.

@@ -48,7 +48,11 @@ export function useCompilation() {
     // user is actually editing (not always main.tex). Falls back to
     // main.tex on the backend when omitted, for legacy compatibility.
     const filePath = useEditorStore.getState().activeFilePath;
-    ws.send(JSON.stringify({ type: "compile_request", file_path: filePath }));
+    // Send the live editor buffer alongside the request. The backend treats it
+    // as the authoritative compile source — it's the only copy guaranteed to
+    // match what the user sees, even when the Yjs sync hasn't completed (so the
+    // server Y.Doc is stale). `content` is read straight from CodeMirror above.
+    ws.send(JSON.stringify({ type: "compile_request", file_path: filePath, content }));
   }, [setCompilationStatus, setCompilationErrors]);
 
   const stopCompile = useCallback(() => {
