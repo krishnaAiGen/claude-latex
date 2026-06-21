@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import sentry_sdk
 
 logger = logging.getLogger(__name__)
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,7 @@ from app.services.auth import (
     hash_otp,
     hash_password,
     send_otp_email,
+    send_welcome_email,
     OTP_MAX_ATTEMPTS,
     OTP_RESEND_COOLDOWN_SECONDS,
 )
@@ -134,7 +135,7 @@ class VerifyOtpRequest(BaseModel):
 
 @router.post("/auth/verify-otp")
 @limiter.limit(settings.rate_limit_verify_otp)
-async def verify_otp(request: Request, body: VerifyOtpRequest, db: AsyncSession = Depends(get_db)):
+async def verify_otp(request: Request, body: VerifyOtpRequest, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)):
     user = await get_user_by_email(db, body.email)
     if not user:
         raise HTTPException(status_code=404, detail="No account found for this email")
@@ -194,6 +195,11 @@ async def verify_otp(request: Request, body: VerifyOtpRequest, db: AsyncSession 
 
     await db.commit()
     await db.refresh(user)
+
+    # First-time signup just completed (this branch is unreachable once verified),
+    # so send the one-off welcome email. Runs after the response is returned, so a
+    # slow or failing send never delays or blocks signup.
+    background_tasks.add_task(send_welcome_email, user.email, user.name)
 
     token = create_token(str(user.id))
     response: dict = {"token": token, "user": _user_dict(user)}
@@ -355,7 +361,7 @@ class GoogleAuthRequest(BaseModel):
 
 
 @router.post("/auth/google")
-async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db)):
+async def google_auth(body: GoogleAuthRequest, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)):
     if not body.credential:
         raise HTTPException(status_code=400, detail="Missing credential")
     try:
@@ -403,6 +409,12 @@ async def google_auth(body: GoogleAuthRequest, db: AsyncSession = Depends(get_db
         user.signup_bonus_granted = True
         await db.commit()
         await db.refresh(user)
+
+    # Welcome only a genuinely new OAuth account — returning logins and existing
+    # email accounts we just linked aren't new sign-ups. Dispatched after the
+    # response so a slow or failing send never blocks the auth call.
+    if is_new_account:
+        background_tasks.add_task(send_welcome_email, user.email, user.name)
 
     token = create_token(str(user.id))
     response: dict = {"token": token, "user": _user_dict(user)}

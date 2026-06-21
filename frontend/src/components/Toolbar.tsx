@@ -69,6 +69,7 @@ export default function Toolbar() {
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelSort, setModelSort] = useState<ModelSort>("optimal");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [pdfToast, setPdfToast] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
@@ -438,13 +439,21 @@ export default function Toolbar() {
               // PDF leg). Fetch with the header, hand the user a blob URL.
               if (!currentProjectId) return;
               try {
-                const url = await fetchPdfBlobUrl(currentProjectId);
+                // Download the PDF for the file the user is actually viewing —
+                // not always main.pdf. Read at click time (like the compile flow)
+                // so it tracks whichever .tex tab is active.
+                const activeFilePath = useEditorStore.getState().activeFilePath;
+                const url = await fetchPdfBlobUrl(currentProjectId, activeFilePath);
                 window.open(url, "_blank", "noopener,noreferrer");
                 // Blob URLs leak memory if never revoked; 60s is plenty for the
                 // new tab to load the bytes, after which the data has been
                 // copied into the tab's own document.
                 setTimeout(() => URL.revokeObjectURL(url), 60_000);
               } catch (err) {
+                // 404 = this file hasn't been compiled yet (no PDF on disk/S3).
+                const status = (err as { status?: number })?.status;
+                setPdfToast(status === 404 ? "Compile this file first." : "Couldn't open the PDF.");
+                setTimeout(() => setPdfToast(null), 3000);
                 console.error("Failed to open PDF:", err);
               }
             }}
@@ -570,6 +579,8 @@ export default function Toolbar() {
         onClose={() => setShowShareModal(false)}
       />
     )}
+
+    {pdfToast && <div className="toast animate-fadeIn">{pdfToast}</div>}
   </>
   );
 }

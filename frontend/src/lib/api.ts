@@ -443,7 +443,13 @@ export function getPdfFile(projectId: string, filePath?: string | null): { url: 
 export async function fetchPdfBlobUrl(projectId: string, filePath?: string | null): Promise<string> {
   const res = await fetch(getPdfUrl(projectId, filePath), { headers: authHeaders() });
   check401(res);
-  if (!res.ok) throw new Error("Failed to fetch PDF");
+  if (!res.ok) {
+    // Surface the status so callers can distinguish "not compiled yet" (404)
+    // from other failures and show a useful message.
+    const err = new Error("Failed to fetch PDF") as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
   const blob = await res.blob();
   return URL.createObjectURL(blob);
 }

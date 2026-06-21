@@ -60,7 +60,7 @@ def send_otp_email(email: str, otp: str, name: str | None = None, purpose: str =
     </div>
     <p style="color:#999;font-size:12px;line-height:1.6;margin:28px 0 0;padding-top:20px;border-top:1px solid #eee;">
       Built by Krishna Yadav — a researcher with 11 peer-reviewed papers (AAAI, INFOCOM, Computer &amp; Security)
-      and 550+ citations. ScholarSK is the tool I wish I&rsquo;d had while writing them. Reply to this email
+      and 550+ citations. Sagitra is the tool I wish I&rsquo;d had while writing them. Reply to this email
       anytime — I read every message.<br>
       <a href="https://scholar.google.com/citations?user=y6-LtiIAAAAJ&amp;hl=en" style="color:#5b21b6;text-decoration:none;">Google Scholar</a>
       &nbsp;·&nbsp;
@@ -75,6 +75,63 @@ def send_otp_email(email: str, otp: str, name: str | None = None, purpose: str =
         })
     except Exception as exc:
         logger.error("Failed to send OTP email to %s: %s", email, exc)
+
+
+def send_welcome_email(email: str, name: str | None = None) -> None:
+    """Send a one-time welcome email once a user has completed sign-up.
+
+    Fire-and-forget: any failure is logged but never raised, so a flaky send
+    can't break the signup/verify response. No-op (logs a warning) when
+    RESEND_API_KEY is unset — mirrors send_otp_email.
+    """
+    if not settings.resend_api_key:
+        logger.warning("RESEND_API_KEY not set — welcome email not sent to %s", email)
+        return
+    try:
+        import resend
+        resend.api_key = settings.resend_api_key
+        display = name or email.split("@")[0]
+        dashboard_url = f"{settings.app_url}/dashboard"
+        resend.Emails.send({
+            "from": "Sagitra <noreply@thesailab.com>",
+            "to": email,
+            "subject": "Welcome to Sagitra 🎉",
+            "html": f"""<!DOCTYPE html>
+<html>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f8f8f8;margin:0;padding:40px 20px;">
+  <div style="max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:40px;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+    <h1 style="font-size:24px;color:#111;margin:0 0 12px;">Welcome to Sagitra, {display} 👋</h1>
+    <p style="color:#555;font-size:15px;line-height:1.6;margin:0 0 24px;">
+      You're all set. Sagitra is your AI research workspace — discover papers, draft
+      publication-ready LaTeX, and get a venue-calibrated review, all in one place.
+    </p>
+    <p style="color:#444;font-size:14px;line-height:1.6;margin:0 0 10px;">
+      <strong style="color:#111;">🔍 Research</strong> — ask any question and index hundreds of papers into one shared library.
+    </p>
+    <p style="color:#444;font-size:14px;line-height:1.6;margin:0 0 10px;">
+      <strong style="color:#111;">✍️ Writing</strong> — draft LaTeX with citations baked in and review every AI edit as a clean diff.
+    </p>
+    <p style="color:#444;font-size:14px;line-height:1.6;margin:0 0 28px;">
+      <strong style="color:#111;">🧪 Review</strong> — four specialist agents grade your draft before the reviewers do.
+    </p>
+    <a href="{dashboard_url}" style="display:inline-block;background:#5b21b6;color:#fff;text-decoration:none;font-size:15px;font-weight:600;padding:13px 26px;border-radius:10px;">
+      Open your workspace →
+    </a>
+    <p style="color:#777;font-size:13px;margin:18px 0 0;">Your first paper is on us — no card required.</p>
+    <p style="color:#999;font-size:12px;line-height:1.6;margin:28px 0 0;padding-top:20px;border-top:1px solid #eee;">
+      Built by Krishna Yadav — a researcher with 11 peer-reviewed papers (AAAI, INFOCOM, Computer &amp; Security)
+      and 550+ citations. Sagitra is the tool I wish I&rsquo;d had while writing them. Reply to this email
+      anytime — I read every message.<br>
+      <a href="https://scholar.google.com/citations?user=y6-LtiIAAAAJ&amp;hl=en" style="color:#5b21b6;text-decoration:none;">Google Scholar</a>
+      &nbsp;·&nbsp;
+      <a href="https://www.linkedin.com/in/krishna-yadav-434324192/" style="color:#5b21b6;text-decoration:none;">LinkedIn</a>
+    </p>
+  </div>
+</body>
+</html>""",
+        })
+    except Exception as exc:
+        logger.error("Failed to send welcome email to %s: %s", email, exc)
 
 
 def hash_password(password: str) -> str:
