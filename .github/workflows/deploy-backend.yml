@@ -21,6 +21,12 @@ jobs:
             set -e
             cd /home/ubuntu/claude-latex
             git pull origin main
+            # Reclaim disk before building. Build cache (esp. the full-TeXLive
+            # layers) and dangling images pile up across deploys and have filled
+            # the 29G volume before. Keep cache from the last 72h so back-to-back
+            # deploys still benefit. `|| true` so cleanup can never abort a deploy.
+            docker builder prune -af --filter 'until=72h' || true
+            docker image prune -f || true
             # Build the new image first; the old container keeps serving until the swap.
             docker compose build
             # Apply migrations on the new image before any new code serves traffic.
