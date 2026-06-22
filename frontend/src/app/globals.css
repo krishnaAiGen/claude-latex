@@ -834,6 +834,48 @@ body {
   border-bottom: 1px solid var(--line);
 }
 
+/* === Inline demo (landscape video band between hero and logo strip) === */
+.login-hero-scope .demo-head {
+  text-align: center;
+  max-width: 720px;
+  margin: 0 auto 36px;
+}
+.login-hero-scope .demo-head .lhs-kicker {
+  margin-bottom: 14px;
+}
+.login-hero-scope .demo-frame {
+  width: min(1120px, 100%);
+  margin: 0 auto;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  background: #000;
+  box-shadow: 0 24px 60px oklch(0% 0 0 / 0.18);
+}
+/* padding-ratio reserves the full 16:9 box on first paint, before the video
+   loads — avoids the small-then-big jump that aspect-ratio alone allowed. */
+.login-hero-scope .demo-ratio {
+  position: relative;
+  width: 100%;
+  padding-top: 56.25%; /* 9 / 16 */
+}
+.login-hero-scope .demo-ratio video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+@media (max-width: 720px) {
+  .login-hero-scope .demo-head {
+    margin-bottom: 24px;
+  }
+  .login-hero-scope .demo-frame {
+    border-radius: 12px;
+  }
+}
+
 /* === Trusted-by logo strip (white chips read on any theme; normalize mixed logo shapes) === */
 .login-hero-scope .trusted-by-row {
   display: flex;
