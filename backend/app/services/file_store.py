@@ -43,6 +43,10 @@ def read_file_bytes(user_id: str, project_id: str, path: str) -> bytes:
     return s3_store.read_file(user_id, project_id, path)
 
 
+def iter_project_files(user_id: str, project_id: str) -> list[tuple[str, bytes]]:
+    return s3_store.iter_project_files(user_id, project_id)
+
+
 def write_file(user_id: str, project_id: str, path: str, content: str) -> None:
     s3_store.write_file_text(user_id, project_id, path, content)
 
@@ -101,6 +105,10 @@ async def aread_file(user_id: str, project_id: str, path: str) -> str:
 
 async def aread_file_bytes(user_id: str, project_id: str, path: str) -> bytes:
     return await asyncio.to_thread(read_file_bytes, user_id, project_id, path)
+
+
+async def aiter_project_files(user_id: str, project_id: str) -> list[tuple[str, bytes]]:
+    return await asyncio.to_thread(iter_project_files, user_id, project_id)
 
 
 async def awrite_file(user_id: str, project_id: str, path: str, content: str) -> None:
