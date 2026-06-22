@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import HeroAuthCard from "./HeroAuthCard";
 
 export default function LandingHero() {
@@ -87,13 +86,6 @@ export default function LandingHero() {
             >
               Try Sagitra free <span className="arr">→</span>
             </a>
-            <Link
-              className="lhs-btn-teal"
-              href="/demo"
-              scroll={false}
-            >
-              Watch 90-sec demo
-            </Link>
             <a
               className="lhs-btn-amber"
               href="https://calendly.com/research-ykrishna/30min"

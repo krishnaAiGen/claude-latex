@@ -4,6 +4,8 @@ import { useRef } from "react";
 import { useScrollReveal } from "./useScrollReveal";
 import LandingNav from "./LandingNav";
 import LandingHero from "./LandingHero";
+import DemoSection from "./DemoSection";
+import TrustedBy from "./TrustedBy";
 import OldWay from "./OldWay";
 import ThreeModesIntro from "./ThreeModesIntro";
 import ModeSections from "./ModeSections";
@@ -33,6 +35,8 @@ export default function LandingPage() {
         <LandingNav scrollRef={scrollRef} />
         <main>
           <LandingHero />
+          <DemoSection />
+          <TrustedBy />
           <OldWay />
           <ThreeModesIntro />
           <ModeSections />
