@@ -51,6 +51,9 @@ editor_review.md
 # OS
 .DS_Store
 
+# Logo source drop folder (originals; served copies live in frontend/public/logos/)
+/logo/
+
 # LaTeX auxiliary
 *.aux
 *.log

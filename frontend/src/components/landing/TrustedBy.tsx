@@ -1,13 +1,16 @@
 "use client";
 
-const ORGS: Array<{ name: string; italic?: boolean }> = [
-  { name: "Stanford" },
-  { name: "MIT", italic: true },
-  { name: "DeepMind" },
-  { name: "INRIA", italic: true },
-  { name: "KAIST" },
-  { name: "Melbourne", italic: true },
-  { name: "ETH Zürich" },
+// Ordered for visual scanning: most-recognized names occupy the high-attention
+// zones (far-left, center, far-right); lesser-known ones fill the interior.
+const ORGS: Array<{ name: string; file: string }> = [
+  { name: "IIT Guwahati", file: "iitg.png" }, // left anchor (seen first)
+  { name: "National Yang Ming Chiao Tung University", file: "nycu.png" },
+  { name: "National Central University", file: "ncu.png" },
+  { name: "Amazon Research", file: "amazon.png" }, // ── center trio ──
+  { name: "Imperial College London", file: "imperial.png" },
+  { name: "Microsoft Research", file: "msr.png" }, // ──────────────
+  { name: "Asia University", file: "asia.png" },
+  { name: "Flipkart", file: "flipkart.png" }, // right anchor
 ];
 
 export default function TrustedBy() {
@@ -20,16 +23,14 @@ export default function TrustedBy() {
       }}
     >
       <div
-        className="trusted-by-row"
         style={{
-          maxWidth: 1240,
+          maxWidth: 1400,
           margin: "0 auto",
-          padding: "22px 32px",
+          padding: "28px 20px",
           display: "flex",
+          flexDirection: "column",
           alignItems: "center",
-          justifyContent: "space-between",
-          gap: 24,
-          flexWrap: "wrap",
+          gap: 18,
         }}
       >
         <div
@@ -37,28 +38,17 @@ export default function TrustedBy() {
             fontSize: 11,
             fontFamily: "var(--font-mono)",
             color: "var(--ink-3)",
-            letterSpacing: ".1em",
+            letterSpacing: ".12em",
             textTransform: "uppercase",
           }}
         >
           Trusted by researchers at
         </div>
-        <div
-          style={{
-            display: "flex",
-            gap: 36,
-            alignItems: "center",
-            flexWrap: "wrap",
-            fontFamily: "var(--font-serif)",
-            fontSize: 20,
-            color: "var(--ink-3)",
-            letterSpacing: "-0.01em",
-          }}
-        >
+        <div className="trusted-by-row">
           {ORGS.map((o) => (
-            <span key={o.name} style={{ fontStyle: o.italic ? "italic" : "normal" }}>
-              {o.name}
-            </span>
+            <div key={o.name} className="tb-chip" title={o.name}>
+              <img className="tb-logo" src={`/logos/${o.file}`} alt={o.name} loading="lazy" decoding="async" />
+            </div>
           ))}
         </div>
       </div>
