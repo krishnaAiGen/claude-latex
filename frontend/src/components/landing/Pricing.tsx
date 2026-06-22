@@ -25,7 +25,7 @@ const PLANS: Plan[] = [
     period: "",
     cta: "Start free",
     features: [
-      "500 one-time credits (50-100 conversations)",
+      "250 one-time credits (25-50 conversations)",
       "DeepSeek V4 Flash only",
       "All three modes — Research, Writing, Review",
       "AI access while credits last — 1 Speed Review/mo, Deep is paid",
@@ -115,7 +115,7 @@ export default function Pricing() {
             <em style={{ fontStyle: "italic", color: "var(--accent)" }}>no card required.</em>
           </h2>
           <p style={{ fontSize: 17, color: "var(--ink-3)", lineHeight: 1.6, margin: "16px 0 14px", maxWidth: 460 }}>
-            <strong style={{ color: "var(--ink)" }}>500 one-time credits</strong> on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more.
+            <strong style={{ color: "var(--ink)" }}>250 one-time credits</strong> on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more.
           </p>
           {/* Full feature comparison across Free / Plus / Pro. Own line so it sits
               in the gap above the CTA rather than beside it. */}

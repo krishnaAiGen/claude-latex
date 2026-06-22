@@ -6,7 +6,7 @@
  * have an active checkout button; the Free card is informational (disabled).
  *
  * Force-redirect contract: pages that require a paid plan (or at least the
- * 1000 signup-bonus credits) push direct-signup free users here with
+ * 250 signup-bonus credits) push direct-signup free users here with
  * `?force=true`. While `force=true`, the "back" path is hidden so users can't
  * skip past the plan picker without redeeming a coupon or choosing a plan.
  *
@@ -39,9 +39,9 @@ const PLANS: PlanCard[] = [
     monthlyUsd: 0,
     annualUsdPerMo: 0,
     annualTotal: 0,
-    credits: 500,
+    credits: 250,
     highlights: [
-      "500 one-time credits (50-100 conversations)",
+      "250 one-time credits (25-50 conversations)",
       "DeepSeek V4 Flash only",
       "All three modes — Research, Writing, Review",
       "AI while credits last — 1 Speed Review/mo (Deep is paid)",

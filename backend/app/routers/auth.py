@@ -127,7 +127,7 @@ class VerifyOtpRequest(BaseModel):
     otp: str
     # Set when the user came in via an `/invite?token=...` URL. If present:
     #   1. The pending invitation is accepted at verify time (one less click).
-    #   2. NO 1000-credit signup bonus is granted — invited users use the
+    #   2. NO 250-credit signup bonus is granted — invited users use the
     #      project owner's credits inside shared projects, so giving them
     #      their own bonus would be double-dipping.
     invite_token: str | None = None
@@ -173,7 +173,7 @@ async def verify_otp(request: Request, body: VerifyOtpRequest, background_tasks:
         user.onboarding_completed = True
 
     # Signup bonus + invite acceptance.
-    # Direct signup → 1000 one-time free credits to try AI before picking a plan.
+    # Direct signup → 250 one-time free credits to try AI before picking a plan.
     # Invite-link signup → no bonus (they'll use the owner's credits in shared
     # projects), but auto-accept the invitation so they land directly in the
     # project after this call instead of needing an extra click.

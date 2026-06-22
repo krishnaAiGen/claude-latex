@@ -521,7 +521,7 @@ export default function HeroAuthCard() {
             : authStep === "reset_otp" ? (info || `We emailed a 6-digit code to ${email}.`)
               : authStep === "reset_password" ? "Choose a new password for your account."
                 : mode === "signin" ? "Pick up a paper where you left off."
-                  : authStep === "credentials" ? "500 one-time credits on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more."
+                  : authStep === "credentials" ? "250 one-time credits on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more."
                     : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
                       : info || `We emailed a 6-digit code to ${email}.`}
       </p>

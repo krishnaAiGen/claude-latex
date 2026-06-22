@@ -15,7 +15,7 @@ Changes:
       refill. Null for free (no recurring grant) and unlimited (no refill).
     * `stripe_customer_id` / `stripe_subscription_id` — set by Stripe webhooks
       once integration lands. Null for everyone until then.
-    * `signup_bonus_granted` — set true after the one-time 1000-credit trial
+    * `signup_bonus_granted` — set true after the one-time 250-credit trial
       bonus has been given so users can't double-claim by re-onboarding.
 
 - `token_usage` gets `billed_user_id` — who PAID for this call. Distinct from
