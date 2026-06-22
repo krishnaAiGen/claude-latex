@@ -18,6 +18,7 @@ import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
 import TokenUsageDropdown from "@/components/TokenUsageDropdown";
 import EditorSettingsMenu from "@/components/EditorSettingsMenu";
+import MenuBar from "@/components/MenuBar";
 
 // 3-bar network-strength indicator. Used twice per dropdown row (reasoning
 // + speed) so users can pick by trade-off, not just by tier+price.
@@ -160,6 +161,11 @@ export default function Toolbar() {
             ai<em style={{ fontStyle: "italic", color: "var(--ink-3)" }}>·latex</em>
           </span>
         </div>
+
+        <div className="w-px h-4 mx-1" style={{ background: "var(--rule)" }} />
+
+        {/* App menu bar (File / Edit / View / Help) — data-driven, extensible */}
+        <MenuBar />
 
         <div className="w-px h-4 mx-1" style={{ background: "var(--rule)" }} />
 

@@ -2,6 +2,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 import shutil
 import zipfile
 
@@ -85,6 +86,21 @@ def _delete_from_cache(owner_id: str, project_id: str, rel_path: str):
         shutil.rmtree(local_path, ignore_errors=True)
     elif os.path.exists(local_path):
         os.remove(local_path)
+
+
+# Strip anything that isn't filename-safe so the project name can be used as the
+# downloaded archive's filename without breaking the Content-Disposition header.
+_ZIP_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _build_zip(files: list[tuple[str, bytes]]) -> bytes:
+    """Pack ``(relative_path, bytes)`` pairs into an in-memory ZIP. Blocking
+    (CPU-bound compression) — call via ``asyncio.to_thread`` from async code."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel_path, data in files:
+            zf.writestr(rel_path, data)
+    return buf.getvalue()
 
 
 @router.get("/projects/{project_id}/files")
@@ -321,3 +337,27 @@ async def rename_file(project_id: str, body: RenameRequest, user: dict = Depends
         raise HTTPException(status_code=404, detail="File not found")
     except ValueError as e:
         raise _invalid_file_op(e, "rename")
+
+
+@router.get("/projects/{project_id}/export/zip")
+async def export_project_zip(project_id: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Bundle the whole project (every file shown in the tree, minus build
+    artifacts) into a single .zip the user can download. Any project member may
+    export; the heavy listing/compression runs off the event loop."""
+    owner_id = await _get_owner_id(db, project_id, user["id"])
+
+    # Project name drives the downloaded filename (sanitized below).
+    name_result = await db.execute(select(Project.name).where(Project.id == project_id))
+    raw_name = name_result.scalar_one_or_none() or "project"
+    safe_name = _ZIP_NAME_UNSAFE.sub("_", raw_name).strip("._") or "project"
+
+    files = await file_store.aiter_project_files(owner_id, project_id)
+    if not files:
+        raise HTTPException(status_code=404, detail="Project has no files to export")
+
+    data = await asyncio.to_thread(_build_zip, files)
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.zip"'},
+    )

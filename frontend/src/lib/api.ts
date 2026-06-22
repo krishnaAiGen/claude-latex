@@ -454,6 +454,21 @@ export async function fetchPdfBlobUrl(projectId: string, filePath?: string | nul
   return URL.createObjectURL(blob);
 }
 
+// Download the entire project as a .zip Blob (source files as shown in the file
+// tree, minus build artifacts). Like the PDF download, this fetches with the
+// Authorization header — a plain <a href> can't send it — so the caller turns
+// the Blob into an object URL and triggers a download. Caller revokes the URL.
+export async function fetchProjectZipBlob(projectId: string): Promise<Blob> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/export/zip`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) {
+    const err = new Error("Failed to export project") as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return res.blob();
+}
+
 // File management APIs (project-scoped)
 
 export async function fetchFileTree(projectId: string): Promise<{ files: FileNode[] }> {

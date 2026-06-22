@@ -212,6 +212,28 @@ def create_folder(user_id: str, project_id: str, path: str) -> None:
     s3.put_object(Bucket=settings.s3_bucket, Key=key, Body=b"")
 
 
+def iter_project_files(user_id: str, project_id: str) -> list[tuple[str, bytes]]:
+    """Return every project file as ``(relative_path, bytes)``.
+
+    Skips folder markers and the same build-artifact / dotfile noise that
+    ``list_files`` hides, so the result matches exactly what the user sees in
+    the file tree — used to package a project for an export-as-zip download.
+    """
+    s3 = get_s3()
+    prefix = _prefix(user_id, project_id)
+
+    paginator = s3.get_paginator("list_objects_v2")
+    out: list[tuple[str, bytes]] = []
+    for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=prefix):
+        for obj in page.get("Contents", []):
+            rel = obj["Key"][len(prefix):]
+            if not rel or rel.endswith("/") or _skip_file(os.path.basename(rel)):
+                continue
+            body = s3.get_object(Bucket=settings.s3_bucket, Key=obj["Key"])["Body"].read()
+            out.append((rel, body))
+    return out
+
+
 def download_all_to_dir(user_id: str, project_id: str, local_dir: str) -> None:
     """Download all project files from S3 to a local directory (for compilation)."""
     s3 = get_s3()
