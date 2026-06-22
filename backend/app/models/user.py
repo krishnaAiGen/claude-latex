@@ -41,7 +41,7 @@ class User(Base):
     billing_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     stripe_subscription_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # One-time 1000-credit signup bonus has been issued — prevents double-claim.
+    # One-time 250-credit signup bonus has been issued — prevents double-claim.
     signup_bonus_granted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     # Onboarding
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

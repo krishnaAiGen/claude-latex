@@ -67,7 +67,7 @@ CREDITS_PER_DOLLAR = 1000
 # Credits held during an in-flight call to gate concurrent same-user requests.
 # Real cost is committed post-hoc by record_usage / stream_with_tracking, so this
 # is a concurrency/crash placeholder, NOT the actual charge. Kept deliberately
-# small relative to the 500-credit free grant: an orphaned hold (worker crash →
+# small relative to the 250-credit free grant: an orphaned hold (worker crash →
 # promoted to committed by the sweeper, or any path that fails to flush) only
 # burns this much, so a single leak can't falsely lock a user out. The trade-off
 # is slightly looser concurrency gating, which the post-hoc commit corrects.

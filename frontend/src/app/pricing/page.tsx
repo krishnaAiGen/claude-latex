@@ -38,7 +38,7 @@ const SECTIONS: Section[] = [
   {
     title: "Usage & limits",
     rows: [
-      { feature: "Monthly AI credits", desc: "1,000 credits ≈ 100 conversations.", free: "500 (one-time)", plus: "6,000 / mo", pro: "13,000 / mo" },
+      { feature: "Monthly AI credits", desc: "1,000 credits ≈ 100 conversations.", free: "250 (one-time)", plus: "6,000 / mo", pro: "13,000 / mo" },
       { feature: "Speed Reviews", desc: "~5-min reviewer-style pass on your paper.", free: "1 / mo", plus: "5 / mo", pro: "Unlimited" },
       { feature: "Deep Reviews", desc: "~10-min in-depth review with larger context.", free: false, plus: "2 / mo", pro: "Unlimited" },
       { feature: "Projects", desc: "How many projects you can own.", free: "4", plus: "10", pro: "Unlimited" },
@@ -270,7 +270,7 @@ export default function PricingDetailPage() {
               margin: "0 auto 20px",
             }}
           >
-            500 one-time credits on signup, no card required. All three modes, AI access while
+            250 one-time credits on signup, no card required. All three modes, AI access while
             credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more.
           </p>
           <button

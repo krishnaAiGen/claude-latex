@@ -7,7 +7,7 @@ Why centralize here:
     new gate added later. Without a single module they drift.
 
 Pricing today (subject to Stripe integration):
-    free       — invited-only or freshly-signed-up; 500 one-time signup credits,
+    free       — invited-only or freshly-signed-up; 250 one-time signup credits,
                  no monthly grant; up to 4 projects, 1 seat each;
                  1 Speed Review/month (Deep Review is paid-only)
     plus       — $12/mo or $120/yr; 6,000 credits/mo; 10 projects; 3 seats/project;
@@ -17,7 +17,7 @@ Pricing today (subject to Stripe integration):
     unlimited  — coupon-granted; skip all caps (no quota check, no review counter)
 
 A "free" user with `signup_bonus_granted=true` and `credits_limit=0` has spent their
-500 trial credits and must pick a plan (or redeem another coupon) to continue using
+250 trial credits and must pick a plan (or redeem another coupon) to continue using
 AI in their *own* projects. AI inside *invited* projects always bills the project
 owner — see `check_quota(user_id, project_id)`.
 """
@@ -243,7 +243,7 @@ def can_create_project(plan: str, current_project_count: int) -> bool:
 def signup_bonus_credits() -> int:
     """One-time grant on direct (non-invited) signup. Picked off the plan table
     intentionally — it doesn't belong to any plan, it's a trial."""
-    return 500
+    return 250
 
 
 # ─── Role × Mode access matrix ─────────────────────────────────────────────
