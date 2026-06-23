@@ -595,6 +595,10 @@ export default function BillingPage() {
             const isCurrent = user?.plan === p.id;
             const isPro = p.id === "pro";
             const isFree = p.id === "free";
+            // First-month influencer discount for this card (monthly Plus/Pro + valid code).
+            const cardPct = discountInfo?.valid && !annual && (p.id === "plus" || p.id === "pro")
+              ? (discountInfo.percent_off ?? 0) : 0;
+            const firstMonthPrice = cardPct ? Math.round(price * (1 - cardPct / 100)) : price;
             return (
               <div
                 key={p.id}
@@ -638,27 +642,36 @@ export default function BillingPage() {
                   {p.tagline}
                 </p>
                 <div style={{ marginBottom: 18 }}>
-                  <span style={{ fontSize: 36, fontWeight: 700, color: "var(--ink)" }}>
-                    {symbol}{price.toLocaleString()}
+                  {/* When an influencer code is applied (monthly Plus/Pro), the big
+                      number becomes the discounted first-month price; the full
+                      recurring price drops to a secondary line. */}
+                  <span style={{ fontSize: 36, fontWeight: 700, color: cardPct ? "var(--ok)" : "var(--ink)" }}>
+                    {symbol}{firstMonthPrice.toLocaleString()}
                   </span>
-                  <span style={{ fontSize: 14, color: "var(--ink-3)", marginLeft: 4 }}>
-                    / month
-                  </span>
+                  {cardPct ? (
+                    <>
+                      <span style={{ fontSize: 16, color: "var(--ink-3)", textDecoration: "line-through", marginLeft: 8 }}>
+                        {symbol}{price.toLocaleString()}
+                      </span>
+                      <span style={{ fontSize: 14, color: "var(--ink-3)", marginLeft: 4 }}>
+                        / first month
+                      </span>
+                    </>
+                  ) : (
+                    <span style={{ fontSize: 14, color: "var(--ink-3)", marginLeft: 4 }}>
+                      / month
+                    </span>
+                  )}
                   {annual && !isFree && (
                     <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 4 }}>
                       {symbol}{amounts.annualTotal.toLocaleString()} billed yearly
                     </div>
                   )}
-                  {/* First-month influencer discount: only on monthly Plus/Pro when a
-                      valid code is applied. Computed from the displayed `price` (major
-                      units, currency-correct) so it can't drift from the shown amount. */}
-                  {discountInfo?.valid && !annual && (p.id === "plus" || p.id === "pro") && (
-                    <div style={{ fontSize: 13, color: "var(--ok)", marginTop: 6, fontWeight: 600 }}>
-                      First month {symbol}{Math.round(price * (1 - (discountInfo.percent_off ?? 0) / 100)).toLocaleString()}{" "}
-                      ({discountInfo.percent_off}% off){" "}
-                      <span style={{ color: "var(--ink-3)", fontWeight: 400 }}>· then {symbol}{price.toLocaleString()}/mo</span>
+                  {cardPct ? (
+                    <div style={{ fontSize: 13, color: "var(--ink-3)", marginTop: 6 }}>
+                      {symbol}{price.toLocaleString()}/mo from the second month · {cardPct}% off applied
                     </div>
-                  )}
+                  ) : null}
                 </div>
                 <button
                   onClick={() => { if (p.id !== "free") handlePickPlan(p.id); }}
