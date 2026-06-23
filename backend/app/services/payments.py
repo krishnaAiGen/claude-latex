@@ -129,6 +129,18 @@ def razorpay_plan_id_for(plan_id: str, billing_cycle: str, currency: str) -> str
     return mapping.get((plan_id, billing_cycle, cur)) or None
 
 
+def offer_id_for_currency(currency: str) -> str | None:
+    """The Razorpay Offer id (20% first-charge discount) for a currency, or None
+    if not configured. Created once in the dashboard, one per currency, as
+    "applicable on first payment only". Attached to a subscription when a valid
+    influencer code is supplied; Razorpay applies it to the first charge and
+    renews at full price thereafter.
+    """
+    from app.config import settings
+    offer = settings.razorpay_offer_first_month_inr if currency == "INR" else settings.razorpay_offer_first_month_usd
+    return offer or None
+
+
 def _plan_rank(plan: str) -> int:
     return {"free": 0, "plus": 1, "pro": 2, "unlimited": 3}.get(plan, 0)
 
@@ -259,6 +271,27 @@ async def apply_subscription_charge(
         status="paid",
         credits_granted=pricing.monthly_credits,
     ))
+
+    # Reconcile any influencer discount on the FIRST charge: flip the redemption
+    # to "charged" and record the discount value. Matching status="applied" means
+    # this fires once (Razorpay's Offer only discounts the first charge anyway).
+    # We derive the amount from the code's percent rather than the charged
+    # `amount` — the verify-subscription path passes amount=0, and whichever of
+    # verify/webhook wins the idempotency race must record the same value.
+    from app.models.influencer import InfluencerCode, InfluencerCodeRedemption
+    redemption = (await db.execute(
+        select(InfluencerCodeRedemption)
+        .where(InfluencerCodeRedemption.razorpay_subscription_id == razorpay_subscription_id)
+        .where(InfluencerCodeRedemption.status == "applied")
+        .with_for_update()
+    )).scalar_one_or_none()
+    if redemption is not None:
+        percent = (await db.execute(
+            select(InfluencerCode.percent_off).where(InfluencerCode.id == redemption.code_id)
+        )).scalar_one_or_none() or 0
+        redemption.discount_amount = pricing.amount_for(sub.currency or "INR") * percent // 100
+        redemption.status = "charged"
+
     await db.flush()
     logger.info(
         "subscription.charged user=%s sub=%s payment=%s plan=%s allowance_reset=%d",

@@ -1358,11 +1358,14 @@ export interface CreateRazorpaySubscriptionResponse {
   key_id: string;
   plan_id: string;
   billing_cycle: string;
+  discount_applied: boolean;
+  discount_percent: number | null;
 }
 
 export async function createRazorpaySubscription(input: {
   plan_id: "plus" | "pro";
   billing_cycle: "monthly" | "annual";
+  discount_code?: string;
 }): Promise<CreateRazorpaySubscriptionResponse> {
   const res = await fetch(`${API_BASE}/api/payments/create-subscription`, {
     method: "POST",
@@ -1373,6 +1376,34 @@ export async function createRazorpaySubscription(input: {
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Could not start subscription" }));
     throw new Error(err.detail || "Could not start subscription");
+  }
+  return res.json();
+}
+
+export interface ValidateDiscountResponse {
+  valid: boolean;
+  reason: string | null;
+  percent_off: number | null;
+  currency: string | null;
+  original_amount: number | null;
+  discounted_amount: number | null;
+}
+
+// Pre-checkout check so the billing UI can show "20% off first month" before
+// opening Razorpay. Eligibility mirrors create-subscription; read-only.
+export async function validateDiscount(input: {
+  code: string;
+  plan_id: "plus" | "pro";
+  billing_cycle: "monthly" | "annual";
+}): Promise<ValidateDiscountResponse> {
+  const qs = new URLSearchParams(input).toString();
+  const res = await fetch(`${API_BASE}/api/payments/validate-discount?${qs}`, {
+    headers: authHeaders(),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Could not validate code" }));
+    throw new Error(err.detail || "Could not validate code");
   }
   return res.json();
 }

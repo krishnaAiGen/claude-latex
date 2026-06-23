@@ -17,7 +17,7 @@ import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Check, Sparkles, Loader2, ArrowLeft, ArrowRight } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { redeemCoupon, fetchMe, cancelSubscription, getPricing, type PricingResponse } from "@/lib/api";
+import { redeemCoupon, fetchMe, cancelSubscription, getPricing, validateDiscount, type PricingResponse, type ValidateDiscountResponse } from "@/lib/api";
 import { startCheckout, startSubscriptionCheckout } from "@/lib/razorpay";
 
 interface PlanCard {
@@ -130,6 +130,46 @@ export default function BillingPage() {
   const [checkoutPlan, setCheckoutPlan] = useState<"plus" | "pro" | null>(null);
   const [payResult, setPayResult] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
+
+  // Influencer discount code (e.g. POORVA20). Separate from the comp-coupon
+  // form above: this discounts the first month of a paid subscription rather
+  // than granting free credits. `discountInfo.valid` gates the "applied" badge;
+  // the code is always passed to checkout and re-validated server-side.
+  const [discountCode, setDiscountCode] = useState("");
+  const [discountInfo, setDiscountInfo] = useState<ValidateDiscountResponse | null>(null);
+  const [discountChecking, setDiscountChecking] = useState(false);
+
+  // Human-readable reason for an ineligible code.
+  const DISCOUNT_REASONS: Record<string, string> = {
+    invalid_code: "That code isn't valid.",
+    plan_not_eligible: "This code applies to Plus and Pro only.",
+    cycle_not_eligible: "This code applies to monthly plans only.",
+    no_offer_configured: "Discounts aren't available right now.",
+    code_exhausted: "This code has reached its usage limit.",
+    already_used: "You've already used an influencer discount.",
+    not_new_subscriber: "Discounts are for your first subscription only.",
+  };
+
+  const handleApplyDiscount = async () => {
+    const c = discountCode.trim();
+    if (!c) return;
+    setDiscountChecking(true);
+    setDiscountInfo(null);
+    try {
+      // Validate against the currently-selected cycle (percent is plan-agnostic,
+      // so "plus" stands in for the eligibility check).
+      const info = await validateDiscount({
+        code: c,
+        plan_id: "plus",
+        billing_cycle: annual ? "annual" : "monthly",
+      });
+      setDiscountInfo(info);
+    } catch {
+      setDiscountInfo({ valid: false, reason: "invalid_code", percent_off: null, currency: null, original_amount: null, discounted_amount: null });
+    } finally {
+      setDiscountChecking(false);
+    }
+  };
 
   const handleRedeem = async () => {
     if (!code.trim()) return;
@@ -246,6 +286,9 @@ export default function BillingPage() {
       const result = await startSubscriptionCheckout({
         plan_id: planId as "plus" | "pro",
         billing_cycle: billingCycle,
+        // Always pass the entered code; the server validates it and silently
+        // ignores an invalid/ineligible one (full price), never erroring.
+        discount_code: discountCode.trim() || undefined,
         name: "Sagitra",
         description: `${plan.name} plan (${billingCycle}, auto-renews)`,
         prefill: user
@@ -492,6 +535,49 @@ export default function BillingPage() {
               </span>
             </button>
           </div>
+        </div>
+
+        {/* Influencer / discount code — 20% off the first month of a new
+            monthly Plus/Pro subscription. Distinct from the comp-coupon form
+            lower down (that grants free credits). Always re-validated on the
+            server; this is just optimistic UI feedback. */}
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: 24, gap: 8 }}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              value={discountCode}
+              onChange={(e) => { setDiscountCode(e.target.value.toUpperCase()); setDiscountInfo(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") handleApplyDiscount(); }}
+              placeholder="Coupon Code"
+              style={{
+                padding: "8px 12px",
+                borderRadius: 8,
+                border: "1px solid var(--rule)",
+                background: "var(--paper)",
+                color: "var(--ink)",
+                fontSize: 13,
+                width: 240,
+                textTransform: "uppercase",
+              }}
+            />
+            <button
+              onClick={handleApplyDiscount}
+              disabled={discountChecking || !discountCode.trim()}
+              className="btn ghost sm"
+            >
+              {discountChecking ? "Checking…" : "Apply"}
+            </button>
+          </div>
+          {discountInfo && (
+            discountInfo.valid ? (
+              <div style={{ fontSize: 12, color: "var(--ok)", display: "flex", alignItems: "center", gap: 4 }}>
+                <Check size={13} /> {discountInfo.percent_off}% off your first month — applied at checkout. Renews at full price after.
+              </div>
+            ) : (
+              <div style={{ fontSize: 12, color: "var(--err)" }}>
+                ⚠ {DISCOUNT_REASONS[discountInfo.reason ?? ""] ?? "That code can't be applied."}
+              </div>
+            )
+          )}
         </div>
 
         {/* Plan cards */}

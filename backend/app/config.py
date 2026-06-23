@@ -220,6 +220,13 @@ class Settings(BaseSettings):
     razorpay_plan_plus_annual_usd: str = ""
     razorpay_plan_pro_monthly_usd: str = ""
     razorpay_plan_pro_annual_usd: str = ""
+    # Razorpay Offer ids for the influencer first-month discount (20% off the
+    # FIRST charge only — create the Offer in the Razorpay dashboard as
+    # "applicable on first payment", one per currency). Attached as `offer_id`
+    # when a valid influencer code is supplied at subscription creation. Empty =
+    # no discount available for that currency (the code is ignored, full price).
+    razorpay_offer_first_month_inr: str = ""
+    razorpay_offer_first_month_usd: str = ""
 
     # GeoIP-based billing currency (see app/services/geo.py). `default` is used
     # when the lookup fails or the IP is private/localhost; `force` overrides
