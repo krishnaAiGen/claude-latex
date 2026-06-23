@@ -649,6 +649,16 @@ export default function BillingPage() {
                       {symbol}{amounts.annualTotal.toLocaleString()} billed yearly
                     </div>
                   )}
+                  {/* First-month influencer discount: only on monthly Plus/Pro when a
+                      valid code is applied. Computed from the displayed `price` (major
+                      units, currency-correct) so it can't drift from the shown amount. */}
+                  {discountInfo?.valid && !annual && (p.id === "plus" || p.id === "pro") && (
+                    <div style={{ fontSize: 13, color: "var(--ok)", marginTop: 6, fontWeight: 600 }}>
+                      First month {symbol}{Math.round(price * (1 - (discountInfo.percent_off ?? 0) / 100)).toLocaleString()}{" "}
+                      ({discountInfo.percent_off}% off){" "}
+                      <span style={{ color: "var(--ink-3)", fontWeight: 400 }}>· then {symbol}{price.toLocaleString()}/mo</span>
+                    </div>
+                  )}
                 </div>
                 <button
                   onClick={() => { if (p.id !== "free") handlePickPlan(p.id); }}
