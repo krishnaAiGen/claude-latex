@@ -20,6 +20,7 @@ import app.models.user  # noqa: F401
 import app.models.review  # noqa: F401
 import app.models.payment  # noqa: F401
 import app.models.subscription  # noqa: F401
+import app.models.influencer  # noqa: F401
 
 config = context.config
 

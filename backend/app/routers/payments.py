@@ -59,10 +59,12 @@ from app.services.payments import (
     get_credit_pack,
     mark_payment_failed,
     razorpay_plan_id_for,
+    offer_id_for_currency,
     apply_subscription_charge,
     set_subscription_status,
     end_subscription,
 )
+from app.services.discount import validate_influencer_code
 
 # Razorpay minimum charge per currency, in the smallest unit (paise / cents).
 _MIN_AMOUNT = {"INR": 100, "USD": 50}
@@ -118,6 +120,10 @@ class VerifyPaymentResponse(BaseModel):
 class CreateSubscriptionRequest(BaseModel):
     plan_id: str = Field(min_length=1, max_length=20)
     billing_cycle: str = Field(min_length=1, max_length=20)
+    # Optional influencer discount code (e.g. POORVA20). When valid, a Razorpay
+    # first-charge Offer is attached so month 1 is discounted; renewals are full
+    # price. An invalid/ineligible code is ignored (full price), never an error.
+    discount_code: str | None = Field(default=None, max_length=32)
 
 
 class CreateSubscriptionResponse(BaseModel):
@@ -125,6 +131,19 @@ class CreateSubscriptionResponse(BaseModel):
     key_id: str
     plan_id: str
     billing_cycle: str
+    # Echo back whether the discount was applied so the UI can confirm it.
+    discount_applied: bool = False
+    discount_percent: int | None = None
+
+
+class ValidateDiscountResponse(BaseModel):
+    valid: bool
+    reason: str | None = None
+    percent_off: int | None = None
+    currency: str | None = None
+    # First-month amounts in the smallest unit (paise / cents), for UI display.
+    original_amount: int | None = None
+    discounted_amount: int | None = None
 
 
 class VerifySubscriptionRequest(BaseModel):
@@ -420,6 +439,41 @@ async def verify_payment(
     )
 
 
+@router.get("/payments/validate-discount", response_model=ValidateDiscountResponse)
+async def validate_discount(
+    code: str,
+    plan_id: str,
+    billing_cycle: str,
+    request: Request,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ValidateDiscountResponse:
+    """Pre-checkout check so the UI can show "20% off first month" before opening
+    Razorpay. Same eligibility rules as create-subscription; read-only."""
+    currency = await currency_for_request(request)
+    row, reason = await validate_influencer_code(
+        db,
+        code=code,
+        plan_id=plan_id,
+        billing_cycle=billing_cycle,
+        currency=currency,
+        user_id=user["id"],
+    )
+    if row is None:
+        return ValidateDiscountResponse(valid=False, reason=reason, currency=currency)
+
+    pricing = get_plan_pricing(plan_id, billing_cycle)
+    original = pricing.amount_for(currency) if pricing else None
+    discounted = original - (original * row.percent_off // 100) if original is not None else None
+    return ValidateDiscountResponse(
+        valid=True,
+        percent_off=row.percent_off,
+        currency=currency,
+        original_amount=original,
+        discounted_amount=discounted,
+    )
+
+
 @router.post("/payments/create-subscription", response_model=CreateSubscriptionResponse)
 async def create_subscription(
     body: CreateSubscriptionRequest,
@@ -449,6 +503,25 @@ async def create_subscription(
         logger.error("No Razorpay plan id configured for %s/%s/%s", body.plan_id, body.billing_cycle, currency)
         raise HTTPException(status_code=500, detail="Subscription plan not configured")
 
+    # Influencer discount: validate the code before creating the subscription so
+    # we can attach the Razorpay first-charge Offer. An invalid/ineligible code
+    # is silently ignored (full price) — it never blocks the subscription.
+    discount_code = None
+    offer_id = None
+    if body.discount_code:
+        discount_code, reason = await validate_influencer_code(
+            db,
+            code=body.discount_code,
+            plan_id=body.plan_id,
+            billing_cycle=body.billing_cycle,
+            currency=currency,
+            user_id=user["id"],
+        )
+        if discount_code is not None:
+            offer_id = offer_id_for_currency(currency)
+        else:
+            logger.info("Influencer code %r not applied for user=%s: %s", body.discount_code, user["id"], reason)
+
     # total_count caps the number of cycles Razorpay will auto-charge. Set it far
     # out so it behaves as "ongoing until cancelled" (the user can cancel anytime).
     total_count = 120 if body.billing_cycle == "monthly" else 10
@@ -463,6 +536,10 @@ async def create_subscription(
             "billing_cycle": body.billing_cycle,
         },
     }
+    # Razorpay applies the Offer to the first charge only; renewals are full price.
+    if offer_id and discount_code is not None:
+        payload["offer_id"] = offer_id
+        payload["notes"]["discount_code"] = discount_code.code
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             res = await client.post(_RAZORPAY_SUBSCRIPTIONS_URL, json=payload, auth=(key_id, key_secret))
@@ -506,6 +583,23 @@ async def create_subscription(
             currency=currency,
             status=data.get("status", "created"),
         ))
+
+    # Record the influencer attribution (engagement tracking). status="applied"
+    # now; the subscription.charged webhook flips it to "charged" and fills the
+    # actual discount once month 1 is paid. Committed with the Subscription upsert.
+    if discount_code is not None:
+        from app.models.influencer import InfluencerCodeRedemption
+        db.add(InfluencerCodeRedemption(
+            code_id=discount_code.id,
+            user_id=user["id"],
+            razorpay_subscription_id=razorpay_subscription_id,
+            plan_id=body.plan_id,
+            billing_cycle=body.billing_cycle,
+            currency=currency,
+            status="applied",
+        ))
+        discount_code.times_redeemed += 1
+
     await db.commit()
 
     return CreateSubscriptionResponse(
@@ -513,6 +607,8 @@ async def create_subscription(
         key_id=key_id,
         plan_id=body.plan_id,
         billing_cycle=body.billing_cycle,
+        discount_applied=discount_code is not None,
+        discount_percent=discount_code.percent_off if discount_code is not None else None,
     )
 
 

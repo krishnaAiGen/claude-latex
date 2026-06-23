@@ -158,6 +158,9 @@ export async function startCheckout(input: StartCheckoutInput): Promise<VerifyRa
 export async function startSubscriptionCheckout(input: {
   plan_id: "plus" | "pro";
   billing_cycle: "monthly" | "annual";
+  // Optional influencer code. The server validates it and, when eligible,
+  // attaches a Razorpay first-charge Offer; an invalid code is ignored.
+  discount_code?: string;
   name?: string;
   description?: string;
   prefill?: { name?: string; email?: string; contact?: string };
@@ -171,6 +174,7 @@ export async function startSubscriptionCheckout(input: {
   const sub = await createRazorpaySubscription({
     plan_id: input.plan_id,
     billing_cycle: input.billing_cycle,
+    discount_code: input.discount_code,
   });
 
   return new Promise<VerifyRazorpaySubscriptionResponse>((resolve, reject) => {
