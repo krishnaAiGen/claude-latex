@@ -23,9 +23,37 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
+// Canonical site origin used to make Open Graph / Twitter image URLs absolute
+// (crawlers require absolute URLs). Override per-environment with
+// NEXT_PUBLIC_SITE_URL; defaults to the production domain.
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://sagitra.com";
+
+const TITLE = "Sagitra — The AI-native academic OS";
+const DESCRIPTION =
+  "The AI-native academic OS — research, write, and review papers in one workspace.";
+
 export const metadata: Metadata = {
-  title: "Academic OS",
-  description: "The AI-native academic OS — research, write, and review papers in one workspace.",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: TITLE,
+    template: "%s · Sagitra",
+  },
+  description: DESCRIPTION,
+  applicationName: "Sagitra",
+  // og:image and twitter:image are added automatically from
+  // app/opengraph-image.tsx and app/twitter-image.tsx.
+  openGraph: {
+    type: "website",
+    url: "/",
+    siteName: "Sagitra",
+    title: TITLE,
+    description: DESCRIPTION,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: TITLE,
+    description: DESCRIPTION,
+  },
 };
 
 export default function RootLayout({
