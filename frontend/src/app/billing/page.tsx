@@ -17,7 +17,7 @@ import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Check, Sparkles, Loader2, ArrowLeft, ArrowRight } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { redeemCoupon, fetchMe, cancelSubscription, getPricing, type PricingResponse } from "@/lib/api";
+import { redeemCoupon, fetchMe, cancelSubscription, getPricing, validateDiscount, type PricingResponse, type ValidateDiscountResponse } from "@/lib/api";
 import { startCheckout, startSubscriptionCheckout } from "@/lib/razorpay";
 
 interface PlanCard {
@@ -130,6 +130,53 @@ export default function BillingPage() {
   const [checkoutPlan, setCheckoutPlan] = useState<"plus" | "pro" | null>(null);
   const [payResult, setPayResult] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
+
+  // Influencer discount code (e.g. POORVA20). Separate from the comp-coupon
+  // form above: this discounts the first month of a paid subscription rather
+  // than granting free credits. `discountInfo.valid` gates the "applied" badge;
+  // the code is always passed to checkout and re-validated server-side.
+  const [discountCode, setDiscountCode] = useState("");
+  const [discountInfo, setDiscountInfo] = useState<ValidateDiscountResponse | null>(null);
+  const [discountChecking, setDiscountChecking] = useState(false);
+  // Payment method for the discounted checkout. Razorpay subscription offers are
+  // method-specific, so the customer picks Card/UPI and we attach + lock to it.
+  // UPI is India-only; default UPI (dominant recurring method there).
+  const [payMethod, setPayMethod] = useState<"card" | "upi">("upi");
+  // UPI only applies to INR; USD is card-only.
+  const showUpiOption = discountInfo?.currency === "INR";
+  const effectiveMethod: "card" | "upi" = showUpiOption ? payMethod : "card";
+
+  // Human-readable reason for an ineligible code.
+  const DISCOUNT_REASONS: Record<string, string> = {
+    invalid_code: "That code isn't valid.",
+    plan_not_eligible: "This code applies to Plus and Pro only.",
+    cycle_not_eligible: "This code applies to monthly plans only.",
+    no_offer_configured: "Discounts aren't available right now.",
+    code_exhausted: "This code has reached its usage limit.",
+    already_used: "You've already used an influencer discount.",
+    not_new_subscriber: "Discounts are for your first subscription only.",
+  };
+
+  const handleApplyDiscount = async () => {
+    const c = discountCode.trim();
+    if (!c) return;
+    setDiscountChecking(true);
+    setDiscountInfo(null);
+    try {
+      // Validate against the currently-selected cycle (percent is plan-agnostic,
+      // so "plus" stands in for the eligibility check).
+      const info = await validateDiscount({
+        code: c,
+        plan_id: "plus",
+        billing_cycle: annual ? "annual" : "monthly",
+      });
+      setDiscountInfo(info);
+    } catch {
+      setDiscountInfo({ valid: false, reason: "invalid_code", percent_off: null, currency: null, original_amount: null, discounted_amount: null });
+    } finally {
+      setDiscountChecking(false);
+    }
+  };
 
   const handleRedeem = async () => {
     if (!code.trim()) return;
@@ -246,6 +293,12 @@ export default function BillingPage() {
       const result = await startSubscriptionCheckout({
         plan_id: planId as "plus" | "pro",
         billing_cycle: billingCycle,
+        // Always pass the entered code; the server validates it and silently
+        // ignores an invalid/ineligible one (full price), never erroring.
+        discount_code: discountCode.trim() || undefined,
+        // Only relevant when a discount is applied — selects + locks the offer's
+        // payment method so the method-specific Razorpay offer actually applies.
+        payment_method: discountInfo?.valid ? effectiveMethod : undefined,
         name: "Sagitra",
         description: `${plan.name} plan (${billingCycle}, auto-renews)`,
         prefill: user
@@ -494,6 +547,75 @@ export default function BillingPage() {
           </div>
         </div>
 
+        {/* Influencer / discount code — 20% off the first month of a new
+            monthly Plus/Pro subscription. Distinct from the comp-coupon form
+            lower down (that grants free credits). Always re-validated on the
+            server; this is just optimistic UI feedback. */}
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: 24, gap: 8 }}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              value={discountCode}
+              onChange={(e) => { setDiscountCode(e.target.value.toUpperCase()); setDiscountInfo(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") handleApplyDiscount(); }}
+              placeholder="Coupon Code"
+              style={{
+                padding: "8px 12px",
+                borderRadius: 8,
+                border: "1px solid var(--rule)",
+                background: "var(--paper)",
+                color: "var(--ink)",
+                fontSize: 13,
+                width: 240,
+                textTransform: "uppercase",
+              }}
+            />
+            <button
+              onClick={handleApplyDiscount}
+              disabled={discountChecking || !discountCode.trim()}
+              className="btn ghost sm"
+            >
+              {discountChecking ? "Checking…" : "Apply"}
+            </button>
+          </div>
+          {discountInfo && (
+            discountInfo.valid ? (
+              <div style={{ fontSize: 12, color: "var(--ok)", display: "flex", alignItems: "center", gap: 4 }}>
+                <Check size={13} /> {discountInfo.percent_off}% off your first month — applied at checkout. Renews at full price after.
+              </div>
+            ) : (
+              <div style={{ fontSize: 12, color: "var(--err)" }}>
+                ⚠ {DISCOUNT_REASONS[discountInfo.reason ?? ""] ?? "That code can't be applied."}
+              </div>
+            )
+          )}
+          {/* Razorpay subscription offers are method-specific, so when the
+              discount is valid the customer must pick the method to use — the
+              checkout is then locked to it so the offer applies. UPI is INR-only. */}
+          {discountInfo?.valid && showUpiOption && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--ink-3)" }}>
+              <span>Pay with:</span>
+              <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 8, overflow: "hidden" }}>
+                {(["upi", "card"] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setPayMethod(m)}
+                    className="btn sm"
+                    style={{
+                      background: payMethod === m ? "var(--accent)" : "transparent",
+                      color: payMethod === m ? "white" : "var(--ink-2)",
+                      borderColor: "transparent",
+                      borderRadius: 0,
+                    }}
+                  >
+                    {m === "upi" ? "UPI" : "Card"}
+                  </button>
+                ))}
+              </div>
+              <span style={{ color: "var(--ink-4)" }}>(discount applies to the method you choose)</span>
+            </div>
+          )}
+        </div>
+
         {/* Plan cards */}
         <div
           style={{
@@ -509,6 +631,10 @@ export default function BillingPage() {
             const isCurrent = user?.plan === p.id;
             const isPro = p.id === "pro";
             const isFree = p.id === "free";
+            // First-month influencer discount for this card (monthly Plus/Pro + valid code).
+            const cardPct = discountInfo?.valid && !annual && (p.id === "plus" || p.id === "pro")
+              ? (discountInfo.percent_off ?? 0) : 0;
+            const firstMonthPrice = cardPct ? Math.round(price * (1 - cardPct / 100)) : price;
             return (
               <div
                 key={p.id}
@@ -552,17 +678,36 @@ export default function BillingPage() {
                   {p.tagline}
                 </p>
                 <div style={{ marginBottom: 18 }}>
-                  <span style={{ fontSize: 36, fontWeight: 700, color: "var(--ink)" }}>
-                    {symbol}{price.toLocaleString()}
+                  {/* When an influencer code is applied (monthly Plus/Pro), the big
+                      number becomes the discounted first-month price; the full
+                      recurring price drops to a secondary line. */}
+                  <span style={{ fontSize: 36, fontWeight: 700, color: cardPct ? "var(--ok)" : "var(--ink)" }}>
+                    {symbol}{firstMonthPrice.toLocaleString()}
                   </span>
-                  <span style={{ fontSize: 14, color: "var(--ink-3)", marginLeft: 4 }}>
-                    / month
-                  </span>
+                  {cardPct ? (
+                    <>
+                      <span style={{ fontSize: 16, color: "var(--ink-3)", textDecoration: "line-through", marginLeft: 8 }}>
+                        {symbol}{price.toLocaleString()}
+                      </span>
+                      <span style={{ fontSize: 14, color: "var(--ink-3)", marginLeft: 4 }}>
+                        / first month
+                      </span>
+                    </>
+                  ) : (
+                    <span style={{ fontSize: 14, color: "var(--ink-3)", marginLeft: 4 }}>
+                      / month
+                    </span>
+                  )}
                   {annual && !isFree && (
                     <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 4 }}>
                       {symbol}{amounts.annualTotal.toLocaleString()} billed yearly
                     </div>
                   )}
+                  {cardPct ? (
+                    <div style={{ fontSize: 13, color: "var(--ink-3)", marginTop: 6 }}>
+                      {symbol}{price.toLocaleString()}/mo from the second month · {cardPct}% off applied
+                    </div>
+                  ) : null}
                 </div>
                 <button
                   onClick={() => { if (p.id !== "free") handlePickPlan(p.id); }}

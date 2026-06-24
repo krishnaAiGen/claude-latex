@@ -220,6 +220,16 @@ class Settings(BaseSettings):
     razorpay_plan_plus_annual_usd: str = ""
     razorpay_plan_pro_monthly_usd: str = ""
     razorpay_plan_pro_annual_usd: str = ""
+    # Razorpay Offer ids for the influencer first-month discount (20% off the
+    # FIRST charge only — create the Offer in the dashboard as "applicable on
+    # first payment"). Razorpay subscription offers are PAYMENT-METHOD specific
+    # (one offer per method), and a subscription carries only one offer_id, so we
+    # store one id per (currency, method) and attach the one matching the method
+    # the customer picks at checkout. UPI is India-only → no USD/UPI offer.
+    # Empty = no discount for that combo (the code is ignored, full price).
+    razorpay_offer_first_month_inr_card: str = ""
+    razorpay_offer_first_month_inr_upi: str = ""
+    razorpay_offer_first_month_usd_card: str = ""
 
     # GeoIP-based billing currency (see app/services/geo.py). `default` is used
     # when the lookup fails or the IP is private/localhost; `force` overrides

@@ -129,6 +129,29 @@ def razorpay_plan_id_for(plan_id: str, billing_cycle: str, currency: str) -> str
     return mapping.get((plan_id, billing_cycle, cur)) or None
 
 
+def offer_id_for(currency: str, method: str) -> str | None:
+    """The Razorpay Offer id (20% first-charge discount) for a (currency, method),
+    or None if not configured. Razorpay subscription offers are method-specific
+    and a subscription carries only one offer_id, so the caller passes the method
+    the customer chose at checkout and we attach the matching offer. UPI is
+    India-only, so (USD, upi) is intentionally unmapped.
+    """
+    from app.config import settings
+    m = (method or "").lower()
+    table = {
+        ("INR", "card"): settings.razorpay_offer_first_month_inr_card,
+        ("INR", "upi"): settings.razorpay_offer_first_month_inr_upi,
+        ("USD", "card"): settings.razorpay_offer_first_month_usd_card,
+    }
+    return table.get((currency, m)) or None
+
+
+def any_offer_for_currency(currency: str) -> bool:
+    """True if at least one method offer is configured for the currency — used at
+    pre-checkout validation time, before the customer has picked a method."""
+    return any(offer_id_for(currency, m) for m in ("card", "upi"))
+
+
 def _plan_rank(plan: str) -> int:
     return {"free": 0, "plus": 1, "pro": 2, "unlimited": 3}.get(plan, 0)
 
@@ -259,6 +282,32 @@ async def apply_subscription_charge(
         status="paid",
         credits_granted=pricing.monthly_credits,
     ))
+
+    # Reconcile any influencer discount on the FIRST charge: flip the redemption
+    # to "charged" and record the discount value. Matching status="applied" means
+    # this fires once (Razorpay's Offer only discounts the first charge anyway).
+    # We derive the amount from the code's percent rather than the charged
+    # `amount` — the verify-subscription path passes amount=0, and whichever of
+    # verify/webhook wins the idempotency race must record the same value.
+    from app.models.influencer import InfluencerCode, InfluencerCodeRedemption
+    redemption = (await db.execute(
+        select(InfluencerCodeRedemption)
+        .where(InfluencerCodeRedemption.razorpay_subscription_id == razorpay_subscription_id)
+        .where(InfluencerCodeRedemption.status == "applied")
+        .with_for_update()
+    )).scalar_one_or_none()
+    if redemption is not None:
+        code = (await db.execute(
+            select(InfluencerCode).where(InfluencerCode.id == redemption.code_id).with_for_update()
+        )).scalar_one_or_none()
+        percent = code.percent_off if code is not None else 0
+        redemption.discount_amount = pricing.amount_for(sub.currency or "INR") * percent // 100
+        redemption.status = "charged"
+        # Consume the coupon ONLY now that the first charge actually succeeded —
+        # never at create-subscription time, so abandoned checkouts don't burn a use.
+        if code is not None:
+            code.times_redeemed += 1
+
     await db.flush()
     logger.info(
         "subscription.charged user=%s sub=%s payment=%s plan=%s allowance_reset=%d",
