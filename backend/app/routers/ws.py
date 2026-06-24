@@ -164,33 +164,57 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
     on a mutating-tool interrupt → (payload, None); on completion → (None, values).
     With auto_accept, interrupts are resumed automatically (still emitting
     edit_applied) until the run finishes."""
-    while True:
-        _t0 = time.monotonic()
-        final_state = await _stream_graph_events(ws, graph, stream_input, config)
-        _t1 = time.monotonic()
-        # Fast path: a completed run produced a terminal response_message, so it
-        # did NOT suspend on an interrupt. Return that captured output directly and
-        # SKIP the extra aget_state — re-reading the (often large) checkpointed
-        # state was adding a noticeable lag after simple answers before the spinner
-        # cleared.
-        if final_state and final_state.get("response_message") is not None:
-            print(f"[DRIVE] done in {_t1 - _t0:.2f}s (fast path, no aget_state)")
-            return None, final_state
-        snap = await graph.aget_state(config)
-        _t2 = time.monotonic()
-        interrupts = getattr(snap, "interrupts", None) if snap else None
-        print(f"[DRIVE] stream={_t1 - _t0:.2f}s aget_state={_t2 - _t1:.2f}s interrupt={bool(interrupts)}")
-        if interrupts:
-            payload = getattr(interrupts[0], "value", None) or {}
-            if auto_accept:
-                await broadcast_to_project(project_id, {
-                    "type": "edit_applied", "edit_id": payload.get("edit_id"),
-                    "file_path": payload.get("file_path"), "auto": True,
-                })
-                stream_input = Command(resume={"decision": "accept", "edit_id": payload.get("edit_id")})
-                continue
-            return payload, None
-        return None, (dict(snap.values) if snap else {})
+    # Unified per-project debug log (DEBUG_LOG). Own its lifecycle here so a single
+    # file spans the run AND every accept/reject resume — both transports (WS + SSE)
+    # and both new-turn and resume route through _drive_run. Set the ContextVar +
+    # point paper_search's tool logger at it so node + tool events land in one file.
+    from app.agent.session_logger import SessionLogger, session_log_ctx
+    from app.services.paper_search import set_tool_logger
+    slog = SessionLogger("editor", project_id or "unknown")
+    session_log_ctx.set(slog)
+    set_tool_logger(slog)
+    _resume = isinstance(stream_input, Command)
+    if _resume:
+        _rv = getattr(stream_input, "resume", None) or {}
+        slog.decision(_rv.get("decision", "?"), _rv.get("edit_id"))
+    elif isinstance(stream_input, dict):
+        slog.turn_start("TURN", model=stream_input.get("model") or "", query=stream_input.get("user_instruction", ""))
+    _completed = False
+    try:
+        while True:
+            _t0 = time.monotonic()
+            final_state = await _stream_graph_events(ws, graph, stream_input, config)
+            _t1 = time.monotonic()
+            # Fast path: a completed run produced a terminal response_message, so it
+            # did NOT suspend on an interrupt. Return that captured output directly and
+            # SKIP the extra aget_state — re-reading the (often large) checkpointed
+            # state was adding a noticeable lag after simple answers before the spinner
+            # cleared.
+            if final_state and final_state.get("response_message") is not None:
+                print(f"[DRIVE] done in {_t1 - _t0:.2f}s (fast path, no aget_state)")
+                _completed = True
+                return None, final_state
+            snap = await graph.aget_state(config)
+            _t2 = time.monotonic()
+            interrupts = getattr(snap, "interrupts", None) if snap else None
+            print(f"[DRIVE] stream={_t1 - _t0:.2f}s aget_state={_t2 - _t1:.2f}s interrupt={bool(interrupts)}")
+            if interrupts:
+                payload = getattr(interrupts[0], "value", None) or {}
+                if auto_accept:
+                    await broadcast_to_project(project_id, {
+                        "type": "edit_applied", "edit_id": payload.get("edit_id"),
+                        "file_path": payload.get("file_path"), "auto": True,
+                    })
+                    slog.decision("accept", payload.get("edit_id"))
+                    stream_input = Command(resume={"decision": "accept", "edit_id": payload.get("edit_id")})
+                    continue
+                return payload, None
+            _completed = True
+            return None, (dict(snap.values) if snap else {})
+    finally:
+        if _completed:
+            slog.turn_end()
+        slog.close()
 
 
 async def _send_edit_review(ws: WebSocket, payload: dict) -> None:

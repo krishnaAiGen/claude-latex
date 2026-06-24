@@ -140,9 +140,12 @@ class Settings(BaseSettings):
     # Review chatbot — model assignments
     chat_router_model: str = "deepseek/deepseek-v4-flash"      # Query classifier (general vs review) — V4 Flash (was Gemini 3 Flash)
     chat_answer_model: str = "deepseek/deepseek-v4-flash"      # Chat response generation — V4 Flash (was V4 Pro)
-    review_log: bool = False   # Set REVIEW_LOG=true in .env to enable per-review log files
-    tool_log: bool = False     # Set TOOL_LOG=true in .env to enable per-tool-invocation log files
-    editor_log: bool = False   # Set EDITOR_LOG=true in .env to enable per-project editor log files (logs/editor/{project_id}.log)
+    # Single master switch for verbose file logging across ALL agent pipelines
+    # (editor, tool-agent, research, review, review-chat). DEBUG_LOG=true writes
+    # detailed per-run logs under backend/logs/* — tool calls, prompts sent,
+    # responses received, tokens, and timestamps — for latency/debugging.
+    # Leave off in prod to avoid disk fill.
+    debug_log: bool = False
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
     openalex_api_key: str = ""         # Optional: get free key from openalex.org
 

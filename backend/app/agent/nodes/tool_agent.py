@@ -19,7 +19,7 @@ from app.agent.utils import extract_chunk_text
 from app.agent.state import AgentState
 from app.config import settings
 from app.services.paper_search import search_semantic_scholar_bulk, set_tool_logger
-from app.agent.tool_logger import ToolLogger
+from app.agent.session_logger import get_session_logger
 
 logger = logging.getLogger("agent.tool_agent")
 
@@ -764,7 +764,10 @@ def _build_pause_card(
 
 async def tool_agent(state: AgentState) -> dict:
     """Run the tool agent using LangGraph's built-in ReAct loop."""
-    tlog = ToolLogger(state.get("project_id", ""), state.get("user_instruction", ""))
+    # Request-scoped unified logger (owned by _drive_run). Repoint paper_search's
+    # tool logger at it so search/enrich calls land in logs/editor/{project_id}.log.
+    tlog = get_session_logger()
+    tlog.node("tool_agent")
     set_tool_logger(tlog)
 
     model = state.get("model") or settings.heavy_model
@@ -887,15 +890,11 @@ async def tool_agent(state: AgentState) -> dict:
     print(f"[TOOL_AGENT] Instruction: {instruction[:80]}{'...' if len(instruction) > 80 else ''}")
     print(f"{'='*60}")
 
-    tlog.log_llm_call(1, model)
+    tlog.log_llm_call(model, round_num=1)
     tlog.log_llm_prompt(active_system, user_content)
 
-    from app.agent.editor_logger import EditorLogger
-    elog = EditorLogger(
-        project_id=state.get("project_id") or "unknown",
-        instruction=instruction,
-        model=model,
-    )
+    # Same request-scoped SessionLogger as tlog — both write to the one editor file.
+    elog = get_session_logger()
     elog.log_react_input(active_system, user_content)
 
     if refs:
@@ -1098,9 +1097,7 @@ async def tool_agent(state: AgentState) -> dict:
                 f"verdict={assessment['verdict']}"
             )
             elog.log_react_messages(messages_so_far)
-            elog.close()
             tlog.log_final_output(len(partial_papers), False, len(card_md))
-            tlog.close()
             _active_collection_ctx.reset(_collection_token)
             _collection_widen_allowed.reset(_widen_token)
             # modified_latex=None tells the graph to skip validate_latex/compile_pdf;
@@ -1260,9 +1257,7 @@ async def tool_agent(state: AgentState) -> dict:
             f"papers={len(all_papers)}, no_patches={no_patches}, "
             f"llm_signalled={llm_signalled}"
         )
-        elog.close()
         tlog.log_final_output(len(all_papers), False, len(card_md))
-        tlog.close()
         _active_collection_ctx.reset(_collection_token)
         _collection_widen_allowed.reset(_widen_token)
         return {
@@ -1295,8 +1290,6 @@ async def tool_agent(state: AgentState) -> dict:
             raw_patches = final_content
             diff = compute_diff(state["latex_content"], patched)
 
-    elog.close()
-    tlog.close()
     _active_collection_ctx.reset(_collection_token)
     _collection_widen_allowed.reset(_widen_token)
 

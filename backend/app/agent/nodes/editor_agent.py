@@ -211,11 +211,12 @@ async def editor_agent(state: AgentState) -> dict:
     else:
         human_message = HumanMessage(content=human)
 
-    # Per-run trace → logs/editor/{project_id}.log (same file the legacy path used),
-    # so the unified flow is debuggable: the react input, every message, and any
-    # failure with traceback.
-    from app.agent.editor_logger import EditorLogger
-    elog = EditorLogger(project_id=project_id, instruction=state.get("user_instruction", ""), model=model)
+    # Unified per-project trace → logs/editor/{project_id}.log. The request-scoped
+    # SessionLogger (owned by _drive_run) collects this node, its react input/messages,
+    # tool calls, and any failure into ONE file alongside the accept/reject decision.
+    from app.agent.session_logger import get_session_logger
+    elog = get_session_logger()
+    elog.node("editor_agent")
     elog.log_react_input(system, human)
     logger.info(
         "editor_agent start: project=%s active=%s tools=%s",
@@ -243,7 +244,6 @@ async def editor_agent(state: AgentState) -> dict:
         logger.error("editor_agent react loop failed: %s", e, exc_info=True)
         try:
             elog.log_error(f"react loop failed: {e!r}")
-            elog.close()
         except Exception:
             pass
         approval.clear_resolved(project_id)
@@ -298,7 +298,7 @@ async def editor_agent(state: AgentState) -> dict:
                         queries.append(q)
 
     logger.info("editor_agent done: %d papers, %d queries", len(all_papers), len(queries))
-    elog.close()
+    # SessionLogger lifecycle (turn_end/close) is owned by _drive_run, not this node.
     # Run completed — drop this project's resolved-edits guard so the next turn starts fresh.
     approval.clear_resolved(project_id)
 

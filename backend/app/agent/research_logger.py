@@ -1,7 +1,7 @@
 """Detailed per-invocation logger for research agent.
 
 Logs to backend/logs/research/{project_id_short}-{timestamp}.log
-Always enabled (no env flag needed — research mode is less frequent than tool_agent).
+Enable with RESEARCH_LOG=true in .env (off by default to avoid disk fill in prod).
 """
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import os
 import re
 import time
 from datetime import datetime
+
+from app.config import settings
 
 
 _LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "logs", "research")
@@ -25,6 +27,7 @@ class ResearchLogger:
     """File-based logger for a single research agent invocation."""
 
     def __init__(self, project_id: str, instruction: str = ""):
+        self._enabled = getattr(settings, "debug_log", False)
         self._start = time.monotonic()
         self._file_handler = None
         self._logger = None
@@ -43,6 +46,12 @@ class ResearchLogger:
         self._total_llm_calls = 0
         self._total_tool_calls = 0
         self._papers_added_this_run = 0
+
+        # Disabled → leave _logger/_file_handler as None so every _write() and
+        # close() is a no-op and no file is ever created (mirrors the tool /
+        # editor / review loggers).
+        if not self._enabled:
+            return
 
         os.makedirs(_LOG_DIR, exist_ok=True)
         slug = _slug(project_id[:8])
