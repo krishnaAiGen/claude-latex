@@ -1,5 +1,110 @@
 "use client";
 
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+/* ────────────────────────────────────────────────────────────────────── */
+/* Animation primitives — bring the mocks to life on scroll               */
+/* ────────────────────────────────────────────────────────────────────── */
+
+const REDUCED_QUERY = "(prefers-reduced-motion: reduce)";
+function usePrefersReducedMotion() {
+  return useSyncExternalStore(
+    (cb) => {
+      const mq = window.matchMedia(REDUCED_QUERY);
+      mq.addEventListener("change", cb);
+      return () => mq.removeEventListener("change", cb);
+    },
+    () => window.matchMedia(REDUCED_QUERY).matches,
+    () => false,
+  );
+}
+
+// Fire once when the element scrolls into the viewport (the landing's scroll
+// container fills the viewport, so the default observer root works).
+function useInView<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [inView, setInView] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === "undefined") {
+      const t = setTimeout(() => setInView(true), 0);
+      return () => clearTimeout(t);
+    }
+    const obs = new IntersectionObserver(
+      (entries) => entries.forEach((e) => { if (e.isIntersecting) { setInView(true); obs.disconnect(); } }),
+      { threshold: 0.25, rootMargin: "0px 0px -8% 0px" },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+  return { ref, inView };
+}
+
+// Reveal `count` items one-by-one once `active`. Returns how many are shown.
+// Honors reduced-motion by showing everything immediately (derived, no setState).
+function useStagger(active: boolean, count: number, interval = 380, startDelay = 160) {
+  const reduced = usePrefersReducedMotion();
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (!active || reduced) return;
+    let i = 0;
+    let intervalId: ReturnType<typeof setInterval> | undefined;
+    const startId = setTimeout(() => {
+      intervalId = setInterval(() => {
+        i += 1;
+        setShown(i);
+        if (i >= count) clearInterval(intervalId);
+      }, interval);
+    }, startDelay);
+    return () => { clearTimeout(startId); if (intervalId) clearInterval(intervalId); };
+  }, [active, count, interval, startDelay, reduced]);
+  return reduced ? count : shown;
+}
+
+// Inline fade-up used to reveal a mock element when its beat arrives.
+const reveal = (visible: boolean, dy = 6): React.CSSProperties => ({
+  opacity: visible ? 1 : 0,
+  transform: visible ? "none" : `translateY(${dy}px)`,
+  transition: "opacity .5s var(--ease), transform .5s var(--ease)",
+});
+
+// Types `text` out character-by-character once `start` is true, then calls onDone.
+function Typewriter({ text, start, speed = 20, onDone }: { text: string; start: boolean; speed?: number; onDone?: () => void }) {
+  const reduced = usePrefersReducedMotion();
+  const [typedN, setTypedN] = useState(0);
+  const onDoneRef = useRef(onDone);
+  useEffect(() => { onDoneRef.current = onDone; });
+  const firedRef = useRef(false);
+  useEffect(() => {
+    if (!start) return;
+    if (reduced) {
+      if (!firedRef.current) { firedRef.current = true; onDoneRef.current?.(); }
+      return;
+    }
+    let i = 0;
+    const id = setInterval(() => {
+      i += 1;
+      setTypedN(i);
+      if (i >= text.length) {
+        clearInterval(id);
+        if (!firedRef.current) { firedRef.current = true; onDoneRef.current?.(); }
+      }
+    }, speed);
+    return () => clearInterval(id);
+  }, [start, text, speed, reduced]);
+  const n = reduced ? text.length : typedN;
+  return (
+    <>
+      {text.slice(0, n)}
+      {start && n < text.length && <span className="caret" aria-hidden="true" />}
+    </>
+  );
+}
+
+const RESEARCH_PROMPT =
+  "Find me 20 papers on data poisoning in federated learning — A* venues only. Build a table with methodology, results, and gaps.";
+
 /* ────────────────────────────────────────────────────────────────────── */
 /* Inline SVG icons matching the demo                                     */
 /* ────────────────────────────────────────────────────────────────────── */
@@ -78,8 +183,15 @@ const IconDiamond = () => (
 /* Mocks                                                                  */
 /* ────────────────────────────────────────────────────────────────────── */
 function ResearchMock() {
+  const reduced = usePrefersReducedMotion();
+  const { ref, inView } = useInView<HTMLDivElement>();
+  const active = inView || reduced;
+  const [typed, setTyped] = useState(false);
+  const steps = useStagger(typed, 5, 340, 160);
+  const after = useStagger(steps >= 5, 3, 420, 260);
+
   return (
-    <div className="mockup">
+    <div className="mockup" ref={ref}>
       <div className="mock-head">
         <div className="mock-dots"><span /><span /><span /></div>
         sagitra.app/research
@@ -88,24 +200,24 @@ function ResearchMock() {
       <div className="research-mock">
         <div className="rm-chat">
           <div className="rm-msg user">
-            Find me 20 papers on data poisoning in federated learning — A* venues only. Build a table with methodology, results, and gaps.
+            <Typewriter text={RESEARCH_PROMPT} start={active} onDone={() => setTyped(true)} />
           </div>
-          <div className="rm-tool">
+          <div className="rm-tool" style={reveal(typed)}>
             <div className="rmh">◆ indexing · 9 steps</div>
-            <div className="rmstep"><b>FOUND</b> ICML · 40 papers</div>
-            <div className="rmstep"><b>FOUND</b> NeurIPS · 50 papers</div>
-            <div className="rmstep"><b>FOUND</b> ICLR · 39 papers</div>
-            <div className="rmstep"><b>FOUND</b> CCS · 25 papers</div>
-            <div className="rmstep" style={{ color: "oklch(45% .14 150)" }}>
+            <div className="rmstep" style={reveal(steps >= 1)}><b>FOUND</b> ICML · 40 papers</div>
+            <div className="rmstep" style={reveal(steps >= 2)}><b>FOUND</b> NeurIPS · 50 papers</div>
+            <div className="rmstep" style={reveal(steps >= 3)}><b>FOUND</b> ICLR · 39 papers</div>
+            <div className="rmstep" style={reveal(steps >= 4)}><b>FOUND</b> CCS · 25 papers</div>
+            <div className="rmstep" style={{ ...reveal(steps >= 5), color: "oklch(45% .14 150)" }}>
               <b style={{ background: "oklch(94% .05 145)", color: "oklch(36% .12 150)" }}>DONE</b> 154 papers indexed
             </div>
           </div>
-          <div className="rm-msg">
+          <div className="rm-msg" style={reveal(after >= 1)}>
             Indexed <b>154 papers</b> across ICML, NeurIPS, ICLR &amp; CCS. Drafted a summary, 5-row table, and 6 future directions.
           </div>
         </div>
         <div>
-          <div className="rm-table">
+          <div className="rm-table" style={reveal(after >= 2)}>
             <div className="rt-head">
               <span>● Generated analysis · 154 papers</span>
               <span>↗</span>
@@ -139,7 +251,7 @@ function ResearchMock() {
               </tbody>
             </table>
           </div>
-          <div className="rm-papers">
+          <div className="rm-papers" style={reveal(after >= 3)}>
             <div className="rmp-head">
               <span>Pinned papers · 3</span>
               <span>filter: A* · ↓ citations</span>
@@ -155,15 +267,28 @@ function ResearchMock() {
 }
 
 function WritingMock() {
+  const reduced = usePrefersReducedMotion();
+  const { ref, inView } = useInView<HTMLDivElement>();
+  const active = inView || reduced;
+  const insLines = [
+    <>Federated learning (FL) has emerged as a</>,
+    <>transformative paradigm for distributed deep</>,
+    <>learning, enabling participants to train a shared</>,
+    <>model while keeping raw data on local devices.</>,
+    <>Introduced by McMahan et al.<span className="cmd">~\cite</span><span className="wcite">{"{mcmahan2016communication}"}</span>,</>,
+    <>FL reduces communication rounds by 10–100×.</>,
+  ];
+  const lines = useStagger(active, insLines.length, 300, 350);
+
   return (
-    <div className="mockup">
+    <div className="mockup" ref={ref}>
       <div className="mock-head">
         <div className="mock-dots"><span /><span /><span /></div>
         sagitra.app/writing
         <span className="mock-right">main.tex · +22 lines</span>
       </div>
       <div className="writing-mock">
-        <div className="wm-bar">
+        <div className="wm-bar" style={reveal(active)}>
           <IconDiamond />
           <b style={{ fontSize: 13 }}>AI suggested changes</b>
           <span className="wm-pill">~22 lines</span>
@@ -186,15 +311,15 @@ function WritingMock() {
             <div className="dl"><span className="cmd">\maketitle</span></div>
             <div className="dl">&nbsp;</div>
             <div className="dl"><span className="cmd">\section</span>{"{Introduction}"}</div>
-            <div className="dl ins">Federated learning (FL) has emerged as a</div>
-            <div className="dl ins">transformative paradigm for distributed deep</div>
-            <div className="dl ins">learning, enabling participants to train a shared</div>
-            <div className="dl ins">model while keeping raw data on local devices.</div>
-            <div className="dl ins">Introduced by McMahan et al.<span className="cmd">~\cite</span><span className="wcite">{"{mcmahan2016communication}"}</span>,</div>
-            <div className="dl ins">FL reduces communication rounds by 10–100×.</div>
+            {insLines.map((content, i) => (
+              <div key={i} className="dl ins" style={reveal(lines >= i + 1, 4)}>
+                {content}
+                {active && lines === i + 1 && lines < insLines.length && <span className="caret" aria-hidden="true" />}
+              </div>
+            ))}
           </div>
         </div>
-        <div className="wm-bib">
+        <div className="wm-bib" style={reveal(lines >= insLines.length)}>
           <div className="bh"><span className="bp">BibTeX</span> Auto-generated · linked to references.bib</div>
           @inproceedings{"{"}<span className="key">mcmahan2016communication</span>, title={"{Communication-Efficient Learning of Deep Networks…}"}, year={"{2016}"} {"}"}<br />
           @inproceedings{"{"}<span className="key">tolpegin2020data</span>, title={"{Data Poisoning Attacks Against Federated Learning Systems}"}, year={"{2020}"} {"}"}
@@ -205,8 +330,14 @@ function WritingMock() {
 }
 
 function ReviewMock() {
+  const reduced = usePrefersReducedMotion();
+  const { ref, inView } = useInView<HTMLDivElement>();
+  const active = inView || reduced;
+  const agents = useStagger(active, 4, 360, 280);
+  const findings = useStagger(agents >= 4, 3, 360, 320);
+
   return (
-    <div className="mockup">
+    <div className="mockup" ref={ref}>
       <div className="mock-head">
         <div className="mock-dots"><span /><span /><span /></div>
         sagitra.app/review
@@ -221,7 +352,7 @@ function ReviewMock() {
             <div className="rv-stat"><span>Acceptance rate</span><b>19.6%</b></div>
             <div className="rv-stat"><span>Benchmark papers</span><b>48</b></div>
             <div className="rv-stat"><span>Domain match</span><b>Federated Learning · IoT</b></div>
-            <div className="rv-score">
+            <div className="rv-score" style={reveal(agents >= 4)}>
               <div className="num">2.2<span style={{ fontSize: 20, color: "var(--muted)" }}>/5</span></div>
               <div className="lbl">Meta-review · weak reject</div>
               <div className="verdict">Reach 3.4+ with auto-fixes</div>
@@ -230,36 +361,36 @@ function ReviewMock() {
         </div>
         <div className="rv-right">
           <div className="rv-agents">
-            <div className="rv-agent nov">
+            <div className="rv-agent nov" style={reveal(agents >= 1)}>
               <div className="rah"><span className="rad" /><span className="ran">Novelty</span><span className="ras">1.8/5</span></div>
               <div className="raj"><b>partial.</b> Autoencoder unification is interesting but lacks comparison to <b>SplitNN</b> or <b>VAFL</b>.</div>
             </div>
-            <div className="rv-agent snd">
+            <div className="rv-agent snd" style={reveal(agents >= 2)}>
               <div className="rah"><span className="rad" /><span className="ran">Soundness</span><span className="ras">2.4/5</span></div>
               <div className="raj"><b>weak.</b> No statistical significance tests; missing 2 baselines required for venue.</div>
             </div>
-            <div className="rv-agent rig">
+            <div className="rv-agent rig" style={reveal(agents >= 3)}>
               <div className="rah"><span className="rad" /><span className="ran">Rigor</span><span className="ras">2.6/5</span></div>
               <div className="raj"><b>adequate.</b> Experiments reproducible; ablations incomplete for ε &lt; 0.1.</div>
             </div>
-            <div className="rv-agent clr">
+            <div className="rv-agent clr" style={reveal(agents >= 4)}>
               <div className="rah"><span className="rad" /><span className="ran">Clarity</span><span className="ras">3.1/5</span></div>
               <div className="raj"><b>good.</b> Notation tight; Figure 4 caption underexplained.</div>
             </div>
           </div>
           <div className="rv-findings">
-            <div className="fh"><span>Action plan · 12 findings</span><span>↓ priority</span></div>
-            <div className="rv-find crit">
+            <div className="fh" style={reveal(agents >= 4)}><span>Action plan · 12 findings</span><span>↓ priority</span></div>
+            <div className="rv-find crit" style={reveal(findings >= 1)}>
               <span className="fid">F1</span>
               <span><b>Add FedAvg + SplitNN baselines</b> — required by INFOCOM accepts.</span>
               <span className="fix">⚡ Auto-fix</span>
             </div>
-            <div className="rv-find maj">
+            <div className="rv-find maj" style={reveal(findings >= 2)}>
               <span className="fid">F2</span>
               <span><b>Statistical tests</b> — paired t-test on 5+ seeds.</span>
               <span className="fix">⚡ Auto-fix</span>
             </div>
-            <div className="rv-find min">
+            <div className="rv-find min" style={reveal(findings >= 3)}>
               <span className="fid">F3</span>
               <span><b>Clarify Figure 4</b> — label axes; explain dashed line.</span>
               <span className="fix">⚡ Auto-fix</span>
