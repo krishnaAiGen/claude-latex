@@ -35,7 +35,7 @@ const FOUNDERS: Founder[] = [
     role: "COO",
     photo: "/founders/himashree_deka.png",
     alt: "Himashree Deka",
-    desc: "Final-year PhD candidate at IIT Guwahati with five years of experience in industrial research and knowledge discovery. RISE Fellow and researcher at Johns Hopkins University, USA, focused on advancing AI-driven research workflows.",
+    desc: "Final-year PhD candidate at IIT Guwahati specializing in AI-driven biomedical research. RISE Fellow and researcher at Johns Hopkins University, USA, focused on advancing AI-driven research workflows.",
     links: [
       { label: "LinkedIn", url: "https://www.linkedin.com/in/himashree-d-084466172/" },
     ],
