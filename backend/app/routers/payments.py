@@ -59,7 +59,7 @@ from app.services.payments import (
     get_credit_pack,
     mark_payment_failed,
     razorpay_plan_id_for,
-    offer_id_for_currency,
+    offer_id_for,
     apply_subscription_charge,
     set_subscription_status,
     end_subscription,
@@ -124,6 +124,10 @@ class CreateSubscriptionRequest(BaseModel):
     # first-charge Offer is attached so month 1 is discounted; renewals are full
     # price. An invalid/ineligible code is ignored (full price), never an error.
     discount_code: str | None = Field(default=None, max_length=32)
+    # Payment method the customer chose ("card" | "upi"). Razorpay subscription
+    # offers are method-specific, so this selects which offer to attach; the
+    # frontend locks the checkout to this method so the offer always applies.
+    payment_method: str | None = Field(default=None, max_length=8)
 
 
 class CreateSubscriptionResponse(BaseModel):
@@ -518,7 +522,15 @@ async def create_subscription(
             user_id=user["id"],
         )
         if discount_code is not None:
-            offer_id = offer_id_for_currency(currency)
+            # Pick the offer matching the chosen payment method. Default to a
+            # sensible method per currency if the client didn't send one (UPI is
+            # India's dominant recurring method; USD is card-only).
+            method = (body.payment_method or "").lower()
+            if method not in ("card", "upi"):
+                method = "upi" if currency == "INR" else "card"
+            offer_id = offer_id_for(currency, method)
+            if offer_id is None:
+                logger.info("Influencer code %r valid but no %s/%s offer configured — full price", body.discount_code, currency, method)
         else:
             logger.info("Influencer code %r not applied for user=%s: %s", body.discount_code, user["id"], reason)
 
@@ -584,21 +596,34 @@ async def create_subscription(
             status=data.get("status", "created"),
         ))
 
-    # Record the influencer attribution (engagement tracking). status="applied"
-    # now; the subscription.charged webhook flips it to "charged" and fills the
-    # actual discount once month 1 is paid. Committed with the Subscription upsert.
+    # Record a PENDING attribution (status="applied"). We do NOT consume the
+    # coupon here — no times_redeemed bump and it won't count as "used" — so an
+    # abandoned checkout never burns a use. Consumption happens only on the first
+    # successful charge (apply_subscription_charge). Upsert because a prior
+    # abandoned attempt may already hold the one-per-user redemption row.
     if discount_code is not None:
         from app.models.influencer import InfluencerCodeRedemption
-        db.add(InfluencerCodeRedemption(
-            code_id=discount_code.id,
-            user_id=user["id"],
-            razorpay_subscription_id=razorpay_subscription_id,
-            plan_id=body.plan_id,
-            billing_cycle=body.billing_cycle,
-            currency=currency,
-            status="applied",
-        ))
-        discount_code.times_redeemed += 1
+        existing_redemption = (await db.execute(
+            select(InfluencerCodeRedemption).where(InfluencerCodeRedemption.user_id == user["id"])
+        )).scalar_one_or_none()
+        if existing_redemption is not None:
+            existing_redemption.code_id = discount_code.id
+            existing_redemption.razorpay_subscription_id = razorpay_subscription_id
+            existing_redemption.plan_id = body.plan_id
+            existing_redemption.billing_cycle = body.billing_cycle
+            existing_redemption.currency = currency
+            existing_redemption.discount_amount = None
+            existing_redemption.status = "applied"
+        else:
+            db.add(InfluencerCodeRedemption(
+                code_id=discount_code.id,
+                user_id=user["id"],
+                razorpay_subscription_id=razorpay_subscription_id,
+                plan_id=body.plan_id,
+                billing_cycle=body.billing_cycle,
+                currency=currency,
+                status="applied",
+            ))
 
     await db.commit()
 

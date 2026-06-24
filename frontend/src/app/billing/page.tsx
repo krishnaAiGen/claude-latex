@@ -138,6 +138,13 @@ export default function BillingPage() {
   const [discountCode, setDiscountCode] = useState("");
   const [discountInfo, setDiscountInfo] = useState<ValidateDiscountResponse | null>(null);
   const [discountChecking, setDiscountChecking] = useState(false);
+  // Payment method for the discounted checkout. Razorpay subscription offers are
+  // method-specific, so the customer picks Card/UPI and we attach + lock to it.
+  // UPI is India-only; default UPI (dominant recurring method there).
+  const [payMethod, setPayMethod] = useState<"card" | "upi">("upi");
+  // UPI only applies to INR; USD is card-only.
+  const showUpiOption = discountInfo?.currency === "INR";
+  const effectiveMethod: "card" | "upi" = showUpiOption ? payMethod : "card";
 
   // Human-readable reason for an ineligible code.
   const DISCOUNT_REASONS: Record<string, string> = {
@@ -289,6 +296,9 @@ export default function BillingPage() {
         // Always pass the entered code; the server validates it and silently
         // ignores an invalid/ineligible one (full price), never erroring.
         discount_code: discountCode.trim() || undefined,
+        // Only relevant when a discount is applied — selects + locks the offer's
+        // payment method so the method-specific Razorpay offer actually applies.
+        payment_method: discountInfo?.valid ? effectiveMethod : undefined,
         name: "Sagitra",
         description: `${plan.name} plan (${billingCycle}, auto-renews)`,
         prefill: user
@@ -577,6 +587,32 @@ export default function BillingPage() {
                 ⚠ {DISCOUNT_REASONS[discountInfo.reason ?? ""] ?? "That code can't be applied."}
               </div>
             )
+          )}
+          {/* Razorpay subscription offers are method-specific, so when the
+              discount is valid the customer must pick the method to use — the
+              checkout is then locked to it so the offer applies. UPI is INR-only. */}
+          {discountInfo?.valid && showUpiOption && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--ink-3)" }}>
+              <span>Pay with:</span>
+              <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 8, overflow: "hidden" }}>
+                {(["upi", "card"] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setPayMethod(m)}
+                    className="btn sm"
+                    style={{
+                      background: payMethod === m ? "var(--accent)" : "transparent",
+                      color: payMethod === m ? "white" : "var(--ink-2)",
+                      borderColor: "transparent",
+                      borderRadius: 0,
+                    }}
+                  >
+                    {m === "upi" ? "UPI" : "Card"}
+                  </button>
+                ))}
+              </div>
+              <span style={{ color: "var(--ink-4)" }}>(discount applies to the method you choose)</span>
+            </div>
           )}
         </div>
 
