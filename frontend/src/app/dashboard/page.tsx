@@ -450,6 +450,7 @@ export default function DashboardPage() {
 
   const [creatingLoading, setCreatingLoading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const [confirmingReviewDeleteId, setConfirmingReviewDeleteId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pickerProjectId, setPickerProjectId] = useState<string>("");
@@ -1028,14 +1029,34 @@ export default function DashboardPage() {
                     onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "var(--shadow-2)")}
                     onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "")}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                      <BookOpen size={16} style={{ color: "var(--accent-2)" }} />
-                      <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", flex: 1 }}>{p.name}</span>
-                    </div>
+                    {renamingId === p.id ? (
+                      <div style={{ marginBottom: 8 }}>
+                        <RenameField
+                          initial={p.name}
+                          fontSize={14}
+                          onCancel={() => setRenamingId(null)}
+                          onSubmit={async (name) => { await handleRename(p.id, name); setRenamingId(null); }}
+                        />
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <BookOpen size={16} style={{ color: "var(--accent-2)", flexShrink: 0 }} />
+                        <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+                      </div>
+                    )}
                     <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginBottom: 10 }}>
                       {new Date(p.created_at).toLocaleDateString()}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      {renamingId !== p.id && (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setRenamingId(p.id); }}
+                          className="btn ghost icon sm"
+                          title="Rename collection"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      )}
                       <button
                         onClick={(e) => { e.stopPropagation(); handleDelete(p.id, p.name); }}
                         className="btn ghost icon sm"
@@ -1176,9 +1197,19 @@ export default function DashboardPage() {
                             {rp.review_count === 0 ? "no reviews" : `${rp.review_count} review${rp.review_count > 1 ? "s" : ""}`}
                           </span>
                         </div>
-                        <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em", WebkitTextStroke: "0.3px", ...TITLE_CLAMP }}>
-                          {rp.name}
-                        </h3>
+                        {renamingId === rp.id ? (
+                          <div style={{ margin: "0 0 4px" }}>
+                            <RenameField
+                              initial={rp.name}
+                              onCancel={() => setRenamingId(null)}
+                              onSubmit={async (name) => { await handleRename(rp.id, name); setRenamingId(null); }}
+                            />
+                          </div>
+                        ) : (
+                          <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em", WebkitTextStroke: "0.3px", ...TITLE_CLAMP }}>
+                            {rp.name}
+                          </h3>
+                        )}
                         <div style={{ fontSize: 12, color: "var(--ink-4)", fontFamily: "var(--font-mono)", display: "flex", gap: 10 }}>
                           <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
                             <span style={{ width: 6, height: 6, borderRadius: "50%", background: statusColor, flexShrink: 0 }} />
@@ -1220,6 +1251,15 @@ export default function DashboardPage() {
                           </div>
                         ) : (
                           <div style={{ display: "flex", gap: 4 }}>
+                            {renamingId !== rp.id && (
+                              <button
+                                className="btn ghost icon sm"
+                                title="Rename"
+                                onClick={e => { e.stopPropagation(); setRenamingId(rp.id); }}
+                              >
+                                <Pencil size={12} />
+                              </button>
+                            )}
                             <button
                               className="btn ghost icon sm"
                               style={{ color: "var(--err)" }}
