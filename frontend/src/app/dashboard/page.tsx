@@ -4,11 +4,11 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset, Pencil,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { createProject, deleteProject, uploadForReview, fetchUsage, fetchDashboardStats } from "@/lib/api";
+import { createProject, deleteProject, updateProject, uploadForReview, fetchUsage, fetchDashboardStats } from "@/lib/api";
 import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
 import Tour from "@/components/tour/Tour";
@@ -43,15 +43,91 @@ const CREATE_PLACEHOLDER: Record<DashMode, string> = {
   review: "Venue or assignment\u2026",
 };
 
+// Keep long titles inside their card: clamp to two lines with an ellipsis and
+// break otherwise-unbreakable strings so a long name never escapes the box.
+const TITLE_CLAMP = {
+  display: "-webkit-box",
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: "vertical",
+  overflow: "hidden",
+  overflowWrap: "anywhere",
+} as const;
+
+// ─── Inline rename field ────────────────────────────────────────────────────────
+// A rounded text input flanked by circular save / cancel controls. Shared by the
+// grid card and the list row so the rename UX is identical in both views. Enter
+// saves, Escape cancels; the spinner shows while the rename is in flight.
+function RenameField({
+  initial, fontSize = 22, onSubmit, onCancel,
+}: {
+  initial: string; fontSize?: number;
+  onSubmit: (name: string) => void | Promise<void>; onCancel: () => void;
+}) {
+  const [name, setName] = useState(initial);
+  const [saving, setSaving] = useState(false);
+
+  const submit = async () => {
+    const next = name.trim();
+    if (!next || next === initial) { onCancel(); return; }
+    setSaving(true);
+    try { await onSubmit(next); }
+    catch { /* parent surfaces the error toast; keep the field open to retry */ }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 6 }} onClick={e => e.stopPropagation()}>
+      <input
+        autoFocus
+        value={name}
+        onChange={e => setName(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === "Enter") submit();
+          if (e.key === "Escape") onCancel();
+        }}
+        disabled={saving}
+        style={{
+          flex: 1, minWidth: 0,
+          fontFamily: "var(--font-serif)", fontSize, lineHeight: 1.15, letterSpacing: "-0.01em",
+          color: "var(--ink)", background: "var(--paper)",
+          border: "1.5px solid var(--accent)", borderRadius: 12,
+          padding: "2px 12px", outline: "none",
+        }}
+      />
+      <button
+        type="button"
+        className="btn ghost icon sm"
+        style={{ borderRadius: "50%", color: "var(--ok)", flexShrink: 0 }}
+        title="Save"
+        onClick={submit}
+        disabled={saving}
+      >
+        {saving ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+      </button>
+      <button
+        type="button"
+        className="btn ghost icon sm"
+        style={{ borderRadius: "50%", color: "var(--ink-3)", flexShrink: 0 }}
+        title="Cancel"
+        onClick={onCancel}
+        disabled={saving}
+      >
+        <X size={13} />
+      </button>
+    </div>
+  );
+}
+
 // ─── Writing Project Card ──────────────────────────────────────────────────────
 
 function WritingCard({
-  project, index, onOpen, onDelete, deleting,
+  project, index, onOpen, onDelete, onRename, deleting,
 }: {
   project: Project; index: number;
-  onOpen: () => void; onDelete: () => void; deleting: boolean;
+  onOpen: () => void; onDelete: () => void; onRename?: (name: string) => void | Promise<void>; deleting: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const glyph = GLYPHS[index % 3];
   const color = BAR_COLORS[index % 3];
   // Fake writing stats derived from project (real stats need backend support)
@@ -94,9 +170,19 @@ function WritingCard({
       <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>
         {project.source === "research" ? "Research" : project.source === "review" ? "Review" : "Writing"}
       </div>
-      <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "6px 0 4px", letterSpacing: "-0.01em", color: "var(--ink)", WebkitTextStroke: "0.3px" }}>
-        {project.name}
-      </h3>
+      {onRename && renaming ? (
+        <div style={{ margin: "6px 0 4px" }}>
+          <RenameField
+            initial={project.name}
+            onCancel={() => setRenaming(false)}
+            onSubmit={async (name) => { await onRename(name); setRenaming(false); }}
+          />
+        </div>
+      ) : (
+        <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "6px 0 4px", letterSpacing: "-0.01em", color: "var(--ink)", WebkitTextStroke: "0.3px", ...TITLE_CLAMP }}>
+          {project.name}
+        </h3>
+      )}
 
       {/* Metrics — only meaningful for writing-mode projects. Research and
           review have different success measures; hide the writing stats
@@ -129,6 +215,15 @@ function WritingCard({
           {new Date(project.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
         </div>
         <div style={{ display: "flex", gap: 4 }}>
+          {onRename && !confirming && !renaming && (
+            <button
+              className="btn ghost icon sm"
+              title="Rename"
+              onClick={e => { e.stopPropagation(); setRenaming(true); }}
+            >
+              <Pencil size={12} />
+            </button>
+          )}
           {confirming ? (
             <>
               <button
@@ -175,12 +270,13 @@ function WritingCard({
 // ─── Writing Project Row (list view) ──────────────────────────────────────────
 
 function WritingRow({
-  project, index, onOpen, onDelete, deleting,
+  project, index, onOpen, onDelete, onRename, deleting,
 }: {
   project: Project; index: number;
-  onOpen: () => void; onDelete: () => void; deleting: boolean;
+  onOpen: () => void; onDelete: () => void; onRename?: (name: string) => void | Promise<void>; deleting: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const color = BAR_COLORS[index % 3];
   const pages = 10 + (index * 4 % 20);
   const words = 1000 + (index * 1230 % 7000);
@@ -200,9 +296,17 @@ function WritingRow({
       onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 2%, transparent)"; }}
       onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
     >
-      <div>
+      <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>Writing</div>
-        <div style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, letterSpacing: "-0.01em", color: "var(--ink)", WebkitTextStroke: "0.3px" }}>{project.name}</div>
+        {onRename && renaming ? (
+          <RenameField
+            initial={project.name}
+            onCancel={() => setRenaming(false)}
+            onSubmit={async (name) => { await onRename(name); setRenaming(false); }}
+          />
+        ) : (
+          <div style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, letterSpacing: "-0.01em", color: "var(--ink)", WebkitTextStroke: "0.3px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{project.name}</div>
+        )}
       </div>
       <div style={{ fontSize: 13, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>{pages}p · {words.toLocaleString()} w</div>
       <div>
@@ -212,6 +316,15 @@ function WritingRow({
         </div>
       </div>
       <div style={{ display: "flex", gap: 4 }}>
+        {onRename && !confirming && !renaming && (
+          <button
+            className="btn ghost icon sm"
+            title="Rename"
+            onClick={e => { e.stopPropagation(); setRenaming(true); }}
+          >
+            <Pencil size={12} />
+          </button>
+        )}
         {confirming ? (
           <>
             <button
@@ -337,6 +450,7 @@ export default function DashboardPage() {
 
   const [creatingLoading, setCreatingLoading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const [confirmingReviewDeleteId, setConfirmingReviewDeleteId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [pickerProjectId, setPickerProjectId] = useState<string>("");
@@ -371,6 +485,19 @@ export default function DashboardPage() {
       showToast(`"${name}" deleted`);
     } catch { showToast("Failed to delete"); }
     finally { setDeletingId(null); }
+  }, []);
+
+  // Rename a project. Rethrow on failure so the inline editor stays open for a
+  // retry (the card closes itself only after the await resolves).
+  const handleRename = useCallback(async (id: string, name: string) => {
+    try {
+      await updateProject(id, name);
+      showToast(`Renamed to "${name}"`);
+    } catch (e) {
+      const err = e as Error & { status?: number };
+      showToast(err.status === 403 ? "You can only rename your own projects." : "Failed to rename");
+      throw e;
+    }
   }, []);
 
   const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -902,14 +1029,34 @@ export default function DashboardPage() {
                     onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "var(--shadow-2)")}
                     onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "")}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                      <BookOpen size={16} style={{ color: "var(--accent-2)" }} />
-                      <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", flex: 1 }}>{p.name}</span>
-                    </div>
+                    {renamingId === p.id ? (
+                      <div style={{ marginBottom: 8 }}>
+                        <RenameField
+                          initial={p.name}
+                          fontSize={14}
+                          onCancel={() => setRenamingId(null)}
+                          onSubmit={async (name) => { await handleRename(p.id, name); setRenamingId(null); }}
+                        />
+                      </div>
+                    ) : (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                        <BookOpen size={16} style={{ color: "var(--accent-2)", flexShrink: 0 }} />
+                        <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name}</span>
+                      </div>
+                    )}
                     <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginBottom: 10 }}>
                       {new Date(p.created_at).toLocaleDateString()}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      {renamingId !== p.id && (
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setRenamingId(p.id); }}
+                          className="btn ghost icon sm"
+                          title="Rename collection"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      )}
                       <button
                         onClick={(e) => { e.stopPropagation(); handleDelete(p.id, p.name); }}
                         className="btn ghost icon sm"
@@ -967,6 +1114,7 @@ export default function DashboardPage() {
                     key={p.id} project={p} index={i}
                     onOpen={() => router.push(`/editor/${p.id}`)}
                     onDelete={() => handleDelete(p.id, p.name)}
+                    onRename={(name) => handleRename(p.id, name)}
                     deleting={deletingId === p.id}
                   />
                 ))}
@@ -978,6 +1126,7 @@ export default function DashboardPage() {
                     key={p.id} project={p} index={i}
                     onOpen={() => router.push(`/editor/${p.id}`)}
                     onDelete={() => handleDelete(p.id, p.name)}
+                    onRename={(name) => handleRename(p.id, name)}
                     deleting={deletingId === p.id}
                   />
                 ))}
@@ -1048,9 +1197,19 @@ export default function DashboardPage() {
                             {rp.review_count === 0 ? "no reviews" : `${rp.review_count} review${rp.review_count > 1 ? "s" : ""}`}
                           </span>
                         </div>
-                        <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em", WebkitTextStroke: "0.3px" }}>
-                          {rp.name}
-                        </h3>
+                        {renamingId === rp.id ? (
+                          <div style={{ margin: "0 0 4px" }}>
+                            <RenameField
+                              initial={rp.name}
+                              onCancel={() => setRenamingId(null)}
+                              onSubmit={async (name) => { await handleRename(rp.id, name); setRenamingId(null); }}
+                            />
+                          </div>
+                        ) : (
+                          <h3 style={{ fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1.15, margin: "0 0 4px", color: "var(--ink)", letterSpacing: "-0.01em", WebkitTextStroke: "0.3px", ...TITLE_CLAMP }}>
+                            {rp.name}
+                          </h3>
+                        )}
                         <div style={{ fontSize: 12, color: "var(--ink-4)", fontFamily: "var(--font-mono)", display: "flex", gap: 10 }}>
                           <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
                             <span style={{ width: 6, height: 6, borderRadius: "50%", background: statusColor, flexShrink: 0 }} />
@@ -1092,6 +1251,15 @@ export default function DashboardPage() {
                           </div>
                         ) : (
                           <div style={{ display: "flex", gap: 4 }}>
+                            {renamingId !== rp.id && (
+                              <button
+                                className="btn ghost icon sm"
+                                title="Rename"
+                                onClick={e => { e.stopPropagation(); setRenamingId(rp.id); }}
+                              >
+                                <Pencil size={12} />
+                              </button>
+                            )}
                             <button
                               className="btn ghost icon sm"
                               style={{ color: "var(--err)" }}

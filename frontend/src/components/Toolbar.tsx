@@ -53,6 +53,8 @@ const OPTIMAL_PIN_MODEL_ID = "deepseek/deepseek-v4-flash";
 // _TIER_RANK / MODEL_MIN_TIER. Models without an explicit minTier default to
 // "plus" (paid-only) — matching the backend's _DEFAULT_MODEL_MIN_TIER.
 const TIER_RANK: Record<string, number> = { free: 0, plus: 1, pro: 2, unlimited: 3 };
+// Human-readable plan label shown subtly near the user's avatar.
+const PLAN_LABEL: Record<string, string> = { free: "Free", plus: "Plus", pro: "Pro", unlimited: "Dev" };
 const SORT_OPTIONS: { key: ModelSort; label: string; Icon: typeof Brain; title: string }[] = [
   { key: "optimal", label: "Optimal", Icon: Scale, title: "Best balance of intelligence and speed" },
   { key: "intelligence", label: "Intelligence", Icon: Brain, title: "Smartest models first" },
@@ -501,6 +503,18 @@ export default function Toolbar() {
               >
                 {(user.name || user.email || "?")[0].toUpperCase()}
               </span>
+              <span
+                style={{
+                  fontSize: 9,
+                  fontWeight: 700,
+                  letterSpacing: ".04em",
+                  textTransform: "uppercase",
+                  fontFamily: "var(--font-mono)",
+                  color: (user.plan ?? "free") === "free" ? "var(--ink-3)" : "var(--accent)",
+                }}
+              >
+                {PLAN_LABEL[user.plan ?? "free"] ?? "Free"}
+              </span>
               <ChevronDown size={12} style={{ color: "var(--ink-3)" }} />
             </button>
 
@@ -511,8 +525,28 @@ export default function Toolbar() {
               >
                 {/* User info */}
                 <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--rule)" }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>
-                    {user.name || "User"}
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {user.name || "User"}
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 9,
+                        fontWeight: 700,
+                        letterSpacing: ".04em",
+                        textTransform: "uppercase",
+                        fontFamily: "var(--font-mono)",
+                        padding: "2px 6px",
+                        borderRadius: 4,
+                        flexShrink: 0,
+                        color: (user.plan ?? "free") === "free" ? "var(--ink-3)" : "var(--accent)",
+                        background: (user.plan ?? "free") === "free"
+                          ? "color-mix(in oklab, var(--ink) 6%, transparent)"
+                          : "color-mix(in oklab, var(--accent) 12%, transparent)",
+                      }}
+                    >
+                      {PLAN_LABEL[user.plan ?? "free"] ?? "Free"}
+                    </span>
                   </div>
                   <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {user.email}
