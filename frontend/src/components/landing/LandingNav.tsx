@@ -10,6 +10,7 @@ const NAV_LINKS = [
   { label: "Research", id: "research" },
   { label: "Writing", id: "writing" },
   { label: "Review", id: "review" },
+  { label: "Team", id: "team" },
   { label: "Pricing", id: "pricing" },
 ] as const;
 
@@ -68,7 +69,7 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
           {NAV_LINKS.map(({ label, id }) => {
             const active = activeId === id;
             return (
-              <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); scrollTo(id); }}
+              <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); scrollTo(id); if (id === "team") window.dispatchEvent(new CustomEvent("sagitra:open-team")); }}
                 style={{ color: active ? "var(--ink)" : "var(--ink-3)", textDecoration: "none", fontWeight: active ? 600 : 400, borderBottom: active ? "2px solid var(--accent)" : "2px solid transparent", paddingBottom: 2, transition: "color .15s, border-color .15s" }}>
                 {label}
               </a>
