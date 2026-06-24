@@ -368,10 +368,22 @@ export default function SettingsPage() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div>
                 <div style={{ fontSize: 15, fontWeight: 600 }}>
-                  {usage?.plan === "unlimited" ? "Developer" : usage?.plan === "pro" ? "Pro" : "Free"}
+                  {usage?.plan === "unlimited"
+                    ? "Developer"
+                    : usage?.plan === "pro"
+                    ? "Pro"
+                    : usage?.plan === "plus"
+                    ? "Plus"
+                    : "Free"}
                 </div>
                 <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 2 }}>
-                  {usage?.plan === "unlimited" ? "Unlimited access" : "Coupon-based credits"}
+                  {usage?.plan === "unlimited"
+                    ? "Unlimited access"
+                    : usage?.plan === "pro"
+                    ? "Pro plan"
+                    : usage?.plan === "plus"
+                    ? "Plus plan"
+                    : "Coupon-based credits"}
                 </div>
               </div>
               {usage?.plan === "free" && (

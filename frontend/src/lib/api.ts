@@ -344,6 +344,25 @@ export async function createProject(name: string, description?: string, source?:
   return data;
 }
 
+export async function updateProject(projectId: string, name: string): Promise<{ project: Project }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}`, {
+    method: "PUT",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ name }),
+  });
+  check401(res);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({ detail: "Failed to rename project" }));
+    const err = new Error(body.detail || "Failed to rename project") as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  const data = await res.json();
+  invalidateProjects();
+  invalidateReviewProjects();
+  return data;
+}
+
 export async function deleteProject(projectId: string): Promise<void> {
   await fetch(`${API_BASE}/api/projects/${projectId}`, {
     method: "DELETE",
