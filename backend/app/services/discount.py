@@ -2,7 +2,7 @@
 
 A code (e.g. POORVA20) grants a 20% discount on the FIRST charge of a *new*
 customer's monthly Plus/Pro subscription. The discount itself is applied by
-Razorpay via an `offer_id` (see offer_id_for_currency); this module decides
+Razorpay via an `offer_id` (see offer_id_for); this module decides
 whether a code is eligible and records the attribution for engagement tracking.
 
 Eligibility (all must hold):
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.influencer import InfluencerCode, InfluencerCodeRedemption
 from app.models.subscription import Subscription
 from app.models.user import User
-from app.services.payments import offer_id_for_currency
+from app.services.payments import any_offer_for_currency
 
 logger = logging.getLogger(__name__)
 
@@ -56,20 +56,28 @@ async def validate_influencer_code(
         return None, "plan_not_eligible"
     if billing_cycle != ELIGIBLE_CYCLE:
         return None, "cycle_not_eligible"
-    if offer_id_for_currency(currency) is None:
+    if not any_offer_for_currency(currency):
         return None, "no_offer_configured"
     if row.max_redemptions is not None and row.times_redeemed >= row.max_redemptions:
         return None, "code_exhausted"
 
     # New-subscriber gate — one influencer discount per user, first paid sub only.
+    # IMPORTANT: only a *charged* redemption counts as "used". An abandoned
+    # checkout leaves an "applied" (pending) row that must NOT block a retry.
     prior = (await db.execute(
-        select(InfluencerCodeRedemption.id).where(InfluencerCodeRedemption.user_id == user_id)
+        select(InfluencerCodeRedemption.id)
+        .where(InfluencerCodeRedemption.user_id == user_id)
+        .where(InfluencerCodeRedemption.status == "charged")
     )).scalar_one_or_none()
     if prior is not None:
         return None, "already_used"
 
+    # Likewise only an *active* subscription means "already a subscriber" — a
+    # "created" row from an abandoned attempt shouldn't disqualify them.
     sub = (await db.execute(
-        select(Subscription.id).where(Subscription.user_id == user_id)
+        select(Subscription.id)
+        .where(Subscription.user_id == user_id)
+        .where(Subscription.status == "active")
     )).scalar_one_or_none()
     if sub is not None:
         return None, "not_new_subscriber"

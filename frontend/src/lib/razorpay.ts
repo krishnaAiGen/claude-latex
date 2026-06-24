@@ -41,6 +41,15 @@ interface RazorpayOptions {
   prefill?: { name?: string; email?: string; contact?: string };
   notes?: Record<string, string>;
   theme?: { color?: string };
+  // Restrict the methods shown in checkout. Used to lock a discounted
+  // subscription to the payment method whose Razorpay offer we attached.
+  config?: {
+    display?: {
+      blocks?: Record<string, { name: string; instruments: { method: string }[] }>;
+      sequence?: string[];
+      preferences?: { show_default_blocks?: boolean };
+    };
+  };
   handler: (response: RazorpaySuccessHandlerArgs & RazorpaySubscriptionSuccessArgs) => void;
   modal?: { ondismiss?: () => void };
 }
@@ -161,6 +170,10 @@ export async function startSubscriptionCheckout(input: {
   // Optional influencer code. The server validates it and, when eligible,
   // attaches a Razorpay first-charge Offer; an invalid code is ignored.
   discount_code?: string;
+  // Payment method the customer chose ("card" | "upi"). Razorpay subscription
+  // offers are method-specific, so we send it to the server (which attaches the
+  // matching offer) AND lock the checkout to it so the offer always applies.
+  payment_method?: "card" | "upi";
   name?: string;
   description?: string;
   prefill?: { name?: string; email?: string; contact?: string };
@@ -175,7 +188,26 @@ export async function startSubscriptionCheckout(input: {
     plan_id: input.plan_id,
     billing_cycle: input.billing_cycle,
     discount_code: input.discount_code,
+    payment_method: input.payment_method,
   });
+
+  // Only lock the checkout to the chosen method when the server actually applied
+  // the discount — otherwise leave all methods available (normal checkout).
+  const lockMethod = sub.discount_applied && input.payment_method ? input.payment_method : null;
+  const lockConfig = lockMethod
+    ? {
+        display: {
+          blocks: {
+            only: {
+              name: lockMethod === "upi" ? "Pay using UPI" : "Pay using Card",
+              instruments: [{ method: lockMethod }],
+            },
+          },
+          sequence: ["block.only"],
+          preferences: { show_default_blocks: false },
+        },
+      }
+    : undefined;
 
   return new Promise<VerifyRazorpaySubscriptionResponse>((resolve, reject) => {
     const rzp = new window.Razorpay!({
@@ -186,6 +218,7 @@ export async function startSubscriptionCheckout(input: {
       prefill: input.prefill,
       notes: { plan_id: sub.plan_id, billing_cycle: sub.billing_cycle },
       theme: input.themeColor ? { color: input.themeColor } : undefined,
+      config: lockConfig,
       handler: async (response) => {
         try {
           const verified = await verifyRazorpaySubscription({

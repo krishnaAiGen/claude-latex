@@ -1366,6 +1366,7 @@ export async function createRazorpaySubscription(input: {
   plan_id: "plus" | "pro";
   billing_cycle: "monthly" | "annual";
   discount_code?: string;
+  payment_method?: "card" | "upi";
 }): Promise<CreateRazorpaySubscriptionResponse> {
   const res = await fetch(`${API_BASE}/api/payments/create-subscription`, {
     method: "POST",
