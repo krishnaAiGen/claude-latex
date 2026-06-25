@@ -162,9 +162,10 @@ def _format_corpus(papers: list[dict]) -> str:
     return "\n".join(lines) + "\n\n---"
 
 
-async def _autonomous_gather(state: AgentState, model: str, reasoning: bool | None) -> tuple[str, str]:
-    """Plan search queries (1 LLM call) then run them concurrently. Returns (corpus_block, mode_note)."""
-    from app.services.usage_tracker import stream_with_tracking
+async def _gather_papers(state: AgentState, model: str, reasoning: bool | None) -> list[dict]:
+    """Plan search queries (1 NON-streaming LLM call — its JSON must never reach chat) then
+    run them concurrently. Returns the deduped papers (or [])."""
+    from app.services.usage_tracker import track_llm_response
     from app.services.paper_search import search_semantic_scholar_bulk
     from app.agent.session_logger import get_session_logger
 
@@ -177,15 +178,18 @@ async def _autonomous_gather(state: AgentState, model: str, reasoning: bool | No
     try:
         plan_llm = _build_llm(model, reasoning=reasoning)
         slog.log_llm_call(model, round_num=0)
-        resp = await stream_with_tracking(
-            plan_llm,
+        # NON-streaming ainvoke (not stream_with_tracking) so the raw plan JSON is never
+        # streamed to the chat. Bill it manually like parse_instruction does.
+        resp = await plan_llm.ainvoke(
             [SystemMessage(content=_PLAN_SYSTEM),
-             HumanMessage(content=f"INSTRUCTION:\n{instruction}\n\nDOCUMENT (start):\n{latex}")],
-            "writing", "autonomous_plan", model,
+             HumanMessage(content=f"INSTRUCTION:\n{instruction}\n\nDOCUMENT (start):\n{latex}")]
         )
+        await track_llm_response("writing", "autonomous_plan", model, resp)
         txt = (getattr(resp, "content", "") or "").strip()
         slog.log_llm_response(txt, getattr(resp, "usage_metadata", None) or {})
         txt = re.sub(r"^```(?:json)?|```$", "", txt, flags=re.MULTILINE).strip()
+        if "{" in txt:  # tolerate prose around the JSON
+            txt = txt[txt.index("{"): txt.rindex("}") + 1]
         data = json.loads(txt)
         if data.get("needs_search"):
             queries = [q for q in (data.get("queries") or []) if isinstance(q, str) and q.strip()][:4]
@@ -193,7 +197,7 @@ async def _autonomous_gather(state: AgentState, model: str, reasoning: bool | No
         slog.log_error(f"autonomous plan failed: {e!r}")
 
     if not queries:
-        return "", _AUTONOMOUS_NOTE_NOSEARCH
+        return []
 
     slog.log_tool_call("parallel_search", {"queries": queries})
     results = await asyncio.gather(
@@ -211,7 +215,26 @@ async def _autonomous_gather(state: AgentState, model: str, reasoning: bool | No
                 seen.add(t)
                 papers.append(p)
     slog.log_tool_result("parallel_search", f"{len(papers)} unique papers from {len(queries)} queries")
-    return _format_corpus(papers), (_AUTONOMOUS_NOTE if papers else _AUTONOMOUS_NOTE_NOSEARCH)
+    return papers
+
+
+async def autonomous_gather(state: AgentState) -> dict:
+    """Graph node: plan + parallel search ONCE for autonomous mode, BEFORE editor_agent.
+
+    Running it as its own node (which completes and checkpoints its output) means it runs
+    exactly once per turn — unlike editor_agent, which re-executes from the top on every
+    Accept. Result lands in state['search_papers'] so editor_agent reads it deterministically
+    across resumes. Not in _USER_FACING_NODES, so the plan JSON never leaks to chat."""
+    model = state.get("model") or settings.heavy_model
+    reasoning = resolve_reasoning_ctrl(state.get("reasoning"))
+    papers = await _gather_papers(state, model, reasoning)
+    return {"search_papers": papers or None}
+
+
+def resolve_reasoning_ctrl(control: str | None) -> bool | None:
+    """Local shim → reasoning override for the decide-step (plan)."""
+    from app.services.openrouter_extras import resolve_reasoning
+    return resolve_reasoning(control, decide=True)
 
 
 def _build_human_message(state: AgentState, corpus_block: str, active_file: str) -> str:
@@ -297,10 +320,13 @@ async def editor_agent(state: AgentState) -> dict:
     autonomous = state.get("edit_mode") == "autonomous"
     cite_tools: list = []
     if autonomous:
-        # Gather phase: plan + PARALLEL search up front; the loop then BATCHES its edits
-        # (one diff per file) through the same edit_file → interrupt → Accept delivery.
-        # Papers are pre-gathered, so no search tools are exposed to the loop.
-        corpus_block, mode_note = await _autonomous_gather(state, model, reasoning)
+        # Papers were already gathered ONCE by the `autonomous_gather` node and checkpointed
+        # into state['search_papers'] — read them here (deterministic across Accept resumes).
+        # No search tools are exposed; the loop goes straight to BATCHED edits through the same
+        # edit_file → interrupt → Accept delivery.
+        papers = state.get("search_papers") or []
+        corpus_block = _format_corpus(papers)
+        mode_note = _AUTONOMOUS_NOTE if papers else _AUTONOMOUS_NOTE_NOSEARCH
         _ta._active_collection_ctx.set([])
         _ta._collection_widen_allowed.set(False)
         system_base = AUTONOMOUS_SYSTEM

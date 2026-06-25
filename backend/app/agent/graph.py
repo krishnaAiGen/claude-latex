@@ -10,7 +10,7 @@ from app.agent.nodes.validate_latex import validate_latex
 from app.agent.nodes.compile_pdf import compile_pdf
 from app.agent.nodes.tool_agent import tool_agent
 from app.agent.nodes.file_editor_agent import file_editor_agent
-from app.agent.nodes.editor_agent import editor_agent
+from app.agent.nodes.editor_agent import editor_agent, autonomous_gather
 from app.config import settings
 
 
@@ -236,6 +236,10 @@ def route_after_parse(state: AgentState) -> str:
             and not state.get("attachments")
         ):
             return "handle_clarification"
+        # Autonomous mode: gather papers ONCE (own node, runs before the re-running
+        # editor_agent), then editor_agent batches the edits.
+        if state.get("edit_mode") == "autonomous":
+            return "autonomous_gather"
         return "editor_agent"
 
     # /research/... mentions: citation intent is implicit; skip the classifier and go
@@ -333,6 +337,7 @@ def build_graph() -> StateGraph:
     graph.add_node("tool_agent", tool_agent)
     graph.add_node("file_editor_agent", file_editor_agent)
     graph.add_node("editor_agent", editor_agent)
+    graph.add_node("autonomous_gather", autonomous_gather)
 
     # Entry: analyze first (build skeleton + ref map), then classify
     graph.set_entry_point("analyze_latex")
@@ -350,8 +355,12 @@ def build_graph() -> StateGraph:
             "tool_agent": "tool_agent",
             "file_editor_agent": "file_editor_agent",
             "editor_agent": "editor_agent",
+            "autonomous_gather": "autonomous_gather",
         },
     )
+
+    # Autonomous: gather papers once, then run the (batching) editor loop.
+    graph.add_edge("autonomous_gather", "editor_agent")
 
     # answer_then_modify → proceed to modify
     graph.add_edge("answer_then_modify", "modify_latex")
