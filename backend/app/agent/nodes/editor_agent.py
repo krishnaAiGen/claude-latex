@@ -16,8 +16,10 @@ we extract the summary and bill usage (no double counting across resumes).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.prebuilt import create_react_agent
@@ -88,6 +90,130 @@ _WEB_NOTE = (
 )
 
 
+# ─── Autonomous (gather-then-batch) mode ────────────────────────────────────────
+# Same delivery path as manual (edit_file → interrupt → Accept → apply-live), but the
+# searches are gathered up front in parallel and the loop is told to emit ONE batched
+# diff per file instead of one edit per turn — collapsing ~15 round-trips to ~2-3.
+
+AUTONOMOUS_SYSTEM = """You are an expert LaTeX editing agent working autonomously inside a user's multi-file project. Fulfil the request by calling tools, in AS FEW calls as possible.
+
+Tools:
+- list_project_files / read_section(path, title) / read_file(path) — read-only inspection.
+- edit_file(path, udiff) — propose a change to an EXISTING file as a unified diff.
+- create_file(path, content) — propose a brand-new file.
+
+How to work (AUTONOMOUS — batch everything):
+1. You are given an OUTLINE of main.tex below, plus (if relevant) the papers already found for you. Read only what you must to anchor your diff (prefer read_section over read_file).
+2. Make ALL your edits to a file in ONE edit_file call — a single unified diff may contain MANY hunks. Do NOT split changes to the same file across multiple turns.
+3. If you must touch several files (e.g. main.tex AND references.bib), call the tool ONCE PER FILE: one edit_file for main.tex, one create_file for references.bib. That's it.
+4. edit_file/create_file PAUSE for the user to Accept/Reject; you do NOT need to wait between files — propose each file's complete change.
+5. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes).
+6. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
+7. End with a 1–3 sentence summary of everything you changed.
+
+If the request needs no file change, just answer in prose."""
+
+_PLAN_SYSTEM = """You plan an autonomous LaTeX editing task. Decide whether literature search is needed and, if so, up to 4 focused search queries. Respond with ONLY a JSON object, no prose:
+{"needs_search": true|false, "queries": ["query 1", "query 2"]}"""
+
+_AUTONOMOUS_NOTE = (
+    "AUTONOMOUS mode: the papers below were already found for you — cite ONLY these, using "
+    "the given bibkey. Do NOT search. Make all edits in as few edit_file/create_file calls "
+    "as possible (one batched diff per file).\n\n" + _ANTIHALLUCINATION
+)
+_AUTONOMOUS_NOTE_NOSEARCH = (
+    "AUTONOMOUS mode: no literature search needed for this request. Make all edits in as few "
+    "edit_file/create_file calls as possible (one batched diff per file)."
+)
+
+
+def _bibkey(p: dict) -> str:
+    """firstauthorlastname+year, ascii-safe (e.g. 'naik2022'). Falls back to a hash-ish stub."""
+    authors = (p.get("authors") or "").strip()
+    first = authors.split(",")[0].split(" and ")[0].strip() if authors else ""
+    last = first.split()[-1] if first else "ref"
+    last = re.sub(r"[^a-zA-Z]", "", last).lower() or "ref"
+    year = re.sub(r"[^0-9]", "", str(p.get("year") or "")) or "0000"
+    return f"{last}{year}"
+
+
+def _format_corpus(papers: list[dict]) -> str:
+    """Render gathered papers into the corpus_block that _build_human_message injects."""
+    if not papers:
+        return ""
+    lines = [
+        "Papers found for this task (cite ONLY these; use the exact bibkey for \\cite AND the "
+        ".bib entry):",
+    ]
+    used: set[str] = set()
+    for p in papers:
+        key = _bibkey(p)
+        while key in used:  # de-dup colliding keys
+            key += "a"
+        used.add(key)
+        p["_bibkey"] = key
+        lines.append(
+            f"- bibkey={key} | {p.get('title','?')} | {p.get('authors','?')} "
+            f"| {p.get('year','?')} | {p.get('venue','?')}"
+        )
+        ab = (p.get("abstract") or "").strip()
+        if ab:
+            lines.append(f"  abstract: {ab[:500]}")
+    return "\n".join(lines) + "\n\n---"
+
+
+async def _autonomous_gather(state: AgentState, model: str, reasoning: bool | None) -> tuple[str, str]:
+    """Plan search queries (1 LLM call) then run them concurrently. Returns (corpus_block, mode_note)."""
+    from app.services.usage_tracker import stream_with_tracking
+    from app.services.paper_search import search_semantic_scholar_bulk
+    from app.agent.session_logger import get_session_logger
+
+    slog = get_session_logger()
+    slog.node("autonomous_plan")
+    instruction = state.get("user_instruction", "")
+    latex = (state.get("latex_content") or "")[:4000]
+
+    queries: list[str] = []
+    try:
+        plan_llm = _build_llm(model, reasoning=reasoning)
+        slog.log_llm_call(model, round_num=0)
+        resp = await stream_with_tracking(
+            plan_llm,
+            [SystemMessage(content=_PLAN_SYSTEM),
+             HumanMessage(content=f"INSTRUCTION:\n{instruction}\n\nDOCUMENT (start):\n{latex}")],
+            "writing", "autonomous_plan", model,
+        )
+        txt = (getattr(resp, "content", "") or "").strip()
+        slog.log_llm_response(txt, getattr(resp, "usage_metadata", None) or {})
+        txt = re.sub(r"^```(?:json)?|```$", "", txt, flags=re.MULTILINE).strip()
+        data = json.loads(txt)
+        if data.get("needs_search"):
+            queries = [q for q in (data.get("queries") or []) if isinstance(q, str) and q.strip()][:4]
+    except Exception as e:
+        slog.log_error(f"autonomous plan failed: {e!r}")
+
+    if not queries:
+        return "", _AUTONOMOUS_NOTE_NOSEARCH
+
+    slog.log_tool_call("parallel_search", {"queries": queries})
+    results = await asyncio.gather(
+        *[search_semantic_scholar_bulk(q, limit=8) for q in queries],
+        return_exceptions=True,
+    )
+    papers: list[dict] = []
+    seen: set[str] = set()
+    for r in results:
+        if isinstance(r, Exception):
+            continue
+        for p in (r or []):
+            t = (p.get("title") or "").strip().lower()
+            if t and t not in seen:
+                seen.add(t)
+                papers.append(p)
+    slog.log_tool_result("parallel_search", f"{len(papers)} unique papers from {len(queries)} queries")
+    return _format_corpus(papers), (_AUTONOMOUS_NOTE if papers else _AUTONOMOUS_NOTE_NOSEARCH)
+
+
 def _build_human_message(state: AgentState, corpus_block: str, active_file: str) -> str:
     """Construct the single human turn. MUST be deterministic across resumes (it is
     rebuilt every time the node re-runs), so it reads only from checkpointed state."""
@@ -154,31 +280,6 @@ async def editor_agent(state: AgentState) -> dict:
         _pp = {**_pp, "model": state.get("model") or settings.heavy_model}
     approval.set_run_context(owner_id, project_id, active_file, paraphrase=_pp)
 
-    # ── Citation mode selection (mirrors tool_agent: collection > index-first > web) ──
-    refs = state.get("collection_refs") or []
-    corpus_block = ""
-    cite_tools: list = []
-    if refs:
-        block, pool = _ta._build_references_block(refs)
-        corpus_block = f"{block}\n\n---"
-        _ta._active_collection_ctx.set(pool)
-        _ta._collection_widen_allowed.set(False)
-        cite_tools = [_ta.paper_search, _ta.collection_search]
-        mode_note = _COLLECTION_NOTE
-    else:
-        index_pool = await _ta._load_project_index(project_id) if project_id else []
-        if index_pool:
-            _ta._active_collection_ctx.set(index_pool)
-            _ta._collection_widen_allowed.set(True)
-            cite_tools = [_ta.paper_search, _ta.collection_search]
-            mode_note = _INDEX_FIRST_NOTE
-        else:
-            _ta._active_collection_ctx.set([])
-            _ta._collection_widen_allowed.set(False)
-            cite_tools = [_ta.paper_search]
-            mode_note = _WEB_NOTE
-    _ta._index_project_id_ctx.set(project_id)
-
     # Detect image attachments BEFORE picking the model: the cheap editor models
     # (e.g. deepseek-v4-flash) reject image input with a 404 "No endpoints found that
     # support image input", so an image forces the whole loop onto a vision-capable
@@ -187,13 +288,51 @@ async def editor_agent(state: AgentState) -> dict:
         a for a in (state.get("attachments") or [])
         if a.get("file_type") == "image" and a.get("content")
     ]
-    if image_attachments:
-        model = settings.vision_model
+    model = settings.vision_model if image_attachments else (state.get("model") or settings.heavy_model)
+    # 3-state reasoning control. One model for the whole ReAct loop, so decide=True →
+    # on/hybrid reason, off disables CoT for speed.
+    from app.services.openrouter_extras import resolve_reasoning
+    reasoning = resolve_reasoning(state.get("reasoning"), decide=True)
+
+    autonomous = state.get("edit_mode") == "autonomous"
+    cite_tools: list = []
+    if autonomous:
+        # Gather phase: plan + PARALLEL search up front; the loop then BATCHES its edits
+        # (one diff per file) through the same edit_file → interrupt → Accept delivery.
+        # Papers are pre-gathered, so no search tools are exposed to the loop.
+        corpus_block, mode_note = await _autonomous_gather(state, model, reasoning)
+        _ta._active_collection_ctx.set([])
+        _ta._collection_widen_allowed.set(False)
+        system_base = AUTONOMOUS_SYSTEM
     else:
-        model = state.get("model") or settings.heavy_model
-    llm = _build_llm(model)
+        # ── Citation mode selection (mirrors tool_agent: collection > index-first > web) ──
+        refs = state.get("collection_refs") or []
+        corpus_block = ""
+        if refs:
+            block, pool = _ta._build_references_block(refs)
+            corpus_block = f"{block}\n\n---"
+            _ta._active_collection_ctx.set(pool)
+            _ta._collection_widen_allowed.set(False)
+            cite_tools = [_ta.paper_search, _ta.collection_search]
+            mode_note = _COLLECTION_NOTE
+        else:
+            index_pool = await _ta._load_project_index(project_id) if project_id else []
+            if index_pool:
+                _ta._active_collection_ctx.set(index_pool)
+                _ta._collection_widen_allowed.set(True)
+                cite_tools = [_ta.paper_search, _ta.collection_search]
+                mode_note = _INDEX_FIRST_NOTE
+            else:
+                _ta._active_collection_ctx.set([])
+                _ta._collection_widen_allowed.set(False)
+                cite_tools = [_ta.paper_search]
+                mode_note = _WEB_NOTE
+        system_base = EDITOR_SYSTEM
+    _ta._index_project_id_ctx.set(project_id)
+
+    llm = _build_llm(model, reasoning=reasoning)
     tools = approval.FILE_TOOLS + cite_tools
-    system = f"{EDITOR_SYSTEM}\n\n{mode_note}"
+    system = f"{system_base}\n\n{mode_note}"
     react = create_react_agent(llm, tools=tools, prompt=SystemMessage(content=system))
 
     human = _build_human_message(state, corpus_block, active_file)

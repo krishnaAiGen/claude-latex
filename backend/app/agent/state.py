@@ -14,6 +14,8 @@ class AgentState(TypedDict):
     user_id: str
     project_id: str
     model: str | None
+    edit_mode: str | None       # "manual" (vanilla ReAct, per-edit accept) | "autonomous" (ReWOO, auto-apply)
+    reasoning: str | None        # 3-state reasoning control: "on" | "off" | "hybrid" (default hybrid)
 
     # Stage 1 classification result
     classification: dict | None  # {actions, confidence, clarification}

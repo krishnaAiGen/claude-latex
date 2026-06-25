@@ -79,11 +79,13 @@ export async function postChatRun(
   context: ChatRunContext,
   model?: string | null,
   collectionRefs?: { project_id: string; paper_id?: string }[],
+  reasoning?: string | null,
+  editMode?: string | null,
 ): Promise<{ thread_id: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/run`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs }),
+    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs, reasoning, edit_mode: editMode }),
   });
   check401(res);
   await check402(res);

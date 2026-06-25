@@ -1003,6 +1003,9 @@ async def websocket_endpoint(
                 "user_id": owner_id,
                 "project_id": project_id,
                 "model": model,
+                # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
+                "edit_mode": data.get("edit_mode") or "manual",
+                "reasoning": data.get("reasoning") or "hybrid",
                 "attachments": context.get("attachments") or None,
                 "tool_shortcut": tool_shortcut,
                 "collection_refs": collection_refs,
@@ -1070,6 +1073,9 @@ async def websocket_endpoint(
                 try:
                     suspended, final_state = await _drive_run(
                         ws, graph, initial_state, config, project_id,
+                        # Autonomous mode batches edits but still proposes them via the normal
+                        # edit_file → Accept card (one/two cards instead of five) — so it is NOT
+                        # auto-accepted; only the explicit auto_accept flag forces no-review.
                         auto_accept=bool(data.get("auto_accept")),
                     )
                 except WebSocketDisconnect:

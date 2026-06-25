@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2, BookOpen, Library } from "lucide-react";
+import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2, BookOpen, Library, Brain, Zap, Hand } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import {
@@ -81,7 +81,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const [mentions, setMentions] = useState<CollectionRef[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId } =
+  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode } =
     useEditorStore();
   // Collections (/research mentions) are editor+ only — commenters/viewers can't cite them.
   const { canUseCollections } = useEntitlements();
@@ -823,6 +823,51 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
         >
           <Paperclip size={13} style={{ color: "var(--ink-1)" }} />
           <span>Attach</span>
+        </button>
+        {/* Reasoning control — cycles Hybrid → On → Off. Sent with each chat send;
+            controls model chain-of-thought (precision ↔ speed). Default Hybrid. */}
+        <button
+          onClick={() => setReasoningMode(reasoningMode === "hybrid" ? "on" : reasoningMode === "on" ? "off" : "hybrid")}
+          title="Reasoning: Hybrid = each mode's natural placement · On = always reason (precise, slower) · Off = no reasoning (faster)"
+          className="hover:opacity-80"
+          style={{
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
+            fontSize: 11,
+            padding: "3px 8px",
+            borderRadius: 4,
+            border: "1px solid var(--rule)",
+            background: "var(--bg-3)",
+            color: reasoningMode === "off" ? "var(--ink-3)" : "var(--ink-2)",
+          }}
+        >
+          <Brain size={13} style={{ color: reasoningMode === "off" ? "var(--ink-4)" : "var(--accent)" }} />
+          <span>Reasoning: {reasoningMode === "hybrid" ? "Hybrid" : reasoningMode === "on" ? "On" : "Off"}</span>
+        </button>
+        {/* Edit mode — Manual (per-edit Accept) ⇄ Autonomous (gathers + batches edits, faster). */}
+        <button
+          onClick={() => setEditMode(editMode === "manual" ? "autonomous" : "manual")}
+          title="Manual = review each edit · Autonomous = plans, searches in parallel, and batches edits (fewer Accept cards, faster)"
+          className="hover:opacity-80"
+          style={{
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
+            fontSize: 11,
+            padding: "3px 8px",
+            borderRadius: 4,
+            border: "1px solid var(--rule)",
+            background: "var(--bg-3)",
+            color: "var(--ink-2)",
+          }}
+        >
+          {editMode === "autonomous"
+            ? <Zap size={13} style={{ color: "var(--accent)" }} />
+            : <Hand size={13} style={{ color: "var(--ink-2)" }} />}
+          <span>{editMode === "autonomous" ? "Autonomous" : "Manual"}</span>
         </button>
         <span style={{ color: "var(--ink-4)" }}><span className="kbd" style={{ fontSize: 9 }}>@</span> tools</span>
         <span style={{ color: "var(--ink-4)" }}><span className="kbd" style={{ fontSize: 9 }}>/</span> research</span>

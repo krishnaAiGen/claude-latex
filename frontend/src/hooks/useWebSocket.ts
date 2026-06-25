@@ -796,6 +796,8 @@ export function useWebSocket() {
         content,
         context: ctx,
         model: selectedModel,
+        reasoning: useEditorStore.getState().reasoningMode,
+        edit_mode: useEditorStore.getState().editMode,
       };
       if (collection_refs && collection_refs.length > 0) {
         // Server only needs {project_id, paper_id?}; token is for client display.

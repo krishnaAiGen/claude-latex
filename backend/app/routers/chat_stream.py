@@ -169,6 +169,8 @@ class ChatRunBody(BaseModel):
     context: dict = {}
     model: str | None = None
     collection_refs: list[dict] | None = None
+    edit_mode: str | None = None   # "manual" | "autonomous"
+    reasoning: str | None = None   # "on" | "off" | "hybrid"
 
 
 class ChatDecisionBody(BaseModel):
@@ -277,6 +279,8 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "user_id": owner_id,
         "project_id": project_id,
         "model": model,
+        "edit_mode": body.edit_mode or "manual",
+        "reasoning": body.reasoning or "hybrid",
         "attachments": context.get("attachments") or None,
         "tool_shortcut": tool_shortcut,
         "collection_refs": collection_refs,

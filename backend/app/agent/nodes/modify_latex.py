@@ -23,10 +23,10 @@ def _resolve_model(state: AgentState) -> str:
     return state.get("model") or settings.editor_model or settings.heavy_model
 
 
-def _build_llm(model: str, max_tokens: int = 32_768) -> ChatOpenAI:
+def _build_llm(model: str, max_tokens: int = 32_768, reasoning: bool | None = None) -> ChatOpenAI:
     from app.services.openrouter_extras import openrouter_extra_body
 
-    extras = openrouter_extra_body(model)
+    extras = openrouter_extra_body(model, reasoning=reasoning)
     kwargs: dict = {}
     if extras:
         kwargs["extra_body"] = extras
