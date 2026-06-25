@@ -28,7 +28,7 @@ class ChatLogger:
     """Appends chat interactions to a single log file per user+review."""
 
     def __init__(self, review_id: str, user_id: str):
-        self.enabled = settings.review_log
+        self.enabled = settings.debug_log
         self._fh = None
         if not self.enabled:
             return

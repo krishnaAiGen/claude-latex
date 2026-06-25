@@ -133,15 +133,25 @@ async def file_editor_agent(state: AgentState) -> dict:
 
     messages_in = [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=human_text)]
 
+    # Unified per-project trace (owned by _drive_run) — this multi-file node was
+    # previously invisible in the logs.
+    from app.agent.session_logger import get_session_logger
+    slog = get_session_logger()
+    slog.node("file_editor_agent")
+    slog.log_react_input(_SYSTEM_PROMPT, human_text)
+
     try:
         result = await react.ainvoke({"messages": messages_in})
     except Exception as e:
         logger.error("file_editor_agent failed: %s", e)
+        slog.log_error(f"file_editor_agent failed: {e!r}")
         response_text = f"I encountered an error while editing the files: {e}"
         return {
             "response_message": response_text,
             "messages": [AIMessage(content=response_text)],
         }
+
+    slog.log_react_messages(result.get("messages", []))
 
     # Extract the final AI message text
     response_text = ""

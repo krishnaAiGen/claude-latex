@@ -109,7 +109,7 @@ def _build_fallback_prompt(
 
 
 async def modify_latex(state: AgentState) -> dict:
-    from app.agent.editor_logger import EditorLogger
+    from app.agent.session_logger import get_session_logger
 
     instruction = state["user_instruction"]
     latex = state["latex_content"]
@@ -121,12 +121,10 @@ async def modify_latex(state: AgentState) -> dict:
     target_sections = first_action.get("sections", [])
     include_preamble = first_action.get("include_preamble", False)
 
-    primary_model_for_log = _resolve_model(state)
-    elog = EditorLogger(
-        project_id=state.get("project_id") or "unknown",
-        instruction=instruction,
-        model=primary_model_for_log,
-    )
+    # Request-scoped unified logger (owned by _drive_run). node() marks this segment;
+    # all the rich elog.* calls below write into logs/editor/{project_id}.log.
+    elog = get_session_logger()
+    elog.node("modify_latex")
 
     annotation = ""
     if state.get("comment_line"):
@@ -383,7 +381,6 @@ async def modify_latex(state: AgentState) -> dict:
         )
         changed = final_doc != latex
         elog.log_result(changed, hunks_applied_primary, 0, 0, fallback_fired)
-        elog.close()
         return {
             "modified_latex": final_doc if changed else None,
             "diff": compute_diff(latex, final_doc) if changed else None,
@@ -415,7 +412,6 @@ async def modify_latex(state: AgentState) -> dict:
         changed = final_doc != latex
         elog.log_two_strike(hunks_failed_final, partial_msg)
         elog.log_result(changed, hunks_applied_primary, hunks_applied_fallback, hunks_failed_final, fallback_fired)
-        elog.close()
         return {
             "modified_latex": final_doc if changed else None,
             "diff": compute_diff(latex, final_doc) if changed else None,
@@ -445,7 +441,6 @@ async def modify_latex(state: AgentState) -> dict:
     print(f"[MODIFY] Applied: {'YES' if changed else 'NO'} | Diff entries: {len(diff or [])}")
 
     elog.log_result(changed, hunks_applied_primary, hunks_applied_fallback, hunks_failed_final, fallback_fired)
-    elog.close()
     return {
         "modified_latex": final_doc if changed else None,
         "diff": diff,

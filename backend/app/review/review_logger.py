@@ -34,7 +34,7 @@ class ReviewLogger:
 
     def __init__(self, review_id: str, venue: str = "") -> None:
         self.review_id = review_id
-        self.enabled = settings.review_log
+        self.enabled = settings.debug_log
         self._logger: logging.Logger | None = None
         self._handler: logging.FileHandler | None = None
         self.log_path: Path | None = None
