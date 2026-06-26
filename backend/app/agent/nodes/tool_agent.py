@@ -214,6 +214,9 @@ async def _save_papers_to_index(project_id: str, papers: list[dict]) -> None:
             "abstract_source": p.get("abstract_source", "none"),
             "link": p.get("link") or None,
             "citations": p.get("citations") or 0,
+            "doi": p.get("doi") or None,
+            "source": p.get("source") or None,
+            "paper_type": p.get("paper_type") or None,
             "added_by": "ai",
             "created_at": datetime.now(timezone.utc),
         }
@@ -574,6 +577,74 @@ def _format_paper_entry(p: dict, include_abstract: bool) -> str:
         else:
             parts.append("  abstract: (none — do not describe content)")
     return "\n".join(parts)
+
+
+def _bibkey(p: dict) -> str:
+    """firstauthorlastname+year, ascii-safe (e.g. 'naik2022')."""
+    authors = (p.get("authors") or "").strip()
+    first = authors.split(",")[0].split(" and ")[0].strip() if authors else ""
+    last = first.split()[-1] if first else "ref"
+    last = re.sub(r"[^a-zA-Z]", "", last).lower() or "ref"
+    year = re.sub(r"[^0-9]", "", str(p.get("year") or "")) or "0000"
+    return f"{last}{year}"
+
+
+def _format_bibtex(p: dict, key: str) -> str:
+    """Deterministic single-line BibTeX entry from stored metadata — copied verbatim into
+    references.bib so keys/fields stay consistent with the \\cite calls."""
+    venue = (p.get("venue") or "").strip()
+    ptype = (p.get("paper_type") or "").lower()
+    is_proc = "conf" in venue.lower() or "proc" in venue.lower() or ptype.startswith("proceedings")
+    entry = "inproceedings" if is_proc else "article"
+
+    def _esc(v) -> str:
+        return str(v).replace("{", "").replace("}", "").strip()
+
+    fields = [f"title={{{_esc(p.get('title', ''))}}}"]
+    if p.get("authors"):
+        fields.append(f"author={{{_esc(p['authors'])}}}")
+    if p.get("year"):
+        fields.append(f"year={{{_esc(p['year'])}}}")
+    if venue:
+        fields.append(f"{'booktitle' if entry == 'inproceedings' else 'journal'}={{{_esc(venue)}}}")
+    if p.get("doi"):
+        fields.append(f"doi={{{_esc(p['doi'])}}}")
+    return f"@{entry}{{{key}, " + ", ".join(fields) + "}"
+
+
+def _format_catalog(pool: list[dict], limit: int = 300) -> str:
+    """Cheap title+ID catalog (NO abstracts) for stage-1 selection — the model picks relevant
+    IDs from this, then fetches abstracts for only those via get_papers/by-id."""
+    lines: list[str] = []
+    for p in pool[:limit]:
+        au = (p.get("authors") or "").split(",")[0].strip()
+        lines.append(f"[{p.get('id', '?')}] {p.get('title', '?')} ({p.get('year', '?')})" + (f" · {au}" if au else ""))
+    return "\n".join(lines)
+
+
+@tool
+async def get_papers(ids: list[str]) -> str:
+    """Fetch FULL details (abstract + ready-made BibTeX) for specific papers in the user's
+    collection, BY ID. After picking relevant IDs from the catalog in the prompt, call
+    get_papers(["C1","C7", ...]) to read their abstracts before citing.
+
+    Args:
+        ids: Collection IDs from the catalog (e.g. ["C1", "C7"]).
+    """
+    pool = _active_collection_ctx.get()
+    by_id = {p.get("id"): p for p in pool if p.get("id")}
+    chosen = [by_id[i] for i in (ids or []) if i in by_id]
+    print(f"\n[TOOL] 📄 get_papers  ids={ids}  matched={len(chosen)}/{len(by_id)}")
+    if not chosen:
+        return json.dumps({"papers": [], "message": "No matching IDs in the collection. Re-check the catalog IDs, or call paper_search if external search is allowed."})
+    await _send_tool_status("Collection", f"Loaded {len(chosen)} paper(s) from collection", "var(--ok)")
+    blocks: list[str] = []
+    for p in chosen:
+        key = _bibkey(p)
+        blocks.append(
+            f"{_format_paper_entry(p, include_abstract=True)}\n  bibkey: {key}\n  bibtex: {_format_bibtex(p, key)}"
+        )
+    return json.dumps({"papers_text": "\n\n".join(blocks), "count": len(chosen)})
 
 
 def _build_references_block(refs: list[dict]) -> tuple[str, list[dict]]:

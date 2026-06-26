@@ -165,6 +165,7 @@ MODEL_MIN_TIER: dict[str, str] = {
     "deepseek/deepseek-v4-pro": "plus",
     "google/gemini-3-flash-preview": "plus",
     "moonshotai/kimi-k2.6": "plus",
+    "z-ai/glm-5.2": "plus",
     "anthropic/claude-sonnet-4.6": "pro",
     "anthropic/claude-sonnet-4-6": "pro",
 }

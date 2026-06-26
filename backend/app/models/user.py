@@ -48,6 +48,11 @@ class User(Base):
     role: Mapped[str | None] = mapped_column(String(50), nullable=True)
     organization: Mapped[str | None] = mapped_column(String(255), nullable=True)
     institution: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Signup attribution — "how did you hear about us?" channel + an optional
+    # free-text detail (e.g. the Instagram influencer's name). Required at the
+    # API/UI layer; nullable here for legacy rows. See migration 034.
+    how_heard: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    referral_detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Review
     has_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # First-run product tour (set true once the user dismisses or completes it)

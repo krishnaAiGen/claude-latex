@@ -218,7 +218,15 @@ async def parse_instruction(state: AgentState) -> dict:
         try:
             return json.loads(t)
         except json.JSONDecodeError:
-            return None
+            pass
+        # Tolerant: the model often wraps the JSON in prose ("Here's the JSON: {…}").
+        # Pull the first balanced {…} object and retry before paying for a Sonnet fallback.
+        if "{" in t and "}" in t:
+            try:
+                return json.loads(t[t.index("{"): t.rindex("}") + 1])
+            except json.JSONDecodeError:
+                return None
+        return None
 
     classification = _try_parse(raw)
 

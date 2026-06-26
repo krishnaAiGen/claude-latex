@@ -48,6 +48,7 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "google/gemini-3.5-flash": (1.50, 9.00),
     "moonshotai/kimi-k2": (0.75, 3.50),
     "moonshotai/kimi-k2.6": (0.75, 3.50),  # placeholder — confirm at OpenRouter before relying on cost telemetry
+    "z-ai/glm-5.2": (0.60, 2.20),  # placeholder — confirm at OpenRouter before relying on cost telemetry
 }
 
 # Tiered pricing — rate changes at a per-request input-token threshold.

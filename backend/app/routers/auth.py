@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timezone
+from typing import Literal
 
 import sentry_sdk
 
@@ -59,6 +60,8 @@ def _user_dict(user, credits_remaining: float | None = None) -> dict:
         "role": user.role,
         "organization": user.organization,
         "institution": user.institution,
+        "how_heard": user.how_heard,
+        "referral_detail": user.referral_detail,
         # Billing — frontend gates on these
         "plan": user.plan,
         # Two-bucket credits: spendable balance + the breakdown.
@@ -79,6 +82,12 @@ router = APIRouter()
 
 # ─── Sign-up with email OTP verification ─────────────────────────────────────
 
+# "How did you hear about us?" channels. Canonical lowercase slugs, mirrored in
+# the frontend signup select. `referral_detail` carries the optional free-text
+# detail (e.g. the Instagram influencer's name).
+HowHeard = Literal["linkedin", "twitter", "instagram", "friends", "google", "other"]
+
+
 class SignupRequest(BaseModel):
     email: EmailStr
     password: str
@@ -86,6 +95,8 @@ class SignupRequest(BaseModel):
     organization: str = Field(min_length=1, max_length=255)
     role: str = Field(min_length=1, max_length=50)
     institution: str | None = Field(default=None, max_length=255)
+    how_heard: HowHeard
+    referral_detail: str | None = Field(default=None, max_length=255)
 
 
 @router.post("/auth/signup")
@@ -116,6 +127,8 @@ async def signup(request: Request, body: SignupRequest, db: AsyncSession = Depen
     user.role = body.role
     if body.institution:
         user.institution = body.institution
+    user.how_heard = body.how_heard
+    user.referral_detail = body.referral_detail
     # set_otp() below commits in the same transaction, so the profile fields land too.
     otp = await set_otp(db, user)
     send_otp_email(body.email, otp, body.name)
@@ -468,6 +481,11 @@ class OnboardingRequest(BaseModel):
     role: str = Field(min_length=1, max_length=50)
     organization: str = Field(min_length=1, max_length=255)
     institution: str | None = None
+    # Optional here (unlike SignupRequest where it's required): /auth/onboarding is
+    # shared by the signup org-step AND the settings profile editor. The signup UI
+    # enforces "required" client-side; profile edits legitimately omit it.
+    how_heard: HowHeard | None = None
+    referral_detail: str | None = Field(default=None, max_length=255)
 
 
 @router.post("/auth/onboarding")
@@ -482,6 +500,11 @@ async def complete_onboarding(
     db_user.role = body.role
     db_user.organization = body.organization
     db_user.institution = body.institution
+    # Only set on the signup/onboarding path (which sends how_heard). A settings
+    # profile edit omits it — don't overwrite the captured value with None.
+    if body.how_heard is not None:
+        db_user.how_heard = body.how_heard
+        db_user.referral_detail = body.referral_detail
     db_user.onboarding_completed = True
     await db.commit()
     await db.refresh(db_user)

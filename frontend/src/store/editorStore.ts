@@ -304,6 +304,15 @@ interface EditorStore {
   paraphraserParams: ParaphraserParams;
   setParaphraserEnabled: (on: boolean) => void;
   setParaphraserParams: (patch: Partial<ParaphraserParams>) => void;
+  // Editor reasoning control, sent with each chat_message. 3-state:
+  //   on=reason on every call, off=none, hybrid=each mode's natural placement.
+  // Default "hybrid". Persisted to localStorage.
+  reasoningMode: "on" | "off" | "hybrid";
+  setReasoningMode: (m: "on" | "off" | "hybrid") => void;
+  // Editor edit mode: manual (per-edit Accept/Reject) | autonomous (gather + batched
+  // edits, fewer/larger Accept cards). Sent with each chat_message. Default "manual".
+  editMode: "manual" | "autonomous";
+  setEditMode: (m: "manual" | "autonomous") => void;
   // Transient in-flight Mode 1 paraphrase, surfaced by ParaphraseReviewBanner.
   paraphrase: ParaphraseState | null;
   setParaphrase: (p: ParaphraseState | null) => void;
@@ -685,6 +694,24 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (typeof window !== "undefined") localStorage.setItem("paraphraserParams", JSON.stringify(next));
       return { paraphraserParams: next };
     }),
+  // Editor reasoning control — default "off" (fastest; users opt into precision).
+  reasoningMode:
+    (typeof window !== "undefined"
+      ? (localStorage.getItem("reasoningMode") as "on" | "off" | "hybrid" | null)
+      : null) || "off",
+  setReasoningMode: (m) => {
+    if (typeof window !== "undefined") localStorage.setItem("reasoningMode", m);
+    set({ reasoningMode: m });
+  },
+  // Editor edit mode — default "autonomous" (gather + batched edits, faster).
+  editMode:
+    (typeof window !== "undefined"
+      ? (localStorage.getItem("editMode") as "manual" | "autonomous" | null)
+      : null) || "autonomous",
+  setEditMode: (m) => {
+    if (typeof window !== "undefined") localStorage.setItem("editMode", m);
+    set({ editMode: m });
+  },
   paraphrase: null,
   setParaphrase: (p) => set({ paraphrase: p }),
   appendParaphraseResult: (chunk) =>
