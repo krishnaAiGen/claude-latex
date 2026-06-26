@@ -28,6 +28,7 @@ def _wants_reasoning(model: str) -> bool:
         ("v4" in ml and "deepseek" in ml)
         or "gemini-3.1-pro" in ml
         or "gemini-3.5-flash" in ml
+        or "glm-5.2" in ml
     )
 
 

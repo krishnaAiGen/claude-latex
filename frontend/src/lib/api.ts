@@ -222,6 +222,7 @@ export async function* openChatStream(
 
 export async function signupApi(body: {
   email: string; password: string; name?: string; organization: string; role: string; institution?: string;
+  how_heard: string; referral_detail?: string;
 }) {
   const res = await fetch(`${API_BASE}/api/auth/signup`, {
     method: "POST",
@@ -979,7 +980,7 @@ export async function markTourSeen() {
   return res.json();
 }
 
-export async function submitOnboarding(data: { role: string; organization: string; institution?: string }) {
+export async function submitOnboarding(data: { role: string; organization: string; institution?: string; how_heard?: string; referral_detail?: string }) {
   const res = await fetch(`${API_BASE}/api/auth/onboarding`, { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify(data) });
   check401(res); if (!res.ok) throw new Error("Failed to save onboarding"); return res.json();
 }

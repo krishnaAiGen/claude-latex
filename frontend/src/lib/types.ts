@@ -34,6 +34,7 @@ export const AVAILABLE_MODELS: ModelOption[] = [
   { id: "openai/gpt-4.1-nano", name: "GPT-4.1 Nano", tier: "Medium", inputPrice: "$0.10", outputPrice: "$0.40", reasoningScore: 1, speedScore: 3, minTier: "free" },
   { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabledInModes: ["writing", "research"], minTier: "plus" },
   { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true, reasoningScore: 1, speedScore: 3, minTier: "plus" },
+  { id: "z-ai/glm-5.2", name: "GLM 5.2", tier: "Medium", inputPrice: "$0.60", outputPrice: "$2.20", reasoning: true, reasoningScore: 2, speedScore: 2, minTier: "plus" },
   { id: "google/gemini-3-flash-preview", name: "Gemini 3 Flash Preview", tier: "Medium", inputPrice: "$0.50", outputPrice: "$3", disabledInModes: ["review"], reasoningScore: 1, speedScore: 3, minTier: "plus" },
   { id: "google/gemini-3.1-pro-preview", name: "Gemini 3.1 Pro Preview", tier: "Best", inputPrice: "$2–$4", outputPrice: "$12–$18", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 3, speedScore: 2, minTier: "pro" },
   { id: "google/gemini-3.5-flash", name: "Gemini 3.5 Flash", tier: "Medium", inputPrice: "$1.50", outputPrice: "$9", reasoning: true, disabledInModes: ["research", "review"], reasoningScore: 2, speedScore: 3, minTier: "plus" },

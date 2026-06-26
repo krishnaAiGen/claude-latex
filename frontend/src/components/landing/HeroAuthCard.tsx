@@ -16,6 +16,8 @@ type AuthUser = {
   role?: string | null;
   organization?: string | null;
   institution?: string | null;
+  how_heard?: string | null;
+  referral_detail?: string | null;
 };
 
 function isValidEmail(email: string): boolean {
@@ -174,6 +176,8 @@ export default function HeroAuthCard() {
   const [org, setOrg] = useState("");
   const [orgRole, setOrgRole] = useState("");
   const [institution, setInstitution] = useState("");
+  const [howHeard, setHowHeard] = useState("");
+  const [referralDetail, setReferralDetail] = useState("");
   const [otp, setOtp] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -194,6 +198,8 @@ export default function HeroAuthCard() {
     setOrg(authUser.organization || "");
     setOrgRole(authUser.role || "");
     setInstitution(authUser.institution || "");
+    setHowHeard(authUser.how_heard || "");
+    setReferralDetail(authUser.referral_detail || "");
     setMode("signup");
     setAuthStep("org");
     setCompleteProfile(true);
@@ -293,6 +299,7 @@ export default function HeroAuthCard() {
     if (authStep === "org") {
       if (!org.trim()) { setErr("Tell us your organization to continue"); return; }
       if (!orgRole) { setErr("Select your role to continue"); return; }
+      if (!howHeard) { setErr("Let us know how you heard about us"); return; }
       setLoading(true);
       try {
         if (completeProfile) {
@@ -302,6 +309,8 @@ export default function HeroAuthCard() {
             role: orgRole,
             organization: org.trim(),
             institution: institution.trim() || undefined,
+            how_heard: howHeard,
+            referral_detail: referralDetail.trim() || undefined,
           });
           const stored = useEditorStore.getState();
           if (result?.user && stored.user && stored.token) {
@@ -317,6 +326,8 @@ export default function HeroAuthCard() {
             organization: org.trim(),
             role: orgRole,
             institution: institution.trim() || undefined,
+            how_heard: howHeard,
+            referral_detail: referralDetail.trim() || undefined,
           });
           setOtp("");
           setAuthStep("otp");
@@ -339,7 +350,7 @@ export default function HeroAuthCard() {
         setErr(e instanceof Error ? e.message : "Verification failed");
       } finally { setLoading(false); }
     }
-  }, [mode, authStep, email, password, name, org, orgRole, institution, otp, newPassword, confirmPassword, completeProfile, setAuth, redirectAfterAuth, goAfterAuth, router]);
+  }, [mode, authStep, email, password, name, org, orgRole, institution, howHeard, referralDetail, otp, newPassword, confirmPassword, completeProfile, setAuth, redirectAfterAuth, goAfterAuth, router]);
 
   // Skip the "Welcome back" short-circuit when we're mid-completion: a Google OAuth
   // user is technically logged in (setAuth already fired) but still owes us their org
@@ -635,6 +646,35 @@ export default function HeroAuthCard() {
               placeholder="e.g. MIT, Stanford University"
             />
           </label>
+          <label style={{ display: "block", marginBottom: howHeard === "instagram" ? 14 : 0 }}>
+            <div style={fieldLabelStyle}>
+              How did you hear about us? <span style={{ color: "var(--err)" }}>*</span>
+            </div>
+            <select
+              style={{ ...fieldInputStyle, appearance: "none", cursor: "pointer" }}
+              value={howHeard}
+              onChange={(e) => { setHowHeard(e.target.value); if (e.target.value !== "instagram") setReferralDetail(""); }}
+            >
+              <option value="" disabled>Select an option…</option>
+              <option value="linkedin">LinkedIn</option>
+              <option value="twitter">Twitter / X</option>
+              <option value="instagram">Instagram</option>
+              <option value="friends">Friends</option>
+              <option value="google">Google</option>
+              <option value="other">Other</option>
+            </select>
+          </label>
+          {howHeard === "instagram" && (
+            <label className="fadein" style={{ display: "block", marginBottom: 0 }}>
+              <div style={fieldLabelStyle}>Influencer name (optional)</div>
+              <input
+                style={fieldInputStyle}
+                value={referralDetail}
+                onChange={(e) => setReferralDetail(e.target.value)}
+                placeholder="e.g. @username or full name"
+              />
+            </label>
+          )}
         </div>
       )}
 
