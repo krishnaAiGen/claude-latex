@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2, BookOpen, Library, Brain, Zap, Hand } from "lucide-react";
+import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2, BookOpen, Library, SlidersHorizontal } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import {
@@ -85,6 +85,29 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     useEditorStore();
   // Collections (/research mentions) are editor+ only — commenters/viewers can't cite them.
   const { canUseCollections } = useEntitlements();
+
+  // Config popover (consolidates reasoning + edit mode + @/​/ inserts).
+  const [configOpen, setConfigOpen] = useState(false);
+  const configRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!configOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (configRef.current && !configRef.current.contains(e.target as Node)) setConfigOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [configOpen]);
+
+  // Insert text (e.g. "@scholar ", "/research/") at the textarea cursor.
+  const insertAtCursor = useCallback((text: string) => {
+    const ta = textareaRef.current;
+    const cursor = ta?.selectionStart ?? input.length;
+    const before = input.slice(0, cursor);
+    const sep = before && !before.endsWith(" ") && !before.endsWith("\n") ? " " : "";
+    setInput(before + sep + text + input.slice(cursor));
+    setConfigOpen(false);
+    setTimeout(() => ta?.focus(), 0);
+  }, [input]);
 
   // Fetch the user's research projects once. The list rarely changes between sends,
   // and reloading on every keystroke would thrash the API. Skip entirely for roles
@@ -801,77 +824,119 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
         )}
       </div>
 
-      {/* Hint + attach */}
+      {/* Footer: attach + a single Config popover (reasoning · edit mode · @/ inserts) */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6, fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
         <button
           onClick={() => fileInputRef.current?.click()}
           disabled={uploading || isAgentProcessing || disabled}
           title={disabled ? (disabledReason || "AI is not available") : "Attach PDF or image"}
           className="hover:opacity-80 disabled:opacity-40"
-          style={{
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: 4,
-            fontSize: 11,
-            padding: "3px 8px",
-            borderRadius: 4,
-            border: "1px solid var(--rule)",
-            background: "var(--bg-3)",
-            color: "var(--ink-2)",
-          }}
+          style={footerBtnStyle}
         >
           <Paperclip size={13} style={{ color: "var(--ink-1)" }} />
           <span>Attach</span>
         </button>
-        {/* Reasoning control — cycles Hybrid → On → Off. Sent with each chat send;
-            controls model chain-of-thought (precision ↔ speed). Default Hybrid. */}
-        <button
-          onClick={() => setReasoningMode(reasoningMode === "hybrid" ? "on" : reasoningMode === "on" ? "off" : "hybrid")}
-          title="Reasoning: Hybrid = each mode's natural placement · On = always reason (precise, slower) · Off = no reasoning (faster)"
-          className="hover:opacity-80"
-          style={{
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: 4,
-            fontSize: 11,
-            padding: "3px 8px",
-            borderRadius: 4,
-            border: "1px solid var(--rule)",
-            background: "var(--bg-3)",
-            color: reasoningMode === "off" ? "var(--ink-3)" : "var(--ink-2)",
-          }}
-        >
-          <Brain size={13} style={{ color: reasoningMode === "off" ? "var(--ink-4)" : "var(--accent)" }} />
-          <span>Reasoning: {reasoningMode === "hybrid" ? "Hybrid" : reasoningMode === "on" ? "On" : "Off"}</span>
-        </button>
-        {/* Edit mode — Manual (per-edit Accept) ⇄ Autonomous (gathers + batches edits, faster). */}
-        <button
-          onClick={() => setEditMode(editMode === "manual" ? "autonomous" : "manual")}
-          title="Manual = review each edit · Autonomous = plans, searches in parallel, and batches edits (fewer Accept cards, faster)"
-          className="hover:opacity-80"
-          style={{
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: 4,
-            fontSize: 11,
-            padding: "3px 8px",
-            borderRadius: 4,
-            border: "1px solid var(--rule)",
-            background: "var(--bg-3)",
-            color: "var(--ink-2)",
-          }}
-        >
-          {editMode === "autonomous"
-            ? <Zap size={13} style={{ color: "var(--accent)" }} />
-            : <Hand size={13} style={{ color: "var(--ink-2)" }} />}
-          <span>{editMode === "autonomous" ? "Autonomous" : "Manual"}</span>
-        </button>
-        <span style={{ color: "var(--ink-4)" }}><span className="kbd" style={{ fontSize: 9 }}>@</span> tools</span>
-        <span style={{ color: "var(--ink-4)" }}><span className="kbd" style={{ fontSize: 9 }}>/</span> research</span>
+
+        <div ref={configRef} style={{ position: "relative" }}>
+          <button
+            onClick={() => setConfigOpen((o) => !o)}
+            title="Config — reasoning, edit mode, and tools"
+            className="hover:opacity-80"
+            style={{ ...footerBtnStyle, background: configOpen ? "color-mix(in oklab, var(--accent) 12%, var(--bg-3))" : "var(--bg-3)" }}
+          >
+            <SlidersHorizontal size={13} style={{ color: "var(--accent)" }} />
+            <span>Config</span>
+          </button>
+
+          {configOpen && (
+            <div
+              className="card animate-fadeIn"
+              style={{ position: "absolute", left: 0, bottom: "calc(100% + 6px)", width: 250, padding: 0, zIndex: 50, overflow: "hidden", fontFamily: "var(--font-ui)" }}
+            >
+              <ConfigSection label="Edit mode">
+                <Segmented
+                  options={[{ v: "manual", label: "Manual" }, { v: "autonomous", label: "Autonomous", badge: "beta" }]}
+                  value={editMode}
+                  onChange={(v) => setEditMode(v as "manual" | "autonomous")}
+                />
+              </ConfigSection>
+              <ConfigSection label="Reasoning">
+                <Segmented
+                  options={[{ v: "off", label: "Off" }, { v: "hybrid", label: "Hybrid" }, { v: "on", label: "On" }]}
+                  value={reasoningMode}
+                  onChange={(v) => setReasoningMode(v as "on" | "off" | "hybrid")}
+                />
+              </ConfigSection>
+              <ConfigSection label="Insert" last>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button onClick={() => insertAtCursor("@scholar ")} className="hover:opacity-80" style={insertBtnStyle} title="Search papers to cite (Semantic Scholar)">
+                    <BookOpen size={12} style={{ color: "var(--accent)" }} /> @ Scholar
+                  </button>
+                  {canUseCollections && (
+                    <button onClick={() => insertAtCursor("/research/")} className="hover:opacity-80" style={insertBtnStyle} title="Cite from a saved research collection">
+                      <Library size={12} style={{ color: "var(--accent)" }} /> / Research
+                    </button>
+                  )}
+                </div>
+              </ConfigSection>
+            </div>
+          )}
+        </div>
       </div>
+    </div>
+  );
+}
+
+// ── Config popover building blocks ──────────────────────────────────────────────
+const footerBtnStyle: React.CSSProperties = {
+  cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: 11,
+  padding: "3px 8px", borderRadius: 4, border: "1px solid var(--rule)", background: "var(--bg-3)", color: "var(--ink-2)",
+};
+const insertBtnStyle: React.CSSProperties = {
+  cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: 11,
+  padding: "4px 8px", borderRadius: 4, border: "1px solid var(--rule)", background: "var(--bg-3)", color: "var(--ink-2)",
+};
+
+function ConfigSection({ label, last, children }: { label: string; last?: boolean; children: React.ReactNode }) {
+  return (
+    <div style={{ padding: "10px 12px", borderBottom: last ? "none" : "1px solid var(--rule)" }}>
+      <div style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase", marginBottom: 7 }}>{label}</div>
+      {children}
+    </div>
+  );
+}
+
+// Themed segmented control — the active option gets an accent fill (per the app's
+// established selection style), not a bare chip.
+function Segmented({ options, value, onChange }: {
+  options: { v: string; label: string; badge?: string }[];
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div style={{ display: "flex", gap: 4, background: "var(--bg-2)", borderRadius: 6, padding: 2 }}>
+      {options.map((o) => {
+        const active = o.v === value;
+        return (
+          <button
+            key={o.v}
+            onClick={() => onChange(o.v)}
+            className="hover:opacity-90"
+            style={{
+              flex: 1, cursor: "pointer", fontSize: 11, fontWeight: active ? 600 : 400,
+              padding: "4px 6px", borderRadius: 4, border: "none",
+              background: active ? "var(--accent)" : "transparent",
+              color: active ? "#fff" : "var(--ink-2)",
+              display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
+            }}
+          >
+            {o.label}
+            {o.badge && (
+              <span style={{ fontSize: 8, textTransform: "uppercase", letterSpacing: ".04em", padding: "1px 3px", borderRadius: 3, background: active ? "rgba(255,255,255,.22)" : "color-mix(in oklab, var(--accent) 16%, transparent)", color: active ? "#fff" : "var(--accent)" }}>{o.badge}</span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }

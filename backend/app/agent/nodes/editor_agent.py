@@ -72,16 +72,19 @@ _ANTIHALLUCINATION = """Anti-hallucination (citations):
 - Never fabricate numbers, datasets, or results. When unsure, write less."""
 
 _COLLECTION_NOTE = (
-    "Citation corpus: the user referenced specific collection(s) via /research/...; "
-    "those papers (shown below the instruction) are the ONLY corpus you may cite this "
-    "turn. Use collection_search over them if the listing is title-only. Do NOT call "
-    "paper_search unless the user explicitly authorizes widening to the web.\n\n"
+    "Citation corpus: the user referenced specific collection(s) via /research/.... The "
+    "COLLECTION CATALOG (title + ID) is shown below the instruction — it is the ONLY corpus "
+    "you may cite this turn. Pick the relevant IDs and call get_papers([\"C1\", ...]) to read "
+    "their abstracts before citing. Do NOT call paper_search unless the user explicitly "
+    "authorizes widening to the web.\n\n"
     + _ANTIHALLUCINATION
 )
 _INDEX_FIRST_NOTE = (
-    "Citation corpus: this project has a curated Paper Index (the user's own library). "
-    "Call collection_search FIRST for each citation need; only fall back to paper_search "
-    "(global Semantic Scholar) for genuine gaps the index doesn't cover.\n\n"
+    "Citation corpus: this project has a curated Paper Index (the user's own library), shown "
+    "as a COLLECTION CATALOG (title + ID) below the instruction. For each citation need: pick "
+    "the relevant IDs from the catalog and call get_papers([\"C1\", ...]) to read their "
+    "abstracts, then cite. Only fall back to paper_search (global Semantic Scholar) for genuine "
+    "gaps the catalog doesn't cover.\n\n"
     + _ANTIHALLUCINATION
 )
 _WEB_NOTE = (
@@ -113,8 +116,16 @@ How to work (AUTONOMOUS — batch everything):
 
 If the request needs no file change, just answer in prose."""
 
-_PLAN_SYSTEM = """You plan an autonomous LaTeX editing task. Decide whether literature search is needed and, if so, up to 4 focused search queries. Respond with ONLY a JSON object, no prose:
-{"needs_search": true|false, "queries": ["query 1", "query 2"]}"""
+_PLAN_SYSTEM = """You plan an autonomous LaTeX editing task. You are given the instruction and the EXISTING COLLECTION CATALOG (one line per saved paper: `id | title (year) · authors`).
+
+Two decisions:
+1. SELECT: from the catalog, choose the ids of papers relevant to the instruction (semantic relevance — pick as many or as few as the task needs; [] if none fit or none are needed). Their abstracts + BibTeX will be fetched and used.
+2. SEARCH: decide whether an EXTERNAL literature search is still needed to fill genuine gaps the selected papers don't cover, and if so give up to 4 focused queries.
+- If the selected collection papers already cover the request (e.g. "cite from existing papers", or the topic is well represented), set needs_search=false.
+- If the user said NOT to search externally (e.g. "don't search the web", "only use my collection"), ALWAYS set needs_search=false regardless of coverage.
+- Only set needs_search=true to fill genuine gaps or for a brand-new topic the collection doesn't cover.
+Respond with ONLY a JSON object, no prose:
+{"selected_ids": ["C1", "C4"], "needs_search": true|false, "queries": ["query 1", "query 2"]}"""
 
 _AUTONOMOUS_NOTE = (
     "AUTONOMOUS mode: the papers below were already found for you — cite ONLY these, using "
@@ -127,27 +138,19 @@ _AUTONOMOUS_NOTE_NOSEARCH = (
 )
 
 
-def _bibkey(p: dict) -> str:
-    """firstauthorlastname+year, ascii-safe (e.g. 'naik2022'). Falls back to a hash-ish stub."""
-    authors = (p.get("authors") or "").strip()
-    first = authors.split(",")[0].split(" and ")[0].strip() if authors else ""
-    last = first.split()[-1] if first else "ref"
-    last = re.sub(r"[^a-zA-Z]", "", last).lower() or "ref"
-    year = re.sub(r"[^0-9]", "", str(p.get("year") or "")) or "0000"
-    return f"{last}{year}"
-
-
 def _format_corpus(papers: list[dict]) -> str:
-    """Render gathered papers into the corpus_block that _build_human_message injects."""
+    """Render the SELECTED papers into the corpus_block that _build_human_message injects.
+    Each paper carries a ready-made BibTeX entry the model should copy verbatim. (_bibkey /
+    _format_bibtex live in tool_agent so manual `get_papers` and this share one impl.)"""
     if not papers:
         return ""
     lines = [
-        "Papers found for this task (cite ONLY these; use the exact bibkey for \\cite AND the "
-        ".bib entry):",
+        "Papers found for this task (cite ONLY these; use the exact bibkey for \\cite, and copy "
+        "the provided `bibtex:` entry VERBATIM into references.bib):",
     ]
     used: set[str] = set()
     for p in papers:
-        key = _bibkey(p)
+        key = _ta._bibkey(p)
         while key in used:  # de-dup colliding keys
             key += "a"
         used.add(key)
@@ -159,12 +162,16 @@ def _format_corpus(papers: list[dict]) -> str:
         ab = (p.get("abstract") or "").strip()
         if ab:
             lines.append(f"  abstract: {ab[:500]}")
+        lines.append(f"  bibtex: {_ta._format_bibtex(p, key)}")
     return "\n".join(lines) + "\n\n---"
 
 
 async def _gather_papers(state: AgentState, model: str, reasoning: bool | None) -> list[dict]:
-    """Plan search queries (1 NON-streaming LLM call — its JSON must never reach chat) then
-    run them concurrently. Returns the deduped papers (or [])."""
+    """Collection-first gather for autonomous mode. Seeds from the project's existing Paper
+    Index, lets the plan decide whether external search is even needed (the collection may
+    already cover the request), runs external search ONLY for gaps, persists newly-found
+    papers back to the index, and returns the merged corpus. The plan is a NON-streaming
+    call so its JSON never reaches chat."""
     from app.services.usage_tracker import track_llm_response
     from app.services.paper_search import search_semantic_scholar_bulk
     from app.agent.session_logger import get_session_logger
@@ -173,16 +180,27 @@ async def _gather_papers(state: AgentState, model: str, reasoning: bool | None) 
     slog.node("autonomous_plan")
     instruction = state.get("user_instruction", "")
     latex = (state.get("latex_content") or "")[:4000]
+    project_id = state.get("project_id") or ""
 
+    # ── Stage 1: SELECT. Show the LLM the cheap title+ID catalog of the existing collection
+    # and let it pick the relevant IDs + decide whether external search is still needed. ──
+    try:
+        index_papers = await _ta._load_project_index(project_id) if project_id else []
+    except Exception as e:
+        slog.log_error(f"index load failed: {e!r}")
+        index_papers = []
+    catalog_block = ""
+    if index_papers:
+        catalog_block = f"\n\nEXISTING COLLECTION CATALOG (id | title — pick relevant ids; search externally only for gaps):\n{_ta._format_catalog(index_papers)}"
+
+    selected_ids: list[str] = []
     queries: list[str] = []
     try:
         plan_llm = _build_llm(model, reasoning=reasoning)
         slog.log_llm_call(model, round_num=0)
-        # NON-streaming ainvoke (not stream_with_tracking) so the raw plan JSON is never
-        # streamed to the chat. Bill it manually like parse_instruction does.
         resp = await plan_llm.ainvoke(
             [SystemMessage(content=_PLAN_SYSTEM),
-             HumanMessage(content=f"INSTRUCTION:\n{instruction}\n\nDOCUMENT (start):\n{latex}")]
+             HumanMessage(content=f"INSTRUCTION:\n{instruction}\n\nDOCUMENT (start):\n{latex}{catalog_block}")]
         )
         await track_llm_response("writing", "autonomous_plan", model, resp)
         txt = (getattr(resp, "content", "") or "").strip()
@@ -191,31 +209,44 @@ async def _gather_papers(state: AgentState, model: str, reasoning: bool | None) 
         if "{" in txt:  # tolerate prose around the JSON
             txt = txt[txt.index("{"): txt.rindex("}") + 1]
         data = json.loads(txt)
+        selected_ids = [str(i) for i in (data.get("selected_ids") or []) if isinstance(i, (str, int))]
         if data.get("needs_search"):
             queries = [q for q in (data.get("queries") or []) if isinstance(q, str) and q.strip()][:4]
     except Exception as e:
         slog.log_error(f"autonomous plan failed: {e!r}")
 
-    if not queries:
-        return []
+    # Stage 2: keep only the SELECTED collection papers (capped corpus, not the whole index).
+    by_id = {p.get("id"): p for p in index_papers if p.get("id")}
+    selected = [by_id[i] for i in selected_ids if i in by_id]
+    slog.log_tool_result("collection_select", f"{len(selected)} of {len(index_papers)} collection papers selected")
 
-    slog.log_tool_call("parallel_search", {"queries": queries})
-    results = await asyncio.gather(
-        *[search_semantic_scholar_bulk(q, limit=8) for q in queries],
-        return_exceptions=True,
-    )
-    papers: list[dict] = []
-    seen: set[str] = set()
-    for r in results:
-        if isinstance(r, Exception):
-            continue
-        for p in (r or []):
-            t = (p.get("title") or "").strip().lower()
-            if t and t not in seen:
-                seen.add(t)
-                papers.append(p)
-    slog.log_tool_result("parallel_search", f"{len(papers)} unique papers from {len(queries)} queries")
-    return papers
+    # ── External search ONLY for gaps the collection doesn't cover. ──
+    external: list[dict] = []
+    if queries:
+        slog.log_tool_call("parallel_search", {"queries": queries})
+        results = await asyncio.gather(
+            *[search_semantic_scholar_bulk(q, limit=8) for q in queries],
+            return_exceptions=True,
+        )
+        have = {(p.get("title") or "").strip().lower() for p in selected}
+        for r in results:
+            if isinstance(r, Exception):
+                continue
+            for p in (r or []):
+                t = (p.get("title") or "").strip().lower()
+                if t and t not in have:
+                    have.add(t)
+                    external.append(p)
+        slog.log_tool_result("parallel_search", f"{len(external)} new papers from {len(queries)} queries")
+        # Grow the collection with the new web results (idempotent upsert).
+        if project_id and external:
+            try:
+                await _ta._save_papers_to_index(project_id, external)
+            except Exception as e:
+                slog.log_error(f"index save failed: {e!r}")
+
+    # Selected collection papers first, then the new external papers (capped corpus).
+    return selected + external
 
 
 async def autonomous_gather(state: AgentState) -> dict:
@@ -331,22 +362,29 @@ async def editor_agent(state: AgentState) -> dict:
         _ta._collection_widen_allowed.set(False)
         system_base = AUTONOMOUS_SYSTEM
     else:
-        # ── Citation mode selection (mirrors tool_agent: collection > index-first > web) ──
+        # ── Citation mode: closed-corpus (/research) > index-first > web. The collection is
+        # shown as a cheap title+ID CATALOG; the model picks IDs and calls get_papers to read
+        # abstracts (stage-1 select → stage-2 fetch), instead of dumping all abstracts. ──
+        _CATALOG_HINT = "COLLECTION CATALOG (title + ID — pick relevant IDs and call get_papers([ids]) to read abstracts):"
         refs = state.get("collection_refs") or []
         corpus_block = ""
         if refs:
             block, pool = _ta._build_references_block(refs)
-            corpus_block = f"{block}\n\n---"
+            corpus_block = block
+            if pool:
+                corpus_block += f"\n\n{_CATALOG_HINT}\n{_ta._format_catalog(pool)}"
+            corpus_block += "\n\n---"
             _ta._active_collection_ctx.set(pool)
             _ta._collection_widen_allowed.set(False)
-            cite_tools = [_ta.paper_search, _ta.collection_search]
+            cite_tools = [_ta.get_papers]
             mode_note = _COLLECTION_NOTE
         else:
             index_pool = await _ta._load_project_index(project_id) if project_id else []
             if index_pool:
                 _ta._active_collection_ctx.set(index_pool)
                 _ta._collection_widen_allowed.set(True)
-                cite_tools = [_ta.paper_search, _ta.collection_search]
+                corpus_block = f"{_CATALOG_HINT}\n{_ta._format_catalog(index_pool)}\n\n---"
+                cite_tools = [_ta.get_papers, _ta.paper_search]
                 mode_note = _INDEX_FIRST_NOTE
             else:
                 _ta._active_collection_ctx.set([])

@@ -694,20 +694,20 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       if (typeof window !== "undefined") localStorage.setItem("paraphraserParams", JSON.stringify(next));
       return { paraphraserParams: next };
     }),
-  // Editor reasoning control — default "hybrid" (each mode's natural placement).
+  // Editor reasoning control — default "off" (fastest; users opt into precision).
   reasoningMode:
     (typeof window !== "undefined"
       ? (localStorage.getItem("reasoningMode") as "on" | "off" | "hybrid" | null)
-      : null) || "hybrid",
+      : null) || "off",
   setReasoningMode: (m) => {
     if (typeof window !== "undefined") localStorage.setItem("reasoningMode", m);
     set({ reasoningMode: m });
   },
-  // Editor edit mode — default "manual" (today's per-edit Accept behavior).
+  // Editor edit mode — default "autonomous" (gather + batched edits, faster).
   editMode:
     (typeof window !== "undefined"
       ? (localStorage.getItem("editMode") as "manual" | "autonomous" | null)
-      : null) || "manual",
+      : null) || "autonomous",
   setEditMode: (m) => {
     if (typeof window !== "undefined") localStorage.setItem("editMode", m);
     set({ editMode: m });
