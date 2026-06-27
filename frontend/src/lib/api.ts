@@ -1115,32 +1115,78 @@ export async function addPaper(projectId: string, data: AddPaperInput): Promise<
   return res.json();
 }
 
-// One result row from the live Semantic Scholar search (manual Search tab).
+// One result card from the live Semantic Scholar search (manual Search tab).
 // Not persisted until the user adds it via addPaper(); shape mirrors the
-// backend search_semantic_scholar_bulk() dicts.
-export interface ExternalPaper {
-  title: string;
-  authors: string;
-  year: number;
-  venue: string;
-  citations: number;
-  abstract: string;
-  doi: string;
-  link: string;
-  snippet: string;
+// backend search_semantic_scholar_ui() dicts.
+export interface ExternalPaperAuthor {
+  name: string;
+  authorId?: string | null;
 }
 
-// Live Semantic Scholar search for the manual Search sub-tab. Searches all
-// fields of study. Paginated via offset for "Load more".
+export interface ExternalPaper {
+  paperId: string;
+  title: string;
+  authors: ExternalPaperAuthor[];
+  year: number | null;
+  publicationDate: string | null;
+  venue: string;
+  citations: number;
+  influentialCitations: number;
+  fieldsOfStudy: string[];
+  tldr: string;
+  abstract: string;
+  doi: string;
+  url: string;
+  pdfUrl: string;
+  hasPdf: boolean;
+  source: string;
+}
+
+export type ExternalSort = "relevance" | "citations" | "recency" | "influential";
+
+export interface ExternalSearchFilters {
+  yearMin?: number | null;
+  yearMax?: number | null;
+  hasPdf?: boolean;
+  fieldsOfStudy?: string[];
+  venue?: string;
+  author?: string;
+}
+
+export interface ExternalSearchResponse {
+  total: number;
+  results: ExternalPaper[];
+  next_cursor: string | null;
+  pool_capped: boolean;
+}
+
+// Live Semantic Scholar search for the manual Search sub-tab. `cursor` is the
+// opaque pagination token returned as `next_cursor`; pass it back for the next
+// page. Filters/sort map to the backend query params.
 export async function searchExternalPapers(
   projectId: string,
   q: string,
-  opts?: { offset?: number; limit?: number },
-): Promise<{ results: ExternalPaper[] }> {
+  opts?: {
+    sort?: ExternalSort;
+    cursor?: string | null;
+    pageSize?: number;
+    filters?: ExternalSearchFilters;
+  },
+): Promise<ExternalSearchResponse> {
   const url = new URL(`${API_BASE}/api/projects/${projectId}/research/search`);
   url.searchParams.set("q", q);
-  if (opts?.offset != null) url.searchParams.set("offset", String(opts.offset));
-  if (opts?.limit != null) url.searchParams.set("limit", String(opts.limit));
+  if (opts?.sort) url.searchParams.set("sort", opts.sort);
+  if (opts?.cursor) url.searchParams.set("cursor", opts.cursor);
+  if (opts?.pageSize != null) url.searchParams.set("page_size", String(opts.pageSize));
+  const f = opts?.filters;
+  if (f) {
+    if (f.yearMin != null) url.searchParams.set("year_min", String(f.yearMin));
+    if (f.yearMax != null) url.searchParams.set("year_max", String(f.yearMax));
+    if (f.hasPdf) url.searchParams.set("has_pdf", "true");
+    if (f.fieldsOfStudy?.length) url.searchParams.set("fields_of_study", f.fieldsOfStudy.join(","));
+    if (f.venue?.trim()) url.searchParams.set("venue", f.venue.trim());
+    if (f.author?.trim()) url.searchParams.set("author", f.author.trim());
+  }
   const res = await fetch(url.toString(), { headers: authHeaders() });
   check401(res);
   if (!res.ok) throw new Error("Search failed");

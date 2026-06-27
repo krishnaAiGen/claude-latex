@@ -60,20 +60,6 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             <Sparkles size={12} /> Research
           </button>
           <button
-            onClick={() => setSubMode("search")}
-            style={{
-              appearance: "none", border: "none", cursor: "pointer",
-              padding: "5px 11px", borderRadius: 6, fontSize: 11.5, fontWeight: 600,
-              display: "inline-flex", alignItems: "center", gap: 5,
-              background: subMode === "search" ? "var(--paper)" : "transparent",
-              color: subMode === "search" ? "var(--ink)" : "var(--ink-3)",
-              boxShadow: subMode === "search" ? "var(--shadow-1)" : "none",
-              transition: "all .15s",
-            }}
-          >
-            <Search size={12} /> Search
-          </button>
-          <button
             onClick={() => setSubMode("read")}
             style={{
               appearance: "none", border: "none", cursor: "pointer",
@@ -86,6 +72,20 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             }}
           >
             <BookOpen size={12} /> Read
+          </button>
+          <button
+            onClick={() => setSubMode("search")}
+            style={{
+              appearance: "none", border: "none", cursor: "pointer",
+              padding: "5px 11px", borderRadius: 6, fontSize: 11.5, fontWeight: 600,
+              display: "inline-flex", alignItems: "center", gap: 5,
+              background: subMode === "search" ? "var(--paper)" : "transparent",
+              color: subMode === "search" ? "var(--ink)" : "var(--ink-3)",
+              boxShadow: subMode === "search" ? "var(--shadow-1)" : "none",
+              transition: "all .15s",
+            }}
+          >
+            <Search size={12} /> Search
           </button>
         </div>
 
