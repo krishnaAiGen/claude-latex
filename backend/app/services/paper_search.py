@@ -51,6 +51,7 @@ async def search_semantic_scholar_bulk(
     open_access_only: bool = False,
     limit: int = 50,
     offset: int = 0,
+    fields_of_study: str | None = "Computer Science",
 ) -> list[dict]:
     """Search Semantic Scholar for papers. Returns up to 100 results with abstracts included.
 
@@ -63,14 +64,18 @@ async def search_semantic_scholar_bulk(
         open_access_only: If True, only return papers with a freely available PDF.
         limit: Number of results (max 100).
         offset: Pagination offset (0 = first batch, 50 = second batch).
+        fields_of_study: Comma-separated SS fields-of-study filter. Defaults to
+            "Computer Science" (the agent's gather behaviour). Pass None to search
+            across every discipline — used by the manual Search tab.
     """
     params: dict = {
         "query": query,
         "fields": _SS_SEARCH_FIELDS,
         "limit": min(limit, 100),
         "offset": offset,
-        "fieldsOfStudy": "Computer Science",
     }
+    if fields_of_study:
+        params["fieldsOfStudy"] = fields_of_study
     if venue:
         params["venue"] = venue
     if min_year or max_year:
@@ -133,6 +138,187 @@ _SS_MATCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search/match"
 _SS_FIELDS = "abstract,url,externalIds,title,venue"
 _SS_SEARCH_FIELDS = "title,authors,year,venue,citationCount,abstract,externalIds,openAccessPdf"
 _OA_WORKS_URL = "https://api.openalex.org/works"
+
+# ─── Rich UI search (manual "Search" tab) ────────────────────────────────────
+# Returns full result cards (tldr, fields of study, dates, influence, PDF) plus
+# the corpus total and a pagination cursor. Kept separate from
+# search_semantic_scholar_bulk so the agent/benchmark paths are untouched.
+
+_SS_UI_FIELDS = (
+    "title,authors,year,publicationDate,venue,citationCount,influentialCitationCount,"
+    "fieldsOfStudy,tldr,abstract,externalIds,openAccessPdf"
+)
+# Non-relevance sorts rank WITHIN the top-N relevance matches. The /paper/search
+# relevance endpoint ignores `sort` (verified empirically), and the bulk endpoint
+# that does sort returns up to 1000/call with no limit — too heavy for a paged
+# UI. Ranking the top-100 relevance hits gives "most cited/recent/influential on
+# this topic", which is what the user wants, in a single API call.
+_SS_SORT_POOL = 100
+
+
+async def _ss_get(url: str, params: dict, headers: dict) -> dict:
+    """One throttled SS GET with a single 429 retry. Returns {} on failure."""
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            await _ss_throttle()
+            resp = await client.get(url, params=params, headers=headers)
+            if resp.status_code == 429:
+                logger.warning("[SS-ui] Rate limited, retrying in 2s")
+                await asyncio.sleep(2)
+                await _ss_throttle()
+                resp = await client.get(url, params=params, headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        logger.error("[SS-ui] Request failed: %s", e)
+        return {}
+
+
+def _source_label(ext: dict, pdf_url: str) -> str:
+    """Short provenance label shown on each card (arXiv / IEEE / Publisher …)."""
+    if ext.get("ArXiv"):
+        return "arXiv"
+    if ext.get("ACL"):
+        return "ACL"
+    if ext.get("PubMedCentral") or ext.get("PMID"):
+        return "PubMed"
+    u = (pdf_url or "").lower()
+    if "ieee" in u:
+        return "IEEE"
+    if "springer" in u:
+        return "Springer Nature"
+    if "arxiv" in u:
+        return "arXiv"
+    if "aclanthology" in u or "aclweb" in u:
+        return "ACL"
+    if pdf_url:
+        return "PDF"
+    if ext.get("DOI") or ext.get("doi"):
+        return "Publisher"
+    return ""
+
+
+def _map_ui_paper(item: dict) -> dict:
+    ext = item.get("externalIds") or {}
+    pdf = item.get("openAccessPdf") or {}
+    pdf_url = pdf.get("url") or ""
+    doi = ext.get("DOI") or ext.get("doi") or ""
+    paper_id = item.get("paperId") or ""
+    ss_url = f"https://www.semanticscholar.org/paper/{paper_id}" if paper_id else ""
+    link = ss_url or pdf_url or (f"https://doi.org/{doi}" if doi else "")
+    return {
+        "paperId": paper_id,
+        "title": item.get("title") or "",
+        "authors": [
+            {"name": a.get("name", ""), "authorId": a.get("authorId")}
+            for a in (item.get("authors") or [])
+        ],
+        "year": item.get("year"),
+        "publicationDate": item.get("publicationDate"),
+        "venue": item.get("venue") or "",
+        "citations": item.get("citationCount") or 0,
+        "influentialCitations": item.get("influentialCitationCount") or 0,
+        "fieldsOfStudy": item.get("fieldsOfStudy") or [],
+        "tldr": (item.get("tldr") or {}).get("text") or "",
+        "abstract": item.get("abstract") or "",
+        "doi": doi,
+        "url": link,
+        "pdfUrl": pdf_url,
+        "hasPdf": bool(pdf_url),
+        "source": _source_label(ext, pdf_url),
+    }
+
+
+async def search_semantic_scholar_ui(
+    query: str,
+    *,
+    sort: str = "relevance",
+    cursor: str | None = None,
+    page_size: int = 10,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    has_pdf: bool = False,
+    fields_of_study: str | None = None,
+    venue: str | None = None,
+    author: str | None = None,
+) -> dict:
+    """Search Semantic Scholar for the manual Search tab.
+
+    Returns ``{total, results, next_cursor, pool_capped}``.
+
+    - ``sort="relevance"`` paginates natively via the opaque ``off:<n>`` cursor.
+    - ``sort`` in {citations, recency, influential} ranks the top ``_SS_SORT_POOL``
+      relevance matches in Python and paginates within them (``pool:<n>`` cursor);
+      ``pool_capped`` is True so the UI can note the depth limit.
+    """
+    q = (query or "").strip()
+    if author and author.strip():
+        # /paper/search has no author facet; fold the name into the query so
+        # results lean toward that author.
+        q = f"{q} {author.strip()}".strip()
+    if not q:
+        return {"total": 0, "results": [], "next_cursor": None, "pool_capped": False}
+
+    headers: dict[str, str] = {"User-Agent": "academic-os/1.0"}
+    if settings.semantic_scholar_api_key:
+        headers["x-api-key"] = settings.semantic_scholar_api_key
+
+    params: dict = {"query": q, "fields": _SS_UI_FIELDS}
+    if fields_of_study:
+        params["fieldsOfStudy"] = fields_of_study
+    if venue:
+        params["venue"] = venue
+    if has_pdf:
+        params["openAccessPdf"] = ""
+    if min_year or max_year:
+        params["year"] = f"{min_year or ''}-{max_year or ''}"
+
+    sorted_mode = sort in ("citations", "recency", "influential")
+
+    if sorted_mode:
+        params["offset"] = 0
+        params["limit"] = _SS_SORT_POOL
+    else:
+        offset = 0
+        if cursor and cursor.startswith("off:"):
+            try:
+                offset = max(0, int(cursor[4:]))
+            except ValueError:
+                offset = 0
+        params["offset"] = offset
+        params["limit"] = min(max(page_size, 1), 100)
+
+    data = await _ss_get(_SS_SEARCH_URL, params, headers)
+    items = data.get("data") or []
+    total = data.get("total") or 0
+    results = [_map_ui_paper(it) for it in items]
+
+    if sorted_mode:
+        if sort == "recency":
+            results.sort(
+                key=lambda r: r.get("publicationDate")
+                or (f"{r['year']}-01-01" if r.get("year") else ""),
+                reverse=True,
+            )
+        elif sort == "influential":
+            results.sort(key=lambda r: r["influentialCitations"], reverse=True)
+        else:  # citations
+            results.sort(key=lambda r: r["citations"], reverse=True)
+
+        start = 0
+        if cursor and cursor.startswith("pool:"):
+            try:
+                start = max(0, int(cursor[5:]))
+            except ValueError:
+                start = 0
+        page = results[start : start + page_size]
+        nxt = start + page_size
+        next_cursor = f"pool:{nxt}" if nxt < len(results) else None
+        return {"total": total, "results": page, "next_cursor": next_cursor, "pool_capped": True}
+
+    nxt = data.get("next")
+    next_cursor = f"off:{nxt}" if nxt is not None else None
+    return {"total": total, "results": results, "next_cursor": next_cursor, "pool_capped": False}
 
 
 def search_google_scholar(

@@ -2,19 +2,20 @@
 
 import { useState } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { Sparkles, BookOpen, FileText, Download } from "lucide-react";
+import { Sparkles, BookOpen, FileText, Download, Search } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import PaperLibrary from "./PaperLibrary";
 import ResearchEditor from "./ResearchEditor";
 import ResearchChat from "./ResearchChat";
 import ReadMode from "./ReadMode";
+import PaperSearchPanel from "./PaperSearchPanel";
 
 interface Props {
   projectId: string;
 }
 
 export default function ResearchModeWrapper({ projectId }: Props) {
-  const [subMode, setSubMode] = useState<"research" | "read">("research");
+  const [subMode, setSubMode] = useState<"research" | "search" | "read">("research");
   const [readingPaperId, setReadingPaperId] = useState<string | null>(null);
   const [highlightPaperId, setHighlightPaperId] = useState<string | null>(null);
   const { currentProjectName, researchPapers } = useEditorStore();
@@ -72,6 +73,20 @@ export default function ResearchModeWrapper({ projectId }: Props) {
           >
             <BookOpen size={12} /> Read
           </button>
+          <button
+            onClick={() => setSubMode("search")}
+            style={{
+              appearance: "none", border: "none", cursor: "pointer",
+              padding: "5px 11px", borderRadius: 6, fontSize: 11.5, fontWeight: 600,
+              display: "inline-flex", alignItems: "center", gap: 5,
+              background: subMode === "search" ? "var(--paper)" : "transparent",
+              color: subMode === "search" ? "var(--ink)" : "var(--ink-3)",
+              boxShadow: subMode === "search" ? "var(--shadow-1)" : "none",
+              transition: "all .15s",
+            }}
+          >
+            <Search size={12} /> Search
+          </button>
         </div>
 
         <div style={{ flex: 1 }} />
@@ -101,6 +116,10 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             onBack={() => setSubMode("research")}
             onSelectPaper={(id) => setReadingPaperId(id)}
           />
+        </div>
+      ) : subMode === "search" ? (
+        <div className="flex-1 overflow-hidden">
+          <PaperSearchPanel projectId={projectId} />
         </div>
       ) : (
         <div className="flex-1 overflow-hidden">
