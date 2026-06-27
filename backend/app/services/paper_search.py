@@ -51,6 +51,7 @@ async def search_semantic_scholar_bulk(
     open_access_only: bool = False,
     limit: int = 50,
     offset: int = 0,
+    fields_of_study: str | None = "Computer Science",
 ) -> list[dict]:
     """Search Semantic Scholar for papers. Returns up to 100 results with abstracts included.
 
@@ -63,14 +64,18 @@ async def search_semantic_scholar_bulk(
         open_access_only: If True, only return papers with a freely available PDF.
         limit: Number of results (max 100).
         offset: Pagination offset (0 = first batch, 50 = second batch).
+        fields_of_study: Comma-separated SS fields-of-study filter. Defaults to
+            "Computer Science" (the agent's gather behaviour). Pass None to search
+            across every discipline — used by the manual Search tab.
     """
     params: dict = {
         "query": query,
         "fields": _SS_SEARCH_FIELDS,
         "limit": min(limit, 100),
         "offset": offset,
-        "fieldsOfStudy": "Computer Science",
     }
+    if fields_of_study:
+        params["fieldsOfStudy"] = fields_of_study
     if venue:
         params["venue"] = venue
     if min_year or max_year:

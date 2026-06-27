@@ -19,6 +19,7 @@ from app.models.user import Project
 from app.services.collaboration import get_member_role
 from app.services import entitlements
 from app.services.s3_store import get_s3, aget_object_bytes, aput_object_bytes
+from app.services.paper_search import search_semantic_scholar_bulk
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,32 @@ async def add_paper(
     if inserted == 0:
         return {"status": "duplicate", "message": "Paper already in collection"}
     return {"status": "added", "paper_id": str(new_id)}
+
+
+@router.get("/projects/{project_id}/research/search")
+async def search_external_papers(
+    project_id: str,
+    q: str = Query(..., min_length=1, description="Keyword query for Semantic Scholar"),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=25, ge=1, le=100),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Live Semantic Scholar search powering the manual 'Search' sub-tab.
+
+    Results are NOT persisted — the user picks which ones to keep via
+    POST .../research/papers. Searches across all fields of study (the agent's
+    gather path stays Computer-Science-only). Gated to owner/editor like the
+    rest of the collection, mirroring the frontend `canUseCollections`.
+    """
+    await _require_research_access(db, project_id, user["id"])
+    results = await search_semantic_scholar_bulk(
+        q.strip(),
+        limit=limit,
+        offset=offset,
+        fields_of_study=None,
+    )
+    return {"results": results}
 
 
 @router.delete("/projects/{project_id}/research/papers/{paper_id}")

@@ -1115,6 +1115,38 @@ export async function addPaper(projectId: string, data: AddPaperInput): Promise<
   return res.json();
 }
 
+// One result row from the live Semantic Scholar search (manual Search tab).
+// Not persisted until the user adds it via addPaper(); shape mirrors the
+// backend search_semantic_scholar_bulk() dicts.
+export interface ExternalPaper {
+  title: string;
+  authors: string;
+  year: number;
+  venue: string;
+  citations: number;
+  abstract: string;
+  doi: string;
+  link: string;
+  snippet: string;
+}
+
+// Live Semantic Scholar search for the manual Search sub-tab. Searches all
+// fields of study. Paginated via offset for "Load more".
+export async function searchExternalPapers(
+  projectId: string,
+  q: string,
+  opts?: { offset?: number; limit?: number },
+): Promise<{ results: ExternalPaper[] }> {
+  const url = new URL(`${API_BASE}/api/projects/${projectId}/research/search`);
+  url.searchParams.set("q", q);
+  if (opts?.offset != null) url.searchParams.set("offset", String(opts.offset));
+  if (opts?.limit != null) url.searchParams.set("limit", String(opts.limit));
+  const res = await fetch(url.toString(), { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Search failed");
+  return res.json();
+}
+
 export async function fetchResearchContent(projectId: string): Promise<{ content: object | null }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/content`, { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to fetch content");
