@@ -5,6 +5,7 @@ Used by both the review pipeline (benchmark_fetch.py) and the editor chat agent 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import logging
 from contextvars import ContextVar
@@ -327,35 +328,89 @@ _SS_PAPER_URL = "https://api.semanticscholar.org/graph/v1/paper/"
 _MAX_PDF_BYTES = 50 * 1024 * 1024  # 50 MB — matches the manual-upload cap.
 
 
-async def resolve_open_access_pdf(doi: str | None, title: str | None) -> str | None:
-    """Find a paper's open-access PDF URL via Semantic Scholar.
+_SS_BATCH_URL = "https://api.semanticscholar.org/graph/v1/paper/batch"
+_ARXIV_RE = re.compile(r"arxiv\.org/(?:abs|pdf)/([0-9]+\.[0-9]+)", re.IGNORECASE)
 
-    Prefers a DOI lookup (exact), then falls back to a closest-title match.
-    Returns the direct PDF URL, or None when no open-access PDF exists. Used by
-    the fetch endpoint for papers that don't already have a stored ``pdf_url``
-    (e.g. agent-indexed rows).
+
+def ss_id_for_paper(doi: str | None, link: str | None) -> str | None:
+    """Build a Semantic Scholar batch ID from a paper's identifiers.
+
+    Returns ``DOI:<doi>`` or ``ARXIV:<id>`` when resolvable, else None (the paper
+    can't be looked up by ID — e.g. agent-generated rows with neither). Title
+    matching is deliberately not used here: it's per-paper (rate-limited) and
+    fuzzy-matches the wrong paper for non-existent titles.
     """
+    if doi and doi.strip():
+        d = doi.strip().replace("https://doi.org/", "").replace("http://doi.org/", "")
+        return f"DOI:{d}"
+    if link:
+        m = _ARXIV_RE.search(link)
+        if m:
+            return f"ARXIV:{m.group(1)}"
+    return None
+
+
+async def batch_open_access_pdf(ids: list[str]) -> dict[str, str | None]:
+    """Look up open-access PDF URLs for many papers via /paper/batch.
+
+    Chunks at the 500-id API limit, one throttled call per chunk. Returns
+    ``{input_id: pdf_url_or_None}`` — None for papers SS can't find or that have
+    no open-access PDF. This is how availability is resolved ahead of time, so the
+    per-click fetch never has to call Semantic Scholar.
+    """
+    if not ids:
+        return {}
     headers: dict[str, str] = {"User-Agent": "academic-os/1.0"}
     if settings.semantic_scholar_api_key:
         headers["x-api-key"] = settings.semantic_scholar_api_key
 
-    if doi and doi.strip():
-        data = await _ss_get(
-            f"{_SS_PAPER_URL}DOI:{doi.strip()}", {"fields": "openAccessPdf"}, headers
-        )
-        url = (data.get("openAccessPdf") or {}).get("url") if data else None
-        if url:
-            return url
+    out: dict[str, str | None] = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i : i + 500]
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                await _ss_throttle()
+                resp = await client.post(
+                    _SS_BATCH_URL,
+                    params={"fields": "externalIds,openAccessPdf"},
+                    json={"ids": chunk},
+                    headers=headers,
+                )
+                if resp.status_code == 429:
+                    logger.warning("[SS-batch] Rate limited, retrying in 2s")
+                    await asyncio.sleep(2)
+                    await _ss_throttle()
+                    resp = await client.post(
+                        _SS_BATCH_URL,
+                        params={"fields": "externalIds,openAccessPdf"},
+                        json={"ids": chunk},
+                        headers=headers,
+                    )
+                resp.raise_for_status()
+                rows = resp.json()
+        except Exception as e:
+            logger.error("[SS-batch] Request failed: %s", e)
+            rows = []
+        # /paper/batch returns a list aligned to the input ids (null for misses).
+        for cid, row in zip(chunk, rows or []):
+            out[cid] = ((row or {}).get("openAccessPdf") or {}).get("url") or None
+    return out
 
-    if title and title.strip():
-        data = await _ss_get(_SS_MATCH_URL, {"query": title.strip(), "fields": "openAccessPdf"}, headers)
-        rows = (data or {}).get("data") or []
-        if rows:
-            url = (rows[0].get("openAccessPdf") or {}).get("url")
-            if url:
-                return url
 
-    return None
+async def resolve_open_access_pdf(doi: str | None) -> str | None:
+    """Resolve a single paper's open-access PDF URL by DOI (exact lookup).
+
+    A per-click fallback for the fetch endpoint when a paper somehow lacks a
+    stored ``pdf_url`` but has a DOI. Returns the direct PDF URL or None. Title
+    matching is intentionally omitted — see ``ss_id_for_paper``.
+    """
+    if not (doi and doi.strip()):
+        return None
+    headers: dict[str, str] = {"User-Agent": "academic-os/1.0"}
+    if settings.semantic_scholar_api_key:
+        headers["x-api-key"] = settings.semantic_scholar_api_key
+    data = await _ss_get(f"{_SS_PAPER_URL}DOI:{doi.strip()}", {"fields": "openAccessPdf"}, headers)
+    return (data.get("openAccessPdf") or {}).get("url") if data else None
 
 
 async def download_pdf_bytes(url: str) -> bytes | None:

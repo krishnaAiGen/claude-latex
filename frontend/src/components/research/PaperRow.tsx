@@ -60,9 +60,11 @@ export default function PaperRow({
     }
   };
 
-  // Show a one-click fetch button when there's no stored PDF yet but the paper
-  // has something to resolve from (a known PDF link or a DOI).
-  const canFetchPdf = !!onFetchPdf && !paper.has_pdf && !!(paper.pdf_url || paper.doi);
+  // Show the one-click fetch button only when an open-access PDF is actually
+  // known to exist (pdf_url populated at save time or by "Find PDFs"). Gating on
+  // pdf_url — not doi — keeps the button off papers that have no PDF, and means
+  // the click just downloads a known URL (no live Semantic Scholar lookup).
+  const canFetchPdf = !!onFetchPdf && !paper.has_pdf && !!paper.pdf_url;
   const sourceColor = SOURCE_COLORS[paper.source || ""] || "var(--ink-3)";
   const firstAuthor = paper.authors.split(",")[0];
   const hasMoreAuthors = paper.authors.includes(",");
@@ -144,24 +146,9 @@ export default function PaperRow({
             <AlertTriangle size={9} /> No PDF
           </span>
         )}
-        {paper.sjr_quartile ? (
-          <span style={{
-            fontSize: 9, padding: "1px 5px", borderRadius: 3, fontFamily: "var(--font-mono)", fontWeight: 600,
-            background: paper.sjr_quartile === "Q1" ? "color-mix(in oklab, var(--ok) 14%, transparent)"
-              : paper.sjr_quartile === "Q2" ? "color-mix(in oklab, var(--accent) 12%, transparent)"
-              : "color-mix(in oklab, var(--ink) 6%, transparent)",
-            color: paper.sjr_quartile === "Q1" ? "var(--ok)"
-              : paper.sjr_quartile === "Q2" ? "var(--accent)"
-              : "var(--ink-3)",
-          }}>
-            {paper.sjr_quartile}
-          </span>
-        ) : null}
-        {paper.sjr != null && (
-          <span style={{ fontSize: 9, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
-            SJR {paper.sjr.toFixed(1)}
-          </span>
-        )}
+        {/* SJR quartile / value badges hidden — the SCImago metadata is currently
+            unreliable, so showing Q1/Q2/SJR would mislead. Re-enable once the
+            venue-ranking lookup is trustworthy. */}
         <span style={{ fontSize: 9.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginLeft: "auto" }}>
           cited by {paper.citations.toLocaleString()}
         </span>

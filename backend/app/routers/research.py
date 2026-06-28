@@ -23,6 +23,8 @@ from app.services.paper_search import (
     search_semantic_scholar_ui,
     resolve_open_access_pdf,
     download_pdf_bytes,
+    ss_id_for_paper,
+    batch_open_access_pdf,
 )
 from app.config import settings
 
@@ -344,7 +346,7 @@ async def fetch_paper_pdf(
 
     pdf_url = (paper.pdf_url or "").strip()
     if not pdf_url:
-        pdf_url = await resolve_open_access_pdf(paper.doi, paper.title) or ""
+        pdf_url = await resolve_open_access_pdf(paper.doi) or ""
     if not pdf_url:
         raise HTTPException(status_code=404, detail="No open-access PDF is available for this paper.")
 
@@ -361,6 +363,61 @@ async def fetch_paper_pdf(
         paper.pdf_url = pdf_url  # cache the resolved URL for next time
     await db.commit()
     return {"status": "fetched", "has_pdf": True}
+
+
+@router.post("/projects/{project_id}/research/papers/refresh-availability")
+async def refresh_pdf_availability(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Populate ``pdf_url`` for the project's papers via a Semantic Scholar batch
+    lookup, so the UI can show a "Get PDF" button only where an open-access PDF
+    actually exists.
+
+    Only checks papers without a stored PDF and without a known ``pdf_url`` yet,
+    and only those resolvable by ID (DOI or arXiv). This is the ahead-of-time
+    availability check that keeps the per-click fetch free of live SS calls.
+    """
+    await _require_research_editor(db, project_id, user["id"])
+
+    rows = (
+        await db.execute(
+            select(ResearchPaper).where(
+                ResearchPaper.project_id == project_id,
+                ResearchPaper.has_pdf.is_(False),
+                ResearchPaper.pdf_url.is_(None),
+            )
+        )
+    ).scalars().all()
+
+    # Group papers by SS batch id (multiple rows can share a DOI/arXiv id).
+    id_to_papers: dict[str, list[ResearchPaper]] = {}
+    for p in rows:
+        sid = ss_id_for_paper(p.doi, p.link)
+        if sid:
+            id_to_papers.setdefault(sid, []).append(p)
+
+    if not id_to_papers:
+        return {"checked": len(rows), "resolvable": 0, "updated": 0}
+
+    resolved = await batch_open_access_pdf(list(id_to_papers.keys()))
+    updated = 0
+    for sid, url in resolved.items():
+        if not url:
+            continue
+        for p in id_to_papers.get(sid, []):
+            p.pdf_url = url
+            updated += 1
+
+    if updated:
+        await db.commit()
+
+    return {
+        "checked": len(rows),
+        "resolvable": sum(len(v) for v in id_to_papers.values()),
+        "updated": updated,
+    }
 
 
 @router.get("/projects/{project_id}/research/papers/{paper_id}/pdf")

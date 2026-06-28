@@ -1249,6 +1249,22 @@ export async function fetchPaperPdfFromSource(
   return res.json();
 }
 
+// Batch-check the project's papers against Semantic Scholar and populate
+// pdf_url for those with an open-access PDF. Lights up the "Get PDF" button for
+// existing / agent-indexed papers without re-indexing. Rate-limit-safe (one SS
+// call per 500 papers).
+export async function refreshPdfAvailability(
+  projectId: string,
+): Promise<{ checked: number; resolvable: number; updated: number }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/refresh-availability`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to refresh PDF availability");
+  return res.json();
+}
+
 export function getPaperStreamUrl(projectId: string, paperId: string): string {
   return `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`;
 }
