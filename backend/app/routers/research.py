@@ -19,7 +19,11 @@ from app.models.user import Project
 from app.services.collaboration import get_member_role
 from app.services import entitlements
 from app.services.s3_store import get_s3, aget_object_bytes, aput_object_bytes
-from app.services.paper_search import search_semantic_scholar_ui
+from app.services.paper_search import (
+    search_semantic_scholar_ui,
+    resolve_open_access_pdf,
+    download_pdf_bytes,
+)
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -122,6 +126,7 @@ async def list_papers(
                 "abstract": p.abstract,
                 "abstract_source": p.abstract_source,
                 "link": p.link,
+                "pdf_url": p.pdf_url,
                 "doi": p.doi,
                 "citations": p.citations,
                 "source": p.source,
@@ -155,6 +160,7 @@ class AddPaperRequest(BaseModel):
     abstract: str | None = None
     abstract_source: str = "none"
     link: str | None = None
+    pdf_url: str | None = None
     doi: str | None = None
     citations: int = 0
 
@@ -185,6 +191,7 @@ async def add_paper(
                 abstract=body.abstract,
                 abstract_source=body.abstract_source,
                 link=body.link,
+                pdf_url=body.pdf_url,
                 doi=body.doi,
                 citations=body.citations,
                 added_by="manual",
@@ -311,6 +318,49 @@ async def upload_paper_pdf(
     paper.has_pdf = True
     await db.commit()
     return {"status": "uploaded", "has_pdf": True}
+
+
+@router.post("/projects/{project_id}/research/papers/{paper_id}/pdf/fetch")
+async def fetch_paper_pdf(
+    project_id: str,
+    paper_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetch the paper's open-access PDF from its source and store it — the
+    one-click alternative to a manual upload.
+
+    Resolution order: the stored ``pdf_url`` (set when saved from search), else a
+    live Semantic Scholar lookup by DOI/title (covers agent-indexed rows). The
+    downloaded file is validated as a real PDF and stored at the same S3 key the
+    manual upload uses, so reading/highlighting/RAG all work identically.
+    """
+    await _require_research_editor(db, project_id, user["id"])
+    paper = await db.get(ResearchPaper, paper_id)
+    if not paper or str(paper.project_id) != project_id:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if paper.has_pdf:
+        return {"status": "exists", "has_pdf": True}
+
+    pdf_url = (paper.pdf_url or "").strip()
+    if not pdf_url:
+        pdf_url = await resolve_open_access_pdf(paper.doi, paper.title) or ""
+    if not pdf_url:
+        raise HTTPException(status_code=404, detail="No open-access PDF is available for this paper.")
+
+    data = await download_pdf_bytes(pdf_url)
+    if not data:
+        raise HTTPException(
+            status_code=422,
+            detail="Couldn't retrieve a PDF from the source (it may require a login or return a landing page).",
+        )
+
+    await aput_object_bytes(_pdf_key(paper_id), data, "application/pdf")
+    paper.has_pdf = True
+    if not paper.pdf_url:
+        paper.pdf_url = pdf_url  # cache the resolved URL for next time
+    await db.commit()
+    return {"status": "fetched", "has_pdf": True}
 
 
 @router.get("/projects/{project_id}/research/papers/{paper_id}/pdf")

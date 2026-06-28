@@ -321,6 +321,70 @@ async def search_semantic_scholar_ui(
     return {"total": total, "results": results, "next_cursor": next_cursor, "pool_capped": False}
 
 
+# ─── Open-access PDF fetch (one-click "Get PDF") ─────────────────────────────
+
+_SS_PAPER_URL = "https://api.semanticscholar.org/graph/v1/paper/"
+_MAX_PDF_BYTES = 50 * 1024 * 1024  # 50 MB — matches the manual-upload cap.
+
+
+async def resolve_open_access_pdf(doi: str | None, title: str | None) -> str | None:
+    """Find a paper's open-access PDF URL via Semantic Scholar.
+
+    Prefers a DOI lookup (exact), then falls back to a closest-title match.
+    Returns the direct PDF URL, or None when no open-access PDF exists. Used by
+    the fetch endpoint for papers that don't already have a stored ``pdf_url``
+    (e.g. agent-indexed rows).
+    """
+    headers: dict[str, str] = {"User-Agent": "academic-os/1.0"}
+    if settings.semantic_scholar_api_key:
+        headers["x-api-key"] = settings.semantic_scholar_api_key
+
+    if doi and doi.strip():
+        data = await _ss_get(
+            f"{_SS_PAPER_URL}DOI:{doi.strip()}", {"fields": "openAccessPdf"}, headers
+        )
+        url = (data.get("openAccessPdf") or {}).get("url") if data else None
+        if url:
+            return url
+
+    if title and title.strip():
+        data = await _ss_get(_SS_MATCH_URL, {"query": title.strip(), "fields": "openAccessPdf"}, headers)
+        rows = (data or {}).get("data") or []
+        if rows:
+            url = (rows[0].get("openAccessPdf") or {}).get("url")
+            if url:
+                return url
+
+    return None
+
+
+async def download_pdf_bytes(url: str) -> bytes | None:
+    """Download an open-access PDF, following redirects.
+
+    The URL points at the publisher/repository host (arXiv, PMC, ACL, …), so it
+    may redirect or serve an HTML landing/login page instead of a raw PDF. Returns
+    bytes only when the response really is a PDF (content-type or %PDF- magic), and
+    None otherwise (caller turns that into a clear error).
+    """
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; academic-os/1.0; +https://www.semanticscholar.org)"}
+    try:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            body = resp.content
+            ctype = resp.headers.get("content-type", "").lower()
+            if "application/pdf" not in ctype and body[:5] != b"%PDF-":
+                logger.info("[pdf-fetch] non-PDF response (%s) from %s", ctype, url[:90])
+                return None
+            if len(body) > _MAX_PDF_BYTES:
+                logger.info("[pdf-fetch] PDF exceeds %d-byte cap: %s", _MAX_PDF_BYTES, url[:90])
+                return None
+            return body
+    except Exception as e:
+        logger.error("[pdf-fetch] download failed for %s: %s", url[:90], e)
+        return None
+
+
 def search_google_scholar(
     query: str,
     num: int = 10,

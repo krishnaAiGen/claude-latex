@@ -1092,6 +1092,7 @@ export interface AddPaperInput {
   abstract?: string | null;
   abstract_source?: string;   // "full" if abstract present, else "none"
   link?: string | null;
+  pdf_url?: string | null;     // open-access PDF source URL (enables one-click fetch)
   doi?: string | null;
   citations?: number;
 }
@@ -1226,6 +1227,26 @@ export async function uploadPaperPdf(projectId: string, paperId: string, file: F
     const err = await res.json().catch(() => ({ detail: "Upload failed" }));
     throw new Error(err.detail || "Failed to upload PDF");
   }
+}
+
+// Fetch a paper's open-access PDF from its source and store it server-side
+// (no manual upload). Resolves the PDF via the stored pdf_url or a live
+// Semantic Scholar lookup. Throws with a readable message when none is found
+// (404) or the source didn't return a real PDF (422).
+export async function fetchPaperPdfFromSource(
+  projectId: string,
+  paperId: string,
+): Promise<{ status: string; has_pdf: boolean }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf/fetch`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to fetch PDF" }));
+    throw new Error(err.detail || "Failed to fetch PDF");
+  }
+  return res.json();
 }
 
 export function getPaperStreamUrl(projectId: string, paperId: string): string {

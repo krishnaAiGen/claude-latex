@@ -24,6 +24,7 @@ class ResearchPaper(Base):
     abstract: Mapped[str | None] = mapped_column(Text, nullable=True)
     abstract_source: Mapped[str] = mapped_column(String(20), nullable=False, default="none")
     link: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pdf_url: Mapped[str | None] = mapped_column(Text, nullable=True)  # open-access PDF source URL
     doi: Mapped[str | None] = mapped_column(String(255), nullable=True)
     citations: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     source: Mapped[str | None] = mapped_column(String(50), nullable=True)  # arXiv, IEEE Xplore, PubMed, etc.

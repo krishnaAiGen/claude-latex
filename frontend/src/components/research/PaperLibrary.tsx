@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown, Lock } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { fetchAllResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
+import { fetchAllResearchPapers, deleteResearchPaper, updatePaper, fetchPaperPdfFromSource } from "@/lib/api";
 import PaperRow from "./PaperRow";
 import UploadPaperModal from "./UploadPaperModal";
 import type { ResearchPaperData } from "@/lib/types";
@@ -132,6 +132,12 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
 
   const handleDelete = async (id: string) => {
     try { await deleteResearchPaper(projectId, id); removeResearchPaper(id); } catch { /* */ }
+  };
+  // Fetch + store the open-access PDF, then refresh so has_pdf flips to true.
+  // Errors propagate to PaperRow, which surfaces them inline (Retry PDF).
+  const handleFetchPdf = async (paper: ResearchPaperData) => {
+    await fetchPaperPdfFromSource(projectId, paper.id);
+    loadPapers();
   };
 
   const handlePin = async (paper: ResearchPaperData) => {
@@ -398,6 +404,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
               onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
               onPin={() => handlePin(p)}
               onDelete={() => handleDelete(p.id)}
+              onFetchPdf={canMutate ? () => handleFetchPdf(p) : undefined}
               canMutate={canMutate}
               mutateTooltip={mutateTooltip}
             />
