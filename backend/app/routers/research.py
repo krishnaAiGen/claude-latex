@@ -8,7 +8,7 @@ from uuid import uuid4
 import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,12 +19,13 @@ from app.models.user import Project
 from app.services.collaboration import get_member_role
 from app.services import entitlements
 from app.services.s3_store import get_s3, aget_object_bytes, aput_object_bytes
-from app.services.paper_search import (
-    search_semantic_scholar_ui,
-    resolve_open_access_pdf,
-    download_pdf_bytes,
-    ss_id_for_paper,
-    batch_open_access_pdf,
+from app.services.paper_search import search_semantic_scholar_ui
+from app.services.openalex_pdf import (
+    resolve_pdf_url,
+    download_pdf,
+    batch_pdf_urls_by_doi,
+    is_openalex_content_url,
+    _clean_doi,
 )
 from app.config import settings
 
@@ -177,6 +178,14 @@ async def add_paper(
     await _require_research_editor(db, project_id, user["id"])
     new_id = uuid4()
 
+    # Hybrid availability: best-effort OpenAlex resolve so the "Get PDF" button
+    # appears immediately for newly saved papers. Never blocks the save — failures
+    # just leave pdf_url null (the "Find PDFs" button can backfill later).
+    try:
+        pdf_url = await resolve_pdf_url(body.doi, body.title)
+    except Exception:
+        pdf_url = None
+
     # Single upsert — collisions with a concurrent agent insert resolve via
     # ON CONFLICT instead of raising IntegrityError, and rare deadlocks (40P01)
     # are retried by with_deadlock_retry.
@@ -193,7 +202,7 @@ async def add_paper(
                 abstract=body.abstract,
                 abstract_source=body.abstract_source,
                 link=body.link,
-                pdf_url=body.pdf_url,
+                pdf_url=pdf_url,
                 doi=body.doi,
                 citations=body.citations,
                 added_by="manual",
@@ -329,13 +338,15 @@ async def fetch_paper_pdf(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Fetch the paper's open-access PDF from its source and store it — the
+    """Fetch the paper's open-access PDF from OpenAlex and store it — the
     one-click alternative to a manual upload.
 
-    Resolution order: the stored ``pdf_url`` (set when saved from search), else a
-    live Semantic Scholar lookup by DOI/title (covers agent-indexed rows). The
-    downloaded file is validated as a real PDF and stored at the same S3 key the
-    manual upload uses, so reading/highlighting/RAG all work identically.
+    Resolution order: the stored OpenAlex ``pdf_url`` (set at save time or by
+    "Find PDFs"), else a live OpenAlex lookup by DOI/title (covers agent-indexed
+    rows or legacy non-OpenAlex URLs). OpenAlex serves its own cached PDF, so the
+    download is reliable; the file is validated as a real PDF and stored at the
+    same S3 key the manual upload uses, so reading/highlighting/RAG all work
+    identically.
     """
     await _require_research_editor(db, project_id, user["id"])
     paper = await db.get(ResearchPaper, paper_id)
@@ -345,22 +356,23 @@ async def fetch_paper_pdf(
         return {"status": "exists", "has_pdf": True}
 
     pdf_url = (paper.pdf_url or "").strip()
-    if not pdf_url:
-        pdf_url = await resolve_open_access_pdf(paper.doi) or ""
+    if not is_openalex_content_url(pdf_url):
+        # Empty, or a legacy (Semantic Scholar) link — resolve a reliable OpenAlex
+        # cached-PDF URL instead.
+        pdf_url = await resolve_pdf_url(paper.doi, paper.title) or ""
     if not pdf_url:
         raise HTTPException(status_code=404, detail="No open-access PDF is available for this paper.")
 
-    data = await download_pdf_bytes(pdf_url)
+    data = await download_pdf(pdf_url)
     if not data:
         raise HTTPException(
             status_code=422,
-            detail="Couldn't retrieve a PDF from the source (it may require a login or return a landing page).",
+            detail="Couldn't retrieve the PDF from OpenAlex. Please try again.",
         )
 
     await aput_object_bytes(_pdf_key(paper_id), data, "application/pdf")
     paper.has_pdf = True
-    if not paper.pdf_url:
-        paper.pdf_url = pdf_url  # cache the resolved URL for next time
+    paper.pdf_url = pdf_url  # cache the OpenAlex content URL
     await db.commit()
     return {"status": "fetched", "has_pdf": True}
 
@@ -371,13 +383,14 @@ async def refresh_pdf_availability(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Populate ``pdf_url`` for the project's papers via a Semantic Scholar batch
-    lookup, so the UI can show a "Get PDF" button only where an open-access PDF
-    actually exists.
+    """Populate ``pdf_url`` (an OpenAlex content URL) for the project's papers via
+    an OpenAlex availability lookup, so the UI shows a "Get PDF" button only where
+    a downloadable PDF actually exists.
 
-    Only checks papers without a stored PDF and without a known ``pdf_url`` yet,
-    and only those resolvable by ID (DOI or arXiv). This is the ahead-of-time
-    availability check that keeps the per-click fetch free of live SS calls.
+    Checks papers without a stored PDF whose ``pdf_url`` isn't already an OpenAlex
+    URL (so legacy Semantic Scholar links get re-resolved). DOI papers go through
+    one free batch call; the remaining no-DOI papers fall back to a title search,
+    bounded per request to keep the call count modest.
     """
     await _require_research_editor(db, project_id, user["id"])
 
@@ -386,36 +399,53 @@ async def refresh_pdf_availability(
             select(ResearchPaper).where(
                 ResearchPaper.project_id == project_id,
                 ResearchPaper.has_pdf.is_(False),
-                ResearchPaper.pdf_url.is_(None),
+                or_(
+                    ResearchPaper.pdf_url.is_(None),
+                    ResearchPaper.pdf_url.notlike("https://content.openalex.org/%"),
+                ),
             )
         )
     ).scalars().all()
 
-    # Group papers by SS batch id (multiple rows can share a DOI/arXiv id).
-    id_to_papers: dict[str, list[ResearchPaper]] = {}
+    # DOI papers → one batch call; no-DOI papers → bounded title-search fallback.
+    doi_to_papers: dict[str, list[ResearchPaper]] = {}
+    no_doi: list[ResearchPaper] = []
     for p in rows:
-        sid = ss_id_for_paper(p.doi, p.link)
-        if sid:
-            id_to_papers.setdefault(sid, []).append(p)
+        c = _clean_doi(p.doi)
+        if c:
+            doi_to_papers.setdefault(c, []).append(p)
+        elif p.title:
+            no_doi.append(p)
 
-    if not id_to_papers:
-        return {"checked": len(rows), "resolvable": 0, "updated": 0}
-
-    resolved = await batch_open_access_pdf(list(id_to_papers.keys()))
     updated = 0
-    for sid, url in resolved.items():
-        if not url:
-            continue
-        for p in id_to_papers.get(sid, []):
+    if doi_to_papers:
+        resolved = await batch_pdf_urls_by_doi(list(doi_to_papers.keys()))
+        for c, url in resolved.items():
+            if not url:
+                continue
+            for p in doi_to_papers.get(c, []):
+                p.pdf_url = url
+                updated += 1
+
+    _TITLE_CAP = 20
+    title_batch = no_doi[:_TITLE_CAP]
+    for p in title_batch:
+        url = await resolve_pdf_url(None, p.title)
+        if url:
             p.pdf_url = url
             updated += 1
+    if len(no_doi) > _TITLE_CAP:
+        logger.info(
+            "[refresh-availability] project %s: title fallback capped at %d, %d skipped",
+            project_id, _TITLE_CAP, len(no_doi) - _TITLE_CAP,
+        )
 
     if updated:
         await db.commit()
 
     return {
         "checked": len(rows),
-        "resolvable": sum(len(v) for v in id_to_papers.values()),
+        "resolvable": sum(len(v) for v in doi_to_papers.values()) + len(title_batch),
         "updated": updated,
     }
 
