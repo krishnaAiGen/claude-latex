@@ -380,6 +380,7 @@ async def fetch_paper_pdf(
 @router.post("/projects/{project_id}/research/papers/refresh-availability")
 async def refresh_pdf_availability(
     project_id: str,
+    include_title_fallback: bool = Query(True),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -427,14 +428,17 @@ async def refresh_pdf_availability(
                 p.pdf_url = url
                 updated += 1
 
+    # Title fallback is slower + fuzzier than the DOI batch, so it's opt-out:
+    # the auto-resolve on indexing skips it (fast, DOI-only), the manual
+    # "Find PDFs" button includes it.
     _TITLE_CAP = 20
-    title_batch = no_doi[:_TITLE_CAP]
+    title_batch = no_doi[:_TITLE_CAP] if include_title_fallback else []
     for p in title_batch:
         url = await resolve_pdf_url(None, p.title)
         if url:
             p.pdf_url = url
             updated += 1
-    if len(no_doi) > _TITLE_CAP:
+    if include_title_fallback and len(no_doi) > _TITLE_CAP:
         logger.info(
             "[refresh-availability] project %s: title fallback capped at %d, %d skipped",
             project_id, _TITLE_CAP, len(no_doi) - _TITLE_CAP,

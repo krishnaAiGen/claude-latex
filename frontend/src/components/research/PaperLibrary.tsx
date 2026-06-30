@@ -80,6 +80,25 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
     }
   }, [isProcessing, loadPapers]);
 
+  // Auto-resolve PDF availability for papers indexed without it — e.g. saved
+  // from chat by the agent, which doesn't check OpenAlex. Runs a FAST, DOI-only
+  // pass (one free batch call, no slow title search) whenever the set of
+  // unresolved papers changes, so the "Get PDF" button appears on chat-indexed
+  // papers without the user clicking "Find PDFs". The signature guard stops it
+  // re-running once the resolvable papers are handled (no-PDF rows stay stable).
+  const autoResolveSigRef = useRef("");
+  useEffect(() => {
+    if (!canMutate) return;
+    const pending = researchPapers.filter((p) => !p.has_pdf && !p.pdf_url && (p.doi || p.title));
+    if (pending.length === 0) return;
+    const sig = `${pending.length}:${pending.slice(0, 3).map((p) => p.id).join(",")}`;
+    if (sig === autoResolveSigRef.current) return;
+    autoResolveSigRef.current = sig;
+    refreshPdfAvailability(projectId, { titleFallback: false })
+      .then((r) => { if (r.updated > 0) loadPapers(); })
+      .catch(() => {});
+  }, [researchPapers, canMutate, projectId, loadPapers]);
+
   // Compute tag counts
   const tagCounts = useMemo(() => {
     const c: Record<string, number> = {};

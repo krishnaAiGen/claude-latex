@@ -1255,11 +1255,12 @@ export async function fetchPaperPdfFromSource(
 // call per 500 papers).
 export async function refreshPdfAvailability(
   projectId: string,
+  opts?: { titleFallback?: boolean },
 ): Promise<{ checked: number; resolvable: number; updated: number }> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/refresh-availability`, {
-    method: "POST",
-    headers: authHeaders(),
-  });
+  const url = new URL(`${API_BASE}/api/projects/${projectId}/research/papers/refresh-availability`);
+  // Fast path (auto-resolve on indexing): DOI batch only, skip the slow title search.
+  if (opts?.titleFallback === false) url.searchParams.set("include_title_fallback", "false");
+  const res = await fetch(url.toString(), { method: "POST", headers: authHeaders() });
   check401(res);
   if (!res.ok) throw new Error("Failed to refresh PDF availability");
   return res.json();

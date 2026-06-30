@@ -16,6 +16,7 @@ Two cost/security facts drive the design:
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import logging
 
@@ -60,6 +61,12 @@ def _clean_doi(doi: str | None) -> str | None:
 
 def is_openalex_content_url(url: str | None) -> bool:
     return bool(url) and url.startswith(_CONTENT_PREFIX)
+
+
+def _norm_title(t: str | None) -> str:
+    """Lowercase, collapse all non-alphanumerics to single spaces — for comparing
+    a stored title against an OpenAlex search hit without punctuation noise."""
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
 
 
 def _params(extra: dict) -> dict:
@@ -135,17 +142,23 @@ async def resolve_pdf_url(doi: str | None, title: str | None) -> str | None:
                 return url
 
     if title and title.strip():
+        # Verify the title actually matches — OpenAlex's top relevance hit is often
+        # a *different* paper, so per_page=1 would resolve the wrong work. Scan the
+        # top few and require a real title match (exact, or one a prefix of the
+        # other to tolerate truncation/subtitles).
+        norm_q = _norm_title(title)
         data = await _get_json(
             _WORKS_URL,
             _params({
                 "search": title.strip(),
-                "per_page": 1,
+                "per_page": 5,
                 "select": "display_name,has_content,content_urls",
             }),
         )
-        results = (data or {}).get("results") or []
-        if results:
-            return _pdf_url_if_available(results[0])
+        for w in (data or {}).get("results") or []:
+            nt = _norm_title(w.get("display_name"))
+            if nt and norm_q and (nt == norm_q or nt.startswith(norm_q) or norm_q.startswith(nt)):
+                return _pdf_url_if_available(w)
 
     return None
 
