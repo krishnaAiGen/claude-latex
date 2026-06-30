@@ -948,8 +948,11 @@ async def run_research_agent(
         logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
         spec = None
     if spec:
-        # TODO(remove after planner validated): debug-dump the generated spec.
+        # TODO(remove after planner validated): debug-dump the generated spec AND the
+        # rendered prompt blocks that actually get injected, so they're visible server-side.
         print(f"[RESEARCH-PLANNER] spec={json.dumps(spec)}")
+        print(f"[RESEARCH-PLANNER] loop_block=\n{render_objective_for_loop(spec)}")
+        print(f"[RESEARCH-PLANNER] synthesis_block=\n{render_spec_for_synthesis(spec)}")
         logger.info("[research-planner] spec=%s", json.dumps(spec))
         await _send_status("Planning", "Refining request & planning structure...", "var(--accent-2)")
         user_content += render_objective_for_loop(spec)

@@ -158,7 +158,7 @@ class Settings(BaseSettings):
     # (outline / grouping / comparison table), injected as an ADVISORY block on top
     # of the static prompts. Opt-in so it can be A/B'd; off = today's behavior.
     research_planner_enabled: bool = False
-    research_planner_model: str = "deepseek/deepseek-v4-flash"  # strong reasoning model; already in MODEL_PRICING
+    research_planner_model: str = "anthropic/claude-sonnet-4-6"  # reliable JSON (no retry tax); in MODEL_PRICING
 
     # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
     # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted
