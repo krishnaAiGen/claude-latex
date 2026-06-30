@@ -30,6 +30,11 @@ from app.agent.nodes.research_synthesis import (
     build_synthesis_user_content,
     synthesize_with_v4_flash,
 )
+from app.agent.nodes.research_planner import (
+    generate_response_spec,
+    render_objective_for_loop,
+    render_spec_for_synthesis,
+)
 from sqlalchemy import select, func, delete, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.agent.utils import extract_chunk_text
@@ -928,6 +933,31 @@ async def run_research_agent(
     except Exception:
         pass
 
+    # Dynamic response spec ("loop engineering"): refine a (possibly vague) request
+    # and decide how the answer should be structured. AUGMENTS the static prompts —
+    # the refined objective steers the search loop; the structure block shapes the
+    # written answer (synthesis in hybrid mode, or the loop itself in single-model).
+    # Best-effort; spec=None → unchanged static behavior.
+    spec = None
+    try:
+        collection_hint = (
+            f"The collection already has {len(existing_papers)} papers." if existing_papers else None
+        )
+        spec = await generate_response_spec(user_instruction, chat_history, collection_hint)
+    except Exception:
+        logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
+        spec = None
+    if spec:
+        # TODO(remove after planner validated): debug-dump the generated spec.
+        print(f"[RESEARCH-PLANNER] spec={json.dumps(spec)}")
+        logger.info("[research-planner] spec=%s", json.dumps(spec))
+        await _send_status("Planning", "Refining request & planning structure...", "var(--accent-2)")
+        user_content += render_objective_for_loop(spec)
+        if not is_hybrid:
+            # Single-model: the loop also writes the answer, so the structure block
+            # must ride along here (hybrid injects it into synthesis instead).
+            user_content += "\n\n" + render_spec_for_synthesis(spec)
+
     messages = []
     try:
         async for event in react_agent.astream_events(
@@ -1196,6 +1226,7 @@ async def run_research_agent(
             new_papers_summaries=new_papers_summaries,
             queries_run=queries_run,
             chat_history=chat_history,
+            structure_block=render_spec_for_synthesis(spec) if spec else None,
         )
         if editor_content:
             synth_user += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"

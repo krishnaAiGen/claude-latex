@@ -94,6 +94,7 @@ def build_synthesis_user_content(
     new_papers_summaries: list[dict],
     queries_run: list[str],
     chat_history: list | None,
+    structure_block: str | None = None,
 ) -> str:
     """Compose the user message for Phase B from the loop's gathered context.
 
@@ -140,6 +141,13 @@ def build_synthesis_user_content(
         )
 
     parts.append(f"---\nUser request: {user_instruction}")
+
+    # Advisory structure block from the dynamic planner (loop engineering). Comes
+    # last so it's the most salient instruction; the system prompt's citation /
+    # grounding rules still take precedence.
+    if structure_block:
+        parts.append(structure_block)
+
     return "\n\n".join(parts)
 
 
