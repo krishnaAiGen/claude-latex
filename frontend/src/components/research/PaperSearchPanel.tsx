@@ -175,6 +175,8 @@ export default function PaperSearchPanel({ projectId }: Props) {
         abstract: paper.abstract || null,
         abstract_source: paper.abstract ? "full" : "none",
         link: paper.url || null,
+        // pdf_url is resolved server-side via OpenAlex on save (reliable cached
+        // PDF) — the Semantic Scholar pdfUrl here is an unreliable publisher link.
         doi: paper.doi || null,
         citations: paper.citations || 0,
       });

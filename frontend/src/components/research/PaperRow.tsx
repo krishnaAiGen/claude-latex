@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Star, Trash2, ExternalLink, Upload, BookOpen, AlertTriangle, FileText } from "lucide-react";
+import { Star, Trash2, ExternalLink, Upload, BookOpen, AlertTriangle, FileText, Download, Loader2 } from "lucide-react";
 import type { ResearchPaperData } from "@/lib/types";
 
 const SOURCE_COLORS: Record<string, string> = {
@@ -20,6 +20,10 @@ interface Props {
   onPin: () => void;
   onDelete: () => void;
   onOpenRead?: () => void;
+  // Fetch the open-access PDF from source and store it (no manual upload).
+  // Resolves + downloads server-side; rejects with a readable message when no
+  // PDF is available. Omitted (undefined) for viewers so the button hides.
+  onFetchPdf?: () => Promise<void>;
   // Set to false for viewer role — disables Pin and Delete with a tooltip
   // explaining why. Pin = PATCH /research/papers/{id}; Delete = DELETE same.
   // Backend rejects both for viewers; this just keeps the UI consistent.
@@ -34,10 +38,33 @@ export default function PaperRow({
   onPin,
   onDelete,
   onOpenRead,
+  onFetchPdf,
   canMutate = true,
   mutateTooltip = "",
 }: Props) {
   const [showFullAbstract, setShowFullAbstract] = useState(false);
+  const [fetchingPdf, setFetchingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
+  const handleFetchPdf = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!onFetchPdf || fetchingPdf) return;
+    setFetchingPdf(true);
+    setPdfError(null);
+    try {
+      await onFetchPdf();
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : "Couldn't fetch PDF");
+    } finally {
+      setFetchingPdf(false);
+    }
+  };
+
+  // Show the one-click fetch button only when an open-access PDF is actually
+  // known to exist (pdf_url populated at save time or by "Find PDFs"). Gating on
+  // pdf_url — not doi — keeps the button off papers that have no PDF, and means
+  // the click just downloads a known URL (no live Semantic Scholar lookup).
+  const canFetchPdf = !!onFetchPdf && !paper.has_pdf && !!paper.pdf_url;
   const sourceColor = SOURCE_COLORS[paper.source || ""] || "var(--ink-3)";
   const firstAuthor = paper.authors.split(",")[0];
   const hasMoreAuthors = paper.authors.includes(",");
@@ -94,29 +121,34 @@ export default function PaperRow({
           <span style={{ fontSize: 9.5, padding: "1px 5px", borderRadius: 3, background: "color-mix(in oklab, var(--ok) 12%, transparent)", color: "var(--ok)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 3 }}>
             <FileText size={9} /> PDF
           </span>
+        ) : canFetchPdf ? (
+          <button
+            onClick={handleFetchPdf}
+            disabled={fetchingPdf}
+            title={pdfError || "Download the open-access PDF and sync it to this paper"}
+            style={{
+              appearance: "none", cursor: fetchingPdf ? "default" : "pointer",
+              fontSize: 9.5, padding: "1px 6px", borderRadius: 3, fontFamily: "var(--font-mono)",
+              display: "inline-flex", alignItems: "center", gap: 3,
+              border: `1px solid ${pdfError ? "var(--err)" : "color-mix(in oklab, var(--accent) 40%, var(--rule))"}`,
+              background: "color-mix(in oklab, var(--accent) 8%, transparent)",
+              color: pdfError ? "var(--err)" : "var(--accent)",
+            }}
+          >
+            {fetchingPdf
+              ? <><Loader2 size={9} className="animate-spin" /> Fetching…</>
+              : pdfError
+                ? <><AlertTriangle size={9} /> Retry PDF</>
+                : <><Download size={9} /> Get PDF</>}
+          </button>
         ) : (
           <span style={{ fontSize: 9.5, padding: "1px 5px", borderRadius: 3, background: "color-mix(in oklab, var(--warn) 14%, transparent)", color: "var(--warn)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 3 }}>
             <AlertTriangle size={9} /> No PDF
           </span>
         )}
-        {paper.sjr_quartile ? (
-          <span style={{
-            fontSize: 9, padding: "1px 5px", borderRadius: 3, fontFamily: "var(--font-mono)", fontWeight: 600,
-            background: paper.sjr_quartile === "Q1" ? "color-mix(in oklab, var(--ok) 14%, transparent)"
-              : paper.sjr_quartile === "Q2" ? "color-mix(in oklab, var(--accent) 12%, transparent)"
-              : "color-mix(in oklab, var(--ink) 6%, transparent)",
-            color: paper.sjr_quartile === "Q1" ? "var(--ok)"
-              : paper.sjr_quartile === "Q2" ? "var(--accent)"
-              : "var(--ink-3)",
-          }}>
-            {paper.sjr_quartile}
-          </span>
-        ) : null}
-        {paper.sjr != null && (
-          <span style={{ fontSize: 9, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>
-            SJR {paper.sjr.toFixed(1)}
-          </span>
-        )}
+        {/* SJR quartile / value badges hidden — the SCImago metadata is currently
+            unreliable, so showing Q1/Q2/SJR would mislead. Re-enable once the
+            venue-ranking lookup is trustworthy. */}
         <span style={{ fontSize: 9.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginLeft: "auto" }}>
           cited by {paper.citations.toLocaleString()}
         </span>

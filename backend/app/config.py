@@ -153,6 +153,12 @@ class Settings(BaseSettings):
     # search_and_index batch; triggers the pause card so the user can extend or write.
     research_paper_budget: int = 50
     research_max_tokens: int = 32_768
+    # Dynamic per-query "response spec" (loop engineering). When enabled, a planner
+    # model refines the (possibly vague) request and decides the answer's structure
+    # (outline / grouping / comparison table), injected as an ADVISORY block on top
+    # of the static prompts. Opt-in so it can be A/B'd; off = today's behavior.
+    research_planner_enabled: bool = False
+    research_planner_model: str = "anthropic/claude-sonnet-4-6"  # reliable JSON (no retry tax); in MODEL_PRICING
 
     # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
     # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted

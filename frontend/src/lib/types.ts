@@ -244,6 +244,7 @@ export interface ResearchPaperData {
   abstract: string | null;
   abstract_source: string;
   link: string | null;
+  pdf_url: string | null;
   doi: string | null;
   citations: number;
   source: string | null;

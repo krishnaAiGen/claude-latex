@@ -1092,6 +1092,7 @@ export interface AddPaperInput {
   abstract?: string | null;
   abstract_source?: string;   // "full" if abstract present, else "none"
   link?: string | null;
+  pdf_url?: string | null;     // open-access PDF source URL (enables one-click fetch)
   doi?: string | null;
   citations?: number;
 }
@@ -1226,6 +1227,43 @@ export async function uploadPaperPdf(projectId: string, paperId: string, file: F
     const err = await res.json().catch(() => ({ detail: "Upload failed" }));
     throw new Error(err.detail || "Failed to upload PDF");
   }
+}
+
+// Fetch a paper's open-access PDF from its source and store it server-side
+// (no manual upload). Resolves the PDF via the stored pdf_url or a live
+// Semantic Scholar lookup. Throws with a readable message when none is found
+// (404) or the source didn't return a real PDF (422).
+export async function fetchPaperPdfFromSource(
+  projectId: string,
+  paperId: string,
+): Promise<{ status: string; has_pdf: boolean }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf/fetch`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to fetch PDF" }));
+    throw new Error(err.detail || "Failed to fetch PDF");
+  }
+  return res.json();
+}
+
+// Batch-check the project's papers against Semantic Scholar and populate
+// pdf_url for those with an open-access PDF. Lights up the "Get PDF" button for
+// existing / agent-indexed papers without re-indexing. Rate-limit-safe (one SS
+// call per 500 papers).
+export async function refreshPdfAvailability(
+  projectId: string,
+  opts?: { titleFallback?: boolean },
+): Promise<{ checked: number; resolvable: number; updated: number }> {
+  const url = new URL(`${API_BASE}/api/projects/${projectId}/research/papers/refresh-availability`);
+  // Fast path (auto-resolve on indexing): DOI batch only, skip the slow title search.
+  if (opts?.titleFallback === false) url.searchParams.set("include_title_fallback", "false");
+  const res = await fetch(url.toString(), { method: "POST", headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to refresh PDF availability");
+  return res.json();
 }
 
 export function getPaperStreamUrl(projectId: string, paperId: string): string {

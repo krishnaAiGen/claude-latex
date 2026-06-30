@@ -1,10 +1,10 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown, Lock } from "lucide-react";
+import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown, Lock, Loader2, FileSearch } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { fetchAllResearchPapers, deleteResearchPaper, updatePaper } from "@/lib/api";
+import { fetchAllResearchPapers, deleteResearchPaper, updatePaper, fetchPaperPdfFromSource, refreshPdfAvailability } from "@/lib/api";
 import PaperRow from "./PaperRow";
 import UploadPaperModal from "./UploadPaperModal";
 import type { ResearchPaperData } from "@/lib/types";
@@ -29,6 +29,8 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
+  const [findingPdfs, setFindingPdfs] = useState(false);
+  const [findResult, setFindResult] = useState<string | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   // Viewers can browse + filter the paper collection but can't add / delete /
   // pin / edit. Backend already returns 403 for those mutations; this gates
@@ -77,6 +79,25 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
       return () => clearTimeout(t);
     }
   }, [isProcessing, loadPapers]);
+
+  // Auto-resolve PDF availability for papers indexed without it — e.g. saved
+  // from chat by the agent, which doesn't check OpenAlex. Runs a FAST, DOI-only
+  // pass (one free batch call, no slow title search) whenever the set of
+  // unresolved papers changes, so the "Get PDF" button appears on chat-indexed
+  // papers without the user clicking "Find PDFs". The signature guard stops it
+  // re-running once the resolvable papers are handled (no-PDF rows stay stable).
+  const autoResolveSigRef = useRef("");
+  useEffect(() => {
+    if (!canMutate) return;
+    const pending = researchPapers.filter((p) => !p.has_pdf && !p.pdf_url && (p.doi || p.title));
+    if (pending.length === 0) return;
+    const sig = `${pending.length}:${pending.slice(0, 3).map((p) => p.id).join(",")}`;
+    if (sig === autoResolveSigRef.current) return;
+    autoResolveSigRef.current = sig;
+    refreshPdfAvailability(projectId, { titleFallback: false })
+      .then((r) => { if (r.updated > 0) loadPapers(); })
+      .catch(() => {});
+  }, [researchPapers, canMutate, projectId, loadPapers]);
 
   // Compute tag counts
   const tagCounts = useMemo(() => {
@@ -132,6 +153,29 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
 
   const handleDelete = async (id: string) => {
     try { await deleteResearchPaper(projectId, id); removeResearchPaper(id); } catch { /* */ }
+  };
+  // Fetch + store the open-access PDF, then refresh so has_pdf flips to true.
+  // Errors propagate to PaperRow, which surfaces them inline (Retry PDF).
+  const handleFetchPdf = async (paper: ResearchPaperData) => {
+    await fetchPaperPdfFromSource(projectId, paper.id);
+    loadPapers();
+  };
+  // Batch-check the whole collection for open-access PDFs and store their URLs,
+  // so "Get PDF" buttons appear on papers that actually have one.
+  const handleFindPdfs = async () => {
+    if (findingPdfs) return;
+    setFindingPdfs(true);
+    setFindResult(null);
+    try {
+      const r = await refreshPdfAvailability(projectId);
+      setFindResult(r.updated > 0 ? `${r.updated} PDF${r.updated === 1 ? "" : "s"} found` : "No new PDFs found");
+      if (r.updated > 0) loadPapers();
+    } catch {
+      setFindResult("Check failed");
+    } finally {
+      setFindingPdfs(false);
+      setTimeout(() => setFindResult(null), 4000);
+    }
   };
 
   const handlePin = async (paper: ResearchPaperData) => {
@@ -398,6 +442,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
               onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
               onPin={() => handlePin(p)}
               onDelete={() => handleDelete(p.id)}
+              onFetchPdf={canMutate ? () => handleFetchPdf(p) : undefined}
               canMutate={canMutate}
               mutateTooltip={mutateTooltip}
             />
@@ -418,7 +463,21 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
       {/* Footer */}
       <div style={{ padding: "8px 12px", borderTop: "1px solid var(--rule)", background: "var(--bg-2)", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
         <span>{pinnedCount} pinned · {pdfCount} with PDF</span>
-        <button className="btn ghost sm" onClick={loadPapers}><RefreshCw size={11} /> Refresh</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {findResult && <span style={{ color: "var(--ink-4)" }}>{findResult}</span>}
+          {canMutate && (
+            <button
+              className="btn ghost sm"
+              onClick={handleFindPdfs}
+              disabled={findingPdfs}
+              title="Check the collection for open-access PDFs and enable one-click download"
+            >
+              {findingPdfs ? <Loader2 size={11} className="animate-spin" /> : <FileSearch size={11} />}
+              {findingPdfs ? "Finding…" : "Find PDFs"}
+            </button>
+          )}
+          <button className="btn ghost sm" onClick={loadPapers}><RefreshCw size={11} /> Refresh</button>
+        </div>
       </div>
 
       {showUpload && (
