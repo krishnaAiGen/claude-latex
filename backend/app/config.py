@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # Model tiers — light (router/keywords) < medium (review, chat) < heavy (LaTeX edits, research_agent fallback)
-    heavy_model: str = "anthropic/claude-sonnet-4-6"       # Chat agent default — Sonnet 4.6. Editor mode now uses `editor_model` (cheap-first) with Sonnet 4.6 as the apply-failure fallback; tolerant udiff matcher absorbs the whitespace drift that broke the prior Gemini 3.5 Flash attempt.
+    heavy_model: str = "anthropic/claude-sonnet-5"       # Chat agent default — Sonnet 5. Editor mode now uses `editor_model` (cheap-first) with Sonnet 5 as the apply-failure fallback; tolerant udiff matcher absorbs the whitespace drift that broke the prior Gemini 3.5 Flash attempt.
     medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
     synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
     research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     # plus the failed hunks are sent to editor_fallback_model for regeneration
     # against the current state (Strategy 2 per-hunk fallback).
     editor_model: str = "deepseek/deepseek-v4-flash"        # cheap-first editing; falls back to editor_fallback_model (Sonnet) on hunk apply failure
-    editor_fallback_model: str = "anthropic/claude-sonnet-4-6"  # Sonnet retry when the udiff cascade refuses one or more hunks
+    editor_fallback_model: str = "anthropic/claude-sonnet-5"  # Sonnet retry when the udiff cascade refuses one or more hunks
 
     # Unified editor agent — single Claude-Code-style ReAct loop where every
     # capability (paper search, edit_file, create_file) is a tool, and each
@@ -132,10 +132,10 @@ class Settings(BaseSettings):
 
     # Review pipeline — model assignments per role
     agent_model: str = "deepseek/deepseek-v4-flash"      # 4 specialist agents (novelty, soundness, rigor, clarity) — V4 Flash (was V4 Pro)
-    dedup_model: str = "anthropic/claude-sonnet-4-6"      # Deduplication of findings across agents (reliable JSON, ~30-45s)
-    meta_model: str = "anthropic/claude-sonnet-4-6"        # Meta-reviewer synthesis + score calibrator
+    dedup_model: str = "anthropic/claude-sonnet-5"      # Deduplication of findings across agents (reliable JSON, ~30-45s)
+    meta_model: str = "anthropic/claude-sonnet-5"        # Meta-reviewer synthesis + score calibrator
     light_model: str = "deepseek/deepseek-v4-flash"        # Benchmark filtering, keywords, digest (cheap calls) — V4 Flash (was Gemini 3 Flash)
-    fallback_model: str = "anthropic/claude-sonnet-4-6"    # Retry on any model failure
+    fallback_model: str = "anthropic/claude-sonnet-5"    # Retry on any model failure
 
     # Review chatbot — model assignments
     chat_router_model: str = "deepseek/deepseek-v4-flash"      # Query classifier (general vs review) — V4 Flash (was Gemini 3 Flash)
@@ -158,7 +158,7 @@ class Settings(BaseSettings):
     # (outline / grouping / comparison table), injected as an ADVISORY block on top
     # of the static prompts. Opt-in so it can be A/B'd; off = today's behavior.
     research_planner_enabled: bool = False
-    research_planner_model: str = "anthropic/claude-sonnet-4-6"  # reliable JSON (no retry tax); in MODEL_PRICING
+    research_planner_model: str = "anthropic/claude-sonnet-5"  # reliable JSON (no retry tax); in MODEL_PRICING
 
     # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
     # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted

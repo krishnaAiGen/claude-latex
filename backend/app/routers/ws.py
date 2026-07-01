@@ -895,7 +895,7 @@ async def websocket_endpoint(
 
             content = data.get("content", "")
             context = data.get("context", {})
-            # Gate the user-selected model to the caller's plan (Sonnet 4.6 = Pro,
+            # Gate the user-selected model to the caller's plan (Sonnet 5 = Pro,
             # mid-tier = Plus+); a disallowed pick is downgraded, not errored.
             model = entitlements.gate_model(caller_plan, data.get("model"))
             raw_collection_refs = data.get("collection_refs") or []

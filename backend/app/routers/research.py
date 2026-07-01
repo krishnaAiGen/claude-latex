@@ -8,7 +8,7 @@ from uuid import uuid4
 import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, and_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ from app.services.openalex_pdf import (
     is_openalex_content_url,
     _clean_doi,
 )
+from app.services.arxiv_pdf import resolve_arxiv_pdf, download_arxiv_pdf, is_arxiv_pdf_url
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,25 @@ async def _require_research_access(
             status_code=403,
             detail="Only editors can view this project's research collection. Ask the project owner for editor access.",
         )
+
+
+# ─── PDF resolution / download (OpenAlex → arXiv fallback) ───────────────────
+
+async def _resolve_pdf(doi: str | None, title: str | None) -> str | None:
+    """Resolve a downloadable PDF URL: OpenAlex first (cached copy, reliable), then
+    an arXiv title search as a fallback. Returns None when neither has one."""
+    url = await resolve_pdf_url(doi, title)
+    if url:
+        return url
+    return await resolve_arxiv_pdf(title)
+
+
+async def _download_pdf(url: str) -> bytes | None:
+    """Download a PDF, dispatching on the URL: OpenAlex content (keyed) vs a plain
+    GET for arXiv / other direct links."""
+    if is_openalex_content_url(url):
+        return await download_pdf(url)
+    return await download_arxiv_pdf(url)
 
 
 # ─── Paper Collection ────────────────────────────────────────────────────────
@@ -178,11 +198,11 @@ async def add_paper(
     await _require_research_editor(db, project_id, user["id"])
     new_id = uuid4()
 
-    # Hybrid availability: best-effort OpenAlex resolve so the "Get PDF" button
-    # appears immediately for newly saved papers. Never blocks the save — failures
-    # just leave pdf_url null (the "Find PDFs" button can backfill later).
+    # Hybrid availability: best-effort resolve (OpenAlex → arXiv) so the "Get PDF"
+    # button appears immediately for newly saved papers. Never blocks the save —
+    # failures just leave pdf_url null (the "Find PDFs" button can backfill later).
     try:
-        pdf_url = await resolve_pdf_url(body.doi, body.title)
+        pdf_url = await _resolve_pdf(body.doi, body.title)
     except Exception:
         pdf_url = None
 
@@ -356,23 +376,23 @@ async def fetch_paper_pdf(
         return {"status": "exists", "has_pdf": True}
 
     pdf_url = (paper.pdf_url or "").strip()
-    if not is_openalex_content_url(pdf_url):
-        # Empty, or a legacy (Semantic Scholar) link — resolve a reliable OpenAlex
-        # cached-PDF URL instead.
-        pdf_url = await resolve_pdf_url(paper.doi, paper.title) or ""
+    if not (is_openalex_content_url(pdf_url) or is_arxiv_pdf_url(pdf_url)):
+        # Empty, or a legacy (Semantic Scholar) link — resolve a reliable URL
+        # (OpenAlex cached PDF, else arXiv by title).
+        pdf_url = await _resolve_pdf(paper.doi, paper.title) or ""
     if not pdf_url:
         raise HTTPException(status_code=404, detail="No open-access PDF is available for this paper.")
 
-    data = await download_pdf(pdf_url)
+    data = await _download_pdf(pdf_url)
     if not data:
         raise HTTPException(
             status_code=422,
-            detail="Couldn't retrieve the PDF from OpenAlex. Please try again.",
+            detail="Couldn't retrieve the PDF from its source. Please try again.",
         )
 
     await aput_object_bytes(_pdf_key(paper_id), data, "application/pdf")
     paper.has_pdf = True
-    paper.pdf_url = pdf_url  # cache the OpenAlex content URL
+    paper.pdf_url = pdf_url  # cache the resolved PDF URL (OpenAlex or arXiv)
     await db.commit()
     return {"status": "fetched", "has_pdf": True}
 
@@ -402,21 +422,23 @@ async def refresh_pdf_availability(
                 ResearchPaper.has_pdf.is_(False),
                 or_(
                     ResearchPaper.pdf_url.is_(None),
-                    ResearchPaper.pdf_url.notlike("https://content.openalex.org/%"),
+                    # Re-resolve legacy (Semantic Scholar) links, but leave already-
+                    # resolved OpenAlex content URLs and arXiv PDF URLs alone.
+                    and_(
+                        ResearchPaper.pdf_url.notlike("https://content.openalex.org/%"),
+                        ResearchPaper.pdf_url.notlike("%arxiv.org/pdf/%"),
+                    ),
                 ),
             )
         )
     ).scalars().all()
 
-    # DOI papers → one batch call; no-DOI papers → bounded title-search fallback.
+    # DOI papers → one free OpenAlex batch call.
     doi_to_papers: dict[str, list[ResearchPaper]] = {}
-    no_doi: list[ResearchPaper] = []
     for p in rows:
         c = _clean_doi(p.doi)
         if c:
             doi_to_papers.setdefault(c, []).append(p)
-        elif p.title:
-            no_doi.append(p)
 
     updated = 0
     if doi_to_papers:
@@ -428,20 +450,22 @@ async def refresh_pdf_availability(
                 p.pdf_url = url
                 updated += 1
 
-    # Title fallback is slower + fuzzier than the DOI batch, so it's opt-out:
-    # the auto-resolve on indexing skips it (fast, DOI-only), the manual
-    # "Find PDFs" button includes it.
+    # Title fallback (OpenAlex-by-title, then arXiv) for every paper still without a
+    # PDF URL — no-DOI papers AND DOI papers OpenAlex has no cached PDF for. Slower +
+    # fuzzier than the DOI batch (arXiv is 3s/req), so it's opt-out: the auto-resolve
+    # on indexing skips it (fast, DOI-only); the manual "Find PDFs" button includes it.
     _TITLE_CAP = 20
-    title_batch = no_doi[:_TITLE_CAP] if include_title_fallback else []
+    unresolved = [p for p in rows if not p.pdf_url and p.title]
+    title_batch = unresolved[:_TITLE_CAP] if include_title_fallback else []
     for p in title_batch:
-        url = await resolve_pdf_url(None, p.title)
+        url = await _resolve_pdf(None, p.title)
         if url:
             p.pdf_url = url
             updated += 1
-    if include_title_fallback and len(no_doi) > _TITLE_CAP:
+    if include_title_fallback and len(unresolved) > _TITLE_CAP:
         logger.info(
             "[refresh-availability] project %s: title fallback capped at %d, %d skipped",
-            project_id, _TITLE_CAP, len(no_doi) - _TITLE_CAP,
+            project_id, _TITLE_CAP, len(unresolved) - _TITLE_CAP,
         )
 
     if updated:
@@ -744,7 +768,7 @@ class AskPaperRequest(BaseModel):
 # Whitelist mirrors AVAILABLE_MODELS in frontend/src/lib/types.ts.
 # Anything else falls back to settings.meta_model.
 ALLOWED_ASK_MODELS: set[str] = {
-    "anthropic/claude-sonnet-4.6",
+    "anthropic/claude-sonnet-5",
     "deepseek/deepseek-v4-pro",
     "deepseek/deepseek-v4-flash",
     "openai/gpt-4.1-nano",
@@ -814,7 +838,7 @@ async def ask_paper(
         if requested_model and requested_model != model_used:
             logger.warning("[ASK] unknown model=%r → falling back to %s", requested_model, model_used)
         # Tier gate: downgrade if the caller's plan can't select this model
-        # (Sonnet 4.6 = Pro-only, mid-tier = Plus+). Only the user-requested
+        # (Sonnet 5 = Pro-only, mid-tier = Plus+). Only the user-requested
         # model is gated — the meta_model fallback is internal and untouched.
         if requested_model:
             gated = entitlements.gate_model(user.get("plan", "free"), model_used)

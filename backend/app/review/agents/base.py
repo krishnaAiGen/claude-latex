@@ -52,7 +52,7 @@ async def invoke_with_fallback(
             tracker.track(source_name, response, model=getattr(llm, "model_name", ""))
         return response
     except Exception as e:
-        print(f"[{source_name}] Primary model failed: {e} — retrying with fallback (Sonnet 4.6)")
+        print(f"[{source_name}] Primary model failed: {e} — retrying with fallback (Sonnet 5)")
         fallback = get_llm(model=settings.fallback_model)
         response = await fallback.ainvoke(messages)
         if tracker:
@@ -70,7 +70,7 @@ async def stream_llm(
 ) -> str:
     """Stream LLM output, emitting agent_reasoning events, return full text.
 
-    If the streamed output fails JSON parsing, retries with fallback model (Sonnet 4.6).
+    If the streamed output fails JSON parsing, retries with fallback model (Sonnet 5).
     """
     chunks: list[str] = []
     buffer = ""
@@ -112,7 +112,7 @@ async def stream_llm(
     # Validate JSON — if parsing fails, retry with fallback model
     parsed = safe_parse_json(full_text, expect_array=False)
     if not parsed and full_text.strip():
-        print(f"[{agent_name}] Primary model returned invalid JSON — retrying with fallback (Sonnet 4.6)")
+        print(f"[{agent_name}] Primary model returned invalid JSON — retrying with fallback (Sonnet 5)")
         if on_event:
             await on_event({
                 "type": "agent_reasoning",
@@ -556,7 +556,7 @@ class TokenTracker:
     MODEL_PRICING: dict[str, tuple[float, float]] = {
         "deepseek/deepseek-v3.2": (0.25, 0.38),
         "deepseek/deepseek-v4-flash": (0.20, 0.80),
-        "anthropic/claude-sonnet-4-6": (3.0, 15.0),
+        "anthropic/claude-sonnet-5": (2.0, 10.0),
         "google/gemini-3-flash-preview": (0.50, 3.00),
     }
 

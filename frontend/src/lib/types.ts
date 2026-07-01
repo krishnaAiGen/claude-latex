@@ -22,12 +22,12 @@ export interface ModelOption {
   speedScore?: 1 | 2 | 3;     // speed — higher means lower latency
   // Minimum plan tier required to SELECT this model. Mirrors backend
   // entitlements.MODEL_MIN_TIER: "free" = all; "plus" = mid-tier (Plus+);
-  // "pro" = premium (Sonnet 4.6 etc.). Undefined defaults to "plus".
+  // "pro" = premium (Sonnet 5 etc.). Undefined defaults to "plus".
   minTier?: "free" | "plus" | "pro";
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
-  { id: "anthropic/claude-sonnet-4.6", name: "Claude Sonnet 4.6", tier: "Best", inputPrice: "$3", outputPrice: "$15", reasoningScore: 3, speedScore: 3, minTier: "pro" },
+  { id: "anthropic/claude-sonnet-5", name: "Claude Sonnet 5", tier: "Best", inputPrice: "$2", outputPrice: "$10", reasoningScore: 3, speedScore: 3, minTier: "pro" },
   { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true, minTier: "plus" },
   { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true, reasoningScore: 3, speedScore: 1, minTier: "plus" },
   { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80", reasoningScore: 2, speedScore: 2, minTier: "free" },

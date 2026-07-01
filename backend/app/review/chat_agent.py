@@ -252,7 +252,7 @@ async def run_review_chat_stream(
 
     1. Classify query (Gemini Flash)
     2. If "review": retrieve context via hybrid search
-    3. Build prompt and stream answer (Sonnet 4.6)
+    3. Build prompt and stream answer (Sonnet 5)
     """
     clog = ChatLogger(review_id, user_id)
     t0 = time.monotonic()

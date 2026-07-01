@@ -260,10 +260,10 @@ const SECTIONS: DocSection[] = [
   {
     id: "models", mode: "writing", icon: "⌬", animKind: "models",
     title: "Multiple Models",
-    description: "Pick the right model for each turn — Sonnet 4.6 for complex reasoning, DeepSeek V3.2 for fast cheap drafts. Switch mid-thread without losing context.",
+    description: "Pick the right model for each turn — Sonnet 5 for complex reasoning, DeepSeek V3.2 for fast cheap drafts. Switch mid-thread without losing context.",
     steps: [
       { text: "Open the model picker dropdown at the top of the AI chat panel." },
-      { text: "Use Claude Sonnet 4.6 for complex restructuring, multi-step reasoning, or tricky LaTeX." },
+      { text: "Use Claude Sonnet 5 for complex restructuring, multi-step reasoning, or tricky LaTeX." },
       { text: "Switch to DeepSeek V3.2 for fast, cheap drafting, paraphrasing, or routine edits." },
       { text: "The selection persists per-project; you can swap mid-thread at any time." },
     ],
