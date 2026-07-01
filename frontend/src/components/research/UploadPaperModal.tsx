@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback } from "react";
 import { X, Upload, FileText, Loader2, BookPlus } from "lucide-react";
 import { addPaper, uploadPaperPdf, MAX_PDF_UPLOAD_BYTES } from "@/lib/api";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import type { AddPaperInput } from "@/lib/api";
 
 interface Props {
@@ -30,6 +31,7 @@ export default function UploadPaperModal({ projectId, onClose, onAdded }: Props)
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { canFetchPdfs } = useEntitlements();  // attaching a PDF is Pro-only
 
   const canSubmit = topic.trim().length > 0 && !submitting;
 
@@ -174,7 +176,8 @@ export default function UploadPaperModal({ projectId, onClose, onAdded }: Props)
             />
           </div>
 
-          {/* PDF */}
+          {/* PDF — attaching a PDF is Pro-only; hidden for non-entitled users. */}
+          {canFetchPdfs && (
           <div style={{ marginBottom: 14 }}>
             <label style={labelStyle}>PDF</label>
             <input
@@ -204,6 +207,7 @@ export default function UploadPaperModal({ projectId, onClose, onAdded }: Props)
               </button>
             )}
           </div>
+          )}
 
           {/* Authors + Venue */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 14 }}>

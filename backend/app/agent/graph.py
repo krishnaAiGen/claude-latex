@@ -133,6 +133,12 @@ async def answer_question(state: AgentState) -> dict:
     else:
         human_msg = HumanMessage(content=user_text)
 
+    # Writing-mode skill (precedence-wrapped server-side) — appended so it shapes
+    # Q&A style/content too. None → unchanged behaviour.
+    _skill = state.get("active_skill_prompt")
+    if _skill:
+        system_prompt = f"{system_prompt}\n\n{_skill}"
+
     msgs = [
         SystemMessage(content=system_prompt),
         human_msg,

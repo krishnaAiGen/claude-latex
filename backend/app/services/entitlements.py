@@ -99,6 +99,7 @@ PRO_FEATURES: frozenset[str] = frozenset({
     "fix_all_comments_ai",
     "ocr_handwriting",
     "research_filters_advanced",   # Q1/A*/SJR filters — Pro-only
+    "research_pdf_fetch",          # fetch/attach PDFs (OpenAlex/arXiv/URL/upload) — Pro-only
 })
 
 # Available to Plus and above (Free is blocked):

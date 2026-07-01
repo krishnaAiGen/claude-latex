@@ -981,6 +981,12 @@ async def websocket_endpoint(
                 "user_name": user_name,
             })
 
+            # Resolve the CALLER's active writing-mode skill (account-wide) into an
+            # injectable, precedence-wrapped prompt. None → no skill (zero-overhead default).
+            from app.services.skills_catalog import resolve_active_skill_prompt
+            async with AsyncSessionLocal() as skill_db:
+                active_skill_prompt = await resolve_active_skill_prompt(skill_db, user_id)
+
             # Build initial state as a partial delta. Persistent memory fields
             # (conversation_summary, turn_count, search_papers, search_queries,
             # venue_preference, search_session_summary) are intentionally OMITTED
@@ -1000,6 +1006,8 @@ async def websocket_endpoint(
                 "comment_text": context.get("comment_text"),
                 # AI Paraphraser Mode 2 flag (absent/None → disabled bypass).
                 "paraphrase": context.get("paraphrase"),
+                # Writing-mode skill (resolved + precedence-wrapped; None → no skill).
+                "active_skill_prompt": active_skill_prompt,
                 "user_id": owner_id,
                 "project_id": project_id,
                 "model": model,

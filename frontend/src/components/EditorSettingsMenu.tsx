@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Settings, Settings2 } from "lucide-react";
+import { Settings, Settings2, Sparkles, ChevronRight } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import type { ParaphraserParams } from "@/store/editorStore";
 
@@ -58,7 +58,8 @@ const selectStyle: React.CSSProperties = {
 /** Toolbar "Editor settings" gear. Currently houses the AI Paraphraser toggle + its
  *  parameters; built to grow (more editor settings later). */
 export default function EditorSettingsMenu() {
-  const { paraphraserEnabled, setParaphraserEnabled, paraphraserParams, setParaphraserParams } =
+  const { paraphraserEnabled, setParaphraserEnabled, paraphraserParams, setParaphraserParams,
+    activeSkill, setShowSkillsModal, refreshActiveSkill } =
     useEditorStore();
   const [open, setOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
@@ -71,6 +72,9 @@ export default function EditorSettingsMenu() {
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
+
+  // Load the account-wide active skill once so the label reflects a prior selection.
+  useEffect(() => { refreshActiveSkill(); }, [refreshActiveSkill]);
 
   return (
     <div className="relative" ref={ref}>
@@ -189,6 +193,26 @@ export default function EditorSettingsMenu() {
               </div>
             </div>
           )}
+
+          {/* Skills row — opens the Skills modal. A selected skill adds constraints
+              to how the AI writes/generates/searches (resolved server-side). */}
+          <button
+            onClick={() => { setShowSkillsModal(true); setOpen(false); }}
+            style={{
+              width: "100%", padding: "10px 12px", display: "flex", alignItems: "center", gap: 8,
+              background: "transparent", border: "none", borderTop: "1px solid var(--rule)",
+              cursor: "pointer", textAlign: "left",
+            }}
+          >
+            <Sparkles size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, color: "var(--ink)", fontWeight: 600 }}>Skills</div>
+              <div style={{ fontSize: 11, color: "var(--ink-4)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {activeSkill ? activeSkill.name : "None selected"}
+              </div>
+            </div>
+            <ChevronRight size={14} style={{ color: "var(--ink-3)", flexShrink: 0 }} />
+          </button>
         </div>
       )}
     </div>

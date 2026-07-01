@@ -1,3 +1,18 @@
+// Writing-mode Skill — a reusable prompt fragment that constrains generation.
+// `kind` "global" = code-defined (shipped to everyone); "user" = the user's own.
+// For a global, `is_edited` marks a private fork and `fork_id` is that fork's UUID
+// (used to reset/update the edit). Selection is account-wide; see `activeSkillId`.
+export interface Skill {
+  id: string;              // "global:…" for globals, or a UUID for user skills
+  name: string;
+  description: string | null;
+  prompt: string;
+  kind: "global" | "user";
+  is_edited?: boolean;
+  fork_id?: string | null;
+  base_skill_id?: string | null;
+}
+
 export interface ModelOption {
   id: string;
   name: string;

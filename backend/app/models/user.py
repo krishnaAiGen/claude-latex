@@ -57,6 +57,10 @@ class User(Base):
     has_reviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # First-run product tour (set true once the user dismisses or completes it)
     has_seen_tour: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # Writing-mode Skills: the currently-active skill for this user (account-wide).
+    # Holds a global id ("global:…") or a Skill row UUID (as string); null = no skill
+    # selected (default — zero-overhead, today's behaviour). See migration 036.
+    active_skill_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     # Email verification
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     otp_code: Mapped[str | None] = mapped_column(String(64), nullable=True)        # SHA-256 of the 6-digit code

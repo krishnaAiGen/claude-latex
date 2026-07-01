@@ -264,6 +264,12 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
     latex_content, _ = await aread_document(owner_id, project_id)
     await broadcast_to_project(project_id, {"type": "ai_thinking", "user_id": user_id, "user_name": user_name})
 
+    # Resolve the CALLER's active writing-mode skill (account-wide) into an
+    # injectable, precedence-wrapped prompt. None → no skill (zero-overhead default).
+    from app.services.skills_catalog import resolve_active_skill_prompt
+    async with AsyncSessionLocal() as skill_db:
+        active_skill_prompt = await resolve_active_skill_prompt(skill_db, user_id)
+
     # Same initial_state shape as the WS handler (ws.py). Persistent memory fields
     # are omitted so LangGraph hydrates them from the checkpoint via thread_id.
     initial_state: dict = {
@@ -276,6 +282,7 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "comment_line": context.get("comment_line"),
         "comment_text": context.get("comment_text"),
         "paraphrase": context.get("paraphrase"),
+        "active_skill_prompt": active_skill_prompt,
         "user_id": owner_id,
         "project_id": project_id,
         "model": model,

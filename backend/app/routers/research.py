@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db, with_deadlock_retry
 from app.middleware.auth import get_current_user
 from app.models.research import ResearchPaper
-from app.models.user import Project
+from app.models.user import Project, User
 from app.services.collaboration import get_member_role
 from app.services import entitlements
 from app.services.s3_store import get_s3, aget_object_bytes, aput_object_bytes
@@ -89,6 +89,25 @@ async def _require_research_access(
         raise HTTPException(
             status_code=403,
             detail="Only editors can view this project's research collection. Ask the project owner for editor access.",
+        )
+
+
+async def _owner_has_pdf_feature(db: AsyncSession, project_id: str) -> bool:
+    """True when the project OWNER's plan unlocks PDF fetch/attach (Pro-only).
+    Gated on owner plan — the collection is owner-scoped, so editors inherit it —
+    mirroring how review.py/collaboration.py gate features."""
+    project = await db.get(Project, project_id)
+    owner = await db.get(User, project.user_id) if project else None
+    owner_plan = owner.plan if owner else "free"
+    return entitlements.has_feature(owner_plan, "research_pdf_fetch")
+
+
+async def _require_pdf_feature(db: AsyncSession, project_id: str) -> None:
+    """Reject PDF fetch/attach for non-Pro projects. Raises 403."""
+    if not await _owner_has_pdf_feature(db, project_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Fetching and attaching PDFs is a Pro feature. Upgrade to Pro to enable it.",
         )
 
 
@@ -232,8 +251,12 @@ async def add_paper(
     # Hybrid availability: best-effort resolve (OpenAlex → arXiv) so the "Get PDF"
     # button appears immediately for newly saved papers. Never blocks the save —
     # failures just leave pdf_url null (the "Find PDFs" button can backfill later).
+    # Pro-only: skip for non-entitled owners (PDF fetch is gated), which also
+    # avoids wasted OpenAlex/arXiv calls.
+    pdf_url = None
     try:
-        pdf_url = await _resolve_pdf(body.doi, body.title)
+        if await _owner_has_pdf_feature(db, project_id):
+            pdf_url = await _resolve_pdf(body.doi, body.title)
     except Exception:
         pdf_url = None
 
@@ -367,6 +390,7 @@ async def upload_paper_pdf(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_research_editor(db, project_id, user["id"])
+    await _require_pdf_feature(db, project_id)
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
@@ -402,6 +426,7 @@ async def fetch_paper_pdf(
     identically.
     """
     await _require_research_editor(db, project_id, user["id"])
+    await _require_pdf_feature(db, project_id)
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
@@ -448,6 +473,7 @@ async def fetch_paper_pdf_from_url(
     same S3 key as every other path, so Read/highlight/RAG work identically.
     """
     await _require_research_editor(db, project_id, user["id"])
+    await _require_pdf_feature(db, project_id)
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
@@ -488,6 +514,7 @@ async def refresh_pdf_availability(
     bounded per request to keep the call count modest.
     """
     await _require_research_editor(db, project_id, user["id"])
+    await _require_pdf_feature(db, project_id)
 
     rows = (
         await db.execute(
