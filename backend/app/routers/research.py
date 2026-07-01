@@ -3,6 +3,9 @@
 import asyncio
 import json
 import logging
+import re
+import socket
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import sentry_sdk
@@ -28,6 +31,7 @@ from app.services.openalex_pdf import (
     _clean_doi,
 )
 from app.services.arxiv_pdf import resolve_arxiv_pdf, download_arxiv_pdf, is_arxiv_pdf_url
+from app.services.geo import _is_non_public
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -105,6 +109,33 @@ async def _download_pdf(url: str) -> bytes | None:
     if is_openalex_content_url(url):
         return await download_pdf(url)
     return await download_arxiv_pdf(url)
+
+
+def _normalize_pdf_url(url: str) -> str:
+    """Small nicety: turn an arXiv abstract URL into its direct PDF URL."""
+    u = (url or "").strip()
+    m = re.match(r"https?://arxiv\.org/abs/(.+)$", u, re.IGNORECASE)
+    return f"https://arxiv.org/pdf/{m.group(1)}" if m else u
+
+
+async def _url_is_safe(url: str) -> bool:
+    """SSRF guard for user-supplied PDF URLs: http(s) only, and EVERY resolved IP
+    must be public — blocks localhost / private / link-local / reserved targets."""
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = await asyncio.to_thread(
+            socket.getaddrinfo, parsed.hostname, port, 0, socket.SOCK_STREAM
+        )
+    except Exception:
+        return False
+    ips = {info[4][0] for info in infos}
+    return bool(ips) and all(not _is_non_public(ip) for ip in ips)
 
 
 # ─── Paper Collection ────────────────────────────────────────────────────────
@@ -343,6 +374,8 @@ async def upload_paper_pdf(
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
+    if data[:5] != b"%PDF-":
+        raise HTTPException(status_code=400, detail="That file isn't a PDF.")
 
     await aput_object_bytes(_pdf_key(paper_id), data, "application/pdf")
 
@@ -393,6 +426,47 @@ async def fetch_paper_pdf(
     await aput_object_bytes(_pdf_key(paper_id), data, "application/pdf")
     paper.has_pdf = True
     paper.pdf_url = pdf_url  # cache the resolved PDF URL (OpenAlex or arXiv)
+    await db.commit()
+    return {"status": "fetched", "has_pdf": True}
+
+
+class FetchUrlRequest(BaseModel):
+    url: str
+
+
+@router.post("/projects/{project_id}/research/papers/{paper_id}/pdf/fetch-url")
+async def fetch_paper_pdf_from_url(
+    project_id: str,
+    paper_id: str,
+    body: FetchUrlRequest,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetch a PDF from a user-supplied URL and store it — the manual fallback when
+    OpenAlex/arXiv don't have it (PDFs live across many sources). SSRF-guarded
+    (scheme + resolved-IP allowlist + no redirects) and editor-gated. Stored at the
+    same S3 key as every other path, so Read/highlight/RAG work identically.
+    """
+    await _require_research_editor(db, project_id, user["id"])
+    paper = await db.get(ResearchPaper, paper_id)
+    if not paper or str(paper.project_id) != project_id:
+        raise HTTPException(status_code=404, detail="Paper not found")
+
+    url = _normalize_pdf_url(body.url)
+    if not url:
+        raise HTTPException(status_code=400, detail="No URL provided.")
+    if not await _url_is_safe(url):
+        raise HTTPException(status_code=400, detail="That URL isn't allowed.")
+
+    # No redirect-following: a public URL must not be used to bounce to an internal
+    # host after the SSRF host check.
+    data = await download_arxiv_pdf(url, follow_redirects=False)
+    if not data:
+        raise HTTPException(status_code=422, detail="Failed to fetch a PDF from that URL.")
+
+    await aput_object_bytes(_pdf_key(paper_id), data, "application/pdf")
+    paper.has_pdf = True
+    paper.pdf_url = url
     await db.commit()
     return {"status": "fetched", "has_pdf": True}
 

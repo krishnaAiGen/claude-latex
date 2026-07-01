@@ -1249,6 +1249,27 @@ export async function fetchPaperPdfFromSource(
   return res.json();
 }
 
+// Manual fallback: fetch a PDF from a user-supplied URL (any source) and store it.
+// SSRF-guarded + editor-gated server-side. Throws the backend detail on failure so
+// the caller can surface "Failed to fetch".
+export async function fetchPaperPdfFromUrl(
+  projectId: string,
+  paperId: string,
+  url: string,
+): Promise<{ status: string; has_pdf: boolean }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf/fetch-url`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ url }),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to fetch" }));
+    throw new Error(err.detail || "Failed to fetch");
+  }
+  return res.json();
+}
+
 // Batch-check the project's papers against Semantic Scholar and populate
 // pdf_url for those with an open-access PDF. Lights up the "Get PDF" button for
 // existing / agent-indexed papers without re-indexing. Rate-limit-safe (one SS

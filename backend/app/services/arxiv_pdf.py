@@ -89,11 +89,15 @@ async def resolve_arxiv_pdf(title: str | None) -> str | None:
     return None
 
 
-async def download_arxiv_pdf(url: str) -> bytes | None:
+async def download_arxiv_pdf(url: str, *, follow_redirects: bool = True) -> bytes | None:
     """Download an arXiv (or other direct) PDF — plain GET, no api key. Returns bytes
-    only when the response is a real PDF (content-type or %PDF- magic; 50 MB cap)."""
+    only when the response is a real PDF (content-type or %PDF- magic; 50 MB cap).
+
+    ``follow_redirects=False`` is used for user-supplied URLs so a redirect can't be
+    used to reach an internal host after the SSRF host check.
+    """
     try:
-        async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=follow_redirects) as client:
             await _throttle()
             resp = await client.get(url, headers={"User-Agent": _UA})
             resp.raise_for_status()

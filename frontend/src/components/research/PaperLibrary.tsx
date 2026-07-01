@@ -7,6 +7,7 @@ import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchAllResearchPapers, deleteResearchPaper, updatePaper, fetchPaperPdfFromSource, refreshPdfAvailability } from "@/lib/api";
 import PaperRow from "./PaperRow";
 import UploadPaperModal from "./UploadPaperModal";
+import AttachPdfModal from "./AttachPdfModal";
 import type { ResearchPaperData } from "@/lib/types";
 
 interface Props {
@@ -29,6 +30,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
+  const [attachPaper, setAttachPaper] = useState<ResearchPaperData | null>(null);
   const [findingPdfs, setFindingPdfs] = useState(false);
   const [findResult, setFindResult] = useState<string | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -443,6 +445,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
               onPin={() => handlePin(p)}
               onDelete={() => handleDelete(p.id)}
               onFetchPdf={canMutate ? () => handleFetchPdf(p) : undefined}
+              onManualPdf={canMutate ? () => setAttachPaper(p) : undefined}
               canMutate={canMutate}
               mutateTooltip={mutateTooltip}
             />
@@ -485,6 +488,16 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
           projectId={projectId}
           onClose={() => setShowUpload(false)}
           onAdded={loadPapers}
+        />
+      )}
+
+      {attachPaper && (
+        <AttachPdfModal
+          projectId={projectId}
+          paperId={attachPaper.id}
+          paperTitle={attachPaper.title}
+          onClose={() => setAttachPaper(null)}
+          onDone={loadPapers}
         />
       )}
     </div>
