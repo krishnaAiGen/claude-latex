@@ -121,9 +121,9 @@ class TestStrategyTwoFallback(unittest.IsolatedAsyncioTestCase):
         # Force the editor_model to a non-Sonnet value so the fallback path triggers.
         with patch("app.agent.nodes.modify_latex.settings") as mock_settings:
             mock_settings.editor_model = "deepseek/deepseek-v4-flash"
-            mock_settings.editor_fallback_model = "anthropic/claude-sonnet-4-6"
-            mock_settings.heavy_model = "anthropic/claude-sonnet-4-6"
-            mock_settings.fallback_model = "anthropic/claude-sonnet-4-6"
+            mock_settings.editor_fallback_model = "anthropic/claude-sonnet-5"
+            mock_settings.heavy_model = "anthropic/claude-sonnet-5"
+            mock_settings.fallback_model = "anthropic/claude-sonnet-5"
             mock_settings.openrouter_api_key = "test-key"
             mock_settings.openrouter_base_url = "https://test"
             with patch(
@@ -143,7 +143,7 @@ class TestStrategyTwoFallback(unittest.IsolatedAsyncioTestCase):
         primary_model, _ = captured_calls[0]
         fallback_model, fallback_msgs = captured_calls[1]
         self.assertEqual(primary_model, "deepseek/deepseek-v4-flash")
-        self.assertEqual(fallback_model, "anthropic/claude-sonnet-4-6")
+        self.assertEqual(fallback_model, "anthropic/claude-sonnet-5")
 
         # The Sonnet prompt must carry the post-application doc (the first hunk
         # already landed), not the original.
@@ -173,9 +173,9 @@ class TestTwoStrikeEscalation(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.agent.nodes.modify_latex.settings") as mock_settings:
             mock_settings.editor_model = "deepseek/deepseek-v4-flash"
-            mock_settings.editor_fallback_model = "anthropic/claude-sonnet-4-6"
-            mock_settings.heavy_model = "anthropic/claude-sonnet-4-6"
-            mock_settings.fallback_model = "anthropic/claude-sonnet-4-6"
+            mock_settings.editor_fallback_model = "anthropic/claude-sonnet-5"
+            mock_settings.heavy_model = "anthropic/claude-sonnet-5"
+            mock_settings.fallback_model = "anthropic/claude-sonnet-5"
             mock_settings.openrouter_api_key = "test-key"
             mock_settings.openrouter_base_url = "https://test"
             with patch(
@@ -212,10 +212,10 @@ class TestSonnetPrimarySkipsFallback(unittest.IsolatedAsyncioTestCase):
             return _make_mock_response(broken_diff)
 
         with patch("app.agent.nodes.modify_latex.settings") as mock_settings:
-            mock_settings.editor_model = "anthropic/claude-sonnet-4-6"
-            mock_settings.editor_fallback_model = "anthropic/claude-sonnet-4-6"
-            mock_settings.heavy_model = "anthropic/claude-sonnet-4-6"
-            mock_settings.fallback_model = "anthropic/claude-sonnet-4-6"
+            mock_settings.editor_model = "anthropic/claude-sonnet-5"
+            mock_settings.editor_fallback_model = "anthropic/claude-sonnet-5"
+            mock_settings.heavy_model = "anthropic/claude-sonnet-5"
+            mock_settings.fallback_model = "anthropic/claude-sonnet-5"
             mock_settings.openrouter_api_key = "test-key"
             mock_settings.openrouter_base_url = "https://test"
             with patch(

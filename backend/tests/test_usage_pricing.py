@@ -34,12 +34,12 @@ EXPECTED_CASES: list[tuple[str, int, int, float]] = [
     # 1000 input, 1000 output
     ("deepseek/deepseek-v3.2", 1_000_000, 1_000_000, (0.25 + 0.38) * 1000),
     ("deepseek/deepseek-v4-pro", 1_000_000, 1_000_000, (2.0 + 8.0) * 1000),
-    ("anthropic/claude-sonnet-4-6", 1_000_000, 1_000_000, (3.0 + 15.0) * 1000),
+    ("anthropic/claude-sonnet-5", 1_000_000, 1_000_000, (2.0 + 10.0) * 1000),
     ("anthropic/claude-opus-4-6", 1_000_000, 1_000_000, (6.0 + 30.0) * 1000),
     ("google/gemini-3-flash-preview", 1_000_000, 1_000_000, (0.50 + 3.00) * 1000),
     ("moonshotai/kimi-k2", 1_000_000, 1_000_000, (0.75 + 3.50) * 1000),
     # Realistic small-call sizes to confirm precision at low end
-    ("anthropic/claude-sonnet-4-6", 5_000, 1_500, (5_000 * 3.0 + 1_500 * 15.0) / 1e6 * 1000),
+    ("anthropic/claude-sonnet-5", 5_000, 1_500, (5_000 * 2.0 + 1_500 * 10.0) / 1e6 * 1000),
     ("deepseek/deepseek-v3.2", 12_000, 4_000, (12_000 * 0.25 + 4_000 * 0.38) / 1e6 * 1000),
     ("moonshotai/kimi-k2", 8_000, 2_400, (8_000 * 0.75 + 2_400 * 3.50) / 1e6 * 1000),
 ]
@@ -54,7 +54,7 @@ class TestPricingAcceptance(unittest.TestCase):
         required = {
             "deepseek/deepseek-v3.2",
             "deepseek/deepseek-v4-pro",
-            "anthropic/claude-sonnet-4-6",
+            "anthropic/claude-sonnet-5",
             "anthropic/claude-opus-4-6",
             "google/gemini-3-flash-preview",
             "moonshotai/kimi-k2",
@@ -72,10 +72,10 @@ class TestPricingAcceptance(unittest.TestCase):
                 )
 
     def test_unknown_model_falls_back_to_sonnet(self):
-        # Unknown models should default to Sonnet pricing (3.0/15.0) and log
+        # Unknown models should default to Sonnet pricing (2.0/10.0) and log
         # a warning. We only assert the numeric outcome here.
         got = compute_credits("nonexistent/model-xyz", 1_000_000, 1_000_000)
-        self.assertAlmostEqual(got, (3.0 + 15.0) * 1000, places=4)
+        self.assertAlmostEqual(got, (2.0 + 10.0) * 1000, places=4)
 
 
 if __name__ == "__main__":

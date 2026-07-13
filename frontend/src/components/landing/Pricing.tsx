@@ -61,7 +61,7 @@ const PLANS: Plan[] = [
     badge: "Most popular",
     features: [
       "13,000 credits / month",
-      "All model families — incl. Claude Sonnet 4.6",
+      "All model families — incl. Claude Sonnet 5",
       "Speed & Deep Review — unlimited",
       "Everything in Plus, plus Pro-only:",
       "AI-assisted fix-all comments",

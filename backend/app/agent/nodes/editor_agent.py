@@ -397,6 +397,12 @@ async def editor_agent(state: AgentState) -> dict:
     llm = _build_llm(model, reasoning=reasoning)
     tools = approval.FILE_TOOLS + cite_tools
     system = f"{system_base}\n\n{mode_note}"
+    # Writing-mode skill: user constraint appended AFTER the base prompt (recency
+    # reinforces precedence). Already precedence-wrapped server-side, so it wins on
+    # style/content but never overrides the diff/approval/anti-hallucination invariants.
+    _skill = state.get("active_skill_prompt")
+    if _skill:
+        system = f"{system}\n\n{_skill}"
     react = create_react_agent(llm, tools=tools, prompt=SystemMessage(content=system))
 
     human = _build_human_message(state, corpus_block, active_file)

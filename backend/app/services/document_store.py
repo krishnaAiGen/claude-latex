@@ -1,13 +1,65 @@
 import asyncio
 from datetime import datetime, timezone
 
-from app.services.s3_store import read_file_text, write_file_text
+from app.services.s3_store import read_file_text, write_file_text, list_files
 
 
 def read_document(user_id: str, project_id: str) -> tuple[str, str]:
     content = read_file_text(user_id, project_id, "main.tex")
     now = datetime.now(timezone.utc).isoformat()
     return content, now
+
+
+def _flatten_tex_paths(nodes: list[dict]) -> list[tuple[str, int]]:
+    """Depth-first collect (path, size) for every .tex file in a file tree."""
+    out: list[tuple[str, int]] = []
+    for n in nodes:
+        if n.get("type") == "folder":
+            out.extend(_flatten_tex_paths(n.get("children") or []))
+        elif n.get("path", "").lower().endswith(".tex"):
+            out.append((n["path"], n.get("size", 0)))
+    return out
+
+
+def resolve_primary_tex_path(user_id: str, project_id: str, preferred: str | None = None) -> str:
+    """Pick the project's primary .tex file. Mirrors the compiler's precedence so
+    the agent and the compiler target the same file when main.tex was renamed:
+
+      preferred (the open/active file, if a .tex) > main.tex > a .tex containing
+      \\documentclass/\\begin{document} (largest first) > largest .tex.
+
+    Falls back to "main.tex" only when the project has no .tex at all (the read
+    then raises FileNotFoundError, exactly as before)."""
+    tex = _flatten_tex_paths(list_files(user_id, project_id))
+    names = [p for p, _ in tex]
+
+    if preferred and preferred.lower().endswith(".tex") and preferred in names:
+        return preferred
+    if "main.tex" in names:
+        return "main.tex"
+    if not tex:
+        return "main.tex"
+    if len(tex) == 1:
+        return tex[0][0]
+    for path, _ in sorted(tex, key=lambda x: -x[1]):  # largest first
+        try:
+            content = read_file_text(user_id, project_id, path)
+        except Exception:
+            continue
+        if "\\documentclass" in content or "\\begin{document}" in content:
+            return path
+    return max(tex, key=lambda x: x[1])[0]
+
+
+def read_primary_document(
+    user_id: str, project_id: str, preferred: str | None = None
+) -> tuple[str, str, str]:
+    """Like read_document, but targets the resolved primary .tex (not hardcoded
+    main.tex). Returns (content, iso_timestamp, resolved_path)."""
+    path = resolve_primary_tex_path(user_id, project_id, preferred)
+    content = read_file_text(user_id, project_id, path)
+    now = datetime.now(timezone.utc).isoformat()
+    return content, now, path
 
 
 def write_document(user_id: str, project_id: str, content: str) -> str:
@@ -20,6 +72,12 @@ def write_document(user_id: str, project_id: str, content: str) -> str:
 # callers in async code don't block the event loop.
 async def aread_document(user_id: str, project_id: str) -> tuple[str, str]:
     return await asyncio.to_thread(read_document, user_id, project_id)
+
+
+async def aread_primary_document(
+    user_id: str, project_id: str, preferred: str | None = None
+) -> tuple[str, str, str]:
+    return await asyncio.to_thread(read_primary_document, user_id, project_id, preferred)
 
 
 async def awrite_document(user_id: str, project_id: str, content: str) -> str:

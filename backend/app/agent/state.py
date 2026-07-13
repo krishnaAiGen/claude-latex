@@ -32,6 +32,11 @@ class AgentState(TypedDict):
     # behavior). `params` carries {intensity, register, reading_level, preserve_terms}.
     paraphrase: dict | None  # {enabled: bool, params: {...}}
 
+    # Writing-mode Skill: the user's active skill, already resolved + precedence-wrapped
+    # server-side (app.services.skills_catalog.resolve_active_skill_prompt). Injected into
+    # the writing system prompt. None → no skill (zero-overhead bypass, prior behaviour).
+    active_skill_prompt: str | None
+
     # Attachments (PDF text or image base64)
     attachments: list[dict] | None  # [{id, filename, file_type, content}]
 

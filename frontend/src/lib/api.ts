@@ -8,7 +8,7 @@ import type {
   FileNode, Project, DocumentDraft, DocumentVersion,
   ProjectMember, Comment, MemberDraft,
   ReviewConfig, ReviewFinding, ReviewStrength, DimensionScore, MetaRecommendation, BenchmarkPaper,
-  VenueSearchResult,
+  VenueSearchResult, Skill,
 } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -1249,6 +1249,27 @@ export async function fetchPaperPdfFromSource(
   return res.json();
 }
 
+// Manual fallback: fetch a PDF from a user-supplied URL (any source) and store it.
+// SSRF-guarded + editor-gated server-side. Throws the backend detail on failure so
+// the caller can surface "Failed to fetch".
+export async function fetchPaperPdfFromUrl(
+  projectId: string,
+  paperId: string,
+  url: string,
+): Promise<{ status: string; has_pdf: boolean }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf/fetch-url`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ url }),
+  });
+  check401(res);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to fetch" }));
+    throw new Error(err.detail || "Failed to fetch");
+  }
+  return res.json();
+}
+
 // Batch-check the project's papers against Semantic Scholar and populate
 // pdf_url for those with an open-access PDF. Lights up the "Get PDF" button for
 // existing / agent-indexed papers without re-indexing. Rate-limit-safe (one SS
@@ -1624,5 +1645,92 @@ export async function submitSupportRequest(
     const err = await res.json().catch(() => ({ detail: "Failed to submit" }));
     throw new Error(err.detail || "Failed to submit support request");
   }
+  return res.json();
+}
+
+// ── Writing-mode Skills ──────────────────────────────────────────────────────
+// A skill is only extra prompt text that constrains writing-mode generation. The
+// active skill is resolved + injected server-side, so the chat-run path is unchanged;
+// these helpers only drive the Skills management modal.
+
+/** Full skills catalog for the current user: code-defined globals (with the user's
+ *  edits folded in) + the user's own skills + the active selection. */
+export async function getSkills(): Promise<{
+  globals: Skill[];
+  user: Skill[];
+  active_skill_id: string | null;
+}> {
+  const res = await fetch(`${API_BASE}/api/skills`, { headers: authHeaders() });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to load skills");
+  return res.json();
+}
+
+/** Create a user skill. Pass `base_skill_id` (a "global:…" id) to upsert a private
+ *  fork/edit of a global skill instead of creating a from-scratch one. */
+export async function createSkill(body: {
+  name: string;
+  description?: string | null;
+  prompt: string;
+  base_skill_id?: string | null;
+}): Promise<Skill & { fork_id?: string }> {
+  const res = await fetch(`${API_BASE}/api/skills`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(body),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to save skill");
+  return res.json();
+}
+
+/** Update a user skill (or a fork) by its UUID. */
+export async function updateSkill(
+  skillId: string,
+  body: { name?: string; description?: string | null; prompt?: string },
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/skills/${skillId}`, {
+    method: "PATCH",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(body),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to update skill");
+}
+
+/** Delete a user skill, or reset an edited global back to its default (delete the fork). */
+export async function deleteSkill(skillId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/skills/${skillId}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to delete skill");
+}
+
+/** Set the account-wide active skill (a global id, a user-skill UUID, or null to clear). */
+export async function setActiveSkill(skillId: string | null): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/skills/active`, {
+    method: "PATCH",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ skill_id: skillId }),
+  });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to set active skill");
+}
+
+/** Generate a skill draft with Claude Sonnet 5 from a natural-language prompt.
+ *  Returns an unsaved draft — the user reviews it, then calls createSkill to save. */
+export async function generateSkill(
+  prompt: string,
+): Promise<{ name: string; description: string | null; prompt: string }> {
+  const res = await fetch(`${API_BASE}/api/skills/generate`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ prompt }),
+  });
+  check401(res);
+  await check402(res);
+  if (!res.ok) throw new Error("Failed to generate skill");
   return res.json();
 }

@@ -62,7 +62,7 @@ const SECTIONS: Section[] = [
     rows: [
       { feature: "DeepSeek V4 Flash", desc: "Fast, low-cost everyday model.", free: true, plus: true, pro: true },
       { feature: "Mid-tier (DeepSeek V4 Pro, Gemini Flash)", desc: "Stronger models for harder work.", free: false, plus: true, pro: true },
-      { feature: "Premium (Claude Sonnet 4.6)", desc: "Top-quality reasoning and prose.", free: false, plus: false, pro: true },
+      { feature: "Premium (Claude Sonnet 5)", desc: "Top-quality reasoning and prose.", free: false, plus: false, pro: true },
     ],
   },
   {
@@ -74,7 +74,7 @@ const SECTIONS: Section[] = [
   {
     title: "Pro-Only Features",
     rows: [
-      { feature: "Premium models (Claude Sonnet 4.6)", desc: "Top-tier models for the best output.", free: false, plus: false, pro: true },
+      { feature: "Premium models (Claude Sonnet 5)", desc: "Top-tier models for the best output.", free: false, plus: false, pro: true },
       { feature: "Advanced research filters (Q1 / SJR)", desc: "Filter papers by quartile, SJR, citations.", free: false, plus: false, pro: true },
       { feature: "Version history + restore", desc: "Full push timeline with one-click restore.", free: false, plus: false, pro: true },
       { feature: "OCR handwriting → LaTeX", desc: "Photo of handwritten math → clean LaTeX.", free: "3 lifetime uses", plus: false, pro: true },

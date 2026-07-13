@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import * as Sentry from "@sentry/nextjs";
-import { startReview as startReviewApi } from "@/lib/api";
+import { startReview as startReviewApi, getSkills, setActiveSkill as setActiveSkillApi } from "@/lib/api";
 import type { Editor } from "@tiptap/react";
 import type {
   ChatMessageData,
@@ -212,6 +212,15 @@ interface EditorStore {
   updateCommentResolved: (commentId: string, resolved: boolean) => void;
   setShowShareModal: (show: boolean) => void;
   setShowPushModal: (show: boolean) => void;
+
+  // Writing-mode Skills. `activeSkill` is a lightweight {id,name} for the settings
+  // label; the full catalog is owned by the SkillsModal. Selection is account-wide
+  // and persisted server-side — the store just mirrors it. null = no skill.
+  showSkillsModal: boolean;
+  setShowSkillsModal: (show: boolean) => void;
+  activeSkill: { id: string; name: string } | null;
+  refreshActiveSkill: () => Promise<void>;
+  applyActiveSkill: (skill: { id: string; name: string } | null) => Promise<void>;
 
   // App mode (writing vs review)
   appMode: AppMode;
@@ -675,6 +684,31 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     })),
 
   setShowShareModal: (show) => set({ showShareModal: show }),
+
+  showSkillsModal: false,
+  setShowSkillsModal: (show) => set({ showSkillsModal: show }),
+  activeSkill: null,
+  refreshActiveSkill: async () => {
+    try {
+      const { globals, user, active_skill_id } = await getSkills();
+      if (!active_skill_id) { set({ activeSkill: null }); return; }
+      const all = [...globals, ...user];
+      const match = all.find((s) => s.id === active_skill_id);
+      set({ activeSkill: match ? { id: match.id, name: match.name } : null });
+    } catch {
+      /* non-fatal — the label just shows "None" */
+    }
+  },
+  applyActiveSkill: async (skill) => {
+    // Optimistic; the server persists the account-wide selection.
+    set({ activeSkill: skill });
+    try {
+      await setActiveSkillApi(skill ? skill.id : null);
+    } catch {
+      // Roll back to the server's truth on failure.
+      await get().refreshActiveSkill();
+    }
+  },
   setShowPushModal: (show) => set({ showPushModal: show }),
 
   selectedModel: "deepseek/deepseek-v4-flash",

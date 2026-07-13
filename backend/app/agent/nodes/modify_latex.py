@@ -231,6 +231,11 @@ async def modify_latex(state: AgentState) -> dict:
         f"vs full doc {len(latex)} chars"
     )
 
+    # Writing-mode skill (precedence-wrapped server-side) appended after the base
+    # system prompt. None → _sys is exactly SYSTEM_PROMPT (unchanged behaviour).
+    _skill = state.get("active_skill_prompt")
+    _sys = f"{SYSTEM_PROMPT}\n\n{_skill}" if _skill else SYSTEM_PROMPT
+
     # Build multimodal message if images attached
     image_attachments = [
         a for a in attachments if a.get("file_type") == "image" and a.get("content")
@@ -242,12 +247,12 @@ async def modify_latex(state: AgentState) -> dict:
                 {"type": "image_url", "image_url": {"url": img["content"]}}
             )
         msgs = [
-            SystemMessage(content=SYSTEM_PROMPT),
+            SystemMessage(content=_sys),
             HumanMessage(content=content_parts),
         ]
     else:
         msgs = [
-            SystemMessage(content=SYSTEM_PROMPT),
+            SystemMessage(content=_sys),
             HumanMessage(content=user_msg),
         ]
 
@@ -320,7 +325,7 @@ async def modify_latex(state: AgentState) -> dict:
             failed_hunks=primary_result.failed,
         )
         fallback_msgs = [
-            SystemMessage(content=SYSTEM_PROMPT),
+            SystemMessage(content=_sys),
             HumanMessage(content=fallback_user_msg),
         ]
         print(

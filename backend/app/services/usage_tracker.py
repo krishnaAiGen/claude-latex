@@ -40,8 +40,7 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "deepseek/deepseek-v4.0-pro": (1.521, 3.042),  # alias
     "deepseek/deepseek-v4-flash": (0.15, 0.30),
     "openai/gpt-4.1-nano": (0.10, 0.40),
-    "anthropic/claude-sonnet-4-6": (3.0, 15.0),
-    "anthropic/claude-sonnet-4.6": (3.0, 15.0),  # alias
+    "anthropic/claude-sonnet-5": (2.0, 10.0),
     "anthropic/claude-opus-4.6": (6.0, 30.0),
     "anthropic/claude-opus-4-6": (6.0, 30.0),  # alias
     "google/gemini-3-flash-preview": (0.50, 3.00),
@@ -181,11 +180,11 @@ def compute_credits(model: str, input_tokens: int, output_tokens: int) -> float:
                 break
     if not pricing:
         logger.warning(
-            "Unknown model '%s' — falling back to Claude Sonnet pricing (3.0/15.0). "
+            "Unknown model '%s' — falling back to Claude Sonnet pricing (2.0/10.0). "
             "Add an explicit entry to MODEL_PRICING.",
             model,
         )
-        pricing = (3.0, 15.0)
+        pricing = (2.0, 10.0)
     cost_dollars = (input_tokens * pricing[0] + output_tokens * pricing[1]) / 1_000_000
     return cost_dollars * CREDITS_PER_DOLLAR
 

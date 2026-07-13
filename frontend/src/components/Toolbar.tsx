@@ -16,6 +16,7 @@ import PeerCompileHint from "@/components/PeerCompileHint";
 import PresenceStack from "@/components/PresenceStack";
 import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
+import SkillsModal from "@/components/SkillsModal";
 import TokenUsageDropdown from "@/components/TokenUsageDropdown";
 import EditorSettingsMenu from "@/components/EditorSettingsMenu";
 import MenuBar from "@/components/MenuBar";
@@ -67,6 +68,7 @@ export default function Toolbar() {
     toggleSidebar, sidebarOpen, user, logout, currentProjectId, currentProjectName,
     selectedModel, setSelectedModel, isAgentProcessing,
     myRole, showPushModal, setShowPushModal, showShareModal, setShowShareModal,
+    showSkillsModal, setShowSkillsModal,
     appMode, setAppMode, setReviewPhase,
   } = useEditorStore();
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
@@ -618,6 +620,9 @@ export default function Toolbar() {
         projectName={currentProjectName || "this project"}
         onClose={() => setShowShareModal(false)}
       />
+    )}
+    {showSkillsModal && (
+      <SkillsModal onClose={() => setShowSkillsModal(false)} />
     )}
 
     {pdfToast && <div className="toast animate-fadeIn">{pdfToast}</div>}

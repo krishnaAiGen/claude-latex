@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Star, Trash2, ExternalLink, Upload, BookOpen, AlertTriangle, FileText, Download, Loader2 } from "lucide-react";
+import { Star, Trash2, ExternalLink, Upload, BookOpen, AlertTriangle, FileText, Download, Loader2, Lock } from "lucide-react";
 import type { ResearchPaperData } from "@/lib/types";
 
 const SOURCE_COLORS: Record<string, string> = {
@@ -24,6 +24,13 @@ interface Props {
   // Resolves + downloads server-side; rejects with a readable message when no
   // PDF is available. Omitted (undefined) for viewers so the button hides.
   onFetchPdf?: () => Promise<void>;
+  // Manual PDF fallback: open the "attach PDF" modal (upload file / paste URL) for
+  // a paper with no auto-resolvable PDF. Omitted for viewers so the "No PDF" chip
+  // stays a static badge.
+  onManualPdf?: () => void;
+  // True when the user CAN mutate but PDF fetch is Pro-gated — render a locked
+  // upsell chip instead of the Get PDF / Add PDF affordances.
+  pdfLocked?: boolean;
   // Set to false for viewer role — disables Pin and Delete with a tooltip
   // explaining why. Pin = PATCH /research/papers/{id}; Delete = DELETE same.
   // Backend rejects both for viewers; this just keeps the UI consistent.
@@ -39,6 +46,8 @@ export default function PaperRow({
   onDelete,
   onOpenRead,
   onFetchPdf,
+  onManualPdf,
+  pdfLocked = false,
   canMutate = true,
   mutateTooltip = "",
 }: Props) {
@@ -140,6 +149,33 @@ export default function PaperRow({
               : pdfError
                 ? <><AlertTriangle size={9} /> Retry PDF</>
                 : <><Download size={9} /> Get PDF</>}
+          </button>
+        ) : onManualPdf ? (
+          <button
+            onClick={(e) => { e.stopPropagation(); onManualPdf(); }}
+            title="Attach a PDF — upload a file or fetch from a URL"
+            style={{
+              appearance: "none", cursor: "pointer",
+              fontSize: 9.5, padding: "1px 6px", borderRadius: 3, fontFamily: "var(--font-mono)",
+              display: "inline-flex", alignItems: "center", gap: 3,
+              border: "1px solid color-mix(in oklab, var(--warn) 30%, var(--rule))",
+              background: "color-mix(in oklab, var(--warn) 14%, transparent)", color: "var(--warn)",
+            }}
+          >
+            <Upload size={9} /> Add PDF
+          </button>
+        ) : pdfLocked ? (
+          <button
+            onClick={(e) => { e.stopPropagation(); window.location.href = "/billing"; }}
+            title="Fetching and attaching PDFs is a Pro feature. Upgrade to enable it."
+            style={{
+              appearance: "none", cursor: "pointer",
+              fontSize: 9.5, padding: "1px 6px", borderRadius: 3, fontFamily: "var(--font-mono)",
+              display: "inline-flex", alignItems: "center", gap: 3,
+              border: "1px solid var(--rule)", background: "color-mix(in oklab, var(--ink) 5%, transparent)", color: "var(--ink-4)",
+            }}
+          >
+            <Lock size={9} /> Get PDF
           </button>
         ) : (
           <span style={{ fontSize: 9.5, padding: "1px 5px", borderRadius: 3, background: "color-mix(in oklab, var(--warn) 14%, transparent)", color: "var(--warn)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 3 }}>

@@ -99,6 +99,7 @@ PRO_FEATURES: frozenset[str] = frozenset({
     "fix_all_comments_ai",
     "ocr_handwriting",
     "research_filters_advanced",   # Q1/A*/SJR filters — Pro-only
+    "research_pdf_fetch",          # fetch/attach PDFs (OpenAlex/arXiv/URL/upload) — Pro-only
 })
 
 # Available to Plus and above (Free is blocked):
@@ -153,7 +154,7 @@ def has_feature(plan: str, feature: str) -> bool:
 # would break Free/Plus reviews and editor retries.
 #
 # Tiers (pricing page): DeepSeek V4 Flash = all; mid-tier (V4 Pro, Gemini Flash,
-# Kimi) = Plus+; Claude Sonnet 4.6 = Pro-only.
+# Kimi) = Plus+; Claude Sonnet 5 = Pro-only.
 _TIER_RANK: dict[str, int] = {"free": 0, "plus": 1, "pro": 2, "unlimited": 3}
 
 # Sonnet appears as both "...-4.6" (frontend / research whitelist) and "...-4-6"
@@ -166,8 +167,7 @@ MODEL_MIN_TIER: dict[str, str] = {
     "google/gemini-3-flash-preview": "plus",
     "moonshotai/kimi-k2.6": "plus",
     "z-ai/glm-5.2": "plus",
-    "anthropic/claude-sonnet-4.6": "pro",
-    "anthropic/claude-sonnet-4-6": "pro",
+    "anthropic/claude-sonnet-5": "pro",
 }
 # Unknown / unmapped models require a paid plan (don't hand Free users a model
 # we haven't classified — they could be premium).
@@ -178,8 +178,8 @@ _DEFAULT_MODEL_MIN_TIER = "plus"
 _BEST_MODEL_BY_TIER: dict[str, str] = {
     "free": "deepseek/deepseek-v4-flash",
     "plus": "deepseek/deepseek-v4-pro",
-    "pro": "anthropic/claude-sonnet-4-6",
-    "unlimited": "anthropic/claude-sonnet-4-6",
+    "pro": "anthropic/claude-sonnet-5",
+    "unlimited": "anthropic/claude-sonnet-5",
 }
 
 

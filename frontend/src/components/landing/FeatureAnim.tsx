@@ -402,7 +402,7 @@ export default function FeatureAnim({ kind, color }: { kind: AnimKind; color: st
 
   if (kind === "models") {
     const models: { tier: string; tColor: string; name: string; cost: string; soon?: boolean }[] = [
-      { tier: "BEST",   tColor: "#0a7d3e", name: "Claude Sonnet 4.6", cost: "$3 / $15" },
+      { tier: "BEST",   tColor: "#0a7d3e", name: "Claude Sonnet 5", cost: "$2 / $10" },
       { tier: "BEST",   tColor: "#0a7d3e", name: "DeepSeek V4 Pro",   cost: "$2 / $8",      soon: true },
       { tier: "MEDIUM", tColor: "#1e6fc4", name: "DeepSeek V3.2",     cost: "$0.25 / $0.38" },
       { tier: "LOWEST", tColor: "#c47a1e", name: "Qwen 3 235B",       cost: "$0.07 / $0.15", soon: true },

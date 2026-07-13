@@ -7,6 +7,7 @@ import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchAllResearchPapers, deleteResearchPaper, updatePaper, fetchPaperPdfFromSource, refreshPdfAvailability } from "@/lib/api";
 import PaperRow from "./PaperRow";
 import UploadPaperModal from "./UploadPaperModal";
+import AttachPdfModal from "./AttachPdfModal";
 import type { ResearchPaperData } from "@/lib/types";
 
 interface Props {
@@ -29,13 +30,14 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
+  const [attachPaper, setAttachPaper] = useState<ResearchPaperData | null>(null);
   const [findingPdfs, setFindingPdfs] = useState(false);
   const [findResult, setFindResult] = useState<string | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   // Viewers can browse + filter the paper collection but can't add / delete /
   // pin / edit. Backend already returns 403 for those mutations; this gates
   // the UI so they aren't clickable in the first place.
-  const { canEditText, effectiveRole, hasFeature } = useEntitlements();
+  const { canEditText, effectiveRole, hasFeature, canFetchPdfs } = useEntitlements();
   // Advanced research filters (Q1/SJR/citations/publisher) are a Pro feature.
   // Filtering is client-side, so this is the only gate — lock the control and
   // never open the panel for non-Pro users.
@@ -88,7 +90,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   // re-running once the resolvable papers are handled (no-PDF rows stay stable).
   const autoResolveSigRef = useRef("");
   useEffect(() => {
-    if (!canMutate) return;
+    if (!canFetchPdfs) return; // Pro-only; skip the availability call otherwise (backend 403s).
     const pending = researchPapers.filter((p) => !p.has_pdf && !p.pdf_url && (p.doi || p.title));
     if (pending.length === 0) return;
     const sig = `${pending.length}:${pending.slice(0, 3).map((p) => p.id).join(",")}`;
@@ -97,7 +99,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
     refreshPdfAvailability(projectId, { titleFallback: false })
       .then((r) => { if (r.updated > 0) loadPapers(); })
       .catch(() => {});
-  }, [researchPapers, canMutate, projectId, loadPapers]);
+  }, [researchPapers, canFetchPdfs, projectId, loadPapers]);
 
   // Compute tag counts
   const tagCounts = useMemo(() => {
@@ -442,7 +444,9 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
               onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
               onPin={() => handlePin(p)}
               onDelete={() => handleDelete(p.id)}
-              onFetchPdf={canMutate ? () => handleFetchPdf(p) : undefined}
+              onFetchPdf={canFetchPdfs ? () => handleFetchPdf(p) : undefined}
+              onManualPdf={canFetchPdfs ? () => setAttachPaper(p) : undefined}
+              pdfLocked={canMutate && !canFetchPdfs}
               canMutate={canMutate}
               mutateTooltip={mutateTooltip}
             />
@@ -465,7 +469,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
         <span>{pinnedCount} pinned · {pdfCount} with PDF</span>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {findResult && <span style={{ color: "var(--ink-4)" }}>{findResult}</span>}
-          {canMutate && (
+          {canFetchPdfs ? (
             <button
               className="btn ghost sm"
               onClick={handleFindPdfs}
@@ -475,7 +479,16 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
               {findingPdfs ? <Loader2 size={11} className="animate-spin" /> : <FileSearch size={11} />}
               {findingPdfs ? "Finding…" : "Find PDFs"}
             </button>
-          )}
+          ) : canMutate ? (
+            <button
+              className="btn ghost sm"
+              onClick={() => { window.location.href = "/billing"; }}
+              title="Fetching PDFs is a Pro feature. Upgrade to fetch and attach PDFs."
+              style={{ opacity: 0.7 }}
+            >
+              <Lock size={11} /> Find PDFs
+            </button>
+          ) : null}
           <button className="btn ghost sm" onClick={loadPapers}><RefreshCw size={11} /> Refresh</button>
         </div>
       </div>
@@ -485,6 +498,16 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
           projectId={projectId}
           onClose={() => setShowUpload(false)}
           onAdded={loadPapers}
+        />
+      )}
+
+      {attachPaper && (
+        <AttachPdfModal
+          projectId={projectId}
+          paperId={attachPaper.id}
+          paperTitle={attachPaper.title}
+          onClose={() => setAttachPaper(null)}
+          onDone={loadPapers}
         />
       )}
     </div>
