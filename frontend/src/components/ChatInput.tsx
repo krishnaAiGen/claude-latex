@@ -1,16 +1,17 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2, BookOpen, Library, SlidersHorizontal } from "lucide-react";
+import { Send, X, Code, Square, Paperclip, FileText, Image as ImageIcon, Loader2, BookOpen, Library, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import {
   uploadChatAttachment,
   fetchResearchProjects,
   fetchAllResearchPapers,
+  getSkills,
   type ResearchProjectSummary,
 } from "@/lib/api";
-import type { ResearchPaperData } from "@/lib/types";
+import type { ResearchPaperData, Skill } from "@/lib/types";
 import { slugify } from "@/lib/slug";
 
 interface AttachmentData {
@@ -50,6 +51,12 @@ const AVAILABLE_TOOLS = [
 const RESEARCH_RE = /(?:^|\s)\/([a-z]*)(?:\/([^/\s]*)(?:\/([^\s]*))?)?$/;
 const RESEARCH_CMD = "research";
 
+// `/skills <name>` command — a quick way to switch the active writing skill without
+// opening the modal. Claims the `/s…` prefix namespace (research owns `/r…`). Group 1
+// is the skill-name fragment typed after the command. The whole matched command is
+// removed from the input on pick — it never becomes a chat message.
+const SKILLS_CMD_RE = /(?:^|\s)\/(s(?:k(?:i(?:l(?:l(?:s)?)?)?)?)?)(?:[ \t]+([^\n]*))?$/i;
+
 interface ChatInputProps {
   onSend: (content: string, attachments?: AttachmentData[], mentions?: CollectionRef[]) => void;
   onStop?: () => void;
@@ -79,10 +86,31 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   // Pending /research/... mentions for this draft. Pre-resolved on selection so the WS
   // payload carries IDs (the textarea text stays human-readable).
   const [mentions, setMentions] = useState<CollectionRef[]>([]);
+  // /skills command state — a typeahead to switch the active writing skill inline.
+  const [showSkills, setShowSkills] = useState(false);
+  const [skillsFilter, setSkillsFilter] = useState("");
+  const [skillsIdx, setSkillsIdx] = useState(0);
+  const [skillList, setSkillList] = useState<Skill[]>([]);
+  const skillsLoaded = useRef(false);
+  // Brief confirmation shown after switching/clearing a skill (auto-clears).
+  const [skillNotice, setSkillNotice] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode } =
+  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode,
+    activeSkill, applyActiveSkill } =
     useEditorStore();
+
+  // Load the skill catalog once, lazily, the first time the user reaches for /skills.
+  const ensureSkillsLoaded = useCallback(() => {
+    if (skillsLoaded.current) return;
+    skillsLoaded.current = true;
+    getSkills()
+      .then((d) => setSkillList([...d.globals, ...d.user]))
+      .catch((err) => {
+        skillsLoaded.current = false; // allow a retry on the next trigger
+        console.warn("getSkills failed:", err);
+      });
+  }, []);
   // Collections (/research mentions) are editor+ only — commenters/viewers can't cite them.
   const { canUseCollections } = useEntitlements();
 
@@ -165,6 +193,36 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     );
   }, [showTools, toolFilter]);
 
+  // Skill options matching what the user typed after /skills. A leading "Off" entry
+  // (id "") clears the active skill. Filtering is case-insensitive on the name.
+  const filteredSkills = useMemo<Skill[]>(() => {
+    if (!showSkills) return [];
+    const off: Skill = { id: "", name: "Off — no skill", description: "Clear the active skill", prompt: "", kind: "user" };
+    const q = skillsFilter.trim().toLowerCase();
+    const matched = q
+      ? skillList.filter((s) => s.name.toLowerCase().includes(q) || (s.description ?? "").toLowerCase().includes(q))
+      : skillList;
+    // Show "Off" only when it's relevant (no filter, or it matches, or a skill is active).
+    const showOff = !q || "off none clear".includes(q) || !!activeSkill;
+    return showOff ? [off, ...matched] : matched;
+  }, [showSkills, skillsFilter, skillList, activeSkill]);
+
+  const pickSkill = useCallback((skill: Skill) => {
+    // Strip the whole `/skills …` command from the input — it never gets sent.
+    const cursor = textareaRef.current?.selectionStart ?? input.length;
+    const before = input.slice(0, cursor);
+    const after = input.slice(cursor);
+    const cleaned = before.replace(SKILLS_CMD_RE, (m) => (m.startsWith(" ") || m.startsWith("\n") ? m[0] : "")) + after;
+    setInput(cleaned);
+    setShowSkills(false);
+    setSkillsFilter("");
+    const target = skill.id ? { id: skill.id, name: skill.name } : null;
+    applyActiveSkill(target);
+    setSkillNotice(target ? `Skill set: ${target.name}` : "Skill cleared");
+    setTimeout(() => setSkillNotice(null), 2600);
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  }, [input, applyActiveSkill]);
+
   // Fetch papers for a project on demand, caching per projectId so re-opening the
   // dropdown for the same project is instant.
   const loadPapersForProject = useCallback(async (projectId: string) => {
@@ -189,6 +247,20 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
 
     const cursor = e.target.selectionStart ?? value.length;
     const textUpToCursor = value.slice(0, cursor);
+
+    // /skills <name> — claims the `/s…` prefix. Handle before /research (which owns
+    // `/r…`) and @ tools so it wins its namespace unambiguously.
+    const skillsMatch = textUpToCursor.match(SKILLS_CMD_RE);
+    if (skillsMatch) {
+      ensureSkillsLoaded();
+      setShowSkills(true);
+      setSkillsFilter(skillsMatch[2] ?? "");
+      setSkillsIdx(0);
+      setShowTools(false);
+      setResearchStage(null);
+      return;
+    }
+    setShowSkills(false);
 
     // /research/... slash mention takes priority over @ since both could match at the
     // same cursor in pathological inputs. Only editors can cite collections, so for
@@ -399,6 +471,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     setAttachments([]);
     setMentions([]);
     setShowTools(false);
+    setShowSkills(false);
     setResearchStage(null);
     setResearchFilter("");
     setActiveProject(null);
@@ -406,6 +479,30 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // /skills dropdown gets the key events first when it's open.
+      if (showSkills && filteredSkills.length > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setSkillsIdx((i) => Math.min(i + 1, filteredSkills.length - 1));
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setSkillsIdx((i) => Math.max(i - 1, 0));
+          return;
+        }
+        if (e.key === "Tab" || e.key === "Enter") {
+          e.preventDefault();
+          pickSkill(filteredSkills[skillsIdx]);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setShowSkills(false);
+          return;
+        }
+      }
+
       // /research/... dropdown gets the key events first when it's open.
       if (researchStage) {
         const list =
@@ -485,7 +582,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
         handleSend();
       }
     },
-    [handleSend, showTools, filteredTools, selectedToolIdx, insertTool]
+    [handleSend, showTools, filteredTools, selectedToolIdx, insertTool, showSkills, filteredSkills, skillsIdx, pickSkill]
   );
 
   return (
@@ -648,6 +745,57 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
         </div>
       )}
 
+      {/* /skills autocomplete dropdown */}
+      {showSkills && filteredSkills.length > 0 && (
+        <div
+          className="fadein"
+          style={{
+            position: "absolute", left: 12, right: 12, bottom: "calc(100% - 2px)",
+            background: "var(--bg)", border: "1px solid var(--rule)", borderRadius: 8,
+            boxShadow: "0 8px 24px rgba(0,0,0,.12)", padding: 4, zIndex: 10,
+            maxHeight: 280, overflowY: "auto",
+          }}
+        >
+          <div style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)", padding: "4px 8px", letterSpacing: ".06em", textTransform: "uppercase" }}>
+            Skills · switch active
+          </div>
+          {filteredSkills.map((s, i) => {
+            const isOff = s.id === "";
+            const isActive = !isOff && activeSkill?.id === s.id;
+            return (
+              <button
+                key={s.id || "__off__"}
+                onClick={() => pickSkill(s)}
+                onMouseEnter={() => setSkillsIdx(i)}
+                style={{
+                  width: "100%", padding: "8px 10px", borderRadius: 6, border: "none",
+                  background: i === skillsIdx ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
+                  cursor: "pointer", display: "flex", alignItems: "center", gap: 10, textAlign: "left",
+                }}
+              >
+                {isOff
+                  ? <X size={14} style={{ color: "var(--ink-3)" }} />
+                  : <Sparkles size={14} style={{ color: s.kind === "global" ? "var(--accent)" : "var(--accent-2)" }} />}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {s.name}
+                    </span>
+                    {isActive && <span style={{ fontSize: 9, color: "var(--accent)", fontFamily: "var(--font-mono)", textTransform: "uppercase" }}>active</span>}
+                    {!isOff && <span style={{ fontSize: 9, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{s.kind === "global" ? "built-in" : "yours"}</span>}
+                  </div>
+                  {s.description && (
+                    <div style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {s.description}
+                    </div>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Tool autocomplete dropdown */}
       {showTools && filteredTools.length > 0 && (
         <div
@@ -784,6 +932,16 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
         </div>
       )}
 
+      {/* Skill switch confirmation */}
+      {skillNotice && (
+        <div
+          className="flex items-center gap-1.5 mb-2 p-2 rounded text-xs border animate-fadeIn"
+          style={{ backgroundColor: "color-mix(in oklab, var(--accent) 8%, var(--bg-3))", borderColor: "var(--accent)", color: "var(--accent)" }}
+        >
+          <Sparkles size={12} /> {skillNotice}
+        </div>
+      )}
+
       <div className="flex items-end gap-2">
         <textarea
           ref={textareaRef}
@@ -795,7 +953,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
               ? (disabledReason || "AI is not available")
               : isAgentProcessing
                 ? "AI is processing..."
-                : "Ask AI to modify your LaTeX... (@ tools · / research)"
+                : "Ask AI to modify your LaTeX... (@ tools · / research · /skills)"
           }
           disabled={isAgentProcessing || disabled}
           title={disabled ? disabledReason : undefined}

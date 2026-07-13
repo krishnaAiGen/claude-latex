@@ -56,7 +56,7 @@ from app.routers.ws import (
 )
 from app.services import entitlements
 from app.services.collaboration import get_member_role
-from app.services.document_store import aread_document
+from app.services.document_store import aread_primary_document
 from app.services.entitlements import capabilities
 from app.services.usage_tracker import (
     check_quota,
@@ -192,6 +192,18 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
     user_id = str(user["id"])
     content = (body.content or "").strip()
     context = body.context or {}
+
+    # `/skills <name>` — sticky skill switch. Persist the selection, strip the
+    # command line, and short-circuit if the message was only the command.
+    from app.services.skills_catalog import parse_skill_command, apply_skill_command
+    _is_cmd, _arg, _rest = parse_skill_command(content)
+    if _is_cmd:
+        async with AsyncSessionLocal() as sdb:
+            skill_result = await apply_skill_command(sdb, user_id, _arg)
+        content = _rest
+        if not content and not context.get("attachments"):
+            return JSONResponse({"skill_command": skill_result}, status_code=200)
+
     if not content and not context.get("attachments"):
         return JSONResponse({"type": "error", "message": "Empty message."}, status_code=400)
 
@@ -261,7 +273,11 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
     except Exception:
         traceback.print_exc()
 
-    latex_content, _ = await aread_document(owner_id, project_id)
+    # Read the project's PRIMARY .tex — prefer the caller's open/active file so a
+    # renamed entrypoint (e.g. resume.tex) works instead of hardcoding main.tex.
+    latex_content, _, primary_path = await aread_primary_document(
+        owner_id, project_id, context.get("active_file_path")
+    )
     await broadcast_to_project(project_id, {"type": "ai_thinking", "user_id": user_id, "user_name": user_name})
 
     # Resolve the CALLER's active writing-mode skill (account-wide) into an
@@ -300,7 +316,7 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "compilation_result": None,
         "response_message": None,
         "retry_count": 0,
-        "active_file_path": context.get("active_file_path"),
+        "active_file_path": context.get("active_file_path") or primary_path,
         "pending_file_edits": None,
         "created_files": None,
     }

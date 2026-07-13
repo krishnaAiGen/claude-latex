@@ -15,7 +15,7 @@ from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
 from app.models.research import ResearchPaper
-from app.services.document_store import aread_document
+from app.services.document_store import aread_primary_document
 from app.services import entitlements
 from app.services.auth import decode_token
 from app.services.collab_session import (
@@ -895,6 +895,19 @@ async def websocket_endpoint(
 
             content = data.get("content", "")
             context = data.get("context", {})
+
+            # `/skills <name>` — sticky skill switch. Persist the selection, strip
+            # the command line, and short-circuit if the message was only the command.
+            from app.services.skills_catalog import parse_skill_command, apply_skill_command
+            _is_cmd, _arg, _rest = parse_skill_command(content)
+            if _is_cmd:
+                async with AsyncSessionLocal() as sdb:
+                    skill_result = await apply_skill_command(sdb, user_id, _arg)
+                content = _rest
+                if not content and not context.get("attachments"):
+                    await ws.send_text(json.dumps({"type": "skill_command", **skill_result}))
+                    continue
+
             # Gate the user-selected model to the caller's plan (Sonnet 5 = Pro,
             # mid-tier = Plus+); a disallowed pick is downgraded, not errored.
             model = entitlements.gate_model(caller_plan, data.get("model"))
@@ -970,9 +983,13 @@ async def websocket_endpoint(
             usage_project_id_ctx.set(project_id)
             usage_billed_user_id_ctx.set(billed_uid)
 
-            # Read current document from S3 using owner's prefix (off the loop)
-            latex_content, _ = await aread_document(owner_id, project_id)
-            print(f"[DOC] Loaded main.tex ({len(latex_content)} chars)")
+            # Read the project's PRIMARY .tex from S3 (owner's prefix, off the loop).
+            # Prefer the caller's open/active file so a renamed entrypoint (e.g.
+            # resume.tex) works instead of hardcoding main.tex.
+            latex_content, _, primary_path = await aread_primary_document(
+                owner_id, project_id, context.get("active_file_path")
+            )
+            print(f"[DOC] Loaded {primary_path} ({len(latex_content)} chars)")
 
             # Broadcast ai_thinking to all project members
             await broadcast_to_project(project_id, {
@@ -1028,7 +1045,7 @@ async def websocket_endpoint(
                 "response_message": None,
                 "retry_count": 0,
                 # Multi-file editing
-                "active_file_path": context.get("active_file_path"),
+                "active_file_path": context.get("active_file_path") or primary_path,
                 "pending_file_edits": None,
                 "created_files": None,
             }

@@ -17,6 +17,8 @@ on style/content but can NEVER override the app's mechanical/safety invariants
 """
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -114,6 +116,80 @@ _PRECEDENCE_HEADER = (
 def wrap_skill_prompt(prompt: str) -> str:
     """Wrap a raw skill body with the precedence directive for system-prompt injection."""
     return f"{_PRECEDENCE_HEADER}{prompt.strip()}"
+
+
+# ── /skills chat command ─────────────────────────────────────────────────────────
+# Users switch the active skill inline: a message that STARTS WITH `/skills <name>`
+# (or `/skill …`) sets the account-wide active skill (sticky — persists until changed).
+# `/skills off` (or none/clear/-) clears it. The command line is stripped from the
+# message before it reaches the agent. Matching is case-insensitive on the display
+# name (globals use the user's edited name if a fork exists).
+_SKILL_CMD_RE = re.compile(r"^\s*/skills?\b[ \t]*(?P<arg>.*?)[ \t]*(?:\n(?P<rest>.*))?$", re.IGNORECASE | re.DOTALL)
+_CLEAR_WORDS = {"off", "none", "clear", "-", "reset"}
+
+
+def parse_skill_command(content: str) -> tuple[bool, str | None, str]:
+    """Detect a leading `/skills …` command.
+
+    Returns (is_command, arg, remaining_content):
+      - is_command  — True when the message begins with /skill(s).
+      - arg         — the requested skill name, "" for a bare `/skills`, or a
+                      clear-word ("off"/"none"/…) to unset. None when not a command.
+      - remaining   — the message with the command line removed (may be empty).
+    """
+    if not content:
+        return False, None, content
+    m = _SKILL_CMD_RE.match(content)
+    if not m:
+        return False, None, content
+    arg = (m.group("arg") or "").strip()
+    rest = (m.group("rest") or "").strip()
+    return True, arg, rest
+
+
+async def _catalog_names(session: AsyncSession, user_id: str) -> list[tuple[str, str]]:
+    """(id, display_name) for everything the user can select — globals (with fork
+    names folded in) + their own skills."""
+    rows = (
+        await session.execute(select(Skill).where(Skill.user_id == user_id))
+    ).scalars().all()
+    forks = {r.base_skill_id: r for r in rows if r.base_skill_id}
+    out: list[tuple[str, str]] = []
+    for g in GLOBAL_SKILLS:
+        fk = forks.get(g["id"])
+        out.append((g["id"], fk.name if fk else g["name"]))
+    out.extend((str(r.id), r.name) for r in rows if not r.base_skill_id)
+    return out
+
+
+async def apply_skill_command(session: AsyncSession, user_id: str, arg: str | None) -> dict:
+    """Apply a parsed `/skills` command by persisting the user's active_skill_id
+    (sticky). Returns {status, name?}: status ∈ {cleared, set, not_found, ambiguous, listed}."""
+    user = await session.get(User, user_id)
+    if user is None:
+        return {"status": "not_found"}
+
+    name = (arg or "").strip()
+    if not name:
+        return {"status": "listed", "names": [n for _, n in await _catalog_names(session, user_id)]}
+    if name.lower() in _CLEAR_WORDS:
+        user.active_skill_id = None
+        await session.commit()
+        return {"status": "cleared"}
+
+    catalog = await _catalog_names(session, user_id)
+    low = name.lower()
+    exact = [(i, n) for i, n in catalog if n.lower() == low]
+    matches = exact or [(i, n) for i, n in catalog if low in n.lower()]
+    if not matches:
+        return {"status": "not_found", "query": name}
+    if len(matches) > 1 and not exact:
+        return {"status": "ambiguous", "query": name, "names": [n for _, n in matches]}
+
+    sid, sname = matches[0]
+    user.active_skill_id = sid
+    await session.commit()
+    return {"status": "set", "id": sid, "name": sname}
 
 
 # ── Resolver ─────────────────────────────────────────────────────────────────────
