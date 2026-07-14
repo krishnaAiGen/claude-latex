@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { X, Sparkles, Plus, Pencil, Copy, Trash2, Loader2, Check, RotateCcw, Wand2 } from "lucide-react";
+import { X, Sparkles, Plus, Copy, Trash2, Loader2, Check, RotateCcw, Wand2, ChevronDown } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import {
   getSkills,
@@ -19,7 +19,6 @@ interface Props {
 type Panel =
   | { mode: "none" }
   | { mode: "create" }
-  | { mode: "edit"; skill: Skill }
   | { mode: "ai" };
 
 const labelStyle: React.CSSProperties = {
@@ -31,14 +30,14 @@ const labelStyle: React.CSSProperties = {
 };
 
 export default function SkillsModal({ onClose }: Props) {
-  const { activeSkill, applyActiveSkill } = useEditorStore();
+  const { activeSkill, applyActiveSkill, skillError, setSkillError } = useEditorStore();
   const [globals, setGlobals] = useState<Skill[]>([]);
   const [userSkills, setUserSkills] = useState<Skill[]>([]);
   const [activeId, setActiveId] = useState<string | null>(activeSkill?.id ?? null);
   const [loading, setLoading] = useState(true);
   const [panel, setPanel] = useState<Panel>({ mode: "none" });
 
-  // Draft form fields (shared by create / edit / ai-review).
+  // Draft form fields (shared by create / ai-review).
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -47,6 +46,15 @@ export default function SkillsModal({ onClose }: Props) {
   const [aiPrompt, setAiPrompt] = useState("");
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Inline expand-to-edit — a single row is expanded at a time; edits save
+  // user-locally (a fork for globals, an in-place update for user skills).
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editPrompt, setEditPrompt] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const refresh = async () => {
     try {
@@ -63,27 +71,66 @@ export default function SkillsModal({ onClose }: Props) {
 
   useEffect(() => {
     refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Keep the selected radio in lockstep with the store's account-wide truth so a
+  // rollback (e.g. a rejected write) can't leave the modal showing a stale pick.
+  useEffect(() => {
+    setActiveId(activeSkill?.id ?? null);
+  }, [activeSkill]);
 
   const select = async (skill: Skill | null) => {
     setActiveId(skill?.id ?? null);
-    await applyActiveSkill(skill ? { id: skill.id, name: skill.name } : null);
+    try {
+      await applyActiveSkill(skill ? { id: skill.id, name: skill.name } : null);
+    } catch {
+      // The store already recorded skillError and rolled back to server truth on
+      // a genuine rejection; the activeSkill effect above re-syncs the radio.
+    }
   };
 
   const openCreate = () => {
     setName(""); setDescription(""); setPrompt(""); setError(null);
     setPanel({ mode: "create" });
   };
-  const openEdit = (skill: Skill) => {
-    setName(skill.name); setDescription(skill.description ?? ""); setPrompt(skill.prompt); setError(null);
-    setPanel({ mode: "edit", skill });
-  };
   const openAi = () => {
     setAiPrompt(""); setName(""); setDescription(""); setPrompt(""); setError(null);
     setPanel({ mode: "ai" });
   };
   const closePanel = () => setPanel({ mode: "none" });
+
+  // Expand a row for inline editing (or collapse it if already open), seeding the
+  // draft from the skill's current values.
+  const toggleExpand = (skill: Skill) => {
+    if (expandedId === skill.id) { setExpandedId(null); return; }
+    setExpandedId(skill.id);
+    setEditName(skill.name);
+    setEditDescription(skill.description ?? "");
+    setEditPrompt(skill.prompt);
+    setEditError(null);
+  };
+
+  const saveInline = async (skill: Skill) => {
+    if (!editName.trim() || !editPrompt.trim()) {
+      setEditError("Name and prompt are required.");
+      return;
+    }
+    setEditSaving(true); setEditError(null);
+    try {
+      if (skill.kind === "global") {
+        // Editing a global forks a private copy (never mutates the shared default).
+        await createSkill({ name: editName, description: editDescription, prompt: editPrompt, base_skill_id: skill.id });
+      } else {
+        await updateSkill(skill.id, { name: editName, description: editDescription, prompt: editPrompt });
+      }
+      await refresh();
+      setExpandedId(null);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : "Save failed");
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   const handleGenerate = async () => {
     if (!aiPrompt.trim()) return;
@@ -107,18 +154,8 @@ export default function SkillsModal({ onClose }: Props) {
     }
     setSaving(true); setError(null);
     try {
-      if (panel.mode === "edit") {
-        const s = panel.skill;
-        if (s.kind === "global") {
-          // Editing a global forks a private copy (never mutates the shared default).
-          await createSkill({ name, description, prompt, base_skill_id: s.id });
-        } else {
-          await updateSkill(s.id, { name, description, prompt });
-        }
-      } else {
-        // create or ai
-        await createSkill({ name, description, prompt });
-      }
+      // create or ai — both persist a from-scratch user skill.
+      await createSkill({ name, description, prompt });
       await refresh();
       closePanel();
     } catch (e) {
@@ -143,12 +180,51 @@ export default function SkillsModal({ onClose }: Props) {
     if (typeof window !== "undefined" && !window.confirm(verb)) return;
     try {
       await deleteSkill(targetId);
-      if (skill.kind !== "global" && activeId === skill.id) await applyActiveSkill(null);
+      if (skill.kind !== "global" && activeId === skill.id) {
+        try { await applyActiveSkill(null); } catch { /* store surfaces the error */ }
+      }
+      if (expandedId === skill.id) setExpandedId(null);
       await refresh();
     } catch (e) { console.error(e); }
   };
 
-  const editingDraft = panel.mode === "create" || panel.mode === "edit" || panel.mode === "ai";
+  const editingDraft = panel.mode === "create" || panel.mode === "ai";
+
+  const renderInlineEditor = (skill: Skill) => (
+    <div style={{ padding: "2px 12px 12px 40px", display: "flex", flexDirection: "column", gap: 8 }}>
+      {skill.kind === "global" && (
+        <div style={{ fontSize: 11, color: "var(--ink-4)" }}>
+          Editing a built-in skill saves a private copy for your account — the default is left unchanged.
+        </div>
+      )}
+      <div>
+        <div style={{ ...labelStyle, marginBottom: 5 }}>Name</div>
+        <input className="input" value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="Skill name" />
+      </div>
+      <div>
+        <div style={{ ...labelStyle, marginBottom: 5 }}>Description</div>
+        <input className="input" value={editDescription} onChange={(e) => setEditDescription(e.target.value)} placeholder="One-line summary (optional)" />
+      </div>
+      <div>
+        <div style={{ ...labelStyle, marginBottom: 5 }}>Skill prompt</div>
+        <textarea
+          className="input"
+          value={editPrompt}
+          onChange={(e) => setEditPrompt(e.target.value)}
+          rows={8}
+          placeholder="The instructions to inject — describe the style, structure, and constraints the AI should follow."
+          style={{ resize: "vertical", fontFamily: "var(--font-mono)", fontSize: 12, lineHeight: 1.5 }}
+        />
+      </div>
+      {editError && <div style={{ fontSize: 12, color: "var(--err)" }}>{editError}</div>}
+      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+        <button className="btn ghost" onClick={() => setExpandedId(null)}>Cancel</button>
+        <button className="btn accent" onClick={() => saveInline(skill)} disabled={editSaving || !editName.trim() || !editPrompt.trim()}>
+          {editSaving ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Save
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div
@@ -182,8 +258,15 @@ export default function SkillsModal({ onClose }: Props) {
           <button className="btn icon ghost" onClick={onClose}><X size={15} /></button>
         </div>
 
+        {skillError && !editingDraft && (
+          <div style={{ padding: "8px 20px", borderBottom: "1px solid var(--rule)", background: "color-mix(in oklab, var(--err) 8%, transparent)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <span style={{ fontSize: 12, color: "var(--err)" }}>{skillError}</span>
+            <button className="btn icon ghost sm" onClick={() => setSkillError(null)}><X size={13} /></button>
+          </div>
+        )}
+
         {editingDraft ? (
-          /* ── Draft editor (create / edit / AI) ── */
+          /* ── Draft editor (create / AI) ── */
           <div style={{ padding: "16px 20px", overflow: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
             {panel.mode === "ai" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -254,15 +337,18 @@ export default function SkillsModal({ onClose }: Props) {
                     <SkillRow
                       key={s.id}
                       selected={activeId === s.id}
+                      expanded={expandedId === s.id}
                       title={s.name}
                       subtitle={s.description ?? ""}
                       badge={s.is_edited ? "edited" : undefined}
                       onSelect={() => select(s)}
-                      onEdit={() => openEdit(s)}
+                      onToggleExpand={() => toggleExpand(s)}
                       onDuplicate={() => handleDuplicate(s)}
                       onDelete={s.is_edited ? () => handleDelete(s) : undefined}
                       deleteIsReset
-                    />
+                    >
+                      {renderInlineEditor(s)}
+                    </SkillRow>
                   ))}
 
                   {userSkills.length > 0 && <div style={{ ...labelStyle, padding: "10px 12px 4px" }}>Your skills</div>}
@@ -270,13 +356,16 @@ export default function SkillsModal({ onClose }: Props) {
                     <SkillRow
                       key={s.id}
                       selected={activeId === s.id}
+                      expanded={expandedId === s.id}
                       title={s.name}
                       subtitle={s.description ?? ""}
                       onSelect={() => select(s)}
-                      onEdit={() => openEdit(s)}
+                      onToggleExpand={() => toggleExpand(s)}
                       onDuplicate={() => handleDuplicate(s)}
                       onDelete={() => handleDelete(s)}
-                    />
+                    >
+                      {renderInlineEditor(s)}
+                    </SkillRow>
                   ))}
                 </>
               )}
@@ -295,50 +384,67 @@ export default function SkillsModal({ onClose }: Props) {
 }
 
 function SkillRow({
-  selected, title, subtitle, badge, onSelect, onEdit, onDuplicate, onDelete, deleteIsReset,
+  selected, expanded, title, subtitle, badge, onSelect, onToggleExpand, onDuplicate, onDelete, deleteIsReset, children,
 }: {
   selected: boolean;
+  expanded?: boolean;
   title: string;
   subtitle: string;
   badge?: string;
   onSelect: () => void;
-  onEdit?: () => void;
+  onToggleExpand?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
   deleteIsReset?: boolean;
+  children?: React.ReactNode;
 }) {
+  // Row body click expands (for editable rows); rows with no expander fall back to
+  // selecting (e.g. the "No skill" entry). The radio always selects.
+  const bodyClick = onToggleExpand ?? onSelect;
   return (
-    <div
-      style={{
-        display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", borderRadius: 8,
-        cursor: "pointer", transition: "background .12s var(--ease)",
-        background: selected ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
-      }}
-      onClick={onSelect}
-      onMouseEnter={(e) => { if (!selected) e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)"; }}
-      onMouseLeave={(e) => { if (!selected) e.currentTarget.style.background = "transparent"; }}
-    >
-      {/* Radio */}
-      <div style={{ width: 16, height: 16, borderRadius: "50%", border: `2px solid ${selected ? "var(--accent)" : "var(--rule)"}`, display: "grid", placeItems: "center", flexShrink: 0 }}>
-        {selected && <div style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--accent)" }} />}
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)", display: "flex", alignItems: "center", gap: 6 }}>
-          {title}
-          {badge && <span style={{ fontSize: 9, color: "var(--accent)", fontFamily: "var(--font-mono)", textTransform: "uppercase", border: "1px solid var(--accent)", borderRadius: 4, padding: "0 4px" }}>{badge}</span>}
+    <div style={{ borderRadius: 8, background: selected ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent" }}>
+      <div
+        style={{
+          display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", borderRadius: 8,
+          cursor: "pointer", transition: "background .12s var(--ease)",
+        }}
+        onClick={bodyClick}
+        onMouseEnter={(e) => { if (!selected) e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)"; }}
+        onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+      >
+        {/* Radio — selects the active skill */}
+        <div
+          role="radio"
+          aria-checked={selected}
+          title="Set as active skill"
+          onClick={(e) => { e.stopPropagation(); onSelect(); }}
+          style={{ width: 16, height: 16, borderRadius: "50%", border: `2px solid ${selected ? "var(--accent)" : "var(--rule)"}`, display: "grid", placeItems: "center", flexShrink: 0 }}
+        >
+          {selected && <div style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--accent)" }} />}
         </div>
-        {subtitle && <div style={{ fontSize: 11, color: "var(--ink-4)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{subtitle}</div>}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)", display: "flex", alignItems: "center", gap: 6 }}>
+            {title}
+            {badge && <span style={{ fontSize: 9, color: "var(--accent)", fontFamily: "var(--font-mono)", textTransform: "uppercase", border: "1px solid var(--accent)", borderRadius: 4, padding: "0 4px" }}>{badge}</span>}
+          </div>
+          {subtitle && <div style={{ fontSize: 11, color: "var(--ink-4)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{subtitle}</div>}
+        </div>
+        {/* Row actions */}
+        <div style={{ display: "flex", gap: 2 }} onClick={(e) => e.stopPropagation()}>
+          {onToggleExpand && (
+            <button className="btn icon ghost sm" title={expanded ? "Collapse" : "Edit"} onClick={onToggleExpand}>
+              <ChevronDown size={14} style={{ transition: "transform .15s var(--ease)", transform: expanded ? "rotate(180deg)" : "none" }} />
+            </button>
+          )}
+          {onDuplicate && <button className="btn icon ghost sm" title="Duplicate" onClick={onDuplicate}><Copy size={13} /></button>}
+          {onDelete && (
+            <button className="btn icon ghost sm" title={deleteIsReset ? "Reset to default" : "Delete"} onClick={onDelete} style={{ color: "var(--err)" }}>
+              {deleteIsReset ? <RotateCcw size={13} /> : <Trash2 size={13} />}
+            </button>
+          )}
+        </div>
       </div>
-      {/* Row actions */}
-      <div style={{ display: "flex", gap: 2 }} onClick={(e) => e.stopPropagation()}>
-        {onEdit && <button className="btn icon ghost sm" title="Edit" onClick={onEdit}><Pencil size={13} /></button>}
-        {onDuplicate && <button className="btn icon ghost sm" title="Duplicate" onClick={onDuplicate}><Copy size={13} /></button>}
-        {onDelete && (
-          <button className="btn icon ghost sm" title={deleteIsReset ? "Reset to default" : "Delete"} onClick={onDelete} style={{ color: "var(--err)" }}>
-            {deleteIsReset ? <RotateCcw size={13} /> : <Trash2 size={13} />}
-          </button>
-        )}
-      </div>
+      {expanded && children}
     </div>
   );
 }

@@ -943,7 +943,13 @@ async def run_research_agent(
         collection_hint = (
             f"The collection already has {len(existing_papers)} papers." if existing_papers else None
         )
-        spec = await generate_response_spec(user_instruction, chat_history, collection_hint)
+        # Use the UI-selected model for the planner JSON. In hybrid mode the selected
+        # id is virtual (no pricing, not directly callable), so use its real writer
+        # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.
+        planner_model = SYNTH_MODEL if is_hybrid else model_name
+        spec = await generate_response_spec(
+            user_instruction, chat_history, collection_hint, model=planner_model
+        )
     except Exception:
         logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
         spec = None

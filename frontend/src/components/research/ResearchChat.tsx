@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo, memo, type ComponentProps } from "react";
-import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X } from "lucide-react";
+import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -21,10 +21,25 @@ import {
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
 import FeedbackButtons from "@/components/FeedbackButtons";
-import { fetchResearchChatHistory, saveResearchChatHistory } from "@/lib/api";
+import { fetchResearchChatHistory, saveResearchChatHistory, getSkills } from "@/lib/api";
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
-import type { ChatMessageData, CitationRef } from "@/lib/types";
+import type { ChatMessageData, CitationRef, Skill } from "@/lib/types";
+import { ConfigSection, footerBtnStyle, insertBtnStyle } from "@/components/chat/ChatConfigControls";
+
+// Namespaced slash commands in research chat (parity with writing-mode chat):
+//   /papers/<query>  → pick a paper from this collection (inserts a 📄 mention)
+//   /skills/<query>  → switch the account-wide active writing skill
+//   /                → root palette listing the two commands above
+const SKILLS_SLASH_RE = /(?:^|\s)\/skills\/([^\s]*)$/i;
+const PAPERS_SLASH_RE = /(?:^|\s)\/papers\/([^\s]*)$/i;
+const ROOT_SLASH_RE = /(?:^|\s)\/([a-z]*)$/i;
+const ROOT_CMDS: { key: "papers" | "skills"; label: string; desc: string }[] = [
+  { key: "papers", label: "/papers/", desc: "Insert a paper from this collection" },
+  { key: "skills", label: "/skills/", desc: "Switch the active writing skill" },
+];
+
+type SlashPicker = { kind: "root" | "papers" | "skills"; query: string };
 
 // Replace $$..$$ and $..$ math delimiters with the math-node HTML wrappers
 // that Tiptap's @tiptap/extension-mathematics recognizes via its parseHTML
@@ -217,6 +232,8 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     setLockedPaper,
     setPendingResponseStartedAt,
     wsConnected,
+    activeSkill,
+    applyActiveSkill,
   } = useEditorStore();
   // canUseAI is false for viewers in research mode and for owners whose
   // biller is exhausted / unpaid. We disable the textarea + send button
@@ -350,46 +367,131 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     sendResearchMessage("Continue searching for more papers");
   }, [sendResearchMessage, setResearchProcessing, setPendingResponseStartedAt]);
   const [input, setInput] = useState("");
-  const [slashPicker, setSlashPicker] = useState<{ query: string } | null>(null);
+  const [slashPicker, setSlashPicker] = useState<SlashPicker | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
   const [activePaper, setActivePaper] = useState<ResearchPaperData | null>(null);
+  const [skillList, setSkillList] = useState<Skill[]>([]);
+  const [skillNotice, setSkillNotice] = useState<string | null>(null);
+  const [configOpen, setConfigOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const saveTimerRef = useRef<NodeJS.Timeout>(undefined);
   const loadedProjectRef = useRef<string | null>(null);
+  const skillsLoaded = useRef(false);
+  const configRef = useRef<HTMLDivElement>(null);
+
+  // Load the skill catalog once, lazily, the first time the user reaches for /skills.
+  const ensureSkillsLoaded = useCallback(() => {
+    if (skillsLoaded.current) return;
+    skillsLoaded.current = true;
+    getSkills()
+      .then((d) => setSkillList([...d.globals, ...d.user]))
+      .catch((err) => { skillsLoaded.current = false; console.warn("getSkills failed:", err); });
+  }, []);
+
+  // Close the Config popover on an outside click.
+  useEffect(() => {
+    if (!configOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (configRef.current && !configRef.current.contains(e.target as Node)) setConfigOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [configOpen]);
 
   const paperOptions = useMemo(() => {
-    if (!slashPicker) return [];
+    if (slashPicker?.kind !== "papers") return [];
     const q = slashPicker.query.toLowerCase();
     return researchPapers.filter((p) =>
       !q || p.title.toLowerCase().includes(q) || p.authors.toLowerCase().includes(q)
     ).slice(0, 7);
   }, [slashPicker, researchPapers]);
 
+  // Skill options matching what the user typed after /skills/. A leading "Off"
+  // entry (id "") clears the active skill (mirrors the writing-mode chat).
+  const skillOptions = useMemo<Skill[]>(() => {
+    if (slashPicker?.kind !== "skills") return [];
+    const off: Skill = { id: "", name: "Off — no skill", description: "Clear the active skill", prompt: "", kind: "user" };
+    const q = slashPicker.query.trim().toLowerCase();
+    const matched = q
+      ? skillList.filter((s) => s.name.toLowerCase().includes(q) || (s.description ?? "").toLowerCase().includes(q))
+      : skillList;
+    const showOff = !q || "off none clear".includes(q) || !!activeSkill;
+    return showOff ? [off, ...matched] : matched;
+  }, [slashPicker, skillList, activeSkill]);
+
+  const rootOptions = useMemo(() => {
+    if (slashPicker?.kind !== "root") return [];
+    const q = slashPicker.query.toLowerCase();
+    return ROOT_CMDS.filter((c) => !q || c.key.startsWith(q));
+  }, [slashPicker]);
+
   const insertPaperMention = useCallback((paper: ResearchPaperData) => {
-    setInput((prev) => prev.replace(/\/[^\s]*$/, `📄 ${paper.title} — `));
+    // Strip the trailing /papers/<query> token and drop in the paper mention.
+    setInput((prev) => prev.replace(/(?:^|\s)\/papers\/[^\s]*$/i, (m) => (m[0] === " " || m[0] === "\n" ? m[0] : "") + `📄 ${paper.title} — `));
     setActivePaper(paper);
     setSlashPicker(null);
     setSlashIdx(0);
     setTimeout(() => inputRef.current?.focus(), 0);
   }, []);
 
+  const pickSkill = useCallback((skill: Skill) => {
+    // Strip the whole /skills/<query> command — it switches state, never gets sent.
+    setInput((prev) => prev.replace(SKILLS_SLASH_RE, (m) => (m[0] === " " || m[0] === "\n" ? m[0] : "")));
+    setSlashPicker(null);
+    setSlashIdx(0);
+    const target = skill.id ? { id: skill.id, name: skill.name } : null;
+    applyActiveSkill(target).catch(() => {}); // store records skillError + rolls back on rejection
+    setSkillNotice(target ? `Skill set: ${target.name}` : "Skill cleared");
+    setTimeout(() => setSkillNotice(null), 2600);
+    setTimeout(() => inputRef.current?.focus(), 0);
+  }, [applyActiveSkill]);
+
+  // Root palette selection: rewrite "/…" to "/papers/" or "/skills/" and drill in.
+  const pickRoot = useCallback((cmd: "papers" | "skills") => {
+    setInput((prev) => prev.replace(ROOT_SLASH_RE, (m) => (m[0] === " " || m[0] === "\n" ? m[0] : "") + `/${cmd}/`));
+    if (cmd === "skills") ensureSkillsLoaded();
+    setSlashPicker({ kind: cmd, query: "" });
+    setSlashIdx(0);
+    setTimeout(() => inputRef.current?.focus(), 0);
+  }, [ensureSkillsLoaded]);
+
+  // Config → Insert buttons: drop the command in AND open its typeahead (plain
+  // text insertion alone wouldn't re-trigger handleInputChange's match).
+  const insertCommand = useCallback((cmd: "papers" | "skills") => {
+    const ta = inputRef.current;
+    const cursor = ta?.selectionStart ?? input.length;
+    const before = input.slice(0, cursor);
+    const sep = before && !before.endsWith(" ") && !before.endsWith("\n") ? " " : "";
+    setInput(before + sep + `/${cmd}/` + input.slice(cursor));
+    setConfigOpen(false);
+    if (cmd === "skills") ensureSkillsLoaded();
+    setSlashPicker({ kind: cmd, query: "" });
+    setSlashIdx(0);
+    setTimeout(() => ta?.focus(), 0);
+  }, [input, ensureSkillsLoaded]);
+
   const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     setInput(val);
     const cursorPos = e.target.selectionStart ?? val.length;
-    const slashMatch = /(?:^|\s)\/([^\s]*)$/.exec(val.slice(0, cursorPos));
-    if (slashMatch) {
-      setSlashPicker({ query: slashMatch[1] });
-      setSlashIdx(0);
-    } else {
-      setSlashPicker(null);
-      // clear activePaper if user edits away the paper mention
-      if (activePaper && !val.includes(`📄 ${activePaper.title}`)) {
-        setActivePaper(null);
-      }
+    const upto = val.slice(0, cursorPos);
+
+    // Order matters: the fully-namespaced commands claim their prefix before the
+    // bare-"/" root palette (which would otherwise also match "/skills/").
+    const skillsM = upto.match(SKILLS_SLASH_RE);
+    if (skillsM) { ensureSkillsLoaded(); setSlashPicker({ kind: "skills", query: skillsM[1] }); setSlashIdx(0); return; }
+    const papersM = upto.match(PAPERS_SLASH_RE);
+    if (papersM) { setSlashPicker({ kind: "papers", query: papersM[1] }); setSlashIdx(0); return; }
+    const rootM = upto.match(ROOT_SLASH_RE);
+    if (rootM) { setSlashPicker({ kind: "root", query: rootM[1] }); setSlashIdx(0); return; }
+
+    setSlashPicker(null);
+    // clear activePaper if user edits away the paper mention
+    if (activePaper && !val.includes(`📄 ${activePaper.title}`)) {
+      setActivePaper(null);
     }
-  }, [activePaper]);
+  }, [activePaper, ensureSkillsLoaded]);
 
   // Load history whenever projectId changes — clears old messages first
   useEffect(() => {
@@ -693,8 +795,36 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
         )}
 
         <div style={{ position: "relative" }}>
-          {/* Paper slash picker dropdown */}
-          {slashPicker && paperOptions.length > 0 && (
+          {/* Slash picker dropdown — root palette · papers · skills */}
+          {slashPicker?.kind === "root" && rootOptions.length > 0 && (
+            <div style={{
+              position: "absolute", bottom: "calc(100% + 6px)", left: 0, right: 0,
+              background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 10,
+              boxShadow: "var(--shadow-2)", zIndex: 50, overflow: "hidden",
+            }}>
+              <div style={{ padding: "6px 10px 4px", fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--ink-4)", textTransform: "uppercase", letterSpacing: ".07em" }}>
+                Commands
+              </div>
+              {rootOptions.map((c, i) => (
+                <button
+                  key={c.key}
+                  onMouseDown={(e) => { e.preventDefault(); pickRoot(c.key); }}
+                  style={{
+                    appearance: "none", border: "none", width: "100%", textAlign: "left",
+                    padding: "7px 10px", cursor: "pointer", display: "flex", alignItems: "center", gap: 8,
+                    background: i === slashIdx ? "color-mix(in oklab, var(--accent) 8%, transparent)" : "transparent",
+                    borderLeft: i === slashIdx ? "2px solid var(--accent)" : "2px solid transparent",
+                  }}
+                >
+                  {c.key === "skills" ? <Sparkles size={12} style={{ color: "var(--accent)" }} /> : <FileText size={12} style={{ color: "var(--accent)" }} />}
+                  <span style={{ fontSize: 12.5, color: "var(--ink)", fontFamily: "var(--font-mono)" }}>{c.label}</span>
+                  <span style={{ flex: 1, fontSize: 11, color: "var(--ink-4)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.desc}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {slashPicker?.kind === "papers" && paperOptions.length > 0 && (
             <div style={{
               position: "absolute", bottom: "calc(100% + 6px)", left: 0, right: 0,
               background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 10,
@@ -733,6 +863,41 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
             </div>
           )}
 
+          {slashPicker?.kind === "skills" && skillOptions.length > 0 && (
+            <div style={{
+              position: "absolute", bottom: "calc(100% + 6px)", left: 0, right: 0,
+              background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 10,
+              boxShadow: "var(--shadow-2)", zIndex: 50, overflow: "hidden",
+            }}>
+              <div style={{ padding: "6px 10px 4px", fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--ink-4)", textTransform: "uppercase", letterSpacing: ".07em" }}>
+                Skills · type to filter
+              </div>
+              {skillOptions.map((s, i) => {
+                const isOff = !s.id;
+                const isActive = !isOff && activeSkill?.id === s.id;
+                return (
+                  <button
+                    key={s.id || "__off__"}
+                    onMouseDown={(e) => { e.preventDefault(); pickSkill(s); }}
+                    style={{
+                      appearance: "none", border: "none", width: "100%", textAlign: "left",
+                      padding: "7px 10px", cursor: "pointer", display: "flex", alignItems: "center", gap: 8,
+                      background: i === slashIdx ? "color-mix(in oklab, var(--accent) 8%, transparent)" : "transparent",
+                      borderLeft: i === slashIdx ? "2px solid var(--accent)" : "2px solid transparent",
+                    }}
+                  >
+                    <Sparkles size={12} style={{ color: isOff ? "var(--ink-4)" : "var(--accent)", flexShrink: 0 }} />
+                    <span style={{ flex: 1, fontSize: 12.5, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {s.name}
+                    </span>
+                    {isActive && <span style={{ fontSize: 9, color: "var(--accent)", fontFamily: "var(--font-mono)", textTransform: "uppercase", border: "1px solid var(--accent)", borderRadius: 4, padding: "0 4px", flexShrink: 0 }}>active</span>}
+                    {!isOff && <span style={{ fontSize: 9, color: "var(--ink-4)", fontFamily: "var(--font-mono)", textTransform: "uppercase", flexShrink: 0 }}>{s.kind}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Active paper pill */}
           {activePaper && (
             <div style={{ padding: "4px 8px 0" }}>
@@ -747,6 +912,19 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                   onClick={() => { setActivePaper(null); setInput((v) => v.replace(/^📄 .+? — /, "")); }}
                   style={{ appearance: "none", border: "none", background: "transparent", cursor: "pointer", color: "var(--accent)", fontSize: 13, lineHeight: 1, padding: 0 }}
                 >×</button>
+              </span>
+            </div>
+          )}
+
+          {/* Brief confirmation after switching/clearing a skill (auto-clears) */}
+          {skillNotice && (
+            <div style={{ padding: "4px 8px 0" }}>
+              <span style={{
+                display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 8px",
+                borderRadius: 6, background: "color-mix(in oklab, var(--accent) 10%, transparent)",
+                fontSize: 11, color: "var(--accent)", fontWeight: 600,
+              }}>
+                <Sparkles size={11} /> {skillNotice}
               </span>
             </div>
           )}
@@ -784,11 +962,22 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
               value={input}
               onChange={handleInputChange}
               onKeyDown={(e) => {
-                if (slashPicker && paperOptions.length > 0) {
-                  if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, paperOptions.length - 1)); return; }
-                  if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => Math.max(i - 1, 0)); return; }
-                  if (e.key === "Tab" || (e.key === "Enter" && slashPicker)) { e.preventDefault(); insertPaperMention(paperOptions[slashIdx]); return; }
-                  if (e.key === "Escape") { e.preventDefault(); setSlashPicker(null); return; }
+                if (slashPicker) {
+                  const list = slashPicker.kind === "papers" ? paperOptions
+                    : slashPicker.kind === "skills" ? skillOptions
+                    : rootOptions;
+                  if (list.length > 0) {
+                    if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, list.length - 1)); return; }
+                    if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => Math.max(i - 1, 0)); return; }
+                    if (e.key === "Tab" || e.key === "Enter") {
+                      e.preventDefault();
+                      if (slashPicker.kind === "papers") insertPaperMention(paperOptions[slashIdx]);
+                      else if (slashPicker.kind === "skills") pickSkill(skillOptions[slashIdx]);
+                      else pickRoot(rootOptions[slashIdx].key);
+                      return;
+                    }
+                    if (e.key === "Escape") { e.preventDefault(); setSlashPicker(null); return; }
+                  }
                 }
                 if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); }
               }}
@@ -799,7 +988,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                     ? "Ask a question about this paper…"
                     : lockedPaper
                       ? "Ask anything about this paper…"
-                      : "Ask about papers, brainstorm, draft sections… (/ to select a paper)"
+                      : "Ask about papers, brainstorm, draft sections… (/ for papers · skills)"
               }
               disabled={isResearchProcessing || !canUseAI}
               title={!canUseAI ? aiTooltip : undefined}
@@ -812,8 +1001,36 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
               }}
             />
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 8px 8px" }}>
-              <div style={{ display: "flex", gap: 2 }}>
-                <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>/ paper · Enter send · Shift+Enter newline</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div ref={configRef} style={{ position: "relative" }}>
+                  <button
+                    onClick={() => setConfigOpen((o) => !o)}
+                    title="Config — insert commands"
+                    className="hover:opacity-80"
+                    style={{ ...footerBtnStyle, background: configOpen ? "color-mix(in oklab, var(--accent) 12%, var(--bg-3))" : "var(--bg-3)" }}
+                  >
+                    <SlidersHorizontal size={12} style={{ color: "var(--accent)" }} />
+                    <span>Config</span>
+                  </button>
+                  {configOpen && (
+                    <div
+                      className="card animate-fadeIn"
+                      style={{ position: "absolute", left: 0, bottom: "calc(100% + 6px)", width: 230, padding: 0, zIndex: 50, overflow: "hidden", fontFamily: "var(--font-ui)" }}
+                    >
+                      <ConfigSection label="Insert" last>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          <button onClick={() => insertCommand("papers")} className="hover:opacity-80" style={insertBtnStyle} title="Insert a paper from this collection">
+                            <FileText size={12} style={{ color: "var(--accent)" }} /> / Papers
+                          </button>
+                          <button onClick={() => insertCommand("skills")} className="hover:opacity-80" style={insertBtnStyle} title="Switch the active writing skill">
+                            <Sparkles size={12} style={{ color: "var(--accent)" }} /> / Skills
+                          </button>
+                        </div>
+                      </ConfigSection>
+                    </div>
+                  )}
+                </div>
+                <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>/ papers · / skills · Enter send</span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <button

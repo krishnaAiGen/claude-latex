@@ -158,7 +158,13 @@ class Settings(BaseSettings):
     # (outline / grouping / comparison table), injected as an ADVISORY block on top
     # of the static prompts. Opt-in so it can be A/B'd; off = today's behavior.
     research_planner_enabled: bool = False
+    # Fallback model for planner JSON when the caller doesn't thread one in. At runtime
+    # the research agent passes the UI-selected model, so this is the default used by
+    # out-of-band callers (e.g. eval script) or if the UI model is missing.
     research_planner_model: str = "anthropic/claude-sonnet-5"  # reliable JSON (no retry tax); in MODEL_PRICING
+    # Max output tokens for the planner spec. A cap, not a target — high so broad
+    # reviews never truncate mid-JSON. Lower it if a UI-selected model rejects a 10k cap.
+    research_planner_max_tokens: int = 10_000
 
     # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
     # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted

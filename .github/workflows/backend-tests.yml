@@ -1,0 +1,52 @@
+name: Backend Tests
+
+# Runs the editor-mode safety-net suites on every push/PR that touches the
+# backend, so the bugs these guard (primary-doc resolution, diff/CRDT apply,
+# the resolved-edits Stop-leak, role gating, non-blocking compile dispatch)
+# cannot silently regress. This is the first CI job that runs tests — deploys
+# previously shipped without any test gate.
+#
+# NOTE: the suite list is explicit rather than a bare `pytest`. Some older
+# suites (test_editor_agent.py, test_modify_latex.py, test_usage_pricing.py)
+# are currently red against the live source (they mock since-renamed internals
+# like `stream_with_tracking`, and pricing data drifted). Repair those and add
+# them here in a follow-up; until then CI stays green and meaningful.
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - 'backend/**'
+  pull_request:
+    paths:
+      - 'backend/**'
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv pip install --system -r requirements.txt pytest pytest-asyncio hypothesis
+
+      - name: Run editor-mode test suites
+        run: |
+          pytest -q \
+            tests/test_primary_resolution.py \
+            tests/test_diff_properties.py \
+            tests/test_approval_guard.py \
+            tests/test_ws_contract_matrix.py \
+            tests/test_udiff.py \
+            tests/test_coverage_completeness.py

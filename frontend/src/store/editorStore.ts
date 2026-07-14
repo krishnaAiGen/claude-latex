@@ -219,6 +219,9 @@ interface EditorStore {
   showSkillsModal: boolean;
   setShowSkillsModal: (show: boolean) => void;
   activeSkill: { id: string; name: string } | null;
+  // Last error from an active-skill write, surfaced to the UI. null = no error.
+  skillError: string | null;
+  setSkillError: (msg: string | null) => void;
   refreshActiveSkill: () => Promise<void>;
   applyActiveSkill: (skill: { id: string; name: string } | null) => Promise<void>;
 
@@ -699,14 +702,23 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       /* non-fatal — the label just shows "None" */
     }
   },
+  skillError: null,
+  setSkillError: (msg) => set({ skillError: msg }),
   applyActiveSkill: async (skill) => {
     // Optimistic; the server persists the account-wide selection.
-    set({ activeSkill: skill });
+    set({ activeSkill: skill, skillError: null });
     try {
       await setActiveSkillApi(skill ? skill.id : null);
-    } catch {
-      // Roll back to the server's truth on failure.
-      await get().refreshActiveSkill();
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      set({ skillError: e instanceof Error ? e.message : "Failed to set active skill" });
+      // Only roll back to the server's truth on a genuine 4xx rejection (the
+      // selection was invalid). Network/5xx blips keep the optimistic value so a
+      // successful pick doesn't silently vanish a few seconds later.
+      if (typeof status === "number" && status >= 400 && status < 500) {
+        await get().refreshActiveSkill();
+      }
+      throw e;
     }
   },
   setShowPushModal: (show) => set({ showPushModal: show }),
