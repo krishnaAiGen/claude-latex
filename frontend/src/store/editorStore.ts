@@ -255,6 +255,7 @@ interface EditorStore {
   ) => void;
   setActiveReviewFinding: (id: string | null) => void;
   setReviewOutputTab: (tab: "meta" | "sections" | "benchmark") => void;
+  clearReviewOutput: () => void;
 
   // Review chat (separate from editor chat)
   reviewChatMessages: ChatMessageData[];
@@ -454,6 +455,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     messageServerIds: {},
     pendingFileEdits: null,
     unifiedReview: null,
+    // Reset review-pipeline state so a prior project's review can't leak into
+    // the newly opened project (the store is in-memory and survives SPA nav).
+    reviewProjectId: null,
+    reviewPhase: "history",
+    reviewConfig: null,
+    reviewId: null,
+    reviewFindings: [],
+    reviewStrengths: [],
+    reviewDimensionScores: {},
+    reviewMetaRecommendation: null,
+    reviewBenchmarkPapers: [],
+    activeReviewFinding: null,
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
   setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>
@@ -595,6 +608,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setReviewId: (id) => set({ reviewId: id }),
   setReviewResults: (findings, strengths, scores, meta, benchmarks) =>
     set({ reviewFindings: findings, reviewStrengths: strengths, reviewDimensionScores: scores, reviewMetaRecommendation: meta, reviewBenchmarkPapers: benchmarks, reviewPhase: "done" }),
+  // Clear the loaded review's results (without touching the phase) so a
+  // previously-opened review can't linger when the next one has no results.
+  clearReviewOutput: () =>
+    set({ reviewFindings: [], reviewStrengths: [], reviewDimensionScores: {}, reviewMetaRecommendation: null, reviewBenchmarkPapers: [], activeReviewFinding: null }),
   setActiveReviewFinding: (id) => set({ activeReviewFinding: id }),
   setReviewOutputTab: (tab) => set({ reviewOutputTab: tab }),
 

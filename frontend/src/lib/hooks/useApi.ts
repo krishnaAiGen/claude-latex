@@ -74,7 +74,10 @@ export function useProjectReviews(projectId: string | null) {
   return useSWR(
     projectId ? `/api/projects/${projectId}/reviews` : null,
     fetcher,
-    { revalidateOnFocus: false, dedupingInterval: 300000 },
+    // Reviews complete asynchronously, so the list must refresh when the user
+    // returns to the history tab — otherwise a completed review keeps showing
+    // as "running / no score" until a hard refresh.
+    { revalidateOnFocus: true, dedupingInterval: 30000 },
   );
 }
 

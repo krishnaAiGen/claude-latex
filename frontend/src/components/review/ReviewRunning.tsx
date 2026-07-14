@@ -4,6 +4,7 @@ import { useEffect, useState, useRef } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { REVIEW_AGENTS } from "@/lib/reviewConstants";
 import { getReview, cancelReview } from "@/lib/api";
+import { invalidateProjectReviews, invalidateReviewProjects, invalidateReviews } from "@/lib/hooks/useApi";
 import ReasoningStream from "./ReasoningStream";
 import ToolTimeline from "@/components/ToolTimeline";
 
@@ -235,11 +236,21 @@ export default function ReviewRunning({ projectId }: Props) {
               }).catch(err => {
                 console.error("[ReviewRunning] Failed to fetch review:", err);
               });
+              // Refresh the history + dashboard lists so the just-completed
+              // review shows its verdict/score without a hard refresh.
+              invalidateProjectReviews(fetchProjectId);
+              invalidateReviewProjects();
+              invalidateReviews();
             }
             break;
 
           case "error":
             setLog(L => [...L, { t: "pipeline", m: `ERROR: ${data.message}` }]);
+            // Refresh lists so the review's error status is reflected without a
+            // hard refresh (matches the "done" handler).
+            invalidateProjectReviews(useEditorStore.getState().reviewProjectId || projectId);
+            invalidateReviewProjects();
+            invalidateReviews();
             break;
         }
       } catch {
