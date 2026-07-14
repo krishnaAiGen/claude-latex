@@ -11,7 +11,7 @@ interface Props {
 }
 
 export default function ReviewModeWrapper({ projectId }: Props) {
-  const { reviewPhase, reviewProjectId } = useEditorStore();
+  const { reviewPhase, reviewProjectId, reviewId } = useEditorStore();
   const effectiveProjectId = reviewProjectId || projectId;
 
   return (
@@ -19,7 +19,9 @@ export default function ReviewModeWrapper({ projectId }: Props) {
       {reviewPhase === "history" && <ReviewHistory projectId={effectiveProjectId} />}
       {reviewPhase === "setup"   && <ReviewSetup />}
       {reviewPhase === "running" && <ReviewRunning projectId={effectiveProjectId} />}
-      {reviewPhase === "done"    && <ReviewOutput />}
+      {/* key on reviewId forces a clean remount when switching reviews, so a
+          previously-opened review never lingers in local component state. */}
+      {reviewPhase === "done"    && <ReviewOutput key={reviewId ?? "review"} />}
     </div>
   );
 }

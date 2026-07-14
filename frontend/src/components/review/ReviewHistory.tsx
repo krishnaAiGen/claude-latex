@@ -49,17 +49,25 @@ interface Props {
 }
 
 export default function ReviewHistory({ projectId }: Props) {
-  const { setReviewPhase, setReviewResults, reviewProjectId } = useEditorStore();
+  const { setReviewPhase, setReviewResults, clearReviewOutput, reviewProjectId } = useEditorStore();
   const effectiveProjectId = reviewProjectId || projectId;
 
   const { data: reviews = [], isLoading: loading } = useProjectReviews(effectiveProjectId) as { data: ReviewSummary[]; isLoading: boolean };
   const [loadingReviewId, setLoadingReviewId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const handleLoadReview = async (review: ReviewSummary) => {
-    if (review.status === "error") return;
+    if (review.status === "error") {
+      setNotice("This review failed to complete — no results are available.");
+      return;
+    }
+    if (loadingReviewId) return; // ignore rapid double-clicks / clicks mid-load
     setLoadingReviewId(review.id);
+    setNotice(null);
     const store = useEditorStore.getState();
     try {
+      const result = await getReview(review.project_id, review.id);
+
       store.setReviewId(review.id);
       store.setReviewProjectId(review.project_id);
       store.setReviewConfig({
@@ -68,9 +76,9 @@ export default function ReviewHistory({ projectId }: Props) {
         mode: review.mode as ReviewConfig["mode"],
       });
 
-      const result = await getReview(review.project_id, review.id);
-
-      if (result.status === "done") {
+      if (result.status === "done" && result.meta) {
+        // Only a completed review with a meta-recommendation has a viewable
+        // output. Replace whatever review was loaded before.
         setReviewResults(
           result.findings,
           result.strengths || [],
@@ -78,11 +86,21 @@ export default function ReviewHistory({ projectId }: Props) {
           result.meta,
           result.benchmarks,
         );
-      } else if (result.status === "running" || result.status === "pending") {
-        setReviewPhase("running");
+      } else {
+        // pending/running/incomplete: no viewable output. Clear any previously
+        // opened review so it can't linger, and tell the user plainly instead
+        // of dropping them onto an infinite "loading" pipeline screen.
+        clearReviewOutput();
+        setNotice(
+          result.status === "running" || result.status === "pending"
+            ? `This review is still processing (${result.progress_pct ?? 0}%). Check back once it finishes.`
+            : "This review didn't complete — no results are available.",
+        );
       }
     } catch (err) {
       console.error("Failed to load review:", err);
+      clearReviewOutput();
+      setNotice("Couldn't load this review. Please try again.");
     } finally {
       setLoadingReviewId(null);
     }
@@ -127,6 +145,24 @@ export default function ReviewHistory({ projectId }: Props) {
       {/* Review list */}
       <div style={{ flex: 1, overflow: "auto", padding: "16px 20px" }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 700, margin: "0 auto" }}>
+          {notice && (
+            <div style={{
+              display: "flex", alignItems: "center", gap: 8,
+              padding: "10px 14px", borderRadius: 8,
+              background: "color-mix(in oklab, var(--warn) 8%, var(--bg-2))",
+              border: "1px solid color-mix(in oklab, var(--warn) 30%, var(--rule))",
+              fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5,
+            }}>
+              <AlertCircle size={14} style={{ color: "var(--warn)", flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>{notice}</span>
+              <button
+                onClick={() => setNotice(null)}
+                style={{ background: "none", border: "none", cursor: "pointer", color: "var(--ink-3)", fontSize: 12, flexShrink: 0 }}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {reviews.map(r => {
             const isDone = r.status === "done";
             const isRunning = r.status === "running" || r.status === "pending";
