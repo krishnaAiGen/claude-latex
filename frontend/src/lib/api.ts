@@ -1716,7 +1716,13 @@ export async function setActiveSkill(skillId: string | null): Promise<void> {
     body: JSON.stringify({ skill_id: skillId }),
   });
   check401(res);
-  if (!res.ok) throw new Error("Failed to set active skill");
+  if (!res.ok) {
+    // Attach the HTTP status so callers can tell a genuine server rejection
+    // (4xx — roll back to server truth) from a transient network/5xx blip.
+    const err = new Error("Failed to set active skill") as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
 }
 
 /** Generate a skill draft with Claude Sonnet 5 from a natural-language prompt.

@@ -862,6 +862,13 @@ async def websocket_endpoint(
                         # Degrades gracefully: the flag above + the next instruction's
                         # drain still clear any lingering interrupt.
                         traceback.print_exc()
+                # Clear the module-level resolved-edits guard for this project. The
+                # aborted turn never reached run completion (where clear_resolved
+                # normally fires), so without this an edit accepted/rejected in the
+                # abandoned turn would leak its edit_id and silently suppress an
+                # identical re-proposal in the next turn as "already handled".
+                from app.agent.tools.approval import clear_resolved
+                clear_resolved(project_id)
                 pending_run = None
                 await ws.send_text(json.dumps({"type": "chat_status", "in_progress": False}))
                 continue

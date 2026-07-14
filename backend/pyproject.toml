@@ -23,3 +23,25 @@ dependencies = [
 [build-system]
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
+
+[dependency-groups]
+# Test-only dependencies. Install with: uv pip install -r requirements.txt pytest pytest-asyncio hypothesis
+# (or `uv sync --group test` once a lockfile is adopted).
+test = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "hypothesis>=6.0",
+]
+
+[tool.pytest.ini_options]
+# pythonpath = "." lets tests `import app...` without the per-file sys.path.insert
+# boilerplate the older suites use. asyncio_mode = "auto" means `async def test_*`
+# functions run without a per-test @pytest.mark.asyncio decorator.
+pythonpath = ["."]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+filterwarnings = [
+    # pycrdt / langgraph emit deprecation noise we don't own; keep output readable.
+    "ignore::DeprecationWarning",
+]

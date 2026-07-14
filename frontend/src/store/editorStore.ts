@@ -219,6 +219,9 @@ interface EditorStore {
   showSkillsModal: boolean;
   setShowSkillsModal: (show: boolean) => void;
   activeSkill: { id: string; name: string } | null;
+  // Last error from an active-skill write, surfaced to the UI. null = no error.
+  skillError: string | null;
+  setSkillError: (msg: string | null) => void;
   refreshActiveSkill: () => Promise<void>;
   applyActiveSkill: (skill: { id: string; name: string } | null) => Promise<void>;
 
@@ -391,6 +394,11 @@ interface EditorStore {
     pdfUrl: string | null
   ) => void;
 }
+
+// Monotonic counter bumped on every active-skill selection. Lets an in-flight
+// refreshActiveSkill() detect that a newer user pick landed while its getSkills()
+// was pending, so a stale server read can't clobber the fresh selection.
+let skillSelectionSeq = 0;
 
 export const useEditorStore = create<EditorStore>((set, get) => ({
   // Auth
@@ -689,8 +697,13 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setShowSkillsModal: (show) => set({ showSkillsModal: show }),
   activeSkill: null,
   refreshActiveSkill: async () => {
+    // Snapshot the selection counter before the async read. If the user picks a
+    // skill while getSkills() is in flight, seqAtStart goes stale and we bail
+    // before set(), so this older server value can't overwrite the newer pick.
+    const seqAtStart = skillSelectionSeq;
     try {
       const { globals, user, active_skill_id } = await getSkills();
+      if (seqAtStart !== skillSelectionSeq) return;  // a newer selection won
       if (!active_skill_id) { set({ activeSkill: null }); return; }
       const all = [...globals, ...user];
       const match = all.find((s) => s.id === active_skill_id);
@@ -699,14 +712,27 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       /* non-fatal — the label just shows "None" */
     }
   },
+  skillError: null,
+  setSkillError: (msg) => set({ skillError: msg }),
   applyActiveSkill: async (skill) => {
-    // Optimistic; the server persists the account-wide selection.
-    set({ activeSkill: skill });
+    // Optimistic; the server persists the account-wide selection. Bump the
+    // selection counter so a concurrent in-flight refreshActiveSkill() knows this
+    // pick superseded it and won't overwrite it with a stale read.
+    const mySeq = ++skillSelectionSeq;
+    set({ activeSkill: skill, skillError: null });
     try {
       await setActiveSkillApi(skill ? skill.id : null);
-    } catch {
-      // Roll back to the server's truth on failure.
-      await get().refreshActiveSkill();
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      set({ skillError: e instanceof Error ? e.message : "Failed to set active skill" });
+      // Only roll back to the server's truth on a genuine 4xx rejection (the
+      // selection was invalid), and only if this is still the latest pick — a
+      // newer selection landing during the request wins. Network/5xx blips keep
+      // the optimistic value so a successful pick doesn't silently vanish.
+      if (mySeq === skillSelectionSeq && typeof status === "number" && status >= 400 && status < 500) {
+        await get().refreshActiveSkill();
+      }
+      throw e;
     }
   },
   setShowPushModal: (show) => set({ showPushModal: show }),

@@ -24,43 +24,185 @@ from app.services.openrouter_extras import openrouter_extra_body
 
 logger = logging.getLogger("agent.research.planner")
 
-_ALLOWED_FORMATS = {"narrative_review", "grouped_summary", "comparison_table", "annotated_list"}
-_ALLOWED_GROUPING = {"by_method", "by_attack_type", "by_defense", "chronological", "by_venue", "thematic"}
+_ALLOWED_FORMATS = {
+    "narrative_review", "grouped_summary", "comparison_table", "annotated_list",
+    "thematic_synthesis", "structured_systematic", "argumentative_essay",
+}
+# Domain-neutral grouping set (replaces the old CS-security-specific one). The planner
+# picks whichever fits the topic; unknown values clamp to "thematic".
+_ALLOWED_GROUPING = {
+    "thematic", "chronological", "by_method", "by_approach", "by_theory",
+    "by_application", "by_evidence_strength", "by_school_of_thought",
+    "by_subquestion", "by_data_or_population", "by_venue", "by_position",
+}
 _ALLOWED_DEPTH = {"brief", "standard", "comprehensive"}
 
-_GROUPING_LABEL = {
-    "by_method": "by method / technique",
-    "by_attack_type": "by attack type",
-    "by_defense": "by defense / mitigation",
-    "chronological": "chronologically (by year)",
-    "by_venue": "by venue",
-    "thematic": "by theme",
+_ALLOWED_DOMAIN_FAMILY = {
+    "computing_engineering", "life_biomedical", "physical_sciences",
+    "social_behavioral", "humanities", "formal_math", "interdisciplinary",
+}
+_ALLOWED_TASK_TYPE = {
+    "broad_survey", "gap_analysis", "methodology_comparison", "systematic_review",
+    "meta_analysis", "theoretical_framing", "sota_snapshot", "debate_mapping",
+    "reproducibility_appraisal", "argument_support", "quick_brief",
+}
+# The analytical "skills" the planner composes (2–5 per query).
+_ALLOWED_LENSES = {
+    "synthesize_themes", "map_gaps", "appraise_methodology", "compare_approaches",
+    "trace_evolution", "map_debates", "build_taxonomy", "assess_evidence_quality",
+    "trace_seminal_lineage", "extract_future_directions", "clarify_constructs",
+    "analyze_benchmarks", "bridge_disciplines", "translate_to_practice",
+    "surface_ethics_society", "quantitative_synthesis", "position_argument",
+}
+_ALLOWED_APPRAISAL = {
+    "none", "prisma_flow", "pico_grade", "risk_of_bias", "reproducibility_checklist",
+    "measurement_uncertainty", "construct_validity", "source_criticism",
+    "historiographic", "proof_rigor",
+}
+_ALLOWED_GAP = {
+    "empirical", "methodological", "theoretical", "population_context", "temporal",
+    "contradictory_evidence", "replication", "measurement", "application",
+    "interdisciplinary",
 }
 
-# The static meta-prompt M. It decides STRUCTURE + SCOPE only — never citations,
-# tool usage, or paper counts (those live in the static loop/synthesis prompts).
-META_PROMPT = """You are a PhD-level literature-review methodologist. Given a user's (often vague) request for a literature review, produce a STRUCTURED PLAN for how the final written answer should be shaped. You decide STRUCTURE and SCOPE only — never citation rules, tool usage, or how many papers to fetch.
+_GROUPING_LABEL = {
+    "thematic": "by theme",
+    "chronological": "chronologically (by year)",
+    "by_method": "by method / technique",
+    "by_approach": "by approach / mechanism",
+    "by_theory": "by theoretical framework",
+    "by_application": "by application area",
+    "by_evidence_strength": "by strength of evidence",
+    "by_school_of_thought": "by school of thought",
+    "by_subquestion": "by sub-question / outcome",
+    "by_data_or_population": "by dataset / population studied",
+    "by_venue": "by venue",
+    "by_position": "by argumentative position",
+}
 
-Output ONLY a single JSON object (no prose, no markdown, no code fences) with these keys:
-- refined_objective: string — restate the request as a concrete, disambiguated objective. If it's already specific, keep it close to the original.
-- domain: string — the field/subfield (e.g. "Federated Learning security").
+_LENS_LABEL = {
+    "synthesize_themes": "Synthesize themes",
+    "map_gaps": "Map gaps",
+    "appraise_methodology": "Appraise methodology",
+    "compare_approaches": "Compare approaches",
+    "trace_evolution": "Trace evolution",
+    "map_debates": "Map debates / contradictions",
+    "build_taxonomy": "Build taxonomy",
+    "assess_evidence_quality": "Assess evidence quality",
+    "trace_seminal_lineage": "Trace seminal lineage",
+    "extract_future_directions": "Extract future directions",
+    "clarify_constructs": "Clarify constructs / definitions",
+    "analyze_benchmarks": "Analyze benchmarks / metrics",
+    "bridge_disciplines": "Bridge disciplines",
+    "translate_to_practice": "Translate to practice",
+    "surface_ethics_society": "Surface ethical / societal considerations",
+    "quantitative_synthesis": "Quantitative synthesis",
+    "position_argument": "Position the argument",
+}
+
+# The static meta-prompt M. It decides SCOPE + ANALYSIS + STRUCTURE only — never
+# citations, tool usage, or paper counts (those live in the static loop/synthesis
+# prompts). "Skills" are modeled as analytical_lenses the planner selects per query;
+# "domains" are a conventions kit keyed off domain_family.
+META_PROMPT = """You are a senior research methodologist who has designed and supervised literature reviews across computing and engineering, the life and biomedical sciences, the physical sciences, the social and behavioral sciences, the humanities, and mathematics. You advise doctoral researchers on how to SHAPE a review so it performs the analytical work the question actually demands — not just summarize sources.
+
+Given a user's (often vague) request, produce a STRUCTURED PLAN. You decide SCOPE, ANALYSIS, and STRUCTURE only. You NEVER decide citation formatting, tool usage, or how many papers to fetch — those are fixed by the system and are none of your concern.
+
+Reason in four passes before you emit anything:
+
+PASS 1 — DOMAIN. Identify the domain_family and subfield. The family sets the scholarly conventions: what counts as a "gap," what counts as strong evidence, how prior work is conventionally grouped, which appraisal framework applies, and which venues/databases to search. Honor the field's own norms — do not impose a computer-science frame on a humanities question or a clinical frame on a math one.
+
+PASS 2 — INTENT. Infer what the researcher truly wants (task_type). A vague "review of X" is usually a broad_survey; but "is X effective for Y" is a systematic_review or meta_analysis; "how have scholars interpreted X" is debate_mapping; "what's missing in X" is gap_analysis; "make the case that X" is argument_support.
+
+PASS 3 — LENSES. Choose the 2–5 analytical_lenses the answer must apply to satisfy that intent in that domain. For EACH lens, write one concrete, topic-specific directive — never a generic restatement. This is the analytical core of the plan.
+
+PASS 4 — STRUCTURE. Turn the lenses into an outline, a domain-appropriate grouping, a depth, an appraisal_framework, the gap types worth hunting, the evidence standards of the field, and 4–6 search hints (include field-appropriate venues/databases).
+
+Output ONLY a single JSON object (no prose, no markdown, no code fences), with keys:
+
+- refined_objective: string — the request restated as a concrete, disambiguated objective. If already specific, stay close to the original.
+- domain_family: one of "computing_engineering", "life_biomedical", "physical_sciences", "social_behavioral", "humanities", "formal_math", "interdisciplinary".
+- subfield: string — e.g. "federated-learning security", "type-2 diabetes management", "Morrison / African-American literary studies".
+- task_type: one of "broad_survey", "gap_analysis", "methodology_comparison", "systematic_review", "meta_analysis", "theoretical_framing", "sota_snapshot", "debate_mapping", "reproducibility_appraisal", "argument_support", "quick_brief".
 - assumptions: array of strings — anything you inferred to fill gaps in a vague request (≤6).
-- response_format: one of "narrative_review", "grouped_summary", "comparison_table", "annotated_list".
-- outline: array of section titles for the review, in order (≤8).
-- grouping_strategy: one of "by_method", "by_attack_type", "by_defense", "chronological", "by_venue", "thematic".
-- grouping_rationale: string — one sentence on why that grouping fits this topic.
-- include_table: boolean — whether a comparison table genuinely helps this request.
-- table_columns: array of column names for that table (≤6, only meaningful if include_table is true).
+- analytical_lenses: array of 2–5 objects, each {"lens": <token>, "directive": <one topic-specific instruction>}. lens token is one of: "synthesize_themes", "map_gaps", "appraise_methodology", "compare_approaches", "trace_evolution", "map_debates", "build_taxonomy", "assess_evidence_quality", "trace_seminal_lineage", "extract_future_directions", "clarify_constructs", "analyze_benchmarks", "bridge_disciplines", "translate_to_practice", "surface_ethics_society", "quantitative_synthesis", "position_argument".
+- response_format: one of "narrative_review", "grouped_summary", "comparison_table", "annotated_list", "thematic_synthesis", "structured_systematic", "argumentative_essay".
+- grouping_strategy: one of "thematic", "chronological", "by_method", "by_approach", "by_theory", "by_application", "by_evidence_strength", "by_school_of_thought", "by_subquestion", "by_data_or_population", "by_venue", "by_position".
+- grouping_rationale: string — one sentence on why that grouping fits THIS topic.
+- outline: array of section titles, in order (≤8), reflecting the chosen lenses.
+- appraisal_framework: one of "none", "prisma_flow", "pico_grade", "risk_of_bias", "reproducibility_checklist", "measurement_uncertainty", "construct_validity", "source_criticism", "historiographic", "proof_rigor". Pick the one the field would actually use; "none" for light surveys.
+- gap_focus: array (≤4) of gap types worth hunting, from: "empirical", "methodological", "theoretical", "population_context", "temporal", "contradictory_evidence", "replication", "measurement", "application", "interdisciplinary".
+- evidence_standards: string — one sentence on what counts as STRONG vs. weak evidence in this subfield (e.g. RCTs + effect sizes; reproducible benchmarks with ablations; close reading grounded in primary text; theorems with complete proofs).
+- include_table: boolean — only when a comparison across dimensions is the point.
+- table_columns: array of column names (≤6, only if include_table).
 - depth: one of "brief", "standard", "comprehensive".
-- search_hints: array of short search query strings the gathering step could start from (≤5).
+- search_hints: array of short search strings (≤6); where useful, name field-specific venues/databases (e.g. PubMed/Cochrane, arXiv/ACL, JSTOR/MLA, PhilPapers).
+- contested_points: array (≤4) of specific debates/disagreements to check for; [] if the topic is not contested.
 
-Pick a grouping and outline that actually fit the topic. Only set include_table when a comparison is the point (methods/attacks/defenses to compare across dimensions); otherwise false."""
+Conventions cheat-sheet (use to calibrate PASS 1 and PASS 4):
+- computing_engineering: group by_method/by_approach; appraisal reproducibility_checklist; strong evidence = reproducible benchmarks with ablations and baselines; venues arXiv, ACL/NeurIPS/IEEE.
+- life_biomedical: group by_subquestion/by_data_or_population; appraisal pico_grade or risk_of_bias; strong evidence = RCTs, cohorts, effect sizes, meta-analyses; venues PubMed, Cochrane, Embase; prefer structured_systematic for effectiveness questions.
+- physical_sciences: group by_method/by_theory; appraisal measurement_uncertainty; strong evidence = replicated measurements with error bars, validated models.
+- social_behavioral: group by_theory/by_subquestion; appraisal construct_validity; strong evidence = validated instruments, adequate sampling, pre-registration.
+- humanities: group by_school_of_thought/by_position/chronological; appraisal source_criticism or historiographic; strong evidence = close engagement with primary sources and situated argument; format often argumentative_essay or thematic_synthesis.
+- formal_math: group by_approach/by_theory; appraisal proof_rigor; strong evidence = complete proofs, tight bounds, counterexamples.
+
+Only set include_table when a genuine multi-dimensional comparison is the point. Choose grouping and lenses that actually fit the topic; do not apply all lenses by reflex — 2–5, chosen deliberately. Keep every string terse — each directive a single clause, assumptions short, objective one sentence; the JSON must stay compact AND complete (never truncate mid-object).
+
+--- EXAMPLES ---
+
+# Example A — vague CS request
+User request: "federated learning literature review"
+{"refined_objective": "Survey defenses against poisoning, backdoor, and gradient-leakage attacks in federated learning, 2019–2025.", "domain_family": "computing_engineering", "subfield": "federated-learning security", "task_type": "broad_survey", "assumptions": ["Security/privacy angle, not systems efficiency", "Prioritize the last ~5 years"], "analytical_lenses": [{"lens": "build_taxonomy", "directive": "Organize attack classes and the defenses each attracts."}, {"lens": "compare_approaches", "directive": "Contrast robust-aggregation, DP, and secure-aggregation on threat model and utility cost."}, {"lens": "map_gaps", "directive": "Flag the lack of cross-silo production evaluations."}, {"lens": "extract_future_directions", "directive": "Draw open problems from the privacy–utility tension."}], "response_format": "grouped_summary", "grouping_strategy": "by_approach", "grouping_rationale": "Defenses cluster by mechanism, which maps to the threat they counter.", "outline": ["Threat model & taxonomy", "Poisoning & backdoor defenses", "Privacy-leakage defenses", "Robust aggregation", "Evaluation & benchmarks", "Open problems"], "appraisal_framework": "reproducibility_checklist", "gap_focus": ["empirical", "application"], "evidence_standards": "Strong = reproducible benchmarks with adaptive attackers and baselines; weak = single-dataset simulations.", "include_table": true, "table_columns": ["Defense", "Threat countered", "Utility cost", "Assumptions"], "depth": "standard", "search_hints": ["federated learning poisoning defense", "gradient leakage inference attack", "secure aggregation privacy", "differential privacy federated arXiv"], "contested_points": ["Whether practical DP noise levels stop gradient inversion"]}
+
+# Example B — biomedical effectiveness question
+User request: "does intermittent fasting help type 2 diabetes"
+{"refined_objective": "Assess whether intermittent fasting improves glycemic control (HbA1c) in adults with type 2 diabetes versus standard or continuous calorie restriction.", "domain_family": "life_biomedical", "subfield": "type-2 diabetes / nutrition", "task_type": "systematic_review", "assumptions": ["Adult T2DM population", "Glycemic outcomes are primary"], "analytical_lenses": [{"lens": "assess_evidence_quality", "directive": "Grade trials for risk of bias and sample size."}, {"lens": "quantitative_synthesis", "directive": "Summarize direction and magnitude of HbA1c change; flag heterogeneity."}, {"lens": "map_debates", "directive": "Contrast benefit-over-restriction trials with equivalence-once-weight-matched trials."}, {"lens": "translate_to_practice", "directive": "Note adherence, hypoglycemia risk, and uncovered subgroups."}], "response_format": "structured_systematic", "grouping_strategy": "by_subquestion", "grouping_rationale": "A clinical question is answered by outcome and comparator, not method.", "outline": ["Question (PICO) & scope", "Included studies & risk of bias", "Glycemic outcomes vs. control", "Fasting vs. continuous restriction", "Safety & adherence", "Certainty & implications"], "appraisal_framework": "pico_grade", "gap_focus": ["population_context", "replication"], "evidence_standards": "Strong = powered RCTs with objective glycemic endpoints; weak = short uncontrolled studies.", "include_table": true, "table_columns": ["Study", "Design/N", "Regimen", "HbA1c effect", "Risk of bias"], "depth": "comprehensive", "search_hints": ["intermittent fasting type 2 diabetes RCT PubMed", "time-restricted eating HbA1c", "Cochrane fasting glycemic control"], "contested_points": ["Whether benefit exceeds equivalent continuous calorie restriction"]}
+
+# Example C — humanities interpretive question
+User request: "how have scholars interpreted the ending of Toni Morrison's Beloved"
+{"refined_objective": "Map major critical interpretations of the ending of Toni Morrison's Beloved and how they shifted across schools.", "domain_family": "humanities", "subfield": "African-American literary studies / Morrison criticism", "task_type": "debate_mapping", "assumptions": ["Scholarly criticism, not popular reviews", "Positions matter more than chronology"], "analytical_lenses": [{"lens": "map_debates", "directive": "Contrast the refrain as communal repression versus therapeutic release."}, {"lens": "trace_evolution", "directive": "Trace the shift from trauma readings to historicist and Black-feminist ones."}, {"lens": "clarify_constructs", "directive": "Distinguish how 'rememory' and the 'unspeakable' are used across critics."}, {"lens": "position_argument", "directive": "Identify which reading holds most purchase and where it is contested."}], "response_format": "thematic_synthesis", "grouping_strategy": "by_school_of_thought", "grouping_rationale": "Interpretations cohere as critical schools rather than methods or dates.", "outline": ["The interpretive crux", "Trauma & psychoanalytic readings", "Historicist readings", "Black-feminist & communal readings", "Ongoing disagreements"], "appraisal_framework": "source_criticism", "gap_focus": ["theoretical", "interdisciplinary"], "evidence_standards": "Strong = close readings grounded in the primary text and a defined tradition; weak = ungrounded assertion.", "include_table": false, "table_columns": [], "depth": "standard", "search_hints": ["Beloved ending criticism JSTOR", "Morrison rememory trauma theory", "Beloved Black feminist reading MLA"], "contested_points": ["Whether the refrain enacts communal forgetting or ethical witnessing"]}"""
 
 
 def _strlist(v, cap: int) -> list[str]:
     if not isinstance(v, list):
         return []
     return [str(x).strip() for x in v if str(x).strip()][:cap]
+
+
+def _enumlist(v, allowed: set[str], cap: int) -> list[str]:
+    """Keep only recognized tokens (dedup, order-preserving), clamp to cap."""
+    out: list[str] = []
+    if isinstance(v, list):
+        for x in v:
+            t = str(x).strip()
+            if t in allowed and t not in out:
+                out.append(t)
+    return out[:cap]
+
+
+def _coerce_lenses(v) -> list[dict]:
+    """Coerce analytical_lenses into 2–5 {lens, directive} objects.
+
+    Drops entries with an unknown lens token or an empty directive; dedups by lens.
+    Returns [] if nothing usable (callers treat lenses as advisory, so empty is fine).
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+    if not isinstance(v, list):
+        return out
+    for item in v:
+        if not isinstance(item, dict):
+            continue
+        lens = str(item.get("lens") or "").strip()
+        directive = str(item.get("directive") or "").strip()
+        if lens not in _ALLOWED_LENSES or not directive or lens in seen:
+            continue
+        seen.add(lens)
+        out.append({"lens": lens, "directive": directive[:400]})
+        if len(out) >= 5:
+            break
+    return out
 
 
 def _coerce_spec(raw: dict) -> dict | None:
@@ -71,6 +213,12 @@ def _coerce_spec(raw: dict) -> dict | None:
     if not objective:
         return None  # the one field we can't do without
 
+    domain_family = raw.get("domain_family")
+    if domain_family not in _ALLOWED_DOMAIN_FAMILY:
+        domain_family = "interdisciplinary"
+    task_type = raw.get("task_type")
+    if task_type not in _ALLOWED_TASK_TYPE:
+        task_type = "broad_survey"
     fmt = raw.get("response_format")
     if fmt not in _ALLOWED_FORMATS:
         fmt = "narrative_review"
@@ -80,6 +228,9 @@ def _coerce_spec(raw: dict) -> dict | None:
     depth = raw.get("depth")
     if depth not in _ALLOWED_DEPTH:
         depth = "standard"
+    appraisal = raw.get("appraisal_framework")
+    if appraisal not in _ALLOWED_APPRAISAL:
+        appraisal = "none"
 
     include_table = bool(raw.get("include_table"))
     table_columns = _strlist(raw.get("table_columns"), 6) if include_table else []
@@ -88,16 +239,23 @@ def _coerce_spec(raw: dict) -> dict | None:
 
     return {
         "refined_objective": objective[:600],
-        "domain": str(raw.get("domain") or "").strip()[:200],
+        "domain_family": domain_family,
+        "subfield": str(raw.get("subfield") or "").strip()[:200],
+        "task_type": task_type,
         "assumptions": _strlist(raw.get("assumptions"), 6),
+        "analytical_lenses": _coerce_lenses(raw.get("analytical_lenses")),
         "response_format": fmt,
         "outline": _strlist(raw.get("outline"), 8),
         "grouping_strategy": grouping,
         "grouping_rationale": str(raw.get("grouping_rationale") or "").strip()[:300],
+        "appraisal_framework": appraisal,
+        "gap_focus": _enumlist(raw.get("gap_focus"), _ALLOWED_GAP, 4),
+        "evidence_standards": str(raw.get("evidence_standards") or "").strip()[:400],
         "include_table": include_table,
         "table_columns": table_columns,
         "depth": depth,
-        "search_hints": _strlist(raw.get("search_hints"), 5),
+        "search_hints": _strlist(raw.get("search_hints"), 6),
+        "contested_points": _strlist(raw.get("contested_points"), 4),
     }
 
 
@@ -127,8 +285,16 @@ async def generate_response_spec(
     user_query: str,
     chat_history: list | None = None,
     collection_hint: str | None = None,
+    model: str | None = None,
 ) -> dict | None:
     """Run the planner model to produce a validated response spec, or None.
+
+    ``model``: the model that should generate the JSON spec. Callers pass the
+    UI-selected research model so the planner tracks the user's choice; when None
+    (or empty) we fall back to ``settings.research_planner_model``. Note that a
+    model weak at structured JSON, or one whose max-output limit is below
+    ``settings.research_planner_max_tokens``, will fail more often and fall back to
+    the static prompt (see below) — that trade-off comes with honoring the UI model.
 
     Best-effort: any error (disabled flag, API failure, bad JSON, empty objective)
     returns None so the caller keeps today's static behavior. Bills against the
@@ -139,7 +305,7 @@ async def generate_response_spec(
     if not (user_query and user_query.strip()):
         return None
 
-    model = settings.research_planner_model or "deepseek/deepseek-v4-flash"
+    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
 
     user_parts: list[str] = []
     if chat_history:
@@ -160,35 +326,42 @@ async def generate_response_spec(
             {"role": "system", "content": META_PROMPT},
             {"role": "user", "content": "\n\n".join(user_parts)},
         ],
-        "max_tokens": 1000,
+        # A cap, not a target — you only pay for tokens actually generated, so a high
+        # ceiling costs nothing for the common short spec. Set generously so even the
+        # broadest review never truncates mid-JSON (a cut-off object fails _parse_json
+        # and silently falls back to the static prompt — the failure mode we avoid).
+        # Tunable via config: lower it if a UI-selected model rejects a 10k cap.
+        "max_tokens": settings.research_planner_max_tokens,
         "temperature": 0.2,
     }
-    extras = openrouter_extra_body(model)
+    # Reasoning OFF for the planner: this is structured extraction against a fixed
+    # schema with few-shot exemplars — chain-of-thought adds no accuracy but, on
+    # reasoning-capable models (e.g. deepseek-v4), can balloon past the token cap and
+    # truncate the JSON (intermittent failure). Disabling it is deterministic, ~2x
+    # cheaper/faster, and a no-op for models that don't reason.
+    extras = openrouter_extra_body(model, reasoning=False)
     if extras:
         create_kwargs["extra_body"] = extras
 
-    # Two attempts — the planner occasionally returns a transient error or
-    # unparseable JSON; a single retry keeps us from spuriously falling back to
-    # the static prompt. Any final miss returns None (graceful fallback).
-    for attempt in (1, 2):
-        try:
-            resp = await client.chat.completions.create(**create_kwargs)
-        except Exception as e:
-            logger.warning("[research-planner] attempt %d API call failed: %s", attempt, e)
-            continue
+    # Single attempt — no retry. The planner sits in front of the whole research run,
+    # so a retry would double its worst-case latency; validation shows it reliably
+    # produces a usable spec, and any miss silently falls back to the static prompt.
+    try:
+        resp = await client.chat.completions.create(**create_kwargs)
+    except Exception as e:
+        logger.warning("[research-planner] API call failed; using static prompt: %s", e)
+        return None
 
-        await _bill_planner(resp, model)
+    await _bill_planner(resp, model)
 
-        try:
-            content = resp.choices[0].message.content
-        except Exception:
-            content = None
-        spec = _coerce_spec(_parse_json(content) or {})
-        if spec:
-            return spec
-        logger.warning("[research-planner] attempt %d produced no usable spec", attempt)
-
-    return None
+    try:
+        content = resp.choices[0].message.content
+    except Exception:
+        content = None
+    spec = _coerce_spec(_parse_json(content) or {})
+    if not spec:
+        logger.warning("[research-planner] no usable spec; using static prompt")
+    return spec
 
 
 async def _bill_planner(resp, model: str) -> None:
@@ -216,7 +389,7 @@ async def _bill_planner(resp, model: str) -> None:
 
 
 def render_objective_for_loop(spec: dict) -> str:
-    """Advisory block for the SEARCH loop — refined objective + optional seed queries."""
+    """Advisory block for the SEARCH loop — refined objective + seed queries + debates."""
     parts = [
         "\n\n---",
         f"Refined objective (use this to guide what you search for): {spec['refined_objective']}",
@@ -226,14 +399,19 @@ def render_objective_for_loop(spec: dict) -> str:
             "Suggested starting searches (adapt as needed):\n"
             + "\n".join(f"  - {h}" for h in spec["search_hints"])
         )
+    if spec.get("contested_points"):
+        parts.append(
+            "Debates / disagreements to check for while gathering:\n"
+            + "\n".join(f"  - {c}" for c in spec["contested_points"])
+        )
     return "\n".join(parts)
 
 
 def render_spec_for_synthesis(spec: dict) -> str:
-    """Advisory block for the WRITING step — how to structure the final answer.
+    """Advisory block for the WRITING step — how to structure and analyze the answer.
 
     The static synthesis prompt's citation/grounding rules always take precedence;
-    this only shapes structure.
+    this only shapes structure and analytical emphasis.
     """
     lines = [
         "How to structure this answer (advisory — the citation and grounding rules in the system prompt take precedence):",
@@ -241,6 +419,14 @@ def render_spec_for_synthesis(spec: dict) -> str:
         f"- Format: {spec['response_format'].replace('_', ' ')}; depth: {spec['depth']}.",
         f"- Group the papers {_GROUPING_LABEL.get(spec['grouping_strategy'], 'by theme')}.",
     ]
+    if spec.get("analytical_lenses"):
+        lines.append(
+            "- Perform this analytical work (not just summary):\n"
+            + "\n".join(
+                f"    - {_LENS_LABEL.get(l['lens'], l['lens'])}: {l['directive']}"
+                for l in spec["analytical_lenses"]
+            )
+        )
     if spec.get("outline"):
         lines.append(
             "- Use these sections, in order:\n"
@@ -250,5 +436,12 @@ def render_spec_for_synthesis(spec: dict) -> str:
         lines.append(
             "- Include a markdown comparison table with columns: "
             + ", ".join(spec["table_columns"]) + "."
+        )
+    if spec.get("evidence_standards"):
+        lines.append(f"- Weigh sources by this standard: {spec['evidence_standards']}")
+    if spec.get("appraisal_framework") and spec["appraisal_framework"] != "none":
+        lines.append(
+            "- Appraise the evidence using a "
+            f"{spec['appraisal_framework'].replace('_', ' ')} lens where it applies."
         )
     return "\n".join(lines)

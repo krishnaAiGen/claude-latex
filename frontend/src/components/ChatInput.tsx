@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import type { ResearchPaperData, Skill } from "@/lib/types";
 import { slugify } from "@/lib/slug";
+import { ConfigSection, Segmented, footerBtnStyle, insertBtnStyle } from "@/components/chat/ChatConfigControls";
 
 interface AttachmentData {
   attachment_id: string;
@@ -137,6 +138,25 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     setTimeout(() => ta?.focus(), 0);
   }, [input]);
 
+  // Insert "/skills " and open the skill typeahead. Unlike insertAtCursor, plain
+  // text insertion wouldn't re-run handleInputChange's match, so we open the
+  // dropdown explicitly (mirrors the /skills branch of handleInputChange).
+  const insertSkillsCommand = useCallback(() => {
+    const ta = textareaRef.current;
+    const cursor = ta?.selectionStart ?? input.length;
+    const before = input.slice(0, cursor);
+    const sep = before && !before.endsWith(" ") && !before.endsWith("\n") ? " " : "";
+    setInput(before + sep + "/skills " + input.slice(cursor));
+    setConfigOpen(false);
+    ensureSkillsLoaded();
+    setShowSkills(true);
+    setSkillsFilter("");
+    setSkillsIdx(0);
+    setShowTools(false);
+    setResearchStage(null);
+    setTimeout(() => ta?.focus(), 0);
+  }, [input, ensureSkillsLoaded]);
+
   // Fetch the user's research projects once. The list rarely changes between sends,
   // and reloading on every keystroke would thrash the API. Skip entirely for roles
   // that can't use collections — they never see the /research autocomplete.
@@ -217,7 +237,8 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     setShowSkills(false);
     setSkillsFilter("");
     const target = skill.id ? { id: skill.id, name: skill.name } : null;
-    applyActiveSkill(target);
+    // Fire-and-forget; the store records skillError and rolls back on rejection.
+    applyActiveSkill(target).catch(() => {});
     setSkillNotice(target ? `Skill set: ${target.name}` : "Skill cleared");
     setTimeout(() => setSkillNotice(null), 2600);
     setTimeout(() => textareaRef.current?.focus(), 0);
@@ -1035,6 +1056,9 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
                       <Library size={12} style={{ color: "var(--accent)" }} /> / Research
                     </button>
                   )}
+                  <button onClick={insertSkillsCommand} className="hover:opacity-80" style={insertBtnStyle} title="Switch the active writing skill">
+                    <Sparkles size={12} style={{ color: "var(--accent)" }} /> / Skills
+                  </button>
                 </div>
               </ConfigSection>
             </div>
@@ -1045,56 +1069,3 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   );
 }
 
-// ── Config popover building blocks ──────────────────────────────────────────────
-const footerBtnStyle: React.CSSProperties = {
-  cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: 11,
-  padding: "3px 8px", borderRadius: 4, border: "1px solid var(--rule)", background: "var(--bg-3)", color: "var(--ink-2)",
-};
-const insertBtnStyle: React.CSSProperties = {
-  cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: 11,
-  padding: "4px 8px", borderRadius: 4, border: "1px solid var(--rule)", background: "var(--bg-3)", color: "var(--ink-2)",
-};
-
-function ConfigSection({ label, last, children }: { label: string; last?: boolean; children: React.ReactNode }) {
-  return (
-    <div style={{ padding: "10px 12px", borderBottom: last ? "none" : "1px solid var(--rule)" }}>
-      <div style={{ fontSize: 10, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase", marginBottom: 7 }}>{label}</div>
-      {children}
-    </div>
-  );
-}
-
-// Themed segmented control — the active option gets an accent fill (per the app's
-// established selection style), not a bare chip.
-function Segmented({ options, value, onChange }: {
-  options: { v: string; label: string; badge?: string }[];
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  return (
-    <div style={{ display: "flex", gap: 4, background: "var(--bg-2)", borderRadius: 6, padding: 2 }}>
-      {options.map((o) => {
-        const active = o.v === value;
-        return (
-          <button
-            key={o.v}
-            onClick={() => onChange(o.v)}
-            className="hover:opacity-90"
-            style={{
-              flex: 1, cursor: "pointer", fontSize: 11, fontWeight: active ? 600 : 400,
-              padding: "4px 6px", borderRadius: 4, border: "none",
-              background: active ? "var(--accent)" : "transparent",
-              color: active ? "#fff" : "var(--ink-2)",
-              display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
-            }}
-          >
-            {o.label}
-            {o.badge && (
-              <span style={{ fontSize: 8, textTransform: "uppercase", letterSpacing: ".04em", padding: "1px 3px", borderRadius: 3, background: active ? "rgba(255,255,255,.22)" : "color-mix(in oklab, var(--accent) 16%, transparent)", color: active ? "#fff" : "var(--accent)" }}>{o.badge}</span>
-            )}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
