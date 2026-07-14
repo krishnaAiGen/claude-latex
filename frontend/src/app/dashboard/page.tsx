@@ -407,7 +407,7 @@ export default function DashboardPage() {
       const saved = sessionStorage.getItem("dash_tab");
       if (saved === "research" || saved === "writing" || saved === "review") return saved;
     }
-    return "writing";
+    return "research";
   });
   const [view, setView] = useState<"grid" | "list">("grid");
   const [filter, setFilter] = useState("");
