@@ -7,8 +7,17 @@
  *  - the review accept/reject state machine (what an Accept/Reject card drives),
  *  - the edit-mode + auto-accept flags.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// Mock only the two skill endpoints the active-skill actions hit; keep the rest of
+// the api module real so the review-mode tests (which use startReview) are untouched.
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return { ...actual, getSkills: vi.fn(), setActiveSkill: vi.fn() };
+});
+
 import { useEditorStore } from "@/store/editorStore";
+import { getSkills, setActiveSkill } from "@/lib/api";
 
 // Snapshot the pristine store state once, restore before each test so cases
 // don't bleed into each other.
@@ -88,6 +97,46 @@ describe("review accept/reject state machine (Area C)", () => {
     expect(s().pendingLatex).toBeNull();
     expect(s().originalLatex).toBeNull();
     expect(s().reviewMode).toBe(false);
+  });
+});
+
+describe("active skill selection race (stale refresh must not clobber a newer pick)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(setActiveSkill).mockResolvedValue(undefined);
+  });
+
+  it("a pick made while refreshActiveSkill() is in flight survives the stale response", async () => {
+    // getSkills() resolves LATE with the OLD server truth (no active skill).
+    let resolveGet: (v: { globals: never[]; user: never[]; active_skill_id: string | null }) => void;
+    vi.mocked(getSkills).mockReturnValue(
+      new Promise((r) => { resolveGet = r; }) as ReturnType<typeof getSkills>,
+    );
+
+    // 1) Refresh starts (e.g. EditorSettingsMenu mount) — getSkills still pending.
+    const refreshP = s().refreshActiveSkill();
+
+    // 2) User picks a skill mid-flight (optimistic set + resolved PATCH).
+    await s().applyActiveSkill({ id: "global:new", name: "New Skill" });
+    expect(s().activeSkill).toEqual({ id: "global:new", name: "New Skill" });
+
+    // 3) The stale getSkills() from step 1 finally resolves with the old value.
+    resolveGet!({ globals: [], user: [], active_skill_id: null });
+    await refreshP;
+
+    // The fresh pick must still stand — the stale read is dropped.
+    expect(s().activeSkill).toEqual({ id: "global:new", name: "New Skill" });
+  });
+
+  it("refreshActiveSkill() still applies server truth when no newer pick raced it", async () => {
+    vi.mocked(getSkills).mockResolvedValue({
+      globals: [{ id: "global:x", name: "X", description: "", prompt: "", kind: "global" }],
+      user: [],
+      active_skill_id: "global:x",
+    } as Awaited<ReturnType<typeof getSkills>>);
+
+    await s().refreshActiveSkill();
+    expect(s().activeSkill).toEqual({ id: "global:x", name: "X" });
   });
 });
 
