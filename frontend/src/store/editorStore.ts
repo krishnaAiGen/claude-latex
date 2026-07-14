@@ -454,6 +454,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     messageServerIds: {},
     pendingFileEdits: null,
     unifiedReview: null,
+    // Reset review-pipeline state so a prior project's review can't leak into
+    // the newly opened project (the store is in-memory and survives SPA nav).
+    reviewProjectId: null,
+    reviewPhase: "history",
+    reviewConfig: null,
+    reviewId: null,
+    reviewFindings: [],
+    reviewStrengths: [],
+    reviewDimensionScores: {},
+    reviewMetaRecommendation: null,
+    reviewBenchmarkPapers: [],
+    activeReviewFinding: null,
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
   setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>

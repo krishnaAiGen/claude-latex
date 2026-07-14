@@ -508,7 +508,7 @@ export default function DashboardPage() {
       const { project_id } = await uploadForReview(file);
       showToast(`"${file.name}" uploaded — starting review`);
       setCreating(false);
-      router.push(`/editor/${project_id}?mode=review`);
+      router.push(`/editor/${project_id}?mode=review&start=1`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Upload failed");
     } finally {

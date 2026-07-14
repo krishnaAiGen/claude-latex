@@ -84,6 +84,8 @@ export default function EditorPage() {
     isDirty,
     appMode,
     setAppMode,
+    setReviewProjectId,
+    setReviewPhase,
     token,
     user,
   } = useEditorStore();
@@ -142,7 +144,14 @@ export default function EditorPage() {
   // we'd also leak the previous project's mode into the next one opened.
   useEffect(() => {
     const mode = searchParams.get("mode");
-    if (mode === "review") setAppMode("review");
+    if (mode === "review") {
+      setAppMode("review");
+      // Scope review mode to this project so ReviewSetup skips the redundant
+      // project picker. `start=1` (set by the dashboard upload flow) lands the
+      // user straight on setup instead of the empty history list.
+      setReviewProjectId(projectId);
+      if (searchParams.get("start") === "1") setReviewPhase("setup");
+    }
     else if (mode === "research") setAppMode("research");
     else if (mode === "writing") setAppMode("writing");
     else if (currentProjectSource === "review") setAppMode("review");
@@ -151,7 +160,7 @@ export default function EditorPage() {
     // else: source not loaded yet — wait for fetchProjectMeta to populate it
     // and the effect to re-fire. We deliberately don't default to "writing"
     // before the project metadata arrives.
-  }, [searchParams, setAppMode, currentProjectSource]);
+  }, [searchParams, setAppMode, currentProjectSource, projectId, setReviewProjectId, setReviewPhase]);
 
   // Show loader until store is synced with URL param
   if (currentProjectId !== projectId) {
