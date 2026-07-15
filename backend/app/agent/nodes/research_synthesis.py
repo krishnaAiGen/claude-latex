@@ -127,7 +127,7 @@ def build_synthesis_user_content(
             return (
                 f"{prefix}{p.get('title', '?')} ({p.get('authors', '?')}, {p.get('year', '?')}) — "
                 f"{p.get('venue', '?')}, {p.get('citations', 0)} citations\n"
-                f"  Abstract: {(p.get('abstract') or '')[:500]}"
+                f"  Abstract: {p.get('abstract') or ''}"  # full abstract — the LLM needs the complete text
             )
         new_block = "\n".join(_fmt_new(p) for p in new_papers_summaries[:40])
         parts.append(

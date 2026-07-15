@@ -9,8 +9,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from contextvars import ContextVar
 from uuid import uuid4
+
+import httpx
 
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
@@ -35,7 +38,7 @@ from app.agent.nodes.research_planner import (
     render_objective_for_loop,
     render_spec_for_synthesis,
 )
-from sqlalchemy import select, func, delete, text
+from sqlalchemy import select, func, delete, text, update, bindparam
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.agent.utils import extract_chunk_text
 
@@ -238,6 +241,211 @@ async def _send_status(step: str, message: str, color: str = "var(--accent-2)"):
         pass
 
 
+# ─── Venue enrichment (background, off the answer critical path) ─────────────
+#
+# The venue-metric columns (sjr/h_index/sjr_quartile/publisher/paper_type/
+# core_rank) are NEVER read by the ReAct loop or synthesis — the model only sees
+# title/authors/year/venue-name/citations/abstract. They are consumed later by
+# the frontend paper library (badges/filter/sort) and by BibTeX in edit mode. So
+# `search_and_index` inserts raw rows and returns immediately; this runs after,
+# in a detached task, enriches those rows, and UPDATEs the metric columns.
+
+_backfill_tasks: set[_asyncio.Task] = set()
+
+
+async def backfill_venue_metrics(pid: str, papers: list[dict]) -> int:
+    """Enrich just-inserted papers and UPDATE their venue-metric columns.
+
+    `papers` items carry {"id", "title", "venue", "doi"}. Runs a bounded width-8
+    CrossRef/fuzzy fan-out (rapidfuzz scans offloaded to the CPU pool) plus a
+    separate width-4 LLM-disambiguation tier, then executemany-UPDATEs only the
+    rows that actually gained a non-None metric. Never drops a paper on failure.
+    Returns the number of rows updated.
+    """
+    if not papers:
+        return 0
+
+    from app.review.venue_lookup import (
+        lookup_venue_by_issn, lookup_venue_fuzzy,
+        get_fuzzy_candidates, crossref_lookup, llm_disambiguate_venue, lookup_core,
+    )
+    from app.services.executors import run_cpu
+
+    _CONF_KEYWORDS = {"conference", "symposium", "workshop", "proceedings", "congress", "meeting"}
+
+    def _sjr_float(info: dict) -> float | None:
+        return float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
+
+    def _h_int(info: dict) -> int | None:
+        return int(info["h_index"]) if info.get("h_index") else None
+
+    pending_llm: list[dict] = []
+
+    async def enrich_one_paper(p: dict, client: httpx.AsyncClient) -> dict:
+        """CrossRef + SJR/CORE lookup for one paper. NEVER raises — returns a
+        metric-only patch dict keyed by id (all-None on failure). May append to
+        `pending_llm` (a fuzzy miss needing LLM disambiguation) for the second
+        tier to resolve in place."""
+        venue_name = p.get("venue", "") or ""
+        doi = p.get("doi")
+        sjr_val = h_idx = quartile = pub = paper_type = core_rank = None
+        cr: dict = {}
+        needs_llm_candidates = None
+        try:
+            if doi:
+                cr = await crossref_lookup(doi, client=client)
+                paper_type = cr.get("type") or None
+                pub = cr.get("publisher") or None
+                for issn in cr.get("issns", []):
+                    info = lookup_venue_by_issn(issn)
+                    if info:
+                        sjr_val = _sjr_float(info)
+                        h_idx = _h_int(info)
+                        quartile = info.get("quartile") or None
+                        pub = pub or info.get("publisher") or None
+                        break
+                if not quartile and cr.get("container_title"):
+                    info = await run_cpu(lookup_venue_fuzzy, cr["container_title"])
+                    if info:
+                        sjr_val = _sjr_float(info)
+                        h_idx = _h_int(info)
+                        quartile = info.get("quartile") or None
+
+            is_conference = (
+                paper_type == "proceedings-article"
+                or any(w in venue_name.lower() for w in _CONF_KEYWORDS)
+            )
+            if is_conference:
+                core_entry = None
+                if cr.get("container_title"):
+                    core_entry = await run_cpu(lookup_core, cr["container_title"])
+                if not core_entry and venue_name:
+                    core_entry = await run_cpu(lookup_core, venue_name)
+                if core_entry:
+                    core_rank = core_entry["rank"]
+
+            if not quartile and venue_name:
+                info = await run_cpu(lookup_venue_fuzzy, venue_name)
+                if info:
+                    sjr_val = _sjr_float(info)
+                    h_idx = _h_int(info)
+                    quartile = info.get("quartile") or None
+                    pub = pub or info.get("publisher") or None
+                else:
+                    candidates = await run_cpu(get_fuzzy_candidates, venue_name)
+                    if candidates:
+                        needs_llm_candidates = candidates
+        except Exception as e:  # pragma: no cover — defensive: never drop a paper
+            logger.debug("enrich_one_paper failed for %r: %s", (p.get("title") or "")[:60], e)
+
+        patch = {
+            "id": p["id"],
+            "sjr": sjr_val,
+            "h_index": h_idx,
+            "sjr_quartile": quartile,
+            "publisher": pub,
+            "paper_type": paper_type,
+            "core_rank": core_rank,
+        }
+        if needs_llm_candidates:
+            pending_llm.append({"patch": patch, "venue_name": venue_name, "candidates": needs_llm_candidates})
+        return patch
+
+    # Phase A1 — bounded width-8 fan-out over one shared keep-alive httpx client.
+    _sem = _asyncio.Semaphore(8)
+    async with httpx.AsyncClient(timeout=6.0) as _cr_client:
+        async def _guarded(p: dict) -> dict:
+            async with _sem:
+                return await enrich_one_paper(p, _cr_client)
+
+        patches = await _asyncio.gather(*(_guarded(p) for p in papers))
+
+    # Phase A2 — LLM disambiguation second tier (width 4), patches in place.
+    if pending_llm:
+        _llm_sem = _asyncio.Semaphore(4)
+
+        async def _resolve(item: dict) -> None:
+            async with _llm_sem:
+                try:
+                    info = await llm_disambiguate_venue(item["venue_name"], item["candidates"])
+                except Exception as e:  # pragma: no cover — defensive
+                    logger.debug("llm_disambiguate_venue failed for %r: %s", item["venue_name"], e)
+                    return
+            if info:
+                patch = item["patch"]
+                patch["sjr"] = _sjr_float(info)
+                patch["h_index"] = _h_int(info)
+                patch["sjr_quartile"] = info.get("quartile") or None
+                patch["publisher"] = patch["publisher"] or info.get("publisher") or None
+
+        await _asyncio.gather(*(_resolve(i) for i in pending_llm))
+
+    # Only UPDATE rows enrichment actually improved (skip all-None to save writes).
+    _METRIC_KEYS = ("sjr", "h_index", "sjr_quartile", "publisher", "paper_type", "core_rank")
+    updates = [pt for pt in patches if any(pt[k] is not None for k in _METRIC_KEYS)]
+    if not updates:
+        return 0
+    updates.sort(key=lambda pt: str(pt["id"]))  # deterministic lock order
+
+    async def _do_update() -> int:
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+            stmt = (
+                update(ResearchPaper)
+                .where(ResearchPaper.id == bindparam("b_id"), ResearchPaper.project_id == pid)
+                .values(
+                    sjr=bindparam("b_sjr"),
+                    h_index=bindparam("b_h_index"),
+                    sjr_quartile=bindparam("b_sjr_quartile"),
+                    publisher=bindparam("b_publisher"),
+                    paper_type=bindparam("b_paper_type"),
+                    core_rank=bindparam("b_core_rank"),
+                )
+            )
+            await db.execute(stmt, [
+                {
+                    "b_id": pt["id"],
+                    "b_sjr": pt["sjr"],
+                    "b_h_index": pt["h_index"],
+                    "b_sjr_quartile": pt["sjr_quartile"],
+                    "b_publisher": pt["publisher"],
+                    "b_paper_type": pt["paper_type"],
+                    "b_core_rank": pt["core_rank"],
+                }
+                for pt in updates
+            ])
+            await db.commit()
+            return len(updates)
+
+    return await with_deadlock_retry(_do_update)
+
+
+def _spawn_backfill(pid: str, payload: list[dict]) -> None:
+    """Fire-and-forget venue enrichment for just-inserted papers. Holds a strong
+    task ref (create_task keeps only a weak one) so the loop can't GC it mid-run;
+    the done-callback releases the ref."""
+    if not payload:
+        return
+    task = _asyncio.create_task(_run_backfill(pid, payload))
+    _backfill_tasks.add(task)
+    task.add_done_callback(_backfill_tasks.discard)
+
+
+async def _run_backfill(pid: str, payload: list[dict]) -> None:
+    try:
+        updated = await backfill_venue_metrics(pid, payload)
+        if updated:
+            try:
+                from app.routers.ws import broadcast_to_project
+                await broadcast_to_project(pid, {"type": "research_papers_updated"})
+            except Exception as e:  # pragma: no cover — broadcast is best-effort
+                logger.debug("papers_updated broadcast failed (project=%s): %s", pid[:8], e)
+    except _asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.warning("venue backfill failed (project=%s): %s", pid[:8], e)
+
+
 # ─── Tools ───────────────────────────────────────────────────────────────────
 
 @tool
@@ -277,6 +485,7 @@ async def search_and_index(
     if offset: status += f" (offset {offset})"
     await _send_status("Search", status, "var(--accent-2)")
 
+    _t_search = time.monotonic()
     papers = await search_semantic_scholar_bulk(
         query,
         venue=venue,
@@ -287,6 +496,7 @@ async def search_and_index(
         limit=min(num_results, 100),
         offset=offset,
     )
+    _search_secs = time.monotonic() - _t_search
     if not papers:
         await _send_status("Search", "No papers found", "var(--err)")
         return json.dumps({"indexed": 0, "message": "No papers found. Try different keywords."})
@@ -314,103 +524,43 @@ async def search_and_index(
     await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
     # Abstracts already included in SS response — no separate enrichment needed
 
-    from app.review.venue_lookup import (
-        lookup_venue_by_issn, lookup_venue_fuzzy,
-        get_fuzzy_candidates, crossref_lookup, llm_disambiguate_venue, lookup_core,
-    )
-
-    _CONF_KEYWORDS = {"conference", "symposium", "workshop", "proceedings", "congress", "meeting"}
-
-    # Phase A — enrichment OUTSIDE any DB session. Each paper's CrossRef HTTP +
-    # SJR/CORE lookup + (occasional) LLM disambiguation runs without holding a
-    # transaction open. This is what previously kept the TX alive for tens of
-    # seconds and made every other writer race against it.
-    enriched: list[dict] = []
-    for p in new_papers:
-        venue_name = p.get("venue", "")
-        doi = p.get("doi")
-        sjr_val = h_idx = quartile = pub = paper_type = core_rank = None
-        cr: dict = {}
-
-        if doi:
-            cr = await crossref_lookup(doi)
-            paper_type = cr.get("type") or None
-            pub = cr.get("publisher") or None
-            for issn in cr.get("issns", []):
-                info = lookup_venue_by_issn(issn)
-                if info:
-                    sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
-                    h_idx = int(info["h_index"]) if info.get("h_index") else None
-                    quartile = info.get("quartile") or None
-                    pub = pub or info.get("publisher") or None
-                    break
-            if not quartile and cr.get("container_title"):
-                info = lookup_venue_fuzzy(cr["container_title"])
-                if info:
-                    sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
-                    h_idx = int(info["h_index"]) if info.get("h_index") else None
-                    quartile = info.get("quartile") or None
-
-        is_conference = (
-            paper_type == "proceedings-article"
-            or any(w in venue_name.lower() for w in _CONF_KEYWORDS)
-        )
-        if is_conference:
-            core_entry = None
-            if cr.get("container_title"):
-                core_entry = lookup_core(cr["container_title"])
-            if not core_entry and venue_name:
-                core_entry = lookup_core(venue_name)
-            if core_entry:
-                core_rank = core_entry["rank"]
-
-        if not quartile and venue_name:
-            info = lookup_venue_fuzzy(venue_name)
-            if info:
-                sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
-                h_idx = int(info["h_index"]) if info.get("h_index") else None
-                quartile = info.get("quartile") or None
-                pub = pub or info.get("publisher") or None
-            else:
-                candidates = get_fuzzy_candidates(venue_name)
-                if candidates:
-                    info = await llm_disambiguate_venue(venue_name, candidates)
-                    if info:
-                        sjr_val = float(info["sjr"].replace(",", ".")) if info.get("sjr") else None
-                        h_idx = int(info["h_index"]) if info.get("h_index") else None
-                        quartile = info.get("quartile") or None
-                        pub = pub or info.get("publisher") or None
-
-        enriched.append({
+    # Build RAW rows — venue metrics (sjr/h_index/sjr_quartile/publisher/
+    # paper_type/core_rank) are left None and backfilled asynchronously AFTER
+    # insert (see backfill_venue_metrics). The LLM answer never reads these
+    # fields, so enrichment is off the critical path: insert immediately, return,
+    # and let a detached task fill the metrics in. The client-generated `id` is
+    # what the backfill UPDATE later targets.
+    raw_rows: list[dict] = [
+        {
             "id": uuid4(),
             "project_id": pid,
             "title": p.get("title", ""),
             "authors": p.get("authors", ""),
             "year": p.get("year"),
-            "venue": venue_name,
-            "doi": doi,
+            "venue": p.get("venue", ""),
+            "doi": p.get("doi"),
             "abstract": p.get("abstract") or p.get("snippet", ""),
             "abstract_source": "full" if p.get("abstract") else ("snippet" if p.get("snippet") else "none"),
             "link": p.get("link", ""),
             "citations": p.get("citations", 0),
-            "sjr": sjr_val,
-            "h_index": h_idx,
-            "sjr_quartile": quartile,
-            "publisher": pub,
-            "paper_type": paper_type,
-            "core_rank": core_rank,
+            "sjr": None,
+            "h_index": None,
+            "sjr_quartile": None,
+            "publisher": None,
+            "paper_type": None,
+            "core_rank": None,
             "added_by": "ai",
-        })
+        }
+        for p in new_papers
+    ]
 
-    # Phase B — sort by title so concurrent batches lock keys in the same
-    # deterministic order. Two batches inserting in identical order serialise
-    # (second waits for first) instead of forming a circular wait.
-    enriched.sort(key=lambda r: r["title"])
+    # Sort by title so concurrent batches lock keys in the same deterministic
+    # order (deadlock avoidance), then insert in one short-lived TX. ON CONFLICT
+    # DO NOTHING is idempotent, so retrying on 40P01 is safe.
+    raw_rows.sort(key=lambda r: r["title"])
 
-    # Phase C — single short-lived TX. ON CONFLICT DO NOTHING is idempotent,
-    # so retrying on 40P01 is safe. SET LOCAL lock_timeout ensures a stuck
-    # peer transaction fails fast (5s) rather than starving the pool.
-    if not enriched:
+    _t_insert = time.monotonic()
+    if not raw_rows:
         indexed = 0
     else:
         async def _do_insert() -> int:
@@ -418,7 +568,7 @@ async def search_and_index(
                 await db.execute(text("SET LOCAL lock_timeout = '5s'"))
                 stmt = (
                     pg_insert(ResearchPaper)
-                    .values(enriched)
+                    .values(raw_rows)
                     .on_conflict_do_nothing(index_elements=["project_id", "title"])
                 )
                 result = await db.execute(stmt)
@@ -426,17 +576,33 @@ async def search_and_index(
                 return result.rowcount or 0
 
         indexed = await with_deadlock_retry(_do_insert)
+    _insert_secs = time.monotonic() - _t_insert
+
+    # Fire venue enrichment in the background — it enriches these rows and UPDATEs
+    # the metric columns without blocking the answer. Spawned BEFORE the budget
+    # raise below so enrichment still runs on the budget-exceeded pause path.
+    _spawn_backfill(pid, [
+        {"id": r["id"], "title": r["title"], "venue": r["venue"], "doi": r["doi"]}
+        for r in raw_rows
+    ])
 
     await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
     if (rlog := _rlog_ctx.get()):
         rlog.log_search(query, len(papers))
         rlog.log_index(indexed, len(papers) - indexed)
+        rlog.log_phase(
+            "search_and_index", settings.research_tool_model,
+            details=(
+                f"ss_search={_search_secs:.2f}s insert={_insert_secs:.2f}s "
+                f"papers={len(new_papers)} enrichment=deferred(background)"
+            ),
+        )
 
     _session_indexed_count[pid] = _session_indexed_count.get(pid, 0) + indexed
     # Record this run's inserted ids as prune candidates. Conflict-skipped ids
     # (rare; we dedupe by title pre-insert) just become no-op deletes later.
-    if enriched:
-        _session_indexed_ids.setdefault(pid, []).extend(str(r["id"]) for r in enriched)
+    if raw_rows:
+        _session_indexed_ids.setdefault(pid, []).extend(str(r["id"]) for r in raw_rows)
     if _session_indexed_count[pid] >= settings.research_paper_budget:
         raise _BudgetExceeded(
             f"Budget of {settings.research_paper_budget} papers reached "
@@ -468,7 +634,7 @@ async def search_and_index(
             "year": p.get("year"),
             "venue": p.get("venue", ""),
             "citations": p.get("citations", 0),
-            "abstract": abstract[:500] if abstract else "",
+            "abstract": abstract,  # full abstract — the LLM needs the complete text
         }
         db_id = title_to_id.get(p.get("title", ""))
         if db_id:
@@ -513,7 +679,7 @@ async def get_collection_summary() -> str:
             "year": p.year,
             "venue": p.venue or "",
             "citations": p.citations,
-            "abstract": abstract[:300] + ("..." if len(abstract) > 300 else ""),
+            "abstract": abstract,  # full abstract — the LLM needs the complete text
         })
 
     return json.dumps({"total": len(summaries), "papers": summaries})
@@ -723,7 +889,7 @@ async def synthesize_from_collection(
         f"[{_cite_num(project_id, r[0])}] {r[1]} "
         f"({(r[2].split(',')[0] if r[2] else '?')}, {r[3] or '?'}) — "
         f"{r[4] or '?'}, {r[5] or 0} citations\n"
-        f"  Abstract: {(r[6] or '')[:400]}"
+        f"  Abstract: {r[6] or ''}"  # full abstract — the LLM needs the complete text
         for r in papers[:40]
     ) or "  (collection is empty)"
 

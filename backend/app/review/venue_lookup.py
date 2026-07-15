@@ -9,16 +9,36 @@ Three-layer SJR matching:
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 import json
 import logging
 import re
+import time
 from pathlib import Path
 
 import httpx
 from rapidfuzz import fuzz, process
 
 logger = logging.getLogger("venue_lookup")
+
+# Process-wide CrossRef politeness gate. Unlike Semantic Scholar's strict 1 RPS,
+# CrossRef's polite pool (entered via the mailto in the User-Agent) is generous,
+# so we only smooth bursts here — a ~20 RPS ceiling. Every coroutine hitting
+# api.crossref.org must `await _cr_throttle()` before its GET. Now that venue
+# enrichment fans out ~8-concurrent, this keeps us inside the polite pool.
+_CR_MIN_GAP = 0.05
+_cr_last_request_time = 0.0
+_cr_throttle_lock = asyncio.Lock()
+
+
+async def _cr_throttle() -> None:
+    global _cr_last_request_time
+    async with _cr_throttle_lock:
+        wait = _cr_last_request_time + _CR_MIN_GAP - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _cr_last_request_time = time.monotonic()
 
 _CSV_PATH  = Path(__file__).resolve().parents[2] / "data" / "scimagojr_2025.csv"
 _CORE_PATH = Path(__file__).resolve().parents[2] / "data" / "core_cs_rankings.json"
@@ -120,25 +140,39 @@ def lookup_venue_by_issn(issn: str) -> dict | None:
 
 # ─── CrossRef DOI → ISSNs ────────────────────────────────────────────────────
 
-async def crossref_lookup(doi: str) -> dict:
+async def crossref_lookup(doi: str, client: httpx.AsyncClient | None = None) -> dict:
     """Resolve DOI via CrossRef → returns publisher, type, ISSNs, container_title.
 
-    Returns empty dict on failure (never raises).
+    Returns empty dict on failure (never raises). Pass a shared `client` to reuse
+    a keep-alive connection across a batch of concurrent lookups (avoids a fresh
+    TLS handshake per DOI); if omitted a short-lived client is created.
     """
     url = f"https://api.crossref.org/works/{doi}"
     headers = {"User-Agent": "academic-os/1.0 (mailto:support@sagitra.com)"}
+
+    async def _fetch(c: httpx.AsyncClient) -> dict:
+        await _cr_throttle()
+        r = await c.get(url, headers=headers)
+        if r.status_code == 429:
+            # Polite backoff then a single retry (mirrors the SS 429 handling).
+            await asyncio.sleep(2.0)
+            await _cr_throttle()
+            r = await c.get(url, headers=headers)
+        if r.status_code != 200:
+            return {}
+        msg = r.json().get("message", {})
+        return {
+            "issns": [i.replace("-", "") for i in msg.get("ISSN", [])],
+            "publisher": msg.get("publisher", ""),
+            "type": msg.get("type", ""),  # "journal-article" | "proceedings-article"
+            "container_title": (msg.get("container-title") or [""])[0],
+        }
+
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
-            r = await client.get(url, headers=headers)
-            if r.status_code != 200:
-                return {}
-            msg = r.json().get("message", {})
-            return {
-                "issns": [i.replace("-", "") for i in msg.get("ISSN", [])],
-                "publisher": msg.get("publisher", ""),
-                "type": msg.get("type", ""),  # "journal-article" | "proceedings-article"
-                "container_title": (msg.get("container-title") or [""])[0],
-            }
+        if client is not None:
+            return await _fetch(client)
+        async with httpx.AsyncClient(timeout=6.0) as c:
+            return await _fetch(c)
     except Exception as e:
         logger.debug("CrossRef lookup failed for %s: %s", doi, e)
         return {}
