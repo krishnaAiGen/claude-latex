@@ -3,12 +3,14 @@
 // Ordered for visual scanning: most-recognized names occupy the high-attention
 // zones (far-left, center, far-right); lesser-known ones fill the interior.
 const ORGS: Array<{ name: string; file: string }> = [
-  { name: "IIT Guwahati", file: "iitg.png" }, // left anchor (seen first)
+  { name: "Yale University", file: "yale.svg" }, // left anchor (seen first)
+  { name: "IIT Guwahati", file: "iitg.png" },
   { name: "National Yang Ming Chiao Tung University", file: "nycu.png" },
   { name: "National Central University", file: "ncu.png" },
-  { name: "Amazon Research", file: "amazon.png" }, // ── center trio ──
+  { name: "Amazon Research", file: "amazon.png" }, // ── center ──
+  { name: "Northwestern University", file: "northwestern.svg" },
   { name: "Imperial College London", file: "imperial.png" },
-  { name: "Microsoft Research", file: "msr.png" }, // ──────────────
+  { name: "Microsoft Research", file: "msr.png" },
   { name: "Asia University", file: "asia.png" },
   { name: "Flipkart", file: "flipkart.png" }, // right anchor
 ];
@@ -44,12 +46,17 @@ export default function TrustedBy() {
         >
           Trusted by researchers at
         </div>
-        <div className="trusted-by-row">
-          {ORGS.map((o) => (
-            <div key={o.name} className="tb-chip" title={o.name}>
-              <img className="tb-logo" src={`/logos/${o.file}`} alt={o.name} loading="lazy" decoding="async" />
-            </div>
-          ))}
+        {/* Seamless left-to-right marquee — the logo set is duplicated so the
+            loop has no visible seam. Auto-slides so a growing list never
+            clutters/wraps; pauses on hover and for reduced-motion users. */}
+        <div className="trusted-by-marquee">
+          <div className="tb-track">
+            {[...ORGS, ...ORGS].map((o, i) => (
+              <div key={`${o.name}-${i}`} className="tb-chip" title={o.name} aria-hidden={i >= ORGS.length}>
+                <img className="tb-logo" src={`/logos/${o.file}`} alt={o.name} loading="lazy" decoding="async" />
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     </section>
