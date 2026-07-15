@@ -30,11 +30,13 @@ from app.agent.nodes.research_synthesis import (
     LOOP_MODEL,
     SYNTH_MODEL,
     LOOP_SYSTEM_PROMPT,
+    SYNTHESIS_SYSTEM_PROMPT,
     build_synthesis_user_content,
     synthesize_with_v4_flash,
 )
 from app.agent.nodes.research_planner import (
     generate_response_spec,
+    join_or_replan,
     render_objective_for_loop,
     render_spec_for_synthesis,
 )
@@ -448,9 +450,10 @@ async def _run_backfill(pid: str, payload: list[dict]) -> None:
 
 # ─── Tools ───────────────────────────────────────────────────────────────────
 
-@tool
-async def search_and_index(
+async def _run_search_task(
+    pid: str,
     query: str,
+    *,
     num_results: int = 50,
     venue: str | None = None,
     min_year: int | None = None,
@@ -459,22 +462,19 @@ async def search_and_index(
     sort: str = "relevance",
     open_access_only: bool = False,
     offset: int = 0,
-) -> str:
-    """Search Semantic Scholar for papers and add them to the research collection.
-    Abstracts, citation counts and PDF links are returned directly — no separate enrichment step.
+    enforce_budget: bool = True,
+    assign_citations: bool = True,
+) -> dict:
+    """Core of one search: SS query → dedup → raw insert → background enrichment →
+    summary. Returns the summary dict (``indexed``, ``total_found``, ``papers``).
 
-    Args:
-        query: Search query — topic keywords or specific paper title.
-        num_results: Number of results to fetch (default 50, max 100).
-        venue: Venue filter using SS native names — e.g. "NeurIPS", "ICML", "ICLR", "AAAI", "CCS", "CVPR", "USENIX", "NDSS". Do NOT put venue names in the query string.
-        min_year: Only index papers published this year or later (e.g. 2022).
-        max_year: Only index papers published this year or earlier (e.g. 2024).
-        min_citations: Only index papers with at least this many citations (post-filter).
-        sort: "relevance" (default) or "citations" (most-cited first).
-        open_access_only: True = only return papers with a freely available PDF.
-        offset: Pagination offset (0 = first batch, 50 = second batch).
+    Raises ``_asyncio.CancelledError`` (user stop) and ``_AnswerNowRequested`` like
+    the tool always did; raises ``_BudgetExceeded`` only when ``enforce_budget`` is
+    True (the parallel executor sets it False and enforces the cap centrally so an
+    individual task can't cancel its siblings mid-wave). When ``assign_citations``
+    is False, each paper carries an internal ``_db_id`` but no ``n``/``cite_as`` —
+    the caller assigns citation numbers serially (deterministic order).
     """
-    pid = _current_project_id_ctx.get()
     if _is_cancelled(pid):
         raise _asyncio.CancelledError("Stopped by user")
     if _is_answer_now_requested(pid):
@@ -499,7 +499,8 @@ async def search_and_index(
     _search_secs = time.monotonic() - _t_search
     if not papers:
         await _send_status("Search", "No papers found", "var(--err)")
-        return json.dumps({"indexed": 0, "message": "No papers found. Try different keywords."})
+        return {"indexed": 0, "total_found": 0, "papers": [],
+                "message": "No papers found. Try different keywords."}
 
     # Deduplicate against existing collection
     async with AsyncSessionLocal() as db:
@@ -518,11 +519,11 @@ async def search_and_index(
 
     if not new_papers:
         await _send_status("Indexed", f"All {len(papers)} papers already in collection", "var(--ok)")
-        return json.dumps({"indexed": 0, "total_found": len(papers), "already_indexed": already_have,
-                           "message": "All found papers are already in your collection.", "papers": []})
+        return {"indexed": 0, "total_found": len(papers), "already_indexed": already_have,
+                "message": "All found papers are already in your collection.", "papers": [],
+                "budget_hit": _session_indexed_count.get(pid, 0) >= settings.research_paper_budget}
 
     await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
-    # Abstracts already included in SS response — no separate enrichment needed
 
     # Build RAW rows — venue metrics (sjr/h_index/sjr_quartile/publisher/
     # paper_type/core_rank) are left None and backfilled asynchronously AFTER
@@ -581,10 +582,11 @@ async def search_and_index(
     # Fire venue enrichment in the background — it enriches these rows and UPDATEs
     # the metric columns without blocking the answer. Spawned BEFORE the budget
     # raise below so enrichment still runs on the budget-exceeded pause path.
-    _spawn_backfill(pid, [
-        {"id": r["id"], "title": r["title"], "venue": r["venue"], "doi": r["doi"]}
-        for r in raw_rows
-    ])
+    if raw_rows:
+        _spawn_backfill(pid, [
+            {"id": r["id"], "title": r["title"], "venue": r["venue"], "doi": r["doi"]}
+            for r in raw_rows
+        ])
 
     await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
     if (rlog := _rlog_ctx.get()):
@@ -603,16 +605,16 @@ async def search_and_index(
     # (rare; we dedupe by title pre-insert) just become no-op deletes later.
     if raw_rows:
         _session_indexed_ids.setdefault(pid, []).extend(str(r["id"]) for r in raw_rows)
-    if _session_indexed_count[pid] >= settings.research_paper_budget:
+    budget_hit = _session_indexed_count[pid] >= settings.research_paper_budget
+    if budget_hit and enforce_budget:
         raise _BudgetExceeded(
             f"Budget of {settings.research_paper_budget} papers reached "
             f"(session total: {_session_indexed_count[pid]})"
         )
 
-    # Return summary for the LLM. Attach a STABLE citation number to each paper
-    # (keyed by DB id) so the model cites [n] and the client resolves the click
-    # to the exact paper — replacing the old ambiguous [Author, Year] match.
-    # One id lookup for every title we're about to surface (new + already-have).
+    # Build the summary for the caller. Attach a STABLE citation number to each
+    # paper (keyed by DB id) so the model cites [n] and the client resolves the
+    # click to the exact paper. One id lookup for every title we surface.
     titles = [p.get("title", "") for p in papers if p.get("title")]
     title_to_id: dict[str, str] = {}
     if titles:
@@ -638,10 +640,62 @@ async def search_and_index(
         }
         db_id = title_to_id.get(p.get("title", ""))
         if db_id:
-            entry["n"] = _cite_num(pid, db_id)
-            entry["cite_as"] = f"[{entry['n']}]"
+            entry["_db_id"] = db_id
+            if assign_citations:
+                entry["n"] = _cite_num(pid, db_id)
+                entry["cite_as"] = f"[{entry['n']}]"
         summaries.append(entry)
-    return json.dumps({"indexed": indexed, "total_found": len(papers), "papers": summaries})
+    return {"indexed": indexed, "total_found": len(papers),
+            "already_indexed": already_have, "papers": summaries,
+            "budget_hit": budget_hit}
+
+
+@tool
+async def search_and_index(
+    query: str,
+    num_results: int = 50,
+    venue: str | None = None,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    min_citations: int | None = None,
+    sort: str = "relevance",
+    open_access_only: bool = False,
+    offset: int = 0,
+) -> str:
+    """Search Semantic Scholar for papers and add them to the research collection.
+    Abstracts, citation counts and PDF links are returned directly — no separate enrichment step.
+
+    Args:
+        query: Search query — topic keywords or specific paper title.
+        num_results: Number of results to fetch (default 50, max 100).
+        venue: Venue filter using SS native names — e.g. "NeurIPS", "ICML", "ICLR", "AAAI", "CCS", "CVPR", "USENIX", "NDSS". Do NOT put venue names in the query string.
+        min_year: Only index papers published this year or later (e.g. 2022).
+        max_year: Only index papers published this year or earlier (e.g. 2024).
+        min_citations: Only index papers with at least this many citations (post-filter).
+        sort: "relevance" (default) or "citations" (most-cited first).
+        open_access_only: True = only return papers with a freely available PDF.
+        offset: Pagination offset (0 = first batch, 50 = second batch).
+    """
+    pid = _current_project_id_ctx.get()
+    result = await _run_search_task(
+        pid, query,
+        num_results=num_results, venue=venue, min_year=min_year, max_year=max_year,
+        min_citations=min_citations, sort=sort, open_access_only=open_access_only,
+        offset=offset, enforce_budget=True, assign_citations=True,
+    )
+    # Reproduce the exact original tool payloads (internal `_db_id`/`budget_hit`/
+    # `already_indexed` plumbing is for the compiler path only).
+    if result.get("message") == "No papers found. Try different keywords.":
+        return json.dumps({"indexed": 0, "message": result["message"]})
+    if result.get("message") == "All found papers are already in your collection.":
+        return json.dumps({"indexed": 0, "total_found": result["total_found"],
+                           "already_indexed": result["already_indexed"],
+                           "message": result["message"], "papers": []})
+    papers = result.get("papers", [])
+    for p in papers:
+        p.pop("_db_id", None)
+    return json.dumps({"indexed": result["indexed"],
+                       "total_found": result["total_found"], "papers": papers})
 
 
 @tool
@@ -992,6 +1046,316 @@ async def synthesize_from_collection(
     }
 
 
+# ─── LLMCompiler-style parallel search path ──────────────────────────────────
+
+# ${t1.top_title} / ${t1.top_venue} — the only placeholders a dependent task's
+# query may reference (substituted from the dep's top result, no LLM call).
+_PLACEHOLDER_RE = re.compile(r"\$\{(t\d+)\.(top_title|top_venue)\}")
+
+
+async def _stream_synthesis(
+    model_name: str,
+    system_content: str,
+    user_content: str,
+    ws,
+    rlog,
+    *,
+    bill_source: str = "research_agent",
+) -> str:
+    """One tool-less streaming completion against ``model_name``. Streams tokens to
+    the ws (agent_message_delta) and bills the output. Returns the full text. Used
+    by the compiler's single-model synthesis (hybrid uses synthesize_with_v4_flash).
+    """
+    from app.services.openrouter_extras import openrouter_extra_body
+    from app.services.usage_tracker import track_llm_response
+
+    extras = openrouter_extra_body(model_name)
+    llm_kwargs: dict = {"extra_body": extras} if extras else {}
+    llm = ChatOpenAI(
+        model=model_name,
+        api_key=settings.openrouter_api_key,
+        base_url=settings.openrouter_base_url,
+        max_tokens=settings.research_max_tokens,
+        **llm_kwargs,
+    )
+    final_text = ""
+    final_msg = None
+    accumulated_chunk = None
+    try:
+        async for event in llm.astream_events(
+            [SystemMessage(content=system_content), HumanMessage(content=user_content)],
+            version="v2",
+        ):
+            kind = event.get("event")
+            if kind == "on_chat_model_stream":
+                chunk = event.get("data", {}).get("chunk")
+                if chunk and hasattr(chunk, "content"):
+                    accumulated_chunk = (
+                        chunk if accumulated_chunk is None else accumulated_chunk + chunk
+                    )
+                    text_ = extract_chunk_text(chunk.content)
+                    if text_:
+                        final_text += text_
+                        if ws:
+                            try:
+                                await ws.send_text(json.dumps(
+                                    {"type": "agent_message_delta", "content": text_}
+                                ))
+                            except Exception:
+                                pass
+            elif kind == "on_chat_model_end":
+                output = event.get("data", {}).get("output")
+                if output is not None:
+                    final_msg = output
+    finally:
+        bill_target = final_msg or accumulated_chunk
+        if bill_target is not None:
+            try:
+                await track_llm_response("research", bill_source, model_name, bill_target)
+            except Exception:
+                logger.warning("track_llm_response failed for _stream_synthesis", exc_info=True)
+    return final_text
+
+
+async def _execute_search_plan(
+    pid: str,
+    plan: list[dict],
+    *,
+    budget: int,
+) -> tuple[list[dict], dict[str, dict]]:
+    """Run one wave of the task DAG. Dependency-free tasks start immediately;
+    dependents fire as their deps resolve (per-task ``asyncio.Event``, no global
+    barrier). Central budget enforcement: once the session cap is hit, not-yet-run
+    tasks are skipped. Citation numbers are assigned in a SERIAL post-gather pass
+    in plan order → unique and run-to-run stable. Returns
+    ``(all_summaries, per_task)`` where per_task[id] = {query, indexed, top_titles}.
+    Propagates CancelledError / _AnswerNowRequested so the caller can cancel the
+    wave and hand off.
+    """
+    events: dict[str, _asyncio.Event] = {t["id"]: _asyncio.Event() for t in plan}
+    results: dict[str, dict] = {}
+
+    def _subst(query: str) -> str:
+        def _repl(m: "re.Match") -> str:
+            ref, field = m.group(1), m.group(2)
+            papers = (results.get(ref) or {}).get("papers") or []
+            if not papers:
+                return m.group(0)
+            val = papers[0].get("title" if field == "top_title" else "venue", "")
+            return val or m.group(0)
+        return _PLACEHOLDER_RE.sub(_repl, query)
+
+    async def _run_one(task: dict) -> None:
+        try:
+            for d in task.get("depends_on", []):
+                ev = events.get(d)
+                if ev is not None:
+                    try:
+                        await _asyncio.wait_for(ev.wait(), timeout=120)
+                    except _asyncio.TimeoutError:
+                        break  # defensive: never hang the wave on a stuck dep
+            if _session_indexed_count.get(pid, 0) >= budget:
+                results[task["id"]] = {"indexed": 0, "papers": []}
+                return
+            results[task["id"]] = await _run_search_task(
+                pid, _subst(task["query"]),
+                venue=task.get("venue"), min_year=task.get("min_year"),
+                max_year=task.get("max_year"), min_citations=task.get("min_citations"),
+                sort=task.get("sort", "relevance"),
+                open_access_only=task.get("open_access_only", False),
+                enforce_budget=False, assign_citations=False,
+            )
+        except (_asyncio.CancelledError, _AnswerNowRequested):
+            raise
+        except Exception as e:
+            logger.warning("[compiler] search task %s failed: %s", task.get("id"), e)
+            results[task["id"]] = {"indexed": 0, "papers": []}
+        finally:
+            events[task["id"]].set()
+
+    await _asyncio.gather(*(_run_one(t) for t in plan))
+
+    # Serial post-gather pass — assign citation numbers in plan order, dedup papers
+    # surfaced by more than one task (same DB id → idempotent _cite_num).
+    all_summaries: list[dict] = []
+    per_task: dict[str, dict] = {}
+    seen: set[str] = set()
+    for task in plan:
+        r = results.get(task["id"]) or {}
+        papers = r.get("papers") or []
+        for p in papers:
+            dbid = p.get("_db_id")
+            if dbid:
+                if dbid in seen:
+                    continue
+                seen.add(dbid)
+                if "n" not in p:
+                    p["n"] = _cite_num(pid, dbid)
+                    p["cite_as"] = f"[{p['n']}]"
+            p.pop("_db_id", None)
+            all_summaries.append(p)
+        per_task[task["id"]] = {
+            "query": task["query"],
+            "indexed": r.get("indexed", 0),
+            "top_titles": [p.get("title", "") for p in papers[:5]],
+        }
+    return all_summaries, per_task
+
+
+async def _compiler_pause_card(
+    project_id: str,
+    existing_papers: list,
+    queries_run: list[str],
+) -> dict:
+    """Budget-exceeded pause card for the compiler path — mirrors the ReAct
+    pause-card build, storing the rich summary for a resumed run."""
+    try:
+        async with AsyncSessionLocal() as db:
+            total = (await db.execute(
+                select(func.count()).where(ResearchPaper.project_id == project_id)
+            )).scalar() or 0
+            venue_rows = await db.execute(
+                select(ResearchPaper.venue, func.count(ResearchPaper.id))
+                .where(ResearchPaper.project_id == project_id)
+                .group_by(ResearchPaper.venue)
+                .order_by(func.count(ResearchPaper.id).desc()).limit(5)
+            )
+            top_venues = ", ".join(f"{v or 'other'}({n})" for v, n in venue_rows.all()) or "none yet"
+            top_paper_rows = await db.execute(
+                select(ResearchPaper.title, ResearchPaper.venue, ResearchPaper.year, ResearchPaper.citations)
+                .where(ResearchPaper.project_id == project_id)
+                .order_by(ResearchPaper.citations.desc().nullslast()).limit(8)
+            )
+            top_papers = top_paper_rows.all()
+    except Exception:
+        total, top_venues, top_papers = 0, "unknown", []
+
+    paper_lines = "\n".join(
+        f"  - {t} ({v or '?'}, {y or '?'}) — {c or 0} citations" for t, v, y, c in top_papers
+    ) or "  (none yet)"
+    query_lines = "\n".join(f"  - {q}" for q in queries_run) or "  (none recorded)"
+    _pause_context[project_id] = (
+        f"RESEARCH SESSION SUMMARY (paused at paper budget):\n"
+        f"- Searches run:\n{query_lines}\n"
+        f"- Papers indexed: {total} (top venues: {top_venues})\n"
+        f"- Top papers by citations:\n{paper_lines}\n\n"
+        f"Already indexed paper list (leading [n] is the citation number):\n"
+        + "\n".join(
+            f"[{_cite_num(project_id, r[0])}] {r[1]} ({r[3].split(',')[0] if r[3] else '?'}, {r[2] or '?'})"
+            for r in existing_papers[:60]
+        )
+    )
+    pause_msg = (
+        f"⏸ **Paused — reached {settings.research_paper_budget}-paper budget. "
+        f"Collected {total} papers.**\n\n"
+        f"**Venues:** {top_venues}\n\n"
+        f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
+        f"**Top papers:**\n{paper_lines}\n\n"
+        f"Would you like me to:\n"
+        f"**A)** Write the analysis / insights from what I have now\n"
+        f"**B)** Continue searching for more papers"
+    )
+    try:
+        from app.routers.ws import ws_ctx
+        ws = ws_ctx.get()
+        if ws:
+            await ws.send_text(json.dumps({"type": "research_paused", "message": pause_msg}))
+    except Exception:
+        pass
+    return {"response_message": pause_msg, "messages": [AIMessage(content=pause_msg)]}
+
+
+async def _run_research_compiler(
+    project_id: str,
+    user_instruction: str,
+    model_name: str,
+    is_hybrid: bool,
+    spec: dict,
+    existing_papers: list,
+    existing_block: str,
+    chat_history: list | None,
+    editor_content: str | None,
+    ws,
+    rlog: ResearchLogger,
+) -> dict:
+    """LLMCompiler-style path: plan (already in spec) → parallel execute →
+    bounded join/replan → one synthesis call. Replaces the sequential ReAct loop
+    when ``research_compiler_enabled`` and a usable ``search_plan`` exist.
+    """
+    budget = settings.research_paper_budget
+    plan = spec["search_plan"]
+    planner_model = SYNTH_MODEL if is_hybrid else model_name
+
+    rlog.log_phase("compiler_execute", planner_model, details=f"tasks={len(plan)}")
+    await _send_status("Searching", f"Running {len(plan)} searches in parallel...", "var(--accent-2)")
+
+    all_summaries: list[dict] = []
+    per_task: dict[str, dict] = {}
+    replans = 0
+    try:
+        while True:
+            summaries, ptask = await _execute_search_plan(project_id, plan, budget=budget)
+            all_summaries.extend(summaries)
+            per_task.update(ptask)
+            if _session_indexed_count.get(project_id, 0) >= budget:
+                rlog.log_phase("compiler_pause", planner_model, details="paper budget")
+                rlog.close()
+                return await _compiler_pause_card(
+                    project_id, existing_papers, [pt["query"] for pt in per_task.values()]
+                )
+            if replans >= settings.research_compiler_max_replans:
+                break
+            decision = await join_or_replan(user_instruction, spec, per_task, model=planner_model)
+            if not decision or decision.get("decision") != "replan":
+                break
+            plan = decision.get("search_plan") or []
+            if not plan:
+                break
+            replans += 1
+            rlog.log_phase("compiler_replan", planner_model, details=f"new_tasks={len(plan)}")
+            await _send_status("Searching", "Filling a coverage gap...", "var(--accent-2)")
+    except _AnswerNowRequested:
+        rlog.log_phase("answer_now_handoff", model_name, details="compiler")
+        rlog.close()
+        return await synthesize_from_collection(
+            project_id=project_id, user_instruction=user_instruction,
+            model=model_name, chat_history=chat_history,
+        )
+
+    # ─── Synthesis — one call over the structured collection (no transcript) ──
+    queries_run = [pt["query"] for pt in per_task.values()]
+    synth_user = build_synthesis_user_content(
+        user_instruction=user_instruction,
+        existing_papers_block=existing_block,
+        new_papers_summaries=all_summaries,
+        queries_run=queries_run,
+        chat_history=chat_history,
+        structure_block=render_spec_for_synthesis(spec) if spec else None,
+    )
+    if editor_content:
+        synth_user += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
+
+    rlog.log_phase(
+        "synthesis", SYNTH_MODEL if is_hybrid else model_name,
+        details=f"new_papers={len(all_summaries)} queries={len(queries_run)} replans={replans}",
+    )
+    if is_hybrid:
+        final_content = await synthesize_with_v4_flash(user_content=synth_user, ws=ws, rlog=rlog)
+    else:
+        final_content = await _stream_synthesis(
+            model_name, SYNTHESIS_SYSTEM_PROMPT, synth_user, ws, rlog,
+        )
+
+    rlog.log_final(len(final_content), 0, len(plan), replans + 1)
+    rlog.close()
+    return {
+        "response_message": final_content,
+        "messages": [AIMessage(content=final_content)],
+        "citations": _citation_map(project_id),
+        "prune": True,
+    }
+
+
 # ─── Agent Runner ────────────────────────────────────────────────────────────
 
 async def run_research_agent(
@@ -1132,6 +1496,32 @@ async def run_research_agent(
             # Single-model: the loop also writes the answer, so the structure block
             # must ride along here (hybrid injects it into synthesis instead).
             user_content += "\n\n" + render_spec_for_synthesis(spec)
+
+    # ─── LLMCompiler branch ──────────────────────────────────────────────
+    # When enabled and the planner produced a usable search_plan DAG, skip the
+    # sequential ReAct loop entirely: execute the planned searches in parallel
+    # (no LLM between them), optionally join/replan, then synthesize once. Falls
+    # through to the ReAct loop below on any other condition (zero regression).
+    if settings.research_compiler_enabled and spec and spec.get("search_plan"):
+        if existing_papers:
+            existing_block = (
+                f"Already indexed in this collection ({len(existing_papers)} papers). "
+                "The leading [n] is each paper's citation number — cite papers using it:\n"
+                + "\n".join(
+                    f"[{_cite_num(project_id, r[0])}] {r[1]} ({r[3].split(',')[0] if r[3] else '?'}, {r[2] or '?'})"
+                    for r in existing_papers[:60]
+                )
+            )
+        else:
+            existing_block = ""
+        rlog.log_phase("compiler_start", model_name, details=f"tasks={len(spec['search_plan'])}")
+        print(f"[RESEARCH-AGENT] LLMCompiler path: tasks={len(spec['search_plan'])}")
+        return await _run_research_compiler(
+            project_id=project_id, user_instruction=user_instruction,
+            model_name=model_name, is_hybrid=is_hybrid, spec=spec,
+            existing_papers=existing_papers, existing_block=existing_block,
+            chat_history=chat_history, editor_content=editor_content, ws=ws, rlog=rlog,
+        )
 
     messages = []
     try:
