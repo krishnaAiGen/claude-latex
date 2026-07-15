@@ -320,6 +320,7 @@ export interface PaperGraph {
     gaps?: GraphGap[];
     edge_counts?: { similarity: number; citation: number };
     outline?: string;
+    analysis?: string;
   };
 }
 export interface PaperGraphResponse {

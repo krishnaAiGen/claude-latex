@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Boxes, RefreshCw, Sparkles, X, Network, GitBranch, ListTree, AlertTriangle } from "lucide-react";
+import { Boxes, RefreshCw, Sparkles, X, Network, GitBranch, ListTree, AlertTriangle, Info, ZoomIn, ZoomOut } from "lucide-react";
+import SpriteText from "three-spritetext";
 import { useEditorStore } from "@/store/editorStore";
 import {
   fetchPaperGraph, buildPaperGraph, explainGraphEdge, buildGraphOutline,
@@ -47,7 +48,11 @@ export default function PaperGraph({ projectId }: Props) {
   const [outlineLoading, setOutlineLoading] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const fgRef = useRef<any>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
+  // Edge base colour tracks the theme's text colour (--ink), so edges stay dark
+  // on light themes and light/white on dark themes. Recomputed on theme change.
+  const [edgeInk, setEdgeInk] = useState("rgba(24,24,30,0.55)");
 
   // ── Data load ──────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -64,6 +69,20 @@ export default function PaperGraph({ projectId }: Props) {
       .finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
   }, [projectId]);
+
+  // ── Theme-aware edge colour ──────────────────────────────────────────────────
+  useEffect(() => {
+    const recompute = () => {
+      const ink = getComputedStyle(document.documentElement).getPropertyValue("--ink").trim();
+      const rgb = hexToRgb(ink);
+      if (rgb) setEdgeInk(`rgba(${rgb.r},${rgb.g},${rgb.b},0.5)`);
+    };
+    recompute();
+    const mo = new MutationObserver(recompute);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class"] });
+    mo.observe(document.body, { attributes: true, attributeFilter: ["data-theme", "class"] });
+    return () => mo.disconnect();
+  }, []);
 
   // ── Container sizing ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -146,16 +165,31 @@ export default function PaperGraph({ projectId }: Props) {
   }, [projectId]);
 
   const doOutline = useCallback(async () => {
+    // Draft once, then reuse. The cached outline lives in the graph JSON and is
+    // wiped only when the graph is rebuilt (i.e. when papers change).
+    if (graph?.meta?.outline) { setOutline(graph.meta.outline); return; }
     setOutlineLoading(true);
     try {
       const text = await buildGraphOutline(projectId);
       setOutline(text);
+      setGraph((g) => (g ? { ...g, meta: { ...g.meta, outline: text } } : g));
     } catch (e: any) {
       setOutline(`⚠ ${e.message}`);
     } finally {
       setOutlineLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, graph]);
+
+  const doZoom = useCallback((factor: number) => {
+    const fg = fgRef.current;
+    if (!fg) return;
+    if (dims === "2d") {
+      fg.zoom(fg.zoom() * factor, 300);
+    } else {
+      const p = fg.cameraPosition();
+      fg.cameraPosition({ x: p.x / factor, y: p.y / factor, z: p.z / factor }, undefined, 300);
+    }
+  }, [dims]);
 
   const nodeLabel = useCallback((n: any) => {
     const c = clusterById.get(n.cluster);
@@ -164,8 +198,33 @@ export default function PaperGraph({ projectId }: Props) {
 
   const nodeColor = useCallback((n: any) => (n.has_abstract ? n.color : "#9ca3af"), []);
   const nodeVal = useCallback((n: any) => 1 + Math.log10(1 + (n.citations || 0)) * 2 + (n.hub ? 3 : 0), []);
-  const linkColor = useCallback((l: any) => (l.type === "citation" ? "#f59e0b" : "rgba(120,120,140,0.35)"), []);
-  const linkWidth = useCallback((l: any) => (l.type === "citation" ? 1.5 : 0.4 + (l.weight - 0.6) * 4), []);
+  // Citations amber; similarity uses the theme text colour (dark on light themes,
+  // light on dark themes) so edges are always visible against the background.
+  const linkColor = useCallback((l: any) => (l.type === "citation" ? "#d97706" : edgeInk), [edgeInk]);
+  const linkWidth = useCallback((l: any) => (l.type === "citation" ? 2.5 : 1 + (l.weight - 0.6) * 6), []);
+  // Hover tooltip on an edge shows the similarity score (or that it's a citation).
+  const linkLabel = useCallback((l: any) => (l.type === "citation" ? "citation" : `similarity ${Number(l.weight).toFixed(2)}`), []);
+
+  const shortLabel = (t: string) => { const s = (t || "").trim(); return s.length > 34 ? s.slice(0, 34) + "…" : s; };
+  // 3D: a text sprite floating just under each node sphere.
+  const nodeThreeObject = useCallback((n: any) => {
+    const sprite: any = new SpriteText(shortLabel(n.title));
+    sprite.color = "rgba(28,28,34,0.92)";
+    sprite.textHeight = 2.6;
+    sprite.backgroundColor = "rgba(255,255,255,0.6)";
+    sprite.padding = 0.6;
+    sprite.position.set(0, -(Math.cbrt(nodeVal(n)) * 3 + 4), 0);
+    return sprite;
+  }, [nodeVal]);
+  // 2D: draw the title under the node after the default circle.
+  const nodeCanvasObject = useCallback((n: any, ctx: any, globalScale: number) => {
+    const fontSize = 11 / globalScale;
+    ctx.font = `${fontSize}px Sans-Serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "rgba(28,28,34,0.9)";
+    ctx.fillText(shortLabel(n.title), n.x, n.y + 6);
+  }, []);
 
   // ── Render states ────────────────────────────────────────────────────────────
   if (loading) return <Centered>Loading graph…</Centered>;
@@ -200,7 +259,16 @@ export default function PaperGraph({ projectId }: Props) {
   return (
     <div style={{ display: "flex", width: "100%", height: "100%", overflow: "hidden" }}>
       {/* ── Left: controls ── */}
-      <aside style={{ width: 230, flexShrink: 0, borderRight: "1px solid var(--rule)", background: "var(--bg-2)", padding: 12, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14 }}>
+      <aside style={{ width: 250, flexShrink: 0, borderRight: "1px solid var(--rule)", background: "var(--bg-2)", padding: 12, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14 }}>
+        {graph?.meta?.analysis && (
+          <div style={{ padding: 10, borderRadius: 8, background: "color-mix(in oklab, var(--accent) 6%, var(--paper))", border: "1px solid color-mix(in oklab, var(--accent) 22%, var(--rule))" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 6 }}>
+              <Info size={12} style={{ color: "var(--accent)" }} />
+              <span style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.4, textTransform: "uppercase", color: "var(--accent)" }}>How these papers connect</span>
+            </div>
+            <p style={{ fontSize: 11.5, color: "var(--ink-2)", lineHeight: 1.55, margin: 0 }}>{graph.meta.analysis}</p>
+          </div>
+        )}
         <ToolbarRow>
           <SegBtn active={dims === "3d"} onClick={() => setDims("3d")}><Network size={12} /> 3D</SegBtn>
           <SegBtn active={dims === "2d"} onClick={() => setDims("2d")}><GitBranch size={12} /> 2D</SegBtn>
@@ -209,17 +277,32 @@ export default function PaperGraph({ projectId }: Props) {
         <div>
           <Label>Edges</Label>
           <Check checked={edgeToggle.similarity} onChange={(v) => setEdgeToggle((t) => ({ ...t, similarity: v }))}>
-            Similarity {edgeCounts ? `(${edgeCounts.similarity})` : ""}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 14, height: 2, background: edgeInk, borderRadius: 2 }} />
+              Similarity {edgeCounts ? `(${edgeCounts.similarity})` : ""}
+            </span>
           </Check>
+          <p style={{ fontSize: 10.5, color: "var(--ink-4)", lineHeight: 1.4, margin: "1px 0 7px 22px" }}>
+            Papers with closely related abstracts — a content/topic overlap the model measures. Not a real-world link.
+          </p>
           <Check checked={edgeToggle.citation} onChange={(v) => setEdgeToggle((t) => ({ ...t, citation: v }))}>
-            Citations {edgeCounts ? `(${edgeCounts.citation})` : ""}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 14, height: 2, background: "#d97706", borderRadius: 2 }} />
+              Citations {edgeCounts ? `(${edgeCounts.citation})` : ""}
+            </span>
           </Check>
+          <p style={{ fontSize: 10.5, color: "var(--ink-4)", lineHeight: 1.4, margin: "1px 0 0 22px" }}>
+            One paper directly references (cites) the other — a factual link from its bibliography. Arrow points to the cited paper.
+          </p>
         </div>
 
         <div>
           <Label>Similarity ≥ {threshold.toFixed(2)}</Label>
           <input type="range" min={0.5} max={0.95} step={0.01} value={threshold}
             onChange={(e) => setThreshold(parseFloat(e.target.value))} style={{ width: "100%" }} />
+          <p style={{ fontSize: 10.5, color: "var(--ink-4)", lineHeight: 1.4, margin: "5px 0 0" }}>
+            Higher = fewer, stronger links (only closely-related papers connect). Lower = more, looser links.
+          </p>
         </div>
 
         <div>
@@ -248,7 +331,7 @@ export default function PaperGraph({ projectId }: Props) {
         )}
 
         <button className="btn ghost" onClick={doOutline} disabled={outlineLoading} style={{ justifyContent: "center", fontSize: 12 }}>
-          <ListTree size={13} /> {outlineLoading ? "Drafting…" : "Draft lit-review outline"}
+          <ListTree size={13} /> {outlineLoading ? "Drafting…" : graph?.meta?.outline ? "View lit-review outline" : "Draft lit-review outline"}
         </button>
 
         <button className="btn ghost" onClick={doBuild} disabled={building} style={{ justifyContent: "center", fontSize: 12 }}>
@@ -264,22 +347,39 @@ export default function PaperGraph({ projectId }: Props) {
             <button className="btn primary sm" onClick={doBuild} disabled={building}>{building ? "…" : "Rebuild"}</button>
           </div>
         )}
+        {/* Zoom controls */}
+        <div style={{ position: "absolute", right: 12, bottom: 12, zIndex: 5, display: "flex", flexDirection: "column", gap: 6 }}>
+          <button className="btn ghost icon" title="Zoom in" onClick={() => doZoom(1.3)}
+            style={{ background: "var(--paper)", border: "1px solid var(--rule)", boxShadow: "var(--shadow-1)" }}>
+            <ZoomIn size={16} />
+          </button>
+          <button className="btn ghost icon" title="Zoom out" onClick={() => doZoom(1 / 1.3)}
+            style={{ background: "var(--paper)", border: "1px solid var(--rule)", boxShadow: "var(--shadow-1)" }}>
+            <ZoomOut size={16} />
+          </button>
+        </div>
         {dims === "3d" ? (
           <ForceGraph3D
+            ref={fgRef}
             graphData={graphData} width={size.w} height={size.h}
             backgroundColor="rgba(0,0,0,0)"
             nodeLabel={nodeLabel} nodeColor={nodeColor} nodeVal={nodeVal}
-            nodeOpacity={0.95} onNodeClick={onNodeClick} onLinkClick={onLinkClick}
-            linkColor={linkColor} linkWidth={linkWidth}
+            nodeOpacity={0.95} nodeThreeObject={nodeThreeObject} nodeThreeObjectExtend={true}
+            onNodeClick={onNodeClick} onLinkClick={onLinkClick}
+            linkColor={linkColor} linkWidth={linkWidth} linkLabel={linkLabel}
+            linkOpacity={0.7} linkHoverPrecision={8}
             linkDirectionalArrowLength={(l: any) => (l.type === "citation" ? 3 : 0)}
             linkDirectionalArrowRelPos={1}
           />
         ) : (
           <ForceGraph2D
+            ref={fgRef}
             graphData={graphData} width={size.w} height={size.h}
             nodeLabel={nodeLabel} nodeColor={nodeColor} nodeVal={nodeVal}
+            nodeCanvasObject={nodeCanvasObject} nodeCanvasObjectMode={() => "after"}
             onNodeClick={onNodeClick} onLinkClick={onLinkClick}
-            linkColor={linkColor} linkWidth={linkWidth}
+            linkColor={linkColor} linkWidth={linkWidth} linkLabel={linkLabel}
+            linkHoverPrecision={8}
             linkDirectionalArrowLength={(l: any) => (l.type === "citation" ? 3 : 0)}
             linkDirectionalArrowRelPos={1}
           />
@@ -389,4 +489,14 @@ function Check({ checked, onChange, children }: { checked: boolean; onChange: (v
 }
 function escapeHtml(s: string): string {
   return (s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] as string));
+}
+function hexToRgb(hex: string): { r: number; g: number; b: number } | null {
+  const m = hex.replace("#", "").trim();
+  if (/^[0-9a-fA-F]{6}$/.test(m)) {
+    return { r: parseInt(m.slice(0, 2), 16), g: parseInt(m.slice(2, 4), 16), b: parseInt(m.slice(4, 6), 16) };
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(m)) {
+    return { r: parseInt(m[0] + m[0], 16), g: parseInt(m[1] + m[1], 16), b: parseInt(m[2] + m[2], 16) };
+  }
+  return null;
 }

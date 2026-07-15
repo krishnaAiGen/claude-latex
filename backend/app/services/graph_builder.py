@@ -241,28 +241,44 @@ async def _citation_edges(papers: list[ResearchPaper]) -> list[dict]:
     return edges
 
 
-# ─── Cluster labelling (the one build-time LLM call) ─────────────────────────
+# ─── Cluster labelling + graph analysis (the one build-time LLM call) ─────────
 
-async def _label_clusters(papers: list[ResearchPaper], labels: list[int]) -> tuple[dict, dict]:
-    """One LLM call → {cluster_id: {label, color, summary}}. Returns (map, usage)."""
-    groups: dict[int, list[str]] = {}
-    for p, c in zip(papers, labels):
-        groups.setdefault(c, []).append(p.title or "Untitled")
-
+async def _label_and_analyze(
+    groups: dict[int, list[str]],
+    hub_titles: list[str],
+    gap_pairs: list[dict],
+    edge_counts: dict,
+) -> tuple[dict, str, dict]:
+    """One LLM call → per-cluster {label, color, summary} PLUS a short narrative
+    analysis of how the papers connect (themes, hubs, gaps). Returns
+    (clusters_map, analysis, usage). Falls back to generic labels on failure."""
     payload = [
         {"cluster": c, "titles": titles[:12]}
         for c, titles in sorted(groups.items())
     ]
+    context = {
+        "clusters": payload,
+        "most_connected_papers": hub_titles,
+        "weakly_connected_theme_pairs": gap_pairs,
+        "edge_counts": edge_counts,
+    }
     prompt = (
-        "You are organising a researcher's paper library into themes for a knowledge graph.\n"
-        "For EACH cluster below, return a short thematic label (2-5 words), a one-sentence "
-        "summary of what unifies the papers, and a distinct hex colour.\n"
-        "Return ONLY JSON: {\"clusters\": [{\"cluster\": <int>, \"label\": \"...\", "
-        "\"summary\": \"...\", \"color\": \"#rrggbb\"}]}.\n\n"
-        f"Clusters:\n{json.dumps(payload, ensure_ascii=False)}"
+        "You are analysing a researcher's paper library, rendered as a knowledge graph "
+        "(nodes = papers, edges = abstract similarity or citations, colours = thematic clusters).\n\n"
+        "Do TWO things and return ONLY JSON:\n"
+        "1. For EACH cluster, give a short thematic label (2-5 words), a one-sentence summary of "
+        "what unifies its papers, and a distinct hex colour.\n"
+        "2. Write a 3-5 sentence 'analysis' for the reader explaining how the papers connect: name "
+        "the main themes, point out the most-connected (hub) papers and why they may be central, and "
+        "note any weakly-connected theme pairs as possible research gaps. Be concrete and reference "
+        "the themes by the labels you assigned.\n\n"
+        "JSON shape: {\"clusters\": [{\"cluster\": <int>, \"label\": \"...\", \"summary\": \"...\", "
+        "\"color\": \"#rrggbb\"}], \"analysis\": \"...\"}\n\n"
+        f"Data:\n{json.dumps(context, ensure_ascii=False)}"
     )
     usage = {"input": 0, "output": 0}
     result: dict = {}
+    analysis = ""
     try:
         client = _client()
         resp = await client.chat.completions.create(
@@ -274,6 +290,7 @@ async def _label_clusters(papers: list[ResearchPaper], labels: list[int]) -> tup
         if resp.usage:
             usage = {"input": resp.usage.prompt_tokens or 0, "output": resp.usage.completion_tokens or 0}
         parsed = json.loads(resp.choices[0].message.content or "{}")
+        analysis = (parsed.get("analysis") or "").strip()
         for item in parsed.get("clusters", []):
             cid = int(item.get("cluster"))
             result[cid] = {
@@ -298,13 +315,15 @@ async def _label_clusters(papers: list[ResearchPaper], labels: list[int]) -> tup
             "color": color,
             "size": len(groups[cid]),
         }
-    return out, usage
+    return out, analysis, usage
 
 
 # ─── Assembly ────────────────────────────────────────────────────────────────
 
-def _annotate_metrics(nodes: list[dict], edges: list[dict], clusters: dict) -> dict:
-    """Degree, hub/isolated flags, and inter-cluster gap detection — pure math."""
+def _annotate_metrics(nodes: list[dict], edges: list[dict], cluster_ids: list[int]) -> dict:
+    """Degree, hub/isolated flags, and inter-cluster gap detection — pure math.
+    Mutates nodes in place; returns {gaps:[{a,b}], hub_threshold} with gaps as
+    cluster-id pairs (labels are grafted on later, after the cluster labels exist)."""
     degree: dict[str, int] = {n["id"]: 0 for n in nodes}
     for e in edges:
         degree[e["source"]] = degree.get(e["source"], 0) + 1
@@ -317,7 +336,7 @@ def _annotate_metrics(nodes: list[dict], edges: list[dict], clusters: dict) -> d
         n["isolated"] = d == 0
         n["hub"] = d > 0 and d >= max(hub_cut, 3)
 
-    # Gaps: cluster pairs with few/no connecting edges = candidate research gaps.
+    # Gaps: cluster pairs with no connecting edges = candidate research gaps.
     node_cluster = {n["id"]: n["cluster"] for n in nodes}
     pair_counts: dict[tuple[int, int], int] = {}
     for e in edges:
@@ -325,13 +344,12 @@ def _annotate_metrics(nodes: list[dict], edges: list[dict], clusters: dict) -> d
         if ca is None or cb is None or ca == cb:
             continue
         pair_counts[(min(ca, cb), max(ca, cb))] = pair_counts.get((min(ca, cb), max(ca, cb)), 0) + 1
-    cluster_ids = list(clusters.keys())
     gaps = []
     for i in range(len(cluster_ids)):
         for j in range(i + 1, len(cluster_ids)):
             a, b = cluster_ids[i], cluster_ids[j]
             if pair_counts.get((min(a, b), max(a, b)), 0) == 0:
-                gaps.append({"a": a, "b": b, "a_label": clusters[a]["label"], "b_label": clusters[b]["label"]})
+                gaps.append({"a": a, "b": b})
     return {"gaps": gaps[:10], "hub_threshold": hub_cut}
 
 
@@ -349,9 +367,9 @@ async def build_graph(db: AsyncSession, project_id: str) -> tuple[dict, dict]:
     sim_edges = _similarity_edges(papers, unit)
     cit_edges = await _citation_edges(papers)
     edges = sim_edges + cit_edges
+    edge_counts = {"similarity": len(sim_edges), "citation": len(cit_edges)}
 
-    clusters_map, usage = await _label_clusters(papers, cluster_labels)
-
+    # Nodes first (no colour yet) so metrics can flag hubs/isolated before labelling.
     nodes = []
     for p, c in zip(papers, cluster_labels):
         nodes.append({
@@ -363,10 +381,27 @@ async def build_graph(db: AsyncSession, project_id: str) -> tuple[dict, dict]:
             "citations": p.citations,
             "has_abstract": bool(p.abstract),
             "cluster": int(c),
-            "color": clusters_map[int(c)]["color"],
         })
-    meta = _annotate_metrics(nodes, edges, clusters_map)
-    meta["edge_counts"] = {"similarity": len(sim_edges), "citation": len(cit_edges)}
+    cluster_ids = sorted(set(int(c) for c in cluster_labels))
+    meta = _annotate_metrics(nodes, edges, cluster_ids)
+    hub_titles = [n["title"] for n in sorted(nodes, key=lambda n: -n["degree"]) if n["hub"]][:5]
+
+    groups: dict[int, list[str]] = {}
+    for n in nodes:
+        groups.setdefault(n["cluster"], []).append(n["title"] or "Untitled")
+
+    # The single build-time LLM call: cluster labels + colours + narrative analysis.
+    clusters_map, analysis, usage = await _label_and_analyze(groups, hub_titles, meta["gaps"], edge_counts)
+
+    for n in nodes:
+        n["color"] = clusters_map[n["cluster"]]["color"]
+    # Graft cluster labels onto the gap pairs for the sidebar.
+    meta["gaps"] = [
+        {"a": g["a"], "b": g["b"], "a_label": clusters_map[g["a"]]["label"], "b_label": clusters_map[g["b"]]["label"]}
+        for g in meta["gaps"]
+    ]
+    meta["analysis"] = analysis
+    meta["edge_counts"] = edge_counts
 
     graph = {
         "nodes": nodes,
@@ -451,6 +486,12 @@ async def build_outline(db: AsyncSession, project_id: str) -> tuple[str, dict]:
     if row is None:
         raise ValueError("No graph built yet")
     graph = json.loads(row.graph_json)
+
+    # Draft once and reuse. Rebuilding the graph (on paper add/delete) writes a
+    # fresh meta without `outline`, so this cache invalidates exactly then.
+    cached = (graph.get("meta") or {}).get("outline")
+    if cached:
+        return cached, {"input": 0, "output": 0}
 
     clusters = {c["id"]: c for c in graph["clusters"]}
     grouped: dict[int, list[str]] = {}
