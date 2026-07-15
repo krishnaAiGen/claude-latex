@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { Sparkles, BookOpen, FileText, Download, Search, Boxes } from "lucide-react";
+import { Sparkles, BookOpen, FileText, Download, Search } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import PaperLibrary from "./PaperLibrary";
 import ResearchEditor from "./ResearchEditor";
@@ -88,20 +88,6 @@ export default function ResearchModeWrapper({ projectId }: Props) {
           >
             <Search size={12} /> Search
           </button>
-          <button
-            onClick={() => setSubMode("visualize")}
-            style={{
-              appearance: "none", border: "none", cursor: "pointer",
-              padding: "5px 11px", borderRadius: 6, fontSize: 11.5, fontWeight: 600,
-              display: "inline-flex", alignItems: "center", gap: 5,
-              background: subMode === "visualize" ? "var(--paper)" : "transparent",
-              color: subMode === "visualize" ? "var(--ink)" : "var(--ink-3)",
-              boxShadow: subMode === "visualize" ? "var(--shadow-1)" : "none",
-              transition: "all .15s",
-            }}
-          >
-            <Boxes size={12} /> Visualize
-          </button>
         </div>
 
         <div style={{ flex: 1 }} />
@@ -144,7 +130,12 @@ export default function ResearchModeWrapper({ projectId }: Props) {
         <div className="flex-1 overflow-hidden">
           <Group orientation="horizontal">
             <Panel defaultSize={25} minSize={15}>
-              <PaperLibrary projectId={projectId} highlightPaperId={highlightPaperId} />
+              <PaperLibrary
+                projectId={projectId}
+                highlightPaperId={highlightPaperId}
+                onOpenVisualize={() => setSubMode("visualize")}
+                onReadPaper={(id) => { setReadingPaperId(id); setSubMode("read"); }}
+              />
             </Panel>
 
             <Separator

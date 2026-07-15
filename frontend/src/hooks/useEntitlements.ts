@@ -53,6 +53,7 @@ const PAID_FEATURES = new Set([
   "deep_review",
   "ocr_handwriting",
   "research_filters_advanced",
+  "research_graph",
   "fix_all_comments_ai",
   "selection_toolbar_ai",
   "version_history",

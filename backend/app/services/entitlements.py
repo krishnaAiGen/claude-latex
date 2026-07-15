@@ -111,6 +111,7 @@ PAID_FEATURES: frozenset[str] = frozenset({
     "deep_review",
     "ocr_handwriting",
     "research_filters_advanced",   # Q1/A*/SJR filters
+    "research_graph",              # 3D knowledge graph ("Visualize papers") — Plus+
     "fix_all_comments_ai",
     "selection_toolbar_ai",
     "version_history",

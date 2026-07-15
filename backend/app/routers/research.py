@@ -1131,6 +1131,20 @@ async def ask_paper(
 
 # ─── Knowledge Graph ("Visualize papers") ────────────────────────────────────
 
+async def _require_graph_feature(db: AsyncSession, project_id: str) -> None:
+    """Gate the knowledge graph to paid plans (Plus+). Checks the OWNER's plan —
+    the collection is owner-scoped, so editors inherit it — mirroring the
+    frontend `hasFeature("research_graph")`. Raises 403."""
+    project = await db.get(Project, project_id)
+    owner = await db.get(User, project.user_id) if project else None
+    owner_plan = owner.plan if owner else "free"
+    if not entitlements.has_feature(owner_plan, "research_graph"):
+        raise HTTPException(
+            status_code=403,
+            detail="The paper knowledge graph is a Plus feature. Upgrade to Plus or Pro to visualize your library.",
+        )
+
+
 async def _bill_graph_llm(user: dict, project_id: str, action: str, usage: dict) -> None:
     """Record usage for a graph LLM call (build/explain/outline). Best-effort —
     a billing hiccup must not fail the user-facing action."""
@@ -1182,6 +1196,7 @@ async def build_paper_graph(
     """Build/rebuild the graph: embed new papers, compute similarity + citation
     edges, cluster, and run ONE LLM call to label the clusters."""
     await _require_research_editor(db, project_id, user["id"])
+    await _require_graph_feature(db, project_id)
     from app.services.graph_builder import build_graph
     from app.services.usage_tracker import void_reservation
     reservation_id = await _graph_quota_gate(user, project_id)
@@ -1207,6 +1222,7 @@ async def explain_graph_edge(
 ):
     """On-demand: 1 LLM call explaining why two linked papers relate (cached)."""
     await _require_research_access(db, project_id, user["id"])
+    await _require_graph_feature(db, project_id)
     from app.services.graph_builder import explain_edge
     from app.services.usage_tracker import void_reservation
     reservation_id = await _graph_quota_gate(user, project_id)
@@ -1229,6 +1245,7 @@ async def build_graph_outline(
 ):
     """On-demand: 1 LLM call turning the graph's clusters into a lit-review outline."""
     await _require_research_editor(db, project_id, user["id"])
+    await _require_graph_feature(db, project_id)
     from app.services.graph_builder import build_outline
     from app.services.usage_tracker import void_reservation
     reservation_id = await _graph_quota_gate(user, project_id)
