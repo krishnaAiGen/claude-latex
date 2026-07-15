@@ -41,6 +41,11 @@ class ResearchPaper(Base):
     core_rank: Mapped[str | None] = mapped_column(String(5), nullable=True)   # "A+", "A", "B", "C" (CORE CS)
     user_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     sections_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Cached abstract embedding (JSON float array) for the knowledge graph — lets a
+    # graph rebuild re-embed only new papers instead of the whole library. Deferred
+    # so the large vector isn't loaded on every paper-list query (only the graph
+    # builder reads it).
+    abstract_embedding: Mapped[list | None] = mapped_column(JSON, nullable=True, deferred=True)
     added_by: Mapped[str] = mapped_column(String(20), nullable=False, default="ai")  # "ai" | "manual"
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -49,4 +54,24 @@ class ResearchPaper(Base):
     __table_args__ = (
         Index("ix_research_papers_project", "project_id"),
         UniqueConstraint("project_id", "title", name="uq_research_paper_project_title"),
+    )
+
+
+class ResearchPaperGraph(Base):
+    """One cached knowledge graph per project — nodes/edges/clusters serialised as
+    JSON. `fingerprint` (hash of sorted paper IDs) lets the read endpoint detect
+    when the library changed so the UI can offer a rebuild."""
+
+    __tablename__ = "research_paper_graphs"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    graph_json: Mapped[str] = mapped_column(Text, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    paper_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    embed_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    label_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    built_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

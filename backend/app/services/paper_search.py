@@ -5,6 +5,7 @@ Used by both the review pipeline (benchmark_fetch.py) and the editor chat agent 
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import logging
 from contextvars import ContextVar
@@ -40,6 +41,24 @@ async def _ss_throttle() -> None:
         if wait > 0:
             await asyncio.sleep(wait)
         _ss_last_request_time = time.monotonic()
+
+
+# OpenAlex authenticated pool allows ~10 req/s — a separate, much looser gate than
+# Semantic Scholar's 1 RPS. Because it's an independent lock, an OpenAlex search
+# runs CONCURRENTLY with an SS search instead of queuing behind the SS throttle —
+# that overlap is what lets the compiler's parallel searches actually parallelise.
+_OA_MIN_GAP = 0.12
+_oa_last_request_time = 0.0
+_oa_throttle_lock = asyncio.Lock()
+
+
+async def _oa_throttle() -> None:
+    global _oa_last_request_time
+    async with _oa_throttle_lock:
+        wait = _oa_last_request_time + _OA_MIN_GAP - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _oa_last_request_time = time.monotonic()
 
 
 async def search_semantic_scholar_bulk(
@@ -138,6 +157,140 @@ _SS_MATCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search/match"
 _SS_FIELDS = "abstract,url,externalIds,title,venue"
 _SS_SEARCH_FIELDS = "title,authors,year,venue,citationCount,abstract,externalIds,openAccessPdf"
 _OA_WORKS_URL = "https://api.openalex.org/works"
+_OA_SELECT = (
+    "id,doi,title,publication_year,cited_by_count,authorships,"
+    "primary_location,open_access,abstract_inverted_index"
+)
+
+
+def _oa_clean_doi(doi: str | None) -> str:
+    if not doi:
+        return ""
+    return (doi.replace("https://doi.org/", "").replace("http://doi.org/", "")).strip().lower()
+
+
+def _oa_map_work(w: dict) -> dict:
+    """Map one OpenAlex work → the same paper dict shape SS returns."""
+    authors = ", ".join(
+        (a.get("author") or {}).get("display_name", "")
+        for a in (w.get("authorships") or [])[:6]
+    )
+    loc = w.get("primary_location") or {}
+    venue = ((loc.get("source") or {}).get("display_name")) or ""
+    oa = w.get("open_access") or {}
+    doi = _oa_clean_doi(w.get("doi"))
+    pdf = oa.get("oa_url") or ""
+    link = pdf or (f"https://doi.org/{doi}" if doi else "")
+    abstract = _reconstruct_abstract(w.get("abstract_inverted_index") or {})
+    return {
+        "title": w.get("title") or "",
+        "authors": authors,
+        "year": w.get("publication_year") or 0,
+        "venue": venue,
+        "citations": w.get("cited_by_count") or 0,
+        "abstract": abstract,
+        "doi": doi,
+        "link": link,
+        "snippet": "",
+    }
+
+
+async def search_openalex_bulk(
+    query: str,
+    venue: str | None = None,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    sort: str = "relevance",
+    open_access_only: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    """Search OpenAlex — a second source that runs CONCURRENTLY with Semantic
+    Scholar (its ~10 RPS gate is independent of the SS 1 RPS lock). Mirrors
+    ``search_semantic_scholar_bulk``'s signature and return shape. Never raises —
+    returns [] on any failure so a merged search degrades to SS-only.
+
+    Note: ``venue`` is ignored (OpenAlex venue filtering needs source-id lookups,
+    not names) — SS handles the exact-venue case; OpenAlex adds breadth.
+    """
+    filters: list[str] = []
+    if min_year:
+        filters.append(f"from_publication_date:{int(min_year)}-01-01")
+    if max_year:
+        filters.append(f"to_publication_date:{int(max_year)}-12-31")
+    if open_access_only:
+        filters.append("is_oa:true")
+
+    params: dict = {
+        "search": query,
+        "select": _OA_SELECT,
+        "per-page": min(max(limit, 1), 100),
+    }
+    if filters:
+        params["filter"] = ",".join(filters)
+    if sort == "citations":
+        params["sort"] = "cited_by_count:desc"
+    if offset:
+        # OpenAlex uses 1-based pages; map an SS-style offset to a page.
+        params["page"] = max(1, offset // max(limit, 1) + 1)
+    if settings.openalex_api_key:
+        params["api_key"] = settings.openalex_api_key
+
+    try:
+        await _oa_throttle()
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.get(
+                _OA_WORKS_URL, params=params,
+                headers={"User-Agent": "academic-os/1.0 (mailto:support@sagitra.com)"},
+            )
+            if resp.status_code == 429:
+                logger.warning("[OA-search] Rate limited, retrying in 1s")
+                await asyncio.sleep(1)
+                await _oa_throttle()
+                resp = await client.get(
+                    _OA_WORKS_URL, params=params,
+                    headers={"User-Agent": "academic-os/1.0 (mailto:support@sagitra.com)"},
+                )
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as e:
+        logger.warning("[OA-search] Request failed: %s", e)
+        return []
+
+    papers = [_oa_map_work(w) for w in data.get("results", []) if w.get("title")]
+    logger.info("[OA-search] '%s' → %d results", query[:60], len(papers))
+    return papers
+
+
+def _norm_title(t: str) -> str:
+    return re.sub(r"\s+", " ", (t or "").strip().lower())
+
+
+def _merge_dedup_papers(primary: list[dict], secondary: list[dict]) -> list[dict]:
+    """Merge two source result lists, deduping by cleaned DOI then normalized
+    title. ``primary`` (Semantic Scholar) wins on collision — its abstracts are
+    curated and venue names cleaner; ``secondary`` (OpenAlex) only ADDS papers the
+    primary missed. Preserves primary order, then appends secondary-only papers.
+    """
+    seen_doi: set[str] = set()
+    seen_title: set[str] = set()
+    out: list[dict] = []
+    for p in primary:
+        doi = _oa_clean_doi(p.get("doi"))
+        if doi:
+            seen_doi.add(doi)
+        seen_title.add(_norm_title(p.get("title", "")))
+        out.append(p)
+    for p in secondary:
+        doi = _oa_clean_doi(p.get("doi"))
+        title = _norm_title(p.get("title", ""))
+        if (doi and doi in seen_doi) or (title and title in seen_title):
+            continue
+        if doi:
+            seen_doi.add(doi)
+        seen_title.add(title)
+        out.append(p)
+    return out
 
 # ─── Rich UI search (manual "Search" tab) ────────────────────────────────────
 # Returns full result cards (tldr, fields of study, dates, influence, PDF) plus

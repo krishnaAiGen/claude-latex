@@ -8,7 +8,7 @@ import type {
   FileNode, Project, DocumentDraft, DocumentVersion,
   ProjectMember, Comment, MemberDraft,
   ReviewConfig, ReviewFinding, ReviewStrength, DimensionScore, MetaRecommendation, BenchmarkPaper,
-  VenueSearchResult, Skill,
+  VenueSearchResult, Skill, PaperGraphResponse,
 } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -1057,6 +1057,43 @@ export async function fetchAllResearchPapers(
     if (page.papers.length < CHUNK || all.length >= total) break;
   }
   return { papers: all, total };
+}
+
+// ── Knowledge graph ("Visualize papers") ─────────────────────────────────────
+
+/** Read the cached graph + a `stale` flag. Cheap — no build, no LLM. */
+export async function fetchPaperGraph(projectId: string): Promise<PaperGraphResponse> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph`, { headers: authHeaders() });
+  check401(res); if (!res.ok) throw new Error("Failed to fetch graph");
+  return res.json();
+}
+
+/** Build/rebuild the graph (embeds new papers + 1 LLM label call). */
+export async function buildPaperGraph(projectId: string): Promise<PaperGraphResponse["graph"]> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/build`, {
+    method: "POST", headers: jsonAuthHeaders(),
+  });
+  check401(res); await check402(res); if (!res.ok) throw new Error("Failed to build graph");
+  return (await res.json()).graph;
+}
+
+/** On-demand: explain why two linked papers relate (1 LLM call, cached). */
+export async function explainGraphEdge(projectId: string, sourceId: string, targetId: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/edge-explain`, {
+    method: "POST", headers: jsonAuthHeaders(),
+    body: JSON.stringify({ source_id: sourceId, target_id: targetId }),
+  });
+  check401(res); await check402(res); if (!res.ok) throw new Error("Failed to explain edge");
+  return (await res.json()).explanation;
+}
+
+/** On-demand: turn the graph's clusters into a lit-review outline (1 LLM call). */
+export async function buildGraphOutline(projectId: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/outline`, {
+    method: "POST", headers: jsonAuthHeaders(),
+  });
+  check401(res); await check402(res); if (!res.ok) throw new Error("Failed to build outline");
+  return (await res.json()).outline;
 }
 
 export interface ResearchProjectSummary {

@@ -543,13 +543,15 @@ def render_spec_for_synthesis(spec: dict) -> str:
 
 # ─── Joiner (LLMCompiler-style bounded replan) ────────────────────────────────
 
-_JOINER_PROMPT = """You are coordinating a parallel literature search. A plan of search tasks has run; below is the objective and each task's result (query → papers found + a few sample titles).
+_JOINER_PROMPT = """You are coordinating a parallel literature search. A plan of search tasks has run; below is the objective and each task's result: "<N> found" = papers the search SURFACED, "<M> new" = how many were newly added (the rest were already in the collection).
 
 Decide ONE of:
 - "final": coverage is adequate — proceed to write the answer.
-- "replan": there is a GENUINE gap — a required sub-topic returned few/no papers, or a facet of the objective was never searched. Emit 1–3 NEW targeted search tasks that fill ONLY that gap. NEVER repeat a query already run.
+- "replan": there is a GENUINE gap. Emit 1–3 NEW targeted search tasks that fill ONLY that gap. NEVER repeat a query already run.
 
-Bias strongly toward "final". Only replan when a gap is clear; extra searches cost time.
+Judge coverage by papers FOUND, not by "new". A task that found many papers but added few new ones is NOT a gap — it just means those papers were already collected; that is GOOD coverage, not a reason to replan. Only replan when a required sub-topic returned ~0 FOUND papers, or a distinct facet of the objective was never searched at all.
+
+Bias strongly toward "final". Extra searches cost time; replan only when a real gap is unmistakable.
 
 Output ONLY a JSON object (no prose, no code fences), exactly one of:
 {"decision": "final"}
@@ -572,6 +574,15 @@ async def join_or_replan(
     """
     if not task_results:
         return {"decision": "final"}
+
+    # Short-circuit: if EVERY task surfaced papers, coverage is adequate by
+    # construction — skip the joiner LLM call entirely (saves ~3.5s in the common
+    # case). Only when some subtopic genuinely returned ~0 found do we pay for a
+    # judgment call. `total_found` (papers surfaced) is the right signal;
+    # `indexed` (new rows) is deflated by dedup and must NOT gate this.
+    if all((r.get("total_found", 0) or 0) > 0 for r in task_results.values()):
+        return {"decision": "final"}
+
     model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
 
     lines = [f"Objective: {(spec or {}).get('refined_objective') or user_query}"]
@@ -581,7 +592,9 @@ async def join_or_replan(
     for tid, r in task_results.items():
         titles = r.get("top_titles") or []
         tl = "; ".join(str(t)[:80] for t in titles[:5])
-        lines.append(f'- [{tid}] "{r.get("query", "")}" -> {r.get("indexed", 0)} papers: {tl}')
+        found = r.get("total_found", 0)
+        new = r.get("indexed", 0)
+        lines.append(f'- [{tid}] "{r.get("query", "")}" -> {found} found / {new} new: {tl}')
     user_content = "\n".join(lines)
 
     client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)

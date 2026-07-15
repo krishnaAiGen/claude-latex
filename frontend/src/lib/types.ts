@@ -278,6 +278,58 @@ export interface ResearchPaperData {
   added_by: string;
   created_at: string | null;
 }
+
+// ── Knowledge graph ("Visualize papers") ─────────────────────────────────────
+export interface GraphNode {
+  id: string;
+  title: string;
+  authors: string;
+  year: number | null;
+  venue: string | null;
+  citations: number;
+  has_abstract: boolean;
+  cluster: number;
+  color: string;
+  degree?: number;
+  isolated?: boolean;
+  hub?: boolean;
+}
+export interface GraphEdge {
+  source: string;
+  target: string;
+  type: "similarity" | "citation";
+  weight: number;
+  explanation?: string;
+}
+export interface GraphCluster {
+  id: number;
+  label: string;
+  summary: string;
+  color: string;
+  size: number;
+}
+export interface GraphGap {
+  a: number; b: number; a_label: string; b_label: string;
+}
+export interface PaperGraph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  clusters: GraphCluster[];
+  meta: {
+    empty?: boolean;
+    gaps?: GraphGap[];
+    edge_counts?: { similarity: number; citation: number };
+    outline?: string;
+  };
+}
+export interface PaperGraphResponse {
+  graph: PaperGraph | null;
+  exists: boolean;
+  stale: boolean;
+  paper_count: number;
+  built_at?: string;
+}
+
 export type ReviewPhase = "history" | "setup" | "running" | "done";
 
 export interface ReviewFinding {

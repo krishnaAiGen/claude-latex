@@ -23,7 +23,11 @@ from langgraph.prebuilt import create_react_agent
 from app.config import settings
 from app.db import AsyncSessionLocal, with_deadlock_retry
 from app.models.research import ResearchPaper
-from app.services.paper_search import search_semantic_scholar_bulk
+from app.services.paper_search import (
+    search_semantic_scholar_bulk,
+    search_openalex_bulk,
+    _merge_dedup_papers,
+)
 from app.agent.research_logger import ResearchLogger
 from app.agent.nodes.research_synthesis import (
     HYBRID_MODEL_ID,
@@ -485,17 +489,28 @@ async def _run_search_task(
     if offset: status += f" (offset {offset})"
     await _send_status("Search", status, "var(--accent-2)")
 
+    # Query Semantic Scholar and OpenAlex CONCURRENTLY. SS is gated at 1 RPS by
+    # its throttle; OpenAlex has an independent ~10 RPS gate, so it overlaps the
+    # SS wait instead of queuing behind it — that overlap is what makes the
+    # compiler's parallel searches actually parallel. OpenAlex only ADDS coverage;
+    # SS wins on dedup collisions. Either source failing degrades gracefully.
     _t_search = time.monotonic()
-    papers = await search_semantic_scholar_bulk(
-        query,
-        venue=venue,
-        min_year=min_year,
-        max_year=max_year,
-        sort=sort,
-        open_access_only=open_access_only,
-        limit=min(num_results, 100),
-        offset=offset,
+    ss_res, oa_res = await _asyncio.gather(
+        search_semantic_scholar_bulk(
+            query, venue=venue, min_year=min_year, max_year=max_year,
+            sort=sort, open_access_only=open_access_only,
+            limit=min(num_results, 100), offset=offset,
+        ),
+        search_openalex_bulk(
+            query, venue=venue, min_year=min_year, max_year=max_year,
+            sort=sort, open_access_only=open_access_only,
+            limit=min(num_results, 100), offset=offset,
+        ),
+        return_exceptions=True,
     )
+    ss_papers = ss_res if isinstance(ss_res, list) else []
+    oa_papers = oa_res if isinstance(oa_res, list) else []
+    papers = _merge_dedup_papers(ss_papers, oa_papers)
     _search_secs = time.monotonic() - _t_search
     if not papers:
         await _send_status("Search", "No papers found", "var(--err)")
@@ -1196,6 +1211,12 @@ async def _execute_search_plan(
             all_summaries.append(p)
         per_task[task["id"]] = {
             "query": task["query"],
+            # total_found = papers SURFACED by this search; indexed = NEW rows
+            # inserted. The joiner must judge coverage on total_found — a low
+            # `indexed` usually means the papers were already in the collection
+            # (dedup), NOT that the subtopic is a gap. Feeding `indexed` made the
+            # joiner replan spuriously on overlapping/follow-up queries.
+            "total_found": r.get("total_found", 0),
             "indexed": r.get("indexed", 0),
             "top_titles": [p.get("title", "") for p in papers[:5]],
         }
