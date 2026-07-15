@@ -117,6 +117,24 @@ export default function PaperRow({
             {paper.source}
           </span>
         )}
+        {/* One-click Read — jumps straight to reading mode with the PDF open.
+            Shown only for papers that actually have a stored PDF. */}
+        {paper.has_pdf && onOpenRead && (
+          <button
+            onClick={(e) => { e.stopPropagation(); onOpenRead(); }}
+            title="Read PDF"
+            style={{
+              appearance: "none", cursor: "pointer", flexShrink: 0,
+              display: "inline-flex", alignItems: "center", justifyContent: "center",
+              width: 22, height: 22, borderRadius: 5,
+              border: "1px solid color-mix(in oklab, var(--accent) 35%, var(--rule))",
+              background: "color-mix(in oklab, var(--accent) 10%, transparent)",
+              color: "var(--accent)",
+            }}
+          >
+            <BookOpen size={12} />
+          </button>
+        )}
       </div>
 
       {/* Tags + status */}

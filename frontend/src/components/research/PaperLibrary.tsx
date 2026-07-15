@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown, Lock, Loader2, FileSearch } from "lucide-react";
+import { Search, Library, Upload, Star, FileText, RefreshCw, SlidersHorizontal, ChevronDown, Lock, Loader2, FileSearch, Boxes } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchAllResearchPapers, deleteResearchPaper, updatePaper, fetchPaperPdfFromSource, refreshPdfAvailability } from "@/lib/api";
@@ -13,9 +13,11 @@ import type { ResearchPaperData } from "@/lib/types";
 interface Props {
   projectId: string;
   highlightPaperId?: string | null;
+  onOpenVisualize?: () => void;
+  onReadPaper?: (paperId: string) => void;
 }
 
-export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
+export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisualize, onReadPaper }: Props) {
   const { researchPapers, setResearchPapers, removeResearchPaper, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
   const { query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType, advCoreRank } = researchLibraryFilters;
   const setQuery = (v: string) => setResearchLibraryFilters({ query: v });
@@ -42,6 +44,8 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
   // Filtering is client-side, so this is the only gate — lock the control and
   // never open the panel for non-Pro users.
   const canUseAdvFilters = hasFeature("research_filters_advanced");
+  // Knowledge graph ("Visualize papers") is a Plus+ feature (plus/pro/unlimited).
+  const canUseGraph = hasFeature("research_graph");
   const canMutate = canEditText;
   const mutateTooltip = effectiveRole === "viewer"
     ? "Viewers can't modify the research collection. Ask the project owner for editor access."
@@ -240,6 +244,27 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
         <FilterPill on={filter === "all"} onClick={() => setFilter("all")}>All</FilterPill>
         <FilterPill on={filter === "pinned"} onClick={() => setFilter("pinned")}><Star size={10} /> Pinned</FilterPill>
         <FilterPill on={filter === "pdf"} onClick={() => setFilter("pdf")}><FileText size={10} /> PDF</FilterPill>
+        {/* Visualize — opens the 3D knowledge graph. Plus+ only; locked pill routes to billing. */}
+        <button
+          onClick={() => { if (canUseGraph) onOpenVisualize?.(); else window.location.href = "/billing"; }}
+          title={canUseGraph ? "Visualize your papers as a 3D knowledge graph" : "The paper knowledge graph is a Plus feature. Upgrade to Plus or Pro to visualize your library."}
+          style={{
+            appearance: "none",
+            border: `1px solid ${canUseGraph ? "color-mix(in oklab, var(--accent) 35%, var(--rule))" : "var(--rule)"}`,
+            background: canUseGraph ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
+            color: canUseGraph ? "var(--accent)" : "var(--ink-3)",
+            padding: "3px 9px", borderRadius: 999, fontSize: 11, fontWeight: 500, cursor: "pointer",
+            display: "inline-flex", alignItems: "center", gap: 4, transition: "all .12s",
+            opacity: canUseGraph ? 1 : 0.7,
+          }}
+        >
+          {canUseGraph ? <Boxes size={10} /> : <Lock size={10} />} Visualize
+          {!canUseGraph && (
+            <span style={{ background: "var(--accent)", color: "white", borderRadius: 99, padding: "0 5px", fontSize: 9, fontWeight: 700, letterSpacing: ".04em" }}>
+              PLUS
+            </span>
+          )}
+        </button>
         {Object.entries(tagCounts).slice(0, 3).map(([t, n]) => (
           <FilterPill key={t} on={filter === `tag:${t}`} onClick={() => setFilter(filter === `tag:${t}` ? "all" : `tag:${t}`)}>
             {t} <span style={{ opacity: 0.5 }}>{n}</span>
@@ -444,6 +469,7 @@ export default function PaperLibrary({ projectId, highlightPaperId }: Props) {
               onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
               onPin={() => handlePin(p)}
               onDelete={() => handleDelete(p.id)}
+              onOpenRead={p.has_pdf && onReadPaper ? () => onReadPaper(p.id) : undefined}
               onFetchPdf={canFetchPdfs ? () => handleFetchPdf(p) : undefined}
               onManualPdf={canFetchPdfs ? () => setAttachPaper(p) : undefined}
               pdfLocked={canMutate && !canFetchPdfs}

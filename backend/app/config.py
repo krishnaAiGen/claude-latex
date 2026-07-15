@@ -165,6 +165,17 @@ class Settings(BaseSettings):
     # Max output tokens for the planner spec. A cap, not a target — high so broad
     # reviews never truncate mid-JSON. Lower it if a UI-selected model rejects a 10k cap.
     research_planner_max_tokens: int = 10_000
+    # LLMCompiler-style research loop. When enabled (and the planner produced a usable
+    # search_plan DAG), the sequential ReAct loop is replaced by: plan → parallel search
+    # execution (no LLM between searches) → optional bounded join/replan → synthesis.
+    # Collapses ~5–7 sequential LLM round-trips to ~2 (3 with a replan). Off = today's
+    # ReAct behavior (verbatim fallback), so it can be A/B'd dev-on / prod-off.
+    # Requires research_planner_enabled (the planner emits the search_plan).
+    research_compiler_enabled: bool = False
+    # Max join→replan cycles after the first wave. Event-triggered (only fires on a
+    # genuine coverage gap). 1 keeps the common case at exactly 2 LLM calls; 2 gives
+    # exploratory queries a second adaptive pass at the cost of one more round-trip.
+    research_compiler_max_replans: int = 1
 
     # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
     # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted

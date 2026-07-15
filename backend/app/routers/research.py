@@ -1127,3 +1127,134 @@ async def ask_paper(
         yield 'data: {"type":"done"}\n\n'
 
     return StreamingResponse(stream_sse(), media_type="text/event-stream")
+
+
+# ─── Knowledge Graph ("Visualize papers") ────────────────────────────────────
+
+async def _require_graph_feature(db: AsyncSession, project_id: str) -> None:
+    """Gate the knowledge graph to paid plans (Plus+). Checks the OWNER's plan —
+    the collection is owner-scoped, so editors inherit it — mirroring the
+    frontend `hasFeature("research_graph")`. Raises 403."""
+    project = await db.get(Project, project_id)
+    owner = await db.get(User, project.user_id) if project else None
+    owner_plan = owner.plan if owner else "free"
+    if not entitlements.has_feature(owner_plan, "research_graph"):
+        raise HTTPException(
+            status_code=403,
+            detail="The paper knowledge graph is a Plus feature. Upgrade to Plus or Pro to visualize your library.",
+        )
+
+
+async def _bill_graph_llm(user: dict, project_id: str, action: str, usage: dict) -> None:
+    """Record usage for a graph LLM call (build/explain/outline). Best-effort —
+    a billing hiccup must not fail the user-facing action."""
+    if not usage or (not usage.get("input") and not usage.get("output")):
+        return
+    try:
+        from app.services.usage_tracker import record_usage
+        await record_usage(
+            user["id"], project_id, "research", action,
+            settings.light_model, usage.get("input", 0), usage.get("output", 0),
+        )
+    except Exception:
+        logger.warning("graph %s billing failed", action, exc_info=True)
+
+
+async def _graph_quota_gate(user: dict, project_id: str):
+    """Reserve credits before a graph LLM action; raises 402 when out. Returns the
+    reservation id so the caller can void it in a finally."""
+    from app.services.usage_tracker import check_quota, usage_billed_user_id_ctx
+    allowed, _, reason, reservation_id, billed_uid = await check_quota(user["id"], project_id=project_id)
+    if not allowed:
+        raise HTTPException(status_code=402, detail={
+            "code": "out_of_credits", "reason": reason,
+            "message": "You're out of credits. Redeem a coupon or pick a plan to keep using research.",
+        })
+    usage_billed_user_id_ctx.set(billed_uid)
+    return reservation_id
+
+
+@router.get("/projects/{project_id}/research/graph")
+async def get_paper_graph(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the cached knowledge graph + a `stale` flag (True when papers were
+    added/deleted since it was built). Does not build — cheap, no LLM."""
+    await _require_research_access(db, project_id, user["id"])
+    from app.services.graph_builder import get_cached_graph
+    return await get_cached_graph(db, project_id)
+
+
+@router.post("/projects/{project_id}/research/graph/build")
+async def build_paper_graph(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Build/rebuild the graph: embed new papers, compute similarity + citation
+    edges, cluster, and run ONE LLM call to label the clusters."""
+    await _require_research_editor(db, project_id, user["id"])
+    await _require_graph_feature(db, project_id)
+    from app.services.graph_builder import build_graph
+    from app.services.usage_tracker import void_reservation
+    reservation_id = await _graph_quota_gate(user, project_id)
+    try:
+        graph, usage = await build_graph(db, project_id)
+        await _bill_graph_llm(user, project_id, "graph_build", usage)
+        return {"graph": graph}
+    finally:
+        await void_reservation(reservation_id)
+
+
+class ExplainEdgeRequest(BaseModel):
+    source_id: str
+    target_id: str
+
+
+@router.post("/projects/{project_id}/research/graph/edge-explain")
+async def explain_graph_edge(
+    project_id: str,
+    body: ExplainEdgeRequest,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """On-demand: 1 LLM call explaining why two linked papers relate (cached)."""
+    await _require_research_access(db, project_id, user["id"])
+    await _require_graph_feature(db, project_id)
+    from app.services.graph_builder import explain_edge
+    from app.services.usage_tracker import void_reservation
+    reservation_id = await _graph_quota_gate(user, project_id)
+    try:
+        try:
+            text, usage = await explain_edge(db, project_id, body.source_id, body.target_id)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        await _bill_graph_llm(user, project_id, "graph_edge_explain", usage)
+        return {"explanation": text}
+    finally:
+        await void_reservation(reservation_id)
+
+
+@router.post("/projects/{project_id}/research/graph/outline")
+async def build_graph_outline(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """On-demand: 1 LLM call turning the graph's clusters into a lit-review outline."""
+    await _require_research_editor(db, project_id, user["id"])
+    await _require_graph_feature(db, project_id)
+    from app.services.graph_builder import build_outline
+    from app.services.usage_tracker import void_reservation
+    reservation_id = await _graph_quota_gate(user, project_id)
+    try:
+        try:
+            text, usage = await build_outline(db, project_id)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        await _bill_graph_llm(user, project_id, "graph_outline", usage)
+        return {"outline": text}
+    finally:
+        await void_reservation(reservation_id)

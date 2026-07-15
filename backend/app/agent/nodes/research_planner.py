@@ -137,6 +137,7 @@ Output ONLY a single JSON object (no prose, no markdown, no code fences), with k
 - table_columns: array of column names (≤6, only if include_table).
 - depth: one of "brief", "standard", "comprehensive".
 - search_hints: array of short search strings (≤6); where useful, name field-specific venues/databases (e.g. PubMed/Cochrane, arXiv/ACL, JSTOR/MLA, PhilPapers).
+- search_plan: array (≤6) of executable search TASKS for PARALLEL execution, each {"id": "t1", "query": <string>, "venue": <exact venue name or null>, "min_year": <int or null>, "max_year": <int or null>, "min_citations": <int or null>, "sort": "relevance" or "citations", "depends_on": [<ids of EARLIER tasks>]}. One task per DISTINCT sub-topic/facet of the objective. STRONGLY prefer independent tasks (depends_on: []) so they run concurrently. Use depends_on ONLY when a task genuinely needs an earlier task's result — then you may reference it inside the query via a ${t1.top_title} or ${t1.top_venue} placeholder. These are the concrete, executable form of search_hints.
 - contested_points: array (≤4) of specific debates/disagreements to check for; [] if the topic is not contested.
 
 Conventions cheat-sheet (use to calibrate PASS 1 and PASS 4):
@@ -153,7 +154,7 @@ Only set include_table when a genuine multi-dimensional comparison is the point.
 
 # Example A — vague CS request
 User request: "federated learning literature review"
-{"refined_objective": "Survey defenses against poisoning, backdoor, and gradient-leakage attacks in federated learning, 2019–2025.", "domain_family": "computing_engineering", "subfield": "federated-learning security", "task_type": "broad_survey", "assumptions": ["Security/privacy angle, not systems efficiency", "Prioritize the last ~5 years"], "analytical_lenses": [{"lens": "build_taxonomy", "directive": "Organize attack classes and the defenses each attracts."}, {"lens": "compare_approaches", "directive": "Contrast robust-aggregation, DP, and secure-aggregation on threat model and utility cost."}, {"lens": "map_gaps", "directive": "Flag the lack of cross-silo production evaluations."}, {"lens": "extract_future_directions", "directive": "Draw open problems from the privacy–utility tension."}], "response_format": "grouped_summary", "grouping_strategy": "by_approach", "grouping_rationale": "Defenses cluster by mechanism, which maps to the threat they counter.", "outline": ["Threat model & taxonomy", "Poisoning & backdoor defenses", "Privacy-leakage defenses", "Robust aggregation", "Evaluation & benchmarks", "Open problems"], "appraisal_framework": "reproducibility_checklist", "gap_focus": ["empirical", "application"], "evidence_standards": "Strong = reproducible benchmarks with adaptive attackers and baselines; weak = single-dataset simulations.", "include_table": true, "table_columns": ["Defense", "Threat countered", "Utility cost", "Assumptions"], "depth": "standard", "search_hints": ["federated learning poisoning defense", "gradient leakage inference attack", "secure aggregation privacy", "differential privacy federated arXiv"], "contested_points": ["Whether practical DP noise levels stop gradient inversion"]}
+{"refined_objective": "Survey defenses against poisoning, backdoor, and gradient-leakage attacks in federated learning, 2019–2025.", "domain_family": "computing_engineering", "subfield": "federated-learning security", "task_type": "broad_survey", "assumptions": ["Security/privacy angle, not systems efficiency", "Prioritize the last ~5 years"], "analytical_lenses": [{"lens": "build_taxonomy", "directive": "Organize attack classes and the defenses each attracts."}, {"lens": "compare_approaches", "directive": "Contrast robust-aggregation, DP, and secure-aggregation on threat model and utility cost."}, {"lens": "map_gaps", "directive": "Flag the lack of cross-silo production evaluations."}, {"lens": "extract_future_directions", "directive": "Draw open problems from the privacy–utility tension."}], "response_format": "grouped_summary", "grouping_strategy": "by_approach", "grouping_rationale": "Defenses cluster by mechanism, which maps to the threat they counter.", "outline": ["Threat model & taxonomy", "Poisoning & backdoor defenses", "Privacy-leakage defenses", "Robust aggregation", "Evaluation & benchmarks", "Open problems"], "appraisal_framework": "reproducibility_checklist", "gap_focus": ["empirical", "application"], "evidence_standards": "Strong = reproducible benchmarks with adaptive attackers and baselines; weak = single-dataset simulations.", "include_table": true, "table_columns": ["Defense", "Threat countered", "Utility cost", "Assumptions"], "depth": "standard", "search_hints": ["federated learning poisoning defense", "gradient leakage inference attack", "secure aggregation privacy", "differential privacy federated arXiv"], "search_plan": [{"id": "t1", "query": "federated learning poisoning backdoor defense", "venue": null, "min_year": 2020, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}, {"id": "t2", "query": "gradient leakage inversion attack federated learning", "venue": null, "min_year": 2020, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}, {"id": "t3", "query": "secure aggregation privacy federated learning", "venue": null, "min_year": null, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}, {"id": "t4", "query": "differential privacy federated learning", "venue": null, "min_year": null, "max_year": null, "min_citations": null, "sort": "citations", "depends_on": []}], "contested_points": ["Whether practical DP noise levels stop gradient inversion"]}
 
 # Example B — biomedical effectiveness question
 User request: "does intermittent fasting help type 2 diabetes"
@@ -205,6 +206,90 @@ def _coerce_lenses(v) -> list[dict]:
     return out
 
 
+_ALLOWED_SORT = {"relevance", "citations"}
+
+
+def _coerce_int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_search_plan(v, max_tasks: int = 6) -> list[dict]:
+    """Validate the model's search_plan into a forward-only task DAG.
+
+    Canonical ids are reassigned t1..tN by position; each task's ORIGINAL id is
+    remembered so ``depends_on`` can be remapped, and a dep is kept ONLY if it
+    refers to an EARLIER task — which makes dependency cycles structurally
+    impossible. Returns [] if nothing usable (caller falls back to
+    ``_plan_from_hints``). Fields map 1:1 to ``search_and_index`` args.
+    """
+    if not isinstance(v, list):
+        return []
+    # Pass 1 — keep tasks with a real query; remember original ids for dep remap.
+    raw: list[tuple[str, dict]] = []
+    for item in v:
+        if not isinstance(item, dict):
+            continue
+        query = str(item.get("query") or "").strip()
+        if not query:
+            continue
+        raw.append((str(item.get("id") or "").strip(), item))
+        if len(raw) >= max_tasks:
+            break
+    if not raw:
+        return []
+    # original-id -> canonical-id (first occurrence wins; blanks don't map).
+    canon: dict[str, str] = {}
+    for i, (orig, _) in enumerate(raw):
+        if orig and orig not in canon:
+            canon[orig] = f"t{i + 1}"
+    out: list[dict] = []
+    valid_ids: set[str] = set()
+    for i, (orig, item) in enumerate(raw):
+        cid = f"t{i + 1}"
+        query = str(item.get("query") or "").strip()
+        sort = str(item.get("sort") or "").strip().lower()
+        if sort not in _ALLOWED_SORT:
+            sort = "relevance"
+        deps_out: list[str] = []
+        for d in (item.get("depends_on") if isinstance(item.get("depends_on"), list) else []):
+            dref = canon.get(str(d).strip(), str(d).strip())
+            if dref in valid_ids and dref != cid and dref not in deps_out:
+                deps_out.append(dref)
+        out.append({
+            "id": cid,
+            "query": query[:300],
+            "venue": (str(item.get("venue") or "").strip() or None),
+            "min_year": _coerce_int(item.get("min_year")),
+            "max_year": _coerce_int(item.get("max_year")),
+            "min_citations": _coerce_int(item.get("min_citations")),
+            "sort": sort,
+            "open_access_only": bool(item.get("open_access_only")),
+            "depends_on": deps_out,
+        })
+        valid_ids.add(cid)
+    return out
+
+
+def _plan_from_hints(hints: list[str]) -> list[dict]:
+    """Fallback: a flat, all-parallel plan derived from ``search_hints`` (no deps)."""
+    out: list[dict] = []
+    for h in hints[:6]:
+        q = str(h).strip()
+        if not q:
+            continue
+        out.append({
+            "id": f"t{len(out) + 1}",
+            "query": q[:300],
+            "venue": None, "min_year": None, "max_year": None,
+            "min_citations": None, "sort": "relevance",
+            "open_access_only": False, "depends_on": [],
+        })
+    return out
+
+
 def _coerce_spec(raw: dict) -> dict | None:
     """Validate + clamp the model's JSON into a safe spec, or None if unusable."""
     if not isinstance(raw, dict):
@@ -237,6 +322,14 @@ def _coerce_spec(raw: dict) -> dict | None:
     if include_table and not table_columns:
         include_table = False  # a table with no columns is noise
 
+    # Executable search DAG. If the model didn't emit a usable search_plan, derive
+    # a flat all-parallel one from search_hints so the compiler path always has a
+    # plan to run (and the ReAct path just ignores this key).
+    search_hints = _strlist(raw.get("search_hints"), 6)
+    search_plan = _coerce_search_plan(raw.get("search_plan"))
+    if not search_plan:
+        search_plan = _plan_from_hints(search_hints)
+
     return {
         "refined_objective": objective[:600],
         "domain_family": domain_family,
@@ -254,7 +347,8 @@ def _coerce_spec(raw: dict) -> dict | None:
         "include_table": include_table,
         "table_columns": table_columns,
         "depth": depth,
-        "search_hints": _strlist(raw.get("search_hints"), 6),
+        "search_hints": search_hints,
+        "search_plan": search_plan,
         "contested_points": _strlist(raw.get("contested_points"), 4),
     }
 
@@ -445,3 +539,93 @@ def render_spec_for_synthesis(spec: dict) -> str:
             f"{spec['appraisal_framework'].replace('_', ' ')} lens where it applies."
         )
     return "\n".join(lines)
+
+
+# ─── Joiner (LLMCompiler-style bounded replan) ────────────────────────────────
+
+_JOINER_PROMPT = """You are coordinating a parallel literature search. A plan of search tasks has run; below is the objective and each task's result: "<N> found" = papers the search SURFACED, "<M> new" = how many were newly added (the rest were already in the collection).
+
+Decide ONE of:
+- "final": coverage is adequate — proceed to write the answer.
+- "replan": there is a GENUINE gap. Emit 1–3 NEW targeted search tasks that fill ONLY that gap. NEVER repeat a query already run.
+
+Judge coverage by papers FOUND, not by "new". A task that found many papers but added few new ones is NOT a gap — it just means those papers were already collected; that is GOOD coverage, not a reason to replan. Only replan when a required sub-topic returned ~0 FOUND papers, or a distinct facet of the objective was never searched at all.
+
+Bias strongly toward "final". Extra searches cost time; replan only when a real gap is unmistakable.
+
+Output ONLY a JSON object (no prose, no code fences), exactly one of:
+{"decision": "final"}
+{"decision": "replan", "search_plan": [{"id": "r1", "query": "...", "venue": null, "min_year": null, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}]}"""
+
+
+async def join_or_replan(
+    user_query: str,
+    spec: dict,
+    task_results: dict[str, dict],
+    model: str | None = None,
+) -> dict:
+    """One bounded LLM call over STRUCTURED per-task summaries (counts + sample
+    titles — never abstracts or the transcript, so context stays small). Returns
+    ``{"decision": "final"}`` or ``{"decision": "replan", "search_plan": [...]}``.
+
+    Best-effort: any failure (no results, API error, bad JSON) resolves to
+    ``final`` so the run always proceeds to synthesis. Bills under the planner
+    source via ``_bill_planner``.
+    """
+    if not task_results:
+        return {"decision": "final"}
+
+    # Short-circuit: if EVERY task surfaced papers, coverage is adequate by
+    # construction — skip the joiner LLM call entirely (saves ~3.5s in the common
+    # case). Only when some subtopic genuinely returned ~0 found do we pay for a
+    # judgment call. `total_found` (papers surfaced) is the right signal;
+    # `indexed` (new rows) is deflated by dedup and must NOT gate this.
+    if all((r.get("total_found", 0) or 0) > 0 for r in task_results.values()):
+        return {"decision": "final"}
+
+    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
+
+    lines = [f"Objective: {(spec or {}).get('refined_objective') or user_query}"]
+    if (spec or {}).get("gap_focus"):
+        lines.append("Gap types worth covering: " + ", ".join(spec["gap_focus"]))
+    lines.append("\nSearch results so far:")
+    for tid, r in task_results.items():
+        titles = r.get("top_titles") or []
+        tl = "; ".join(str(t)[:80] for t in titles[:5])
+        found = r.get("total_found", 0)
+        new = r.get("indexed", 0)
+        lines.append(f'- [{tid}] "{r.get("query", "")}" -> {found} found / {new} new: {tl}')
+    user_content = "\n".join(lines)
+
+    client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
+    create_kwargs: dict = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _JOINER_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        "max_tokens": 1200,
+        "temperature": 0.1,
+    }
+    extras = openrouter_extra_body(model, reasoning=False)
+    if extras:
+        create_kwargs["extra_body"] = extras
+
+    try:
+        resp = await client.chat.completions.create(**create_kwargs)
+    except Exception as e:
+        logger.warning("[research-joiner] API call failed; finalizing: %s", e)
+        return {"decision": "final"}
+
+    await _bill_planner(resp, model)
+
+    try:
+        content = resp.choices[0].message.content
+    except Exception:
+        content = None
+    parsed = _parse_json(content) or {}
+    if str(parsed.get("decision") or "").strip().lower() == "replan":
+        plan = _coerce_search_plan(parsed.get("search_plan"), max_tasks=3)
+        if plan:
+            return {"decision": "replan", "search_plan": plan}
+    return {"decision": "final"}

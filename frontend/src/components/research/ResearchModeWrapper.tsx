@@ -9,13 +9,14 @@ import ResearchEditor from "./ResearchEditor";
 import ResearchChat from "./ResearchChat";
 import ReadMode from "./ReadMode";
 import PaperSearchPanel from "./PaperSearchPanel";
+import PaperGraph from "./PaperGraph";
 
 interface Props {
   projectId: string;
 }
 
 export default function ResearchModeWrapper({ projectId }: Props) {
-  const [subMode, setSubMode] = useState<"research" | "search" | "read">("research");
+  const [subMode, setSubMode] = useState<"research" | "search" | "read" | "visualize">("research");
   const [readingPaperId, setReadingPaperId] = useState<string | null>(null);
   const [highlightPaperId, setHighlightPaperId] = useState<string | null>(null);
   const { currentProjectName, researchPapers } = useEditorStore();
@@ -121,11 +122,20 @@ export default function ResearchModeWrapper({ projectId }: Props) {
         <div className="flex-1 overflow-hidden">
           <PaperSearchPanel projectId={projectId} />
         </div>
+      ) : subMode === "visualize" ? (
+        <div className="flex-1 overflow-hidden">
+          <PaperGraph projectId={projectId} />
+        </div>
       ) : (
         <div className="flex-1 overflow-hidden">
           <Group orientation="horizontal">
             <Panel defaultSize={25} minSize={15}>
-              <PaperLibrary projectId={projectId} highlightPaperId={highlightPaperId} />
+              <PaperLibrary
+                projectId={projectId}
+                highlightPaperId={highlightPaperId}
+                onOpenVisualize={() => setSubMode("visualize")}
+                onReadPaper={(id) => { setReadingPaperId(id); setSubMode("read"); }}
+              />
             </Panel>
 
             <Separator
