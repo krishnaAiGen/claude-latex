@@ -70,7 +70,7 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
           {NAV_LINKS.map(({ label, id }) => {
             const active = activeId === id;
             return (
-              <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); scrollTo(id); if (id === "team") window.dispatchEvent(new CustomEvent("sagitra:open-team")); }}
+              <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); scrollTo(id); /* Team nav temporarily disabled — restore the "sagitra:open-team" dispatch when re-enabling the Team link. */ }}
                 style={{ color: active ? "var(--ink)" : "var(--ink-3)", textDecoration: "none", fontWeight: active ? 600 : 400, borderBottom: active ? "2px solid var(--accent)" : "2px solid transparent", paddingBottom: 2, transition: "color .15s, border-color .15s" }}>
                 {label}
               </a>
