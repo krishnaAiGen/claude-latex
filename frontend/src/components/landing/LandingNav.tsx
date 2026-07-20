@@ -10,7 +10,8 @@ const NAV_LINKS = [
   { label: "Research", id: "research" },
   { label: "Writing", id: "writing" },
   { label: "Review", id: "review" },
-  { label: "Team", id: "team" },
+  // Temporarily disabled — re-enable in a few days.
+  // { label: "Team", id: "team" },
   { label: "Pricing", id: "pricing" },
 ] as const;
 
