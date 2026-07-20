@@ -88,20 +88,23 @@ export default function Founders() {
             Sagitra is the research workflow we wanted for ourselves — built by people who live in
             papers, reviews, and citations every day.
           </p>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setOpen((o) => !o)}
-            aria-expanded={open}
-            aria-controls="team-cards"
-            style={{ gap: 7 }}
-          >
-            {open ? "Hide team" : "Meet the team"}
-            <ChevronDown
-              size={15}
-              style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .3s var(--ease)" }}
-            />
-          </button>
+          {/* "Meet the team" toggle temporarily hidden — re-enable alongside the Team nav link in a few days. */}
+          {false && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setOpen((o) => !o)}
+              aria-expanded={open}
+              aria-controls="team-cards"
+              style={{ gap: 7 }}
+            >
+              {open ? "Hide team" : "Meet the team"}
+              <ChevronDown
+                size={15}
+                style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .3s var(--ease)" }}
+              />
+            </button>
+          )}
         </div>
 
         {/* Expandable team cards — grid-rows 0fr→1fr animates the height open */}
