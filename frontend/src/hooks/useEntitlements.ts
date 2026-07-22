@@ -40,7 +40,8 @@ const PRO_FEATURES = new Set<string>([
   "fix_all_comments_ai",
   "ocr_handwriting",
   "research_filters_advanced",
-  "research_pdf_fetch",
+  // NOTE: PDF fetch/attach is no longer a feature flag — available to every tier,
+  // bounded server-side by a per-plan total cap (free 10 / plus 50 / pro unlimited).
 ]);
 
 // Available to Plus and above (Free is blocked). Members also in PRO_FEATURES
@@ -105,7 +106,7 @@ export interface Entitlements {
   canEditText: boolean;    // CodeMirror editable state
   canComment: boolean;     // add/reply on comments (read still permitted always)
   canUseCollections: boolean; // see/use research collections (Paper Index, /research mentions, Research mode) — owner/editor only
-  canFetchPdfs: boolean; // fetch/attach PDFs (OpenAlex/arXiv/URL/upload) — Pro-only, gated on owner plan
+  canFetchPdfs: boolean; // can access PDF fetch/attach UI (owner/editor) — the per-plan total cap is enforced server-side
   canRunNewReview: boolean; // start Speed/Deep Review — owner-only per spec
   canCreateProject: boolean; // dashboard "New Project" button
 
@@ -130,7 +131,6 @@ export function useEntitlements(): Entitlements {
   const user = useEditorStore((s) => s.user);
   const myRole = useEditorStore((s) => s.myRole);
   const projectSource = useEditorStore((s) => s.currentProjectSource);
-  const ownerPlan = useEditorStore((s) => s.currentProjectOwnerPlan);
 
   const plan = (user?.plan ?? "free") as Plan;
   const paid = isPaid(plan);
@@ -166,13 +166,11 @@ export function useEntitlements(): Entitlements {
   // this with _require_research_access on every research read/ask endpoint.
   const canUseCollections = effectiveRole === "owner" || effectiveRole === "editor";
 
-  // PDF fetch/attach (OpenAlex/arXiv/URL/upload) is Pro-only. Gated on the OWNER's
-  // plan (collection is owner-scoped, so editors inherit it) so the UI matches the
-  // backend _require_pdf_feature. Falls back to the caller's plan before owner meta
-  // loads (owner==caller in the common case). Keep the key in sync with backend.
-  const canFetchPdfs =
-    canUseCollections &&
-    hasFeatureFor(((ownerPlan ?? plan) as Plan), "research_pdf_fetch");
+  // PDF fetch/attach (OpenAlex/arXiv/URL/upload) is available to every tier now —
+  // access is purely collection role (owner/editor). The per-plan TOTAL cap (free
+  // 10 / plus 50 / pro unlimited) is enforced server-side in _require_pdf_quota and
+  // surfaced as a 403 when the owner is at their cap.
+  const canFetchPdfs = canUseCollections;
 
   // Only the project owner can START a new Speed/Deep Review. Editors invited
   // to a review-mode project can chat with existing reviews + download PDF,

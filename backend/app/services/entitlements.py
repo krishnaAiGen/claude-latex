@@ -47,6 +47,11 @@ class PlanLimits:
     # None = unlimited; 0 = none allowed (Deep on Free is also feature-gated).
     speed_reviews_per_month: int | None
     deep_reviews_per_month: int | None
+    # Total attached research PDFs an owner may hold across ALL their projects
+    # (account-wide lifetime total, not a monthly reset). None = unlimited.
+    # Replaces the old `research_pdf_fetch` all-or-nothing feature flag: PDF
+    # attach/fetch is now available to every tier, bounded by this number.
+    pdf_limit: int | None
 
 
 PLAN_LIMITS: dict[str, PlanLimits] = {
@@ -63,6 +68,7 @@ PLAN_LIMITS: dict[str, PlanLimits] = {
         # credit-gated — runs while trial credits last.
         speed_reviews_per_month=1,
         deep_reviews_per_month=0,
+        pdf_limit=10,   # total attached PDFs, account-wide
     ),
     "plus": PlanLimits(
         monthly_credits=6000,
@@ -70,6 +76,7 @@ PLAN_LIMITS: dict[str, PlanLimits] = {
         seats_per_project=3,
         speed_reviews_per_month=5,   # per account per month (across all projects)
         deep_reviews_per_month=2,
+        pdf_limit=50,   # total attached PDFs, account-wide
     ),
     "pro": PlanLimits(
         monthly_credits=13000,
@@ -77,6 +84,7 @@ PLAN_LIMITS: dict[str, PlanLimits] = {
         seats_per_project=6,
         speed_reviews_per_month=None,   # unlimited
         deep_reviews_per_month=None,
+        pdf_limit=None,   # unlimited
     ),
     "unlimited": PlanLimits(
         monthly_credits=None,
@@ -84,6 +92,7 @@ PLAN_LIMITS: dict[str, PlanLimits] = {
         seats_per_project=None,
         speed_reviews_per_month=None,
         deep_reviews_per_month=None,
+        pdf_limit=None,
     ),
 }
 
@@ -99,7 +108,8 @@ PRO_FEATURES: frozenset[str] = frozenset({
     "fix_all_comments_ai",
     "ocr_handwriting",
     "research_filters_advanced",   # Q1/A*/SJR filters — Pro-only
-    "research_pdf_fetch",          # fetch/attach PDFs (OpenAlex/arXiv/URL/upload) — Pro-only
+    # NOTE: PDF fetch/attach is no longer a feature flag — it's available to every
+    # tier, bounded by PlanLimits.pdf_limit (free 10 / plus 50 / pro unlimited).
 })
 
 # Available to Plus and above (Free is blocked):
