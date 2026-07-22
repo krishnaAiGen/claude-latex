@@ -31,7 +31,7 @@ export default function UploadPaperModal({ projectId, onClose, onAdded }: Props)
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { canFetchPdfs } = useEntitlements();  // attaching a PDF is Pro-only
+  const { canFetchPdfs } = useEntitlements();  // PDF attach shown to owner/editor; per-plan total cap enforced server-side
 
   const canSubmit = topic.trim().length > 0 && !submitting;
 
@@ -176,7 +176,8 @@ export default function UploadPaperModal({ projectId, onClose, onAdded }: Props)
             />
           </div>
 
-          {/* PDF — attaching a PDF is Pro-only; hidden for non-entitled users. */}
+          {/* PDF — attach shown to owner/editor; the per-plan total cap is enforced
+              server-side (a 403 surfaces if the owner is at their cap). */}
           {canFetchPdfs && (
           <div style={{ marginBottom: 14 }}>
             <label style={labelStyle}>PDF</label>

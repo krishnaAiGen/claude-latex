@@ -92,22 +92,43 @@ async def _require_research_access(
         )
 
 
-async def _owner_has_pdf_feature(db: AsyncSession, project_id: str) -> bool:
-    """True when the project OWNER's plan unlocks PDF fetch/attach (Pro-only).
-    Gated on owner plan — the collection is owner-scoped, so editors inherit it —
-    mirroring how review.py/collaboration.py gate features."""
+async def _require_pdf_quota(db: AsyncSession, project_id: str) -> None:
+    """Reject a NEW PDF attach when the owner is at their plan's total PDF cap.
+
+    PDF attach/fetch is available to every tier now (not Pro-only); instead each
+    plan has a lifetime total cap (free 10 / plus 50 / pro+unlimited None). Counts
+    has_pdf rows across ALL the owner's projects (account-wide), so the cap is on
+    the owner — the collection is owner-scoped, so editors share it — mirroring how
+    review.py gates its per-account monthly caps. Raises 403 at the cap.
+
+    Call only on a genuinely new attach (paper.has_pdf is False) so overwriting or
+    re-fetching an existing PDF neither consumes a slot nor is blocked at the cap.
+    """
     project = await db.get(Project, project_id)
     owner = await db.get(User, project.user_id) if project else None
     owner_plan = owner.plan if owner else "free"
-    return entitlements.has_feature(owner_plan, "research_pdf_fetch")
-
-
-async def _require_pdf_feature(db: AsyncSession, project_id: str) -> None:
-    """Reject PDF fetch/attach for non-Pro projects. Raises 403."""
-    if not await _owner_has_pdf_feature(db, project_id):
+    limit = entitlements.limits_for(owner_plan).pdf_limit
+    if limit is None:
+        return  # unlimited (pro / unlimited)
+    owner_project_ids = select(Project.id).where(Project.user_id == project.user_id)
+    count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(ResearchPaper)
+                .where(ResearchPaper.project_id.in_(owner_project_ids))
+                .where(ResearchPaper.has_pdf.is_(True))
+            )
+        ).scalar()
+        or 0
+    )
+    if count >= limit:
         raise HTTPException(
             status_code=403,
-            detail="Fetching and attaching PDFs is a Pro feature. Upgrade to Pro to enable it.",
+            detail=(
+                f"You've reached your {limit}-PDF limit on the {owner_plan} plan. "
+                "Upgrade for more."
+            ),
         )
 
 
@@ -251,12 +272,11 @@ async def add_paper(
     # Hybrid availability: best-effort resolve (OpenAlex → arXiv) so the "Get PDF"
     # button appears immediately for newly saved papers. Never blocks the save —
     # failures just leave pdf_url null (the "Find PDFs" button can backfill later).
-    # Pro-only: skip for non-entitled owners (PDF fetch is gated), which also
-    # avoids wasted OpenAlex/arXiv calls.
+    # Available to every tier now (PDF attach is capped, not gated), so resolve
+    # unconditionally.
     pdf_url = None
     try:
-        if await _owner_has_pdf_feature(db, project_id):
-            pdf_url = await _resolve_pdf(body.doi, body.title)
+        pdf_url = await _resolve_pdf(body.doi, body.title)
     except Exception:
         pdf_url = None
 
@@ -390,10 +410,11 @@ async def upload_paper_pdf(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_research_editor(db, project_id, user["id"])
-    await _require_pdf_feature(db, project_id)
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
+    if not paper.has_pdf:
+        await _require_pdf_quota(db, project_id)
 
     data = await file.read()
     if not data:
@@ -426,12 +447,12 @@ async def fetch_paper_pdf(
     identically.
     """
     await _require_research_editor(db, project_id, user["id"])
-    await _require_pdf_feature(db, project_id)
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
     if paper.has_pdf:
         return {"status": "exists", "has_pdf": True}
+    await _require_pdf_quota(db, project_id)
 
     pdf_url = (paper.pdf_url or "").strip()
     if not (is_openalex_content_url(pdf_url) or is_arxiv_pdf_url(pdf_url)):
@@ -473,10 +494,11 @@ async def fetch_paper_pdf_from_url(
     same S3 key as every other path, so Read/highlight/RAG work identically.
     """
     await _require_research_editor(db, project_id, user["id"])
-    await _require_pdf_feature(db, project_id)
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
+    if not paper.has_pdf:
+        await _require_pdf_quota(db, project_id)
 
     url = _normalize_pdf_url(body.url)
     if not url:
@@ -513,8 +535,9 @@ async def refresh_pdf_availability(
     one free batch call; the remaining no-DOI papers fall back to a title search,
     bounded per request to keep the call count modest.
     """
+    # Availability discovery only — populates pdf_url so "Get PDF" appears where a
+    # downloadable PDF exists. Doesn't attach a PDF, so it's not quota-gated.
     await _require_research_editor(db, project_id, user["id"])
-    await _require_pdf_feature(db, project_id)
 
     rows = (
         await db.execute(

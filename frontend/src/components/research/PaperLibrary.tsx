@@ -94,7 +94,7 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
   // re-running once the resolvable papers are handled (no-PDF rows stay stable).
   const autoResolveSigRef = useRef("");
   useEffect(() => {
-    if (!canFetchPdfs) return; // Pro-only; skip the availability call otherwise (backend 403s).
+    if (!canFetchPdfs) return; // owner/editor only — skip for roles without collection access.
     const pending = researchPapers.filter((p) => !p.has_pdf && !p.pdf_url && (p.doi || p.title));
     if (pending.length === 0) return;
     const sig = `${pending.length}:${pending.slice(0, 3).map((p) => p.id).join(",")}`;
@@ -472,7 +472,6 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
               onOpenRead={p.has_pdf && onReadPaper ? () => onReadPaper(p.id) : undefined}
               onFetchPdf={canFetchPdfs ? () => handleFetchPdf(p) : undefined}
               onManualPdf={canFetchPdfs ? () => setAttachPaper(p) : undefined}
-              pdfLocked={canMutate && !canFetchPdfs}
               canMutate={canMutate}
               mutateTooltip={mutateTooltip}
             />
@@ -495,7 +494,7 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
         <span>{pinnedCount} pinned · {pdfCount} with PDF</span>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {findResult && <span style={{ color: "var(--ink-4)" }}>{findResult}</span>}
-          {canFetchPdfs ? (
+          {canFetchPdfs && (
             <button
               className="btn ghost sm"
               onClick={handleFindPdfs}
@@ -505,16 +504,7 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
               {findingPdfs ? <Loader2 size={11} className="animate-spin" /> : <FileSearch size={11} />}
               {findingPdfs ? "Finding…" : "Find PDFs"}
             </button>
-          ) : canMutate ? (
-            <button
-              className="btn ghost sm"
-              onClick={() => { window.location.href = "/billing"; }}
-              title="Fetching PDFs is a Pro feature. Upgrade to fetch and attach PDFs."
-              style={{ opacity: 0.7 }}
-            >
-              <Lock size={11} /> Find PDFs
-            </button>
-          ) : null}
+          )}
           <button className="btn ghost sm" onClick={loadPapers}><RefreshCw size={11} /> Refresh</button>
         </div>
       </div>
