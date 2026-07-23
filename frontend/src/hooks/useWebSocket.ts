@@ -869,6 +869,7 @@ export function useWebSocket() {
         type: "research_chat_message",
         content,
         model: model || useEditorStore.getState().selectedModel,
+        data_source: useEditorStore.getState().researchDataSource,
       };
       if (editorContent) payload.editor_content = editorContent;
       if (paperId) payload.paper_id = paperId;

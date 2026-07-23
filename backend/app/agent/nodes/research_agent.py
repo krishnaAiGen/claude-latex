@@ -27,6 +27,7 @@ from app.services.paper_search import (
     search_semantic_scholar_bulk,
     search_openalex_bulk,
     search_google_scholar,
+    search_patents,
     enrich_with_abstracts_oa_first,
     _merge_dedup_papers,
 )
@@ -55,6 +56,10 @@ logger = logging.getLogger("agent.research")
 # ContextVars — each async task gets its own isolated copy (safe for concurrent users)
 _current_project_id_ctx: ContextVar[str] = ContextVar("research_project_id", default="")
 _rlog_ctx: ContextVar[ResearchLogger | None] = ContextVar("research_rlog", default=None)
+# Data source for the run: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
+# (Google Patents). Set once per run in run_research_agent; read in _run_search_task
+# to route the search. A ContextVar so concurrent users' runs stay isolated.
+_data_source_ctx: ContextVar[str] = ContextVar("research_data_source", default="papers")
 
 import asyncio as _asyncio
 
@@ -518,7 +523,13 @@ async def _run_search_task(
     # acronyms AND full names). GS returns no abstracts, so we enrich them OpenAlex-first
     # (fast ~10 RPS gate; SS match only for the residue). GS `num` caps at 20/page.
     _t_search = time.monotonic()
-    if venue:
+    if _data_source_ctx.get() == "patent":
+        # Patent mode → Google Patents (snippet-only; no venue/citations/OpenAlex).
+        papers = await _asyncio.to_thread(
+            search_patents, query, min(num_results, 100), min_year, max_year,
+            "new" if sort == "citations" else "relevance",
+        )
+    elif venue:
         papers = await _asyncio.to_thread(
             search_google_scholar, query, min(num_results, 20), venue, min_year, max_year, offset,
         )
@@ -602,6 +613,7 @@ async def _run_search_task(
             "paper_type": None,
             "core_rank": None,
             "added_by": "ai",
+            "source": p.get("source"),  # "patent" for Google Patents; None for papers
         }
         for p in new_papers
     ]
@@ -622,10 +634,18 @@ async def _run_search_task(
                     pg_insert(ResearchPaper)
                     .values(raw_rows)
                     .on_conflict_do_nothing(index_elements=["project_id", "title"])
+                    .returning(ResearchPaper.id)
                 )
+                # Count the ids actually returned — the true number of NEW rows
+                # (ON CONFLICT DO NOTHING omits conflicts). We can't use
+                # result.rowcount: psycopg3 reports -1 ("unknown") for this
+                # statement shape, and `rowcount or 0` lets that -1 through (only
+                # None/0 are caught) — that's what surfaced "Added -1 new papers"
+                # and drove the session paper-budget counter negative.
                 result = await db.execute(stmt)
+                inserted = len(result.fetchall())
                 await db.commit()
-                return result.rowcount or 0
+                return inserted
 
         indexed = await with_deadlock_retry(_do_insert)
     _insert_secs = time.monotonic() - _t_insert
@@ -1375,6 +1395,15 @@ async def _run_research_compiler(
                 )
             if replans >= settings.research_compiler_max_replans:
                 break
+            # Join step — evaluate coverage of what the parallel searches surfaced
+            # and decide whether to run another wave. Surface it so the UI shows
+            # this phase instead of appearing to stall between searches and answer.
+            await _send_status(
+                "Joining",
+                f"Evaluating coverage of {len(per_task)} searches "
+                f"({_session_indexed_count.get(project_id, 0)} papers so far)...",
+                "var(--accent-2)",
+            )
             decision = await join_or_replan(user_instruction, spec, per_task, model=planner_model)
             if not decision or decision.get("decision") != "replan":
                 break
@@ -1383,7 +1412,11 @@ async def _run_research_compiler(
                 break
             replans += 1
             rlog.log_phase("compiler_replan", planner_model, details=f"new_tasks={len(plan)}")
-            await _send_status("Searching", "Filling a coverage gap...", "var(--accent-2)")
+            await _send_status(
+                "Searching",
+                f"Iteration {replans + 1}: filling a coverage gap with {len(plan)} more searches...",
+                "var(--accent-2)",
+            )
     except _AnswerNowRequested:
         rlog.log_phase("answer_now_handoff", model_name, details="compiler")
         rlog.close()
@@ -1408,6 +1441,14 @@ async def _run_research_compiler(
     rlog.log_phase(
         "synthesis", SYNTH_MODEL if is_hybrid else model_name,
         details=f"new_papers={len(all_summaries)} queries={len(queries_run)} replans={replans}",
+    )
+    # Surface the synthesis phase — the final answer streams as agent_message_delta
+    # (which doesn't clear tool steps), so without this the UI shows searches then a
+    # silent gap while the write happens.
+    await _send_status(
+        "Synthesis",
+        f"Writing the analysis from {len(all_summaries)} papers...",
+        "var(--accent-2)",
     )
     if is_hybrid:
         final_content = await synthesize_with_v4_flash(user_content=synth_user, ws=ws, rlog=rlog)
@@ -1435,6 +1476,7 @@ async def run_research_agent(
     editor_content: str | None = None,
     chat_history: list | None = None,
     deep_research: bool | None = None,
+    data_source: str | None = None,
 ) -> dict:
     """Run the unified research agent and return response.
 
@@ -1442,6 +1484,9 @@ async def run_research_agent(
     sequential ReAct loop (thorough, higher step ceiling) with the SELECTED model,
     regardless of which model it is. None (older clients) → fall back to detecting
     deep mode from the V4-Pro model id.
+
+    ``data_source``: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
+    (Google Patents). Works in BOTH modes — normal (compiler) and deep (ReAct).
     """
     clear_cancel_flag(project_id)
     clear_answer_now_flag(project_id)
@@ -1449,6 +1494,8 @@ async def run_research_agent(
     _session_indexed_ids[project_id] = []
     _reset_citation_registry(project_id)
     _current_project_id_ctx.set(project_id)
+    data_source = "patent" if data_source == "patent" else "papers"
+    _data_source_ctx.set(data_source)
     rlog = ResearchLogger(project_id, user_instruction)
     _rlog_ctx.set(rlog)
 
@@ -1558,7 +1605,8 @@ async def run_research_agent(
         # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.
         planner_model = SYNTH_MODEL if is_hybrid else model_name
         spec = await generate_response_spec(
-            user_instruction, chat_history, collection_hint, model=planner_model
+            user_instruction, chat_history, collection_hint, model=planner_model,
+            data_source=data_source,
         )
     except Exception:
         logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
