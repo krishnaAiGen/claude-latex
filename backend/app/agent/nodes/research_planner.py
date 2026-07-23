@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 from openai import AsyncOpenAI
 
@@ -23,6 +24,10 @@ from app.services.openrouter_extras import openrouter_extra_body
 # so this module (and its pure helpers) load without the DB engine.
 
 logger = logging.getLogger("agent.research.planner")
+
+# CORE-style quality-tier labels ("A*", "A+", "A", "B", "C") are NOT resolvable
+# venues — they must be expanded into concrete venue names, never passed as venue=.
+_TIER_LABEL_RE = re.compile(r"^[A-C][+*]?$", re.IGNORECASE)
 
 _ALLOWED_FORMATS = {
     "narrative_review", "grouped_summary", "comparison_table", "annotated_list",
@@ -137,7 +142,7 @@ Output ONLY a single JSON object (no prose, no markdown, no code fences), with k
 - table_columns: array of column names (≤6, only if include_table).
 - depth: one of "brief", "standard", "comprehensive".
 - search_hints: array of short search strings (≤6); where useful, name field-specific venues/databases (e.g. PubMed/Cochrane, arXiv/ACL, JSTOR/MLA, PhilPapers).
-- search_plan: array (≤6) of executable search TASKS for PARALLEL execution, each {"id": "t1", "query": <string>, "venue": <exact venue name or null>, "min_year": <int or null>, "max_year": <int or null>, "min_citations": <int or null>, "sort": "relevance" or "citations", "depends_on": [<ids of EARLIER tasks>]}. One task per DISTINCT sub-topic/facet of the objective. STRONGLY prefer independent tasks (depends_on: []) so they run concurrently. Use depends_on ONLY when a task genuinely needs an earlier task's result — then you may reference it inside the query via a ${t1.top_title} or ${t1.top_venue} placeholder. These are the concrete, executable form of search_hints.
+- search_plan: array (≤6) of executable search TASKS for PARALLEL execution, each {"id": "t1", "query": <string>, "venue": <exact venue name or null>, "min_year": <int or null>, "max_year": <int or null>, "min_citations": <int or null>, "sort": "relevance" or "citations", "depends_on": [<ids of EARLIER tasks>]}. One task per DISTINCT sub-topic/facet of the objective. STRONGLY prefer independent tasks (depends_on: []) so they run concurrently. Use depends_on ONLY when a task genuinely needs an earlier task's result — then you may reference it inside the query via a ${t1.top_title} or ${t1.top_venue} placeholder. These are the concrete, executable form of search_hints. VENUE RULE: if the user names a specific conference or journal (e.g. "from NeurIPS", "in ICML", "CVPR papers"), set "venue" to that venue on EVERY relevant task — the acronym alone is fine (the search backend resolves it) — and DO NOT put the venue name in the query string. If the user instead asks for a QUALITY TIER or category rather than a named venue (e.g. "A*/A conferences", "top-tier venues", "the best ML conferences"), EXPAND it into MULTIPLE tasks — one per representative top venue in that field (ML/AI: NeurIPS, ICML, ICLR, AAAI; NLP: ACL, EMNLP, NAACL; vision: CVPR, ICCV, ECCV; security: CCS, USENIX Security, NDSS, IEEE S&P; data mining: KDD, WWW, SIGIR) — each task with its OWN concrete "venue". NEVER use a tier label like "A*", "A", or "top-tier" as a "venue" value (the search backend cannot resolve it). If no venue is named, leave "venue": null.
 - contested_points: array (≤4) of specific debates/disagreements to check for; [] if the topic is not contested.
 
 Conventions cheat-sheet (use to calibrate PASS 1 and PASS 4):
@@ -492,6 +497,25 @@ def render_objective_for_loop(spec: dict) -> str:
         parts.append(
             "Suggested starting searches (adapt as needed):\n"
             + "\n".join(f"  - {h}" for h in spec["search_hints"])
+        )
+    # Surface any venue the planner attached to a search task so the ReAct loop
+    # passes venue= to search_and_index (SS honours it; leaving it in the query
+    # string does NOT filter). Distinct, order-preserving. Tier labels ("A*", "A",
+    # "top-tier") are NOT resolvable venues — the planner is told to expand a tier
+    # into concrete venues; drop any that slip through so we never mislead the loop
+    # into passing an unresolvable venue= that returns nothing.
+    venues: list[str] = []
+    for t in spec.get("search_plan") or []:
+        v = (t.get("venue") or "").strip()
+        if not v or v in venues:
+            continue
+        if _TIER_LABEL_RE.match(v) or v.lower() in {"top-tier", "top tier", "top venues"}:
+            continue
+        venues.append(v)
+    if venues:
+        parts.append(
+            "Venue filter (pass as the `venue` argument to search_and_index — NOT in the "
+            "query text): " + ", ".join(venues)
         )
     if spec.get("contested_points"):
         parts.append(

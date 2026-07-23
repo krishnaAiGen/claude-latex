@@ -494,22 +494,38 @@ async def _run_search_task(
     # SS wait instead of queuing behind it — that overlap is what makes the
     # compiler's parallel searches actually parallel. OpenAlex only ADDS coverage;
     # SS wins on dedup collisions. Either source failing degrades gracefully.
+    #
+    # EXCEPTION — venue-filtered searches: SS honours the `venue` filter (its native
+    # API param; verified to work with acronyms like "NeurIPS"/"ICML"), but OpenAlex
+    # IGNORES venue and would return UNFILTERED papers that pollute the collection
+    # with non-venue results. So when a venue is set we query SS ONLY. SS alone
+    # returns ample results for real venues (14k+ for NeurIPS), and its call is still
+    # covered by the existing 1.1s `_ss_throttle` — no extra sleep needed.
     _t_search = time.monotonic()
-    ss_res, oa_res = await _asyncio.gather(
-        search_semantic_scholar_bulk(
+    if venue:
+        ss_res = await search_semantic_scholar_bulk(
             query, venue=venue, min_year=min_year, max_year=max_year,
             sort=sort, open_access_only=open_access_only,
             limit=min(num_results, 100), offset=offset,
-        ),
-        search_openalex_bulk(
-            query, venue=venue, min_year=min_year, max_year=max_year,
-            sort=sort, open_access_only=open_access_only,
-            limit=min(num_results, 100), offset=offset,
-        ),
-        return_exceptions=True,
-    )
-    ss_papers = ss_res if isinstance(ss_res, list) else []
-    oa_papers = oa_res if isinstance(oa_res, list) else []
+        )
+        ss_papers = ss_res if isinstance(ss_res, list) else []
+        oa_papers = []
+    else:
+        ss_res, oa_res = await _asyncio.gather(
+            search_semantic_scholar_bulk(
+                query, venue=venue, min_year=min_year, max_year=max_year,
+                sort=sort, open_access_only=open_access_only,
+                limit=min(num_results, 100), offset=offset,
+            ),
+            search_openalex_bulk(
+                query, venue=venue, min_year=min_year, max_year=max_year,
+                sort=sort, open_access_only=open_access_only,
+                limit=min(num_results, 100), offset=offset,
+            ),
+            return_exceptions=True,
+        )
+        ss_papers = ss_res if isinstance(ss_res, list) else []
+        oa_papers = oa_res if isinstance(oa_res, list) else []
     papers = _merge_dedup_papers(ss_papers, oa_papers)
     _search_secs = time.monotonic() - _t_search
     if not papers:
@@ -887,7 +903,7 @@ Respecting user constraints:
 - PAPER TYPE: If the user says "only surveys", include "survey review" in queries. If "no surveys / only original research", add "experimental results" to queries and avoid survey keywords.
 - TOPIC EXCLUSION: If the user says "not about X" or "avoid X", craft queries that don't surface X and skip papers whose title/abstract clearly belongs to the excluded topic.
 - COLLECTION RESET: If the user says "start fresh", "clear collection", or "switch topics", use remove_papers_from_collection (bulk) to remove irrelevant papers before searching. If >20 papers exist, confirm first.
-- VENUE FILTER: Use venue= with exact Semantic Scholar venue names — NeurIPS, ICML, ICLR, AAAI, CCS, CVPR, USENIX, NDSS, "IEEE S&P". This is a native SS API filter. Do NOT put venue names in the query string.
+- VENUE FILTER: Use venue= with exact Semantic Scholar venue names — NeurIPS, ICML, ICLR, AAAI, CCS, CVPR, USENIX, NDSS, "IEEE S&P". This is a native SS API filter. Do NOT put venue names in the query string. If the user asks for a QUALITY TIER instead of a named venue (e.g. "A*/A conferences", "top-tier venues", "the best ML conferences"), EXPAND it yourself into the specific top venues for that field and issue ONE venue= search per venue (ML/AI → NeurIPS, ICML, ICLR, AAAI; NLP → ACL, EMNLP, NAACL; vision → CVPR, ICCV, ECCV; security → CCS, USENIX Security, NDSS, "IEEE S&P"). NEVER pass a tier label like "A*" or "top-tier" as venue= — the API cannot resolve it.
 - SORTING: Use sort="citations" for influential/foundational/highly-cited papers. Use sort="relevance" (default) otherwise.
 - PDF FILTER: Use open_access_only=True when user asks for papers they can read or papers with available PDFs.
 - PAGINATION: Use offset=50 to fetch the next batch from the same query. Maximum 2 pages per query (offset=0 then offset=50).
