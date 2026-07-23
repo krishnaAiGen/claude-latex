@@ -573,7 +573,9 @@ Decide ONE of:
 - "final": coverage is adequate — proceed to write the answer.
 - "replan": there is a GENUINE gap. Emit 1–3 NEW targeted search tasks that fill ONLY that gap. NEVER repeat a query already run.
 
-Judge coverage by papers FOUND, not by "new". A task that found many papers but added few new ones is NOT a gap — it just means those papers were already collected; that is GOOD coverage, not a reason to replan. Only replan when a required sub-topic returned ~0 FOUND papers, or a distinct facet of the objective was never searched at all.
+Each task lists its top papers with venue, citation count, and a short abstract snippet — use them to judge whether the surfaced papers are actually ON-TOPIC and relevant to the objective, not just how many were found.
+
+Judge coverage by papers FOUND, not by "new". A task that found many papers but added few new ones is NOT a gap — it just means those papers were already collected; that is GOOD coverage, not a reason to replan. Only replan when a required sub-topic returned ~0 FOUND papers, a distinct facet of the objective was never searched at all, or the surfaced papers are clearly OFF-TOPIC for a required facet.
 
 Bias strongly toward "final". Extra searches cost time; replan only when a real gap is unmistakable.
 
@@ -588,8 +590,9 @@ async def join_or_replan(
     task_results: dict[str, dict],
     model: str | None = None,
 ) -> dict:
-    """One bounded LLM call over STRUCTURED per-task summaries (counts + sample
-    titles — never abstracts or the transcript, so context stays small). Returns
+    """One bounded LLM call over STRUCTURED per-task summaries (counts + top papers
+    with venue/citations/short abstract snippet — enough to judge relevance, but
+    capped so context stays small; never the full transcript). Returns
     ``{"decision": "final"}`` or ``{"decision": "replan", "search_plan": [...]}``.
 
     Best-effort: any failure (no results, API error, bad JSON) resolves to
@@ -614,11 +617,23 @@ async def join_or_replan(
         lines.append("Gap types worth covering: " + ", ".join(spec["gap_focus"]))
     lines.append("\nSearch results so far:")
     for tid, r in task_results.items():
-        titles = r.get("top_titles") or []
-        tl = "; ".join(str(t)[:80] for t in titles[:5])
         found = r.get("total_found", 0)
         new = r.get("indexed", 0)
-        lines.append(f'- [{tid}] "{r.get("query", "")}" -> {found} found / {new} new: {tl}')
+        lines.append(f'- [{tid}] "{r.get("query", "")}" -> {found} found / {new} new:')
+        top_papers = r.get("top_papers")
+        if top_papers:
+            # Show top papers WITH content so the joiner can judge relevance/quality,
+            # not just count. venue + citations + a short abstract snippet.
+            for p in top_papers[:5]:
+                snip = (p.get("snippet") or "").strip()
+                lines.append(
+                    f'    • {str(p.get("title",""))[:90]} '
+                    f'({p.get("venue") or "?"}, {p.get("citations", 0)} cit)'
+                    + (f': {snip}' if snip else '')
+                )
+        else:  # backward-compat: titles-only
+            for t in (r.get("top_titles") or [])[:5]:
+                lines.append(f'    • {str(t)[:90]}')
     user_content = "\n".join(lines)
 
     client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)

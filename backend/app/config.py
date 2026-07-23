@@ -172,10 +172,12 @@ class Settings(BaseSettings):
     # ReAct behavior (verbatim fallback), so it can be A/B'd dev-on / prod-off.
     # Requires research_planner_enabled (the planner emits the search_plan).
     research_compiler_enabled: bool = False
-    # Max join→replan cycles after the first wave. Event-triggered (only fires on a
-    # genuine coverage gap). 1 keeps the common case at exactly 2 LLM calls; 2 gives
-    # exploratory queries a second adaptive pass at the cost of one more round-trip.
-    research_compiler_max_replans: int = 1
+    # Max join→replan cycles after the first wave (the outer-loop "M" ceiling).
+    # Event-triggered: the joiner only replans on a genuine coverage gap and is biased
+    # toward "final", so this is a CEILING rarely reached, not a target. 2 gives
+    # exploratory/complex queries up to two adaptive passes (≈3 waves worst case)
+    # while keeping the common case fast; 1 was effectively one-shot (often 0 replans).
+    research_compiler_max_replans: int = 5
 
     # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
     # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted

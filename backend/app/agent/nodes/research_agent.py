@@ -26,6 +26,8 @@ from app.models.research import ResearchPaper
 from app.services.paper_search import (
     search_semantic_scholar_bulk,
     search_openalex_bulk,
+    search_google_scholar,
+    enrich_with_abstracts_oa_first,
     _merge_dedup_papers,
 )
 from app.agent.research_logger import ResearchLogger
@@ -76,6 +78,20 @@ _answer_now_flags: dict[str, _asyncio.Event] = {}
 # whose __name__ matches the existing string check, routing it through the
 # same handler as the hard-limit case.
 _SOFT_LIMIT_MSG = "Sorry, need more steps to process this request."
+
+# Deep Research is a MODE (not a model): it runs the sequential ReAct loop —
+# thorough, higher step ceiling — using WHATEVER model the user selected, while
+# normal mode may use the parallel LLMCompiler (fast). The client signals the mode
+# with an explicit `deep_research` flag. For older clients that don't send it yet,
+# we fall back to the V4-Pro model id, since today's UI toggle sets the model to
+# v4-pro for deep (see frontend ResearchChat.tsx `isDeepResearch`).
+DEEP_RESEARCH_FALLBACK_MODELS = {"deepseek/deepseek-v4-pro"}
+# ReAct graph recursion ceilings. Each ReAct cycle = 2 graph steps (LLM + tool),
+# so 50 ≈ ~24 tool rounds. It's a CEILING, not a target — the 50-paper budget
+# usually stops the loop far sooner; the higher deep ceiling just gives complex
+# queries room. Normal queries keep the tighter ceiling.
+_REACT_RECURSION_LIMIT = 20
+_REACT_RECURSION_LIMIT_DEEP = 50
 
 
 class GraphRecursionError(Exception):
@@ -495,21 +511,25 @@ async def _run_search_task(
     # compiler's parallel searches actually parallel. OpenAlex only ADDS coverage;
     # SS wins on dedup collisions. Either source failing degrades gracefully.
     #
-    # EXCEPTION — venue-filtered searches: SS honours the `venue` filter (its native
-    # API param; verified to work with acronyms like "NeurIPS"/"ICML"), but OpenAlex
-    # IGNORES venue and would return UNFILTERED papers that pollute the collection
-    # with non-venue results. So when a venue is set we query SS ONLY. SS alone
-    # returns ample results for real venues (14k+ for NeurIPS), and its call is still
-    # covered by the existing 1.1s `_ss_throttle` — no extra sleep needed.
+    # EXCEPTION — venue-filtered searches go through GOOGLE SCHOLAR, not SS/OpenAlex.
+    # SS's venue filter works for major CS conferences but is brittle on the long tail
+    # (journals needing exact names, workshops), and OpenAlex ignores venue entirely.
+    # Google Scholar's `source:"<venue>"` operator is far more forgiving (accepts
+    # acronyms AND full names). GS returns no abstracts, so we enrich them OpenAlex-first
+    # (fast ~10 RPS gate; SS match only for the residue). GS `num` caps at 20/page.
     _t_search = time.monotonic()
     if venue:
-        ss_res = await search_semantic_scholar_bulk(
-            query, venue=venue, min_year=min_year, max_year=max_year,
-            sort=sort, open_access_only=open_access_only,
-            limit=min(num_results, 100), offset=offset,
+        papers = await _asyncio.to_thread(
+            search_google_scholar, query, min(num_results, 20), venue, min_year, max_year, offset,
         )
-        ss_papers = ss_res if isinstance(ss_res, list) else []
-        oa_papers = []
+        if papers:
+            papers = await enrich_with_abstracts_oa_first(papers)
+            # We filtered on `venue` via GS `source:"…"`, so that IS the venue —
+            # stamp it deterministically. GS's own venue parse is noisy (bare hosts
+            # like "openreview.net") and an OpenAlex title match can point at a
+            # different-venue version, so neither is trustworthy for the label here.
+            for p in papers:
+                p["venue"] = venue
     else:
         ss_res, oa_res = await _asyncio.gather(
             search_semantic_scholar_bulk(
@@ -526,7 +546,7 @@ async def _run_search_task(
         )
         ss_papers = ss_res if isinstance(ss_res, list) else []
         oa_papers = oa_res if isinstance(oa_res, list) else []
-    papers = _merge_dedup_papers(ss_papers, oa_papers)
+        papers = _merge_dedup_papers(ss_papers, oa_papers)
     _search_secs = time.monotonic() - _t_search
     if not papers:
         await _send_status("Search", "No papers found", "var(--err)")
@@ -1234,7 +1254,20 @@ async def _execute_search_plan(
             # joiner replan spuriously on overlapping/follow-up queries.
             "total_found": r.get("total_found", 0),
             "indexed": r.get("indexed", 0),
+            # Top-5 papers WITH content (venue, citations, abstract snippet) so the
+            # joiner can judge whether the surfaced papers are actually on-topic and
+            # meet the objective — not just count them. Snippet capped to keep the
+            # joiner call cheap. `top_titles` kept for backward-compat / logging.
             "top_titles": [p.get("title", "") for p in papers[:5]],
+            "top_papers": [
+                {
+                    "title": p.get("title", ""),
+                    "venue": p.get("venue", ""),
+                    "citations": p.get("citations", 0),
+                    "snippet": (p.get("abstract") or "")[:300],
+                }
+                for p in papers[:5]
+            ],
         }
     return all_summaries, per_task
 
@@ -1401,8 +1434,15 @@ async def run_research_agent(
     model: str | None = None,
     editor_content: str | None = None,
     chat_history: list | None = None,
+    deep_research: bool | None = None,
 ) -> dict:
-    """Run the unified research agent and return response."""
+    """Run the unified research agent and return response.
+
+    ``deep_research``: explicit mode flag from the client. True → force the
+    sequential ReAct loop (thorough, higher step ceiling) with the SELECTED model,
+    regardless of which model it is. None (older clients) → fall back to detecting
+    deep mode from the V4-Pro model id.
+    """
     clear_cancel_flag(project_id)
     clear_answer_now_flag(project_id)
     _session_indexed_count[project_id] = 0
@@ -1414,6 +1454,9 @@ async def run_research_agent(
 
     model_name = model or settings.research_tool_model
     is_hybrid = (model_name == HYBRID_MODEL_ID)
+    # Deep Research → always the sequential ReAct loop (never the compiler), on the
+    # SELECTED model. Prefer the explicit client flag; fall back to the V4-Pro id.
+    is_deep = bool(deep_research) if deep_research is not None else (model_name in DEEP_RESEARCH_FALLBACK_MODELS)
     # In hybrid mode, the ReAct loop is driven by Gemini Flash (cheap routing);
     # a separate V4 Flash call at the end writes the user-facing answer.
     # loop_model is the id that gets billed for every AI message produced by
@@ -1490,7 +1533,7 @@ async def run_research_agent(
 
     loop_prompt = LOOP_SYSTEM_PROMPT if is_hybrid else SYSTEM_PROMPT
     react_agent = create_react_agent(llm, tools=TOOLS, prompt=SystemMessage(content=loop_prompt))
-    agent_config = {"recursion_limit": 20}
+    agent_config = {"recursion_limit": _REACT_RECURSION_LIMIT_DEEP if is_deep else _REACT_RECURSION_LIMIT}
 
     # Get WebSocket for streaming
     ws = None
@@ -1539,7 +1582,9 @@ async def run_research_agent(
     # sequential ReAct loop entirely: execute the planned searches in parallel
     # (no LLM between them), optionally join/replan, then synthesize once. Falls
     # through to the ReAct loop below on any other condition (zero regression).
-    if settings.research_compiler_enabled and spec and spec.get("search_plan"):
+    # Deep Research (is_deep) always takes the ReAct path — never the compiler —
+    # so complex queries get the thorough, higher-ceiling sequential loop.
+    if settings.research_compiler_enabled and not is_deep and spec and spec.get("search_plan"):
         if existing_papers:
             existing_block = (
                 f"Already indexed in this collection ({len(existing_papers)} papers). "
