@@ -731,3 +731,79 @@ async def enrich_with_abstracts(papers: list[dict]) -> list[dict]:
     if (_tl := _tool_logger_ctx.get()):
         _tl.log_enrich_summary(enriched, len(papers))
     return papers
+
+
+async def _oa_abstract_by_title(title: str) -> dict | None:
+    """OpenAlex lookup by TITLE (not DOI) → {abstract, venue, doi}. Used to enrich
+    Google Scholar results, which carry no abstract and often no clean DOI. Gated by
+    the fast ``_oa_throttle`` (~10 RPS), so bulk enrichment here avoids the SS 1 RPS
+    bottleneck. Returns None on miss / no abstract."""
+    if not title:
+        return None
+    params: dict = {"search": title, "per-page": 1, "select": _OA_SELECT}
+    if settings.openalex_api_key:
+        params["api_key"] = settings.openalex_api_key
+    try:
+        await _oa_throttle()
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                _OA_WORKS_URL, params=params,
+                headers={"User-Agent": "academic-os/1.0 (mailto:support@sagitra.com)"},
+            )
+            resp.raise_for_status()
+            results = resp.json().get("results", [])
+    except Exception as e:
+        logger.warning("[OA-title] lookup failed for '%s': %s", title[:50], e)
+        return None
+    if not results:
+        return None
+    w = _oa_map_work(results[0])  # reuse the standard mapper (abstract, venue, doi, …)
+    if not w.get("abstract"):
+        return None
+    return {"abstract": w["abstract"], "venue": w.get("venue", ""), "doi": w.get("doi", "")}
+
+
+async def enrich_with_abstracts_oa_first(papers: list[dict]) -> list[dict]:
+    """OpenAlex-FIRST abstract enrichment for Google-Scholar (venue) results.
+
+    Pass 1: OpenAlex by DOI (if present) then by title — all in parallel behind the
+    fast ~10 RPS OpenAlex gate. Pass 2: for the few still missing an abstract, fall
+    back to a Semantic Scholar title match (the slow 1 RPS gate, but only for the
+    residue). This keeps venue-search enrichment ~10x cheaper than SS-first while
+    preserving SS as a coverage backstop. Mutates and returns ``papers``.
+    """
+    if not papers:
+        return papers
+
+    async def _oa_one(p: dict) -> dict | None:
+        doi = p.get("doi") or (p["link"] if "doi.org/" in (p.get("link") or "") else None)
+        r = await fetch_abstract_openalex(doi, p.get("title", "")) if doi else None
+        if not (r and r.get("abstract")):
+            r = await _oa_abstract_by_title(p.get("title", ""))
+        return r
+
+    oa_results = await asyncio.gather(*[_oa_one(p) for p in papers])
+    for p, r in zip(papers, oa_results):
+        if r:
+            if r.get("abstract"):
+                p["abstract"] = r["abstract"]
+            # Only fill venue if GS gave none — do NOT overwrite, because an OpenAlex
+            # title match can resolve to a DIFFERENT-venue version of the paper.
+            if r.get("venue") and not p.get("venue"):
+                p["venue"] = r["venue"]
+            if r.get("doi") and not p.get("doi"):
+                p["doi"] = r["doi"]
+
+    # SS fallback only for the residue (bounded — most are filled by OpenAlex above).
+    missing = [p for p in papers if not p.get("abstract")]
+    if missing:
+        ss_results = await asyncio.gather(*[fetch_abstract(p["title"]) for p in missing])
+        for p, r in zip(missing, ss_results):
+            if r and r.get("abstract"):
+                p["abstract"] = r["abstract"]
+            if r and r.get("doi") and not p.get("doi"):
+                p["doi"] = r["doi"]
+
+    enriched = sum(1 for p in papers if p.get("abstract"))
+    logger.info("[venue-enrich] OpenAlex-first filled %d/%d abstracts", enriched, len(papers))
+    return papers

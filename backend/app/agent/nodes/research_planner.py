@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 from openai import AsyncOpenAI
 
@@ -23,6 +24,10 @@ from app.services.openrouter_extras import openrouter_extra_body
 # so this module (and its pure helpers) load without the DB engine.
 
 logger = logging.getLogger("agent.research.planner")
+
+# CORE-style quality-tier labels ("A*", "A+", "A", "B", "C") are NOT resolvable
+# venues — they must be expanded into concrete venue names, never passed as venue=.
+_TIER_LABEL_RE = re.compile(r"^[A-C][+*]?$", re.IGNORECASE)
 
 _ALLOWED_FORMATS = {
     "narrative_review", "grouped_summary", "comparison_table", "annotated_list",
@@ -137,7 +142,7 @@ Output ONLY a single JSON object (no prose, no markdown, no code fences), with k
 - table_columns: array of column names (≤6, only if include_table).
 - depth: one of "brief", "standard", "comprehensive".
 - search_hints: array of short search strings (≤6); where useful, name field-specific venues/databases (e.g. PubMed/Cochrane, arXiv/ACL, JSTOR/MLA, PhilPapers).
-- search_plan: array (≤6) of executable search TASKS for PARALLEL execution, each {"id": "t1", "query": <string>, "venue": <exact venue name or null>, "min_year": <int or null>, "max_year": <int or null>, "min_citations": <int or null>, "sort": "relevance" or "citations", "depends_on": [<ids of EARLIER tasks>]}. One task per DISTINCT sub-topic/facet of the objective. STRONGLY prefer independent tasks (depends_on: []) so they run concurrently. Use depends_on ONLY when a task genuinely needs an earlier task's result — then you may reference it inside the query via a ${t1.top_title} or ${t1.top_venue} placeholder. These are the concrete, executable form of search_hints.
+- search_plan: array (≤6) of executable search TASKS for PARALLEL execution, each {"id": "t1", "query": <string>, "venue": <exact venue name or null>, "min_year": <int or null>, "max_year": <int or null>, "min_citations": <int or null>, "sort": "relevance" or "citations", "depends_on": [<ids of EARLIER tasks>]}. One task per DISTINCT sub-topic/facet of the objective. STRONGLY prefer independent tasks (depends_on: []) so they run concurrently. Use depends_on ONLY when a task genuinely needs an earlier task's result — then you may reference it inside the query via a ${t1.top_title} or ${t1.top_venue} placeholder. These are the concrete, executable form of search_hints. VENUE RULE: if the user names a specific conference or journal (e.g. "from NeurIPS", "in ICML", "CVPR papers"), set "venue" to that venue on EVERY relevant task — the acronym alone is fine (the search backend resolves it) — and DO NOT put the venue name in the query string. If the user instead asks for a QUALITY TIER or category rather than a named venue (e.g. "A*/A conferences", "top-tier venues", "the best ML conferences"), EXPAND it into MULTIPLE tasks — one per representative top venue in that field (ML/AI: NeurIPS, ICML, ICLR, AAAI; NLP: ACL, EMNLP, NAACL; vision: CVPR, ICCV, ECCV; security: CCS, USENIX Security, NDSS, IEEE S&P; data mining: KDD, WWW, SIGIR) — each task with its OWN concrete "venue". NEVER use a tier label like "A*", "A", or "top-tier" as a "venue" value (the search backend cannot resolve it). If no venue is named, leave "venue": null.
 - contested_points: array (≤4) of specific debates/disagreements to check for; [] if the topic is not contested.
 
 Conventions cheat-sheet (use to calibrate PASS 1 and PASS 4):
@@ -493,6 +498,25 @@ def render_objective_for_loop(spec: dict) -> str:
             "Suggested starting searches (adapt as needed):\n"
             + "\n".join(f"  - {h}" for h in spec["search_hints"])
         )
+    # Surface any venue the planner attached to a search task so the ReAct loop
+    # passes venue= to search_and_index (SS honours it; leaving it in the query
+    # string does NOT filter). Distinct, order-preserving. Tier labels ("A*", "A",
+    # "top-tier") are NOT resolvable venues — the planner is told to expand a tier
+    # into concrete venues; drop any that slip through so we never mislead the loop
+    # into passing an unresolvable venue= that returns nothing.
+    venues: list[str] = []
+    for t in spec.get("search_plan") or []:
+        v = (t.get("venue") or "").strip()
+        if not v or v in venues:
+            continue
+        if _TIER_LABEL_RE.match(v) or v.lower() in {"top-tier", "top tier", "top venues"}:
+            continue
+        venues.append(v)
+    if venues:
+        parts.append(
+            "Venue filter (pass as the `venue` argument to search_and_index — NOT in the "
+            "query text): " + ", ".join(venues)
+        )
     if spec.get("contested_points"):
         parts.append(
             "Debates / disagreements to check for while gathering:\n"
@@ -549,7 +573,9 @@ Decide ONE of:
 - "final": coverage is adequate — proceed to write the answer.
 - "replan": there is a GENUINE gap. Emit 1–3 NEW targeted search tasks that fill ONLY that gap. NEVER repeat a query already run.
 
-Judge coverage by papers FOUND, not by "new". A task that found many papers but added few new ones is NOT a gap — it just means those papers were already collected; that is GOOD coverage, not a reason to replan. Only replan when a required sub-topic returned ~0 FOUND papers, or a distinct facet of the objective was never searched at all.
+Each task lists its top papers with venue, citation count, and a short abstract snippet — use them to judge whether the surfaced papers are actually ON-TOPIC and relevant to the objective, not just how many were found.
+
+Judge coverage by papers FOUND, not by "new". A task that found many papers but added few new ones is NOT a gap — it just means those papers were already collected; that is GOOD coverage, not a reason to replan. Only replan when a required sub-topic returned ~0 FOUND papers, a distinct facet of the objective was never searched at all, or the surfaced papers are clearly OFF-TOPIC for a required facet.
 
 Bias strongly toward "final". Extra searches cost time; replan only when a real gap is unmistakable.
 
@@ -564,8 +590,9 @@ async def join_or_replan(
     task_results: dict[str, dict],
     model: str | None = None,
 ) -> dict:
-    """One bounded LLM call over STRUCTURED per-task summaries (counts + sample
-    titles — never abstracts or the transcript, so context stays small). Returns
+    """One bounded LLM call over STRUCTURED per-task summaries (counts + top papers
+    with venue/citations/short abstract snippet — enough to judge relevance, but
+    capped so context stays small; never the full transcript). Returns
     ``{"decision": "final"}`` or ``{"decision": "replan", "search_plan": [...]}``.
 
     Best-effort: any failure (no results, API error, bad JSON) resolves to
@@ -590,11 +617,23 @@ async def join_or_replan(
         lines.append("Gap types worth covering: " + ", ".join(spec["gap_focus"]))
     lines.append("\nSearch results so far:")
     for tid, r in task_results.items():
-        titles = r.get("top_titles") or []
-        tl = "; ".join(str(t)[:80] for t in titles[:5])
         found = r.get("total_found", 0)
         new = r.get("indexed", 0)
-        lines.append(f'- [{tid}] "{r.get("query", "")}" -> {found} found / {new} new: {tl}')
+        lines.append(f'- [{tid}] "{r.get("query", "")}" -> {found} found / {new} new:')
+        top_papers = r.get("top_papers")
+        if top_papers:
+            # Show top papers WITH content so the joiner can judge relevance/quality,
+            # not just count. venue + citations + a short abstract snippet.
+            for p in top_papers[:5]:
+                snip = (p.get("snippet") or "").strip()
+                lines.append(
+                    f'    • {str(p.get("title",""))[:90]} '
+                    f'({p.get("venue") or "?"}, {p.get("citations", 0)} cit)'
+                    + (f': {snip}' if snip else '')
+                )
+        else:  # backward-compat: titles-only
+            for t in (r.get("top_titles") or [])[:5]:
+                lines.append(f'    • {str(t)[:90]}')
     user_content = "\n".join(lines)
 
     client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
