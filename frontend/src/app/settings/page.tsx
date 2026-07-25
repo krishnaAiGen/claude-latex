@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Ticket, Zap, User, Star } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { fetchUsage, redeemCoupon, getMyReview, submitUserReview, submitOnboarding } from "@/lib/api";
+import { fetchUsage, fetchMe, redeemCoupon, getMyReview, submitUserReview, submitOnboarding } from "@/lib/api";
 import type { UsageSummary } from "@/lib/types";
 
 // Mirror the role values collected at signup (HeroAuthCard) so existing data displays correctly.
@@ -79,6 +79,13 @@ export default function SettingsPage() {
       loadUsage();
       // Update global store and redirect to dashboard
       useEditorStore.getState().setUsage(await fetchUsage());
+      // Refresh /auth/me too: a plan-granting coupon changes user.plan, and every
+      // feature gate reads `user.plan` (useEntitlements), NOT the usage summary.
+      // Without this the credits land but Plus/Pro features stay locked for the
+      // rest of the session, since router.push doesn't refetch /auth/me.
+      const me = await fetchMe();
+      const currentToken = useEditorStore.getState().token;
+      if (currentToken && me?.user) useEditorStore.getState().setAuth(me.user, currentToken);
       setTimeout(() => router.push("/dashboard"), 1500);
     } catch (err) {
       setMessage({ text: (err as Error).message, ok: false });
