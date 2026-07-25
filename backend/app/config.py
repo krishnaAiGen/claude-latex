@@ -177,7 +177,7 @@ class Settings(BaseSettings):
     # toward "final", so this is a CEILING rarely reached, not a target. 2 gives
     # exploratory/complex queries up to two adaptive passes (≈3 waves worst case)
     # while keeping the common case fast; 1 was effectively one-shot (often 0 replans).
-    research_compiler_max_replans: int = 5
+    research_compiler_max_replans: int = 3
 
     # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
     # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted
@@ -240,6 +240,14 @@ class Settings(BaseSettings):
     # (stops searching and proceeds to synthesis — never shows a pause card).
     research_task_cap: int = 10           # max new papers fetched per external search task
     research_compiler_max_papers: int = 300  # silent stop ceiling (no pause card)
+
+    # Answer-from-collection paper selection (tool-less synthesize_from_collection).
+    # A tiny collection passes through whole; a larger one is filtered by an LLM over
+    # the TITLES — it returns the DYNAMIC subset actually needed to answer the query
+    # (1 if 1, none if none), and only those abstracts are sent. research_select_max
+    # is a ceiling on that subset, not a target.
+    research_answer_passthrough: int = 5    # ≤ this many → send all, skip the filter (>5 can carry noise)
+    research_answer_title_limit: int = 250  # cap titles shown to the filter (cosine-prefilter beyond this)
 
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar

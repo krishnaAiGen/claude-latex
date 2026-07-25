@@ -621,6 +621,8 @@ Decide ONE of:
 
 Judge on RELEVANCE, not raw counts. A facet marked WEAK (few strong papers) is the gap to fill. Read the full abstracts to confirm whether the surfaced papers actually answer the objective's facet; a pile of loosely-related papers is still a gap.
 
+VENUE RULE: if the objective targets a specific journal or conference (e.g. "Expert Systems with Applications", "NeurIPS"), set the replan task's "venue" field to that exact name and keep the query CLEAN — the backend routes venue-filtered tasks through Google Scholar's source: operator. NEVER put the venue name inside the "query" string (a quoted journal name there just does a plain keyword search and misses the venue filter). If the objective names no venue, leave "venue": null.
+
 Bias strongly toward "final". Extra searches cost time; replan only when a facet is unmistakably thin.
 
 Output ONLY a JSON object (no prose, no code fences), exactly one of:
@@ -691,6 +693,76 @@ async def join_or_replan(
         if plan:
             return {"decision": "replan", "search_plan": plan}
     return {"decision": "final"}
+
+
+async def select_relevant_papers(
+    query: str,
+    papers: list[dict],
+    model: str | None = None,
+) -> list[int] | None:
+    """LLM title filter for answering FROM the collection. Shows the model every
+    paper's TITLE (+ authors/venue/year — no abstracts, so it's cheap over hundreds)
+    and asks which are actually needed to answer the query. Returns the DYNAMIC set
+    of 1-based positions to keep — one if one is relevant, empty if none — so we
+    never send a fixed 25 when the query needs 1. Returns ``None`` on failure so the
+    caller can fall back (an empty list `[]` is a deliberate "nothing relevant").
+
+    Papers are addressed by POSITION (1..N), not citation number, so the caller can
+    assign contiguous [n]s to only the kept papers afterward."""
+    if not papers:
+        return []
+    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
+
+    lines = [
+        f"Query: {query}", "",
+        "Indexed papers below (numbered). Return ONLY the numbers whose CONTENT is "
+        "needed to answer the query. Be strict: if just one is relevant, return one; "
+        "if none are, return an empty list. Do NOT include a paper for keyword "
+        "overlap alone or because it is highly cited.", "",
+    ]
+    for i, p in enumerate(papers, 1):
+        lines.append(
+            f'{i}. {p.get("title","")} — {p.get("authors") or "?"}, '
+            f'{p.get("venue") or "?"} {p.get("year") or "?"}'
+        )
+    lines.append('\nOutput ONLY JSON: {"keep": [<numbers>]}')
+    user_content = "\n".join(lines)
+
+    client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
+    create_kwargs: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": user_content}],
+        "max_tokens": 600,
+        "temperature": 0.1,
+    }
+    extras = openrouter_extra_body(model, reasoning=False)
+    if extras:
+        create_kwargs["extra_body"] = extras
+
+    try:
+        resp = await client.chat.completions.create(**create_kwargs)
+    except Exception as e:
+        logger.warning("[research-answer] title filter failed: %s", e)
+        return None
+    await _bill_planner(resp, model)
+
+    try:
+        content = resp.choices[0].message.content
+    except Exception:
+        content = None
+    parsed = _parse_json(content)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("keep"), list):
+        return None
+    n = len(papers)
+    kept: list[int] = []
+    for x in parsed["keep"]:
+        try:
+            xi = int(x)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= xi <= n and xi not in kept:
+            kept.append(xi)
+    return kept
 
 
 async def refine_selection(

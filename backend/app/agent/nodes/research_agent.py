@@ -46,7 +46,7 @@ from app.agent.nodes.research_synthesis import (
 from app.agent.nodes.research_planner import (
     generate_response_spec,
     join_or_replan,
-    refine_selection,
+    select_relevant_papers,
     render_objective_for_loop,
     render_spec_for_synthesis,
 )
@@ -1259,6 +1259,83 @@ _SYNTH_SYSTEM_PROMPT = (
 )
 
 
+async def _select_relevant_for_synthesis(
+    project_id: str, query: str, model: str | None = None,
+) -> tuple[list[dict], int]:
+    """Pick which indexed papers to answer a query FROM (tool-less answer path).
+
+    A SMALL collection passes through whole ("10 is fine"). A LARGER one is filtered
+    by an LLM over the TITLES, which returns the DYNAMIC subset actually needed —
+    1 if 1, none if none — so we never dump 400 abstracts and never force a fixed 25.
+    Only the selected papers' abstracts go to synthesis. Cosine is used ONLY as a
+    scale guard (to bound how many titles the filter sees for huge collections).
+    Returns (selected_dicts, total)."""
+    async with AsyncSessionLocal() as db:
+        rows = list((await db.execute(
+            select(ResearchPaper)
+            .options(undefer(ResearchPaper.abstract_embedding))
+            .where(ResearchPaper.project_id == project_id)
+            .order_by(ResearchPaper.citations.desc().nullslast())
+        )).scalars().all())
+        if not rows:
+            return [], 0
+        try:
+            await _ensure_embeddings(db, rows)  # warm vectors (only needed for the scale guard)
+        except Exception as e:
+            logger.warning("[answer] collection embedding failed: %s", e)
+        data = [{
+            "id": str(p.id), "title": p.title or "", "authors": p.authors or "",
+            "year": p.year, "venue": p.venue or "", "citations": p.citations or 0,
+            "abstract": p.abstract or "", "vec": p.abstract_embedding,
+        } for p in rows]
+        try:
+            await db.commit()
+        except Exception:
+            pass
+
+    total = len(data)
+    # Tiny collection → send everything; not worth an LLM call.
+    if total <= settings.research_answer_passthrough:
+        return [{**d, "n": _cite_num(project_id, d["id"])} for d in data], total
+
+    # Scale guard ONLY: for a huge collection, cosine-prefilter which TITLES the LLM
+    # sees (a genuinely relevant paper ranks high, so this doesn't drop it). For
+    # normal sizes the LLM sees every title.
+    candidates = data
+    limit = settings.research_answer_title_limit
+    if total > limit:
+        scored = [d for d in data if d["vec"]]
+        qv = None
+        if scored:
+            try:
+                qv = (await _embed_texts([query]))[0]
+            except Exception as e:
+                logger.warning("[answer] scale-guard embed failed: %s", e)
+        if qv:
+            import numpy as np
+            q = np.asarray(qv, dtype=np.float32)
+            q = q / (np.linalg.norm(q) + 1e-9)
+            for d in scored:
+                v = np.asarray(d["vec"], dtype=np.float32)
+                d["_cos"] = float((v / (np.linalg.norm(v) + 1e-9)) @ q)
+            scored.sort(key=lambda d: d.get("_cos", 0.0), reverse=True)
+            candidates = scored[:limit]
+        else:
+            candidates = data[:limit]
+
+    # LLM title filter → dynamic subset (1-based positions). None = call failed.
+    kept_idx = await select_relevant_papers(query, candidates, model=model)
+    cap = settings.research_select_max  # ceiling only — the LLM decides how few
+    if kept_idx is None:
+        fallback = sorted(candidates, key=lambda d: d.get("_cos", 0.0), reverse=True)
+        chosen = fallback[:cap]  # filter errored → safe bounded fallback
+    else:
+        chosen = [candidates[i - 1] for i in kept_idx][:cap]  # may be [] = "nothing relevant"
+
+    out = [{**d, "n": _cite_num(project_id, d["id"])} for d in chosen]
+    return out, total
+
+
 async def synthesize_from_collection(
     project_id: str,
     user_instruction: str,
@@ -1282,30 +1359,27 @@ async def synthesize_from_collection(
     model_name = model or settings.research_tool_model
     is_hybrid = (model_name == HYBRID_MODEL_ID)
 
-    # Pull the whole collection, most-cited first, and ensure every paper has a
-    # stable [n]. The registry may already be warm from the paused run, in which
-    # case _cite_num is idempotent and the numbers stay consistent with what the
-    # pause card and collection injection already showed the user.
-    async with AsyncSessionLocal() as db:
-        rows = await db.execute(
-            select(
-                ResearchPaper.id, ResearchPaper.title, ResearchPaper.authors,
-                ResearchPaper.year, ResearchPaper.venue, ResearchPaper.citations,
-                ResearchPaper.abstract,
-            )
-            .where(ResearchPaper.project_id == project_id)
-            .order_by(ResearchPaper.citations.desc().nullslast())
+    # Select which indexed papers to answer FROM. Small collection → all; large → an
+    # LLM title filter returns the DYNAMIC subset actually needed (1 if 1, none if
+    # none), so we never dump 400 abstracts nor let high-citation off-topic papers in.
+    # _cite_num stays idempotent, so [n]s match the paused run.
+    selected, total = await _select_relevant_for_synthesis(
+        project_id, user_instruction, model=(SYNTH_MODEL if is_hybrid else model_name),
+    )
+    shown = len(selected)
+    if not selected:
+        paper_lines = (
+            "  (collection is empty)" if total == 0
+            else f"  (none of the {total} indexed papers are relevant to this request)"
         )
-        papers = rows.all()
-
-    total = len(papers)
-    paper_lines = "\n".join(
-        f"[{_cite_num(project_id, r[0])}] {r[1]} "
-        f"({(r[2].split(',')[0] if r[2] else '?')}, {r[3] or '?'}) — "
-        f"{r[4] or '?'}, {r[5] or 0} citations\n"
-        f"  Abstract: {r[6] or ''}"  # full abstract — the LLM needs the complete text
-        for r in papers[:40]
-    ) or "  (collection is empty)"
+    else:
+        paper_lines = "\n".join(
+            f"[{d['n']}] {d['title']} "
+            f"({(d['authors'].split(',')[0] if d['authors'] else '?')}, {d['year'] or '?'}) — "
+            f"{d['venue'] or '?'}, {d['citations'] or 0} citations\n"
+            f"  Abstract: {d['abstract']}"  # full abstract — the LLM needs the complete text
+            for d in selected
+        )
 
     ws = None
     try:
@@ -1320,10 +1394,15 @@ async def synthesize_from_collection(
             f"{'User' if m.get('role') == 'user' else 'Assistant'}: {(m.get('content') or '')[:400]}"
             for m in chat_history
         ) + "\n\n"
+    papers_header = (
+        f"The {shown} papers most relevant to your request (of {total} indexed)"
+        if shown < total else
+        f"Papers currently indexed ({total})"
+    )
     synth_human = (
         f"{history_block}"
         f"User's request: {user_instruction}\n\n"
-        f"Papers currently indexed ({total}, leading [n] is the citation number):\n"
+        f"{papers_header}, leading [n] is the citation number:\n"
         f"{paper_lines}\n\n"
         f"Write a clear, structured answer to the request using only the papers "
         f"above. If the request can't be fully answered from what's indexed, say "
@@ -1666,39 +1745,24 @@ async def _embed_objective(text: str):
     return arr / (np.linalg.norm(arr) + 1e-9)
 
 
-async def _score_papers_vs_objective(obj_unit, papers: list[dict]) -> tuple[dict, dict]:
+async def _score_papers_vs_objective(obj_unit, papers: list[dict]) -> dict:
     """Stage 0. Embed each paper's abstract (one batched call) and cosine it against
-    the objective unit vector. Returns (cos_by_n, unit_by_n) keyed by citation number
-    — cos drives the coverage gate + selection; unit vectors drive the redundancy
-    check. Papers we can't key (no `n`) are skipped."""
+    the objective unit vector → {n: cosine}. Used as a COARSE signal only: the
+    joiner's per-facet coverage gate (Stage 1) and the Stage-2 scale-guard. The
+    precise final paper selection is done by an LLM, not this cosine. Papers we can't
+    key (no `n`) are skipped."""
     import numpy as np
     scored = [p for p in papers if p.get("n") is not None]
     if not scored:
-        return {}, {}
+        return {}
     texts = [(p.get("abstract") or p.get("title") or "") for p in scored]
     vecs = await _embed_texts(texts)  # batched internally at 100/call
     cos_by_n: dict[int, float] = {}
-    unit_by_n: dict = {}
     for p, v in zip(scored, vecs):
         arr = np.asarray(v, dtype=np.float32)
         u = arr / (np.linalg.norm(arr) + 1e-9)
-        n = p["n"]
-        unit_by_n[n] = u
-        cos_by_n[n] = float(u @ obj_unit)
-    return cos_by_n, unit_by_n
-
-
-def _max_pairwise_cos(papers: list[dict], unit_by_n: dict) -> float:
-    """Max off-diagonal cosine within a set — a redundancy signal cosine-to-objective
-    is blind to (two papers can both be relevant AND near-duplicates of each other)."""
-    import numpy as np
-    V = [unit_by_n[p["n"]] for p in papers if p.get("n") in unit_by_n]
-    if len(V) < 2:
-        return 0.0
-    M = np.array(V, dtype=np.float32)
-    sim = M @ M.T
-    np.fill_diagonal(sim, -1.0)
-    return float(sim.max())
+        cos_by_n[p["n"]] = float(u @ obj_unit)
+    return cos_by_n
 
 
 async def _join_decision(spec: dict, per_task: dict, cos_by_n: dict,
@@ -1737,42 +1801,40 @@ async def _join_decision(spec: dict, per_task: dict, cos_by_n: dict,
 
 
 async def _select_papers(spec: dict, all_summaries: list[dict], cos_by_n: dict,
-                         unit_by_n: dict, model: str) -> list[dict]:
-    """Stage 2 — dynamic relevance selection for synthesis. Threshold+clamp over
-    cosine (dynamic count), then an auto-gated LLM refine ONLY when the cosine cut is
-    untrustworthy (binding clamp / crowded τ-band / intra-set redundancy). Survivors
-    keep their FULL abstracts downstream; we cut count, never abstract text."""
-    tau = settings.research_select_tau
-    lo, hi = settings.research_select_min, settings.research_select_max
-    scored = [p for p in all_summaries if p.get("n") in cos_by_n]
-    if not scored:
-        return all_summaries[:hi]  # unscored fallback — never send nothing
-
-    ranked = sorted(scored, key=lambda p: cos_by_n[p["n"]], reverse=True)
-    above = [p for p in ranked if cos_by_n[p["n"]] >= tau]
-    candidates = above if len(above) >= lo else ranked[:lo]  # floor so writer isn't starved
-    selected = candidates[:hi]                                # ceiling replaces the old [:40]
-
-    mode = settings.research_select_refine_mode
-    if mode == "off" or not selected:
-        return selected
-
-    need = (mode == "always")
-    if mode == "auto":
-        delta = settings.research_select_band_delta
-        band = [p for p in scored if abs(cos_by_n[p["n"]] - tau) <= delta]
-        clamp_binding = len(above) > hi
-        boundary_ambiguous = len(band) >= settings.research_select_band_trigger
-        redundant = _max_pairwise_cos(selected, unit_by_n) >= settings.research_select_redundancy_tau
-        need = clamp_binding or boundary_ambiguous or redundant
-
-    if not need:
-        return selected
-
+                         model: str) -> list[dict]:
+    """Stage 2 — dynamic relevance selection for synthesis, via an LLM TITLE filter
+    (same mechanism as the answer-from-collection path). The LLM returns the subset
+    actually needed to answer the objective — 1 if 1, none if none — so we never
+    force a fixed count. Cosine is used ONLY as a scale-guard (bounding how many
+    titles the filter sees for a huge pool). Survivors keep FULL abstracts."""
     objective = (spec or {}).get("refined_objective") or ""
-    kept = set(await refine_selection(objective, selected, cos_by_n, model=model))
-    refined = [p for p in selected if p.get("n") in kept]
-    return refined or selected  # never let a refine hiccup empty the set
+    total = len(all_summaries)
+    # Nothing surfaced this run → nothing to select; synthesis will state the gap.
+    if total == 0:
+        return []
+    # Tiny pool → send all; not worth an LLM call.
+    if total <= settings.research_answer_passthrough:
+        return all_summaries
+
+    # Scale guard: only for a huge pool, cosine-prefilter which TITLES the LLM sees.
+    candidates = all_summaries
+    limit = settings.research_answer_title_limit
+    if total > limit:
+        ranked = sorted(
+            (p for p in all_summaries if p.get("n") in cos_by_n),
+            key=lambda p: cos_by_n[p["n"]], reverse=True,
+        )
+        candidates = ranked[:limit] if ranked else all_summaries[:limit]
+
+    kept_idx = await select_relevant_papers(objective, candidates, model=model)
+    cap = settings.research_select_max  # ceiling only — the LLM decides how few
+    if kept_idx is None:  # filter errored → safe bounded fallback (cosine top-cap)
+        ranked = sorted(
+            (p for p in candidates if p.get("n") in cos_by_n),
+            key=lambda p: cos_by_n[p["n"]], reverse=True,
+        )
+        return (ranked or candidates)[:cap]
+    return [candidates[i - 1] for i in kept_idx][:cap]  # may be [] = "nothing relevant"
 
 
 async def _run_research_compiler(
@@ -1804,8 +1866,7 @@ async def _run_research_compiler(
 
     all_summaries: list[dict] = []
     per_task: dict[str, dict] = {}
-    cos_by_n: dict[int, float] = {}   # Stage 0 objective-relevance, keyed by [n]
-    unit_by_n: dict = {}              # normalized abstract vectors (redundancy check)
+    cos_by_n: dict[int, float] = {}   # Stage 0 objective-relevance (coarse signal), keyed by [n]
     # Stage 0 — embed the objective ONCE (hideable behind the first wave's search).
     obj_unit = await _embed_objective((spec or {}).get("refined_objective") or user_instruction)
     replans = 0
@@ -1820,9 +1881,7 @@ async def _run_research_compiler(
             # embed; papers already scored in a prior wave are skipped).
             to_score = [p for p in all_summaries if p.get("n") is not None and p["n"] not in cos_by_n]
             if to_score:
-                c, u = await _score_papers_vs_objective(obj_unit, to_score)
-                cos_by_n.update(c)
-                unit_by_n.update(u)
+                cos_by_n.update(await _score_papers_vs_objective(obj_unit, to_score))
             # Silent safety stop — NO pause card. The per-wave cap keeps normal runs
             # far under this; if a pathological run hits it we just stop searching and
             # let Stage 2 + synthesis produce the answer from what we have.
@@ -1861,8 +1920,8 @@ async def _run_research_compiler(
             model=model_name, chat_history=chat_history,
         )
 
-    # Stage 2 — dynamic relevance selection (cut count, never trim abstracts).
-    selected = await _select_papers(spec, all_summaries, cos_by_n, unit_by_n, planner_model)
+    # Stage 2 — dynamic LLM relevance selection (cut count, never trim abstracts).
+    selected = await _select_papers(spec, all_summaries, cos_by_n, planner_model)
     rlog.log_phase("select", planner_model, details=f"selected={len(selected)}/{len(all_summaries)}")
     await _send_status(
         "Selecting",
@@ -2325,7 +2384,10 @@ async def run_research_agent(
                 except Exception:
                     pass
             rlog.close()
-            return {"response_message": pause_msg, "messages": [AIMessage(content=pause_msg)]}
+            # `paused` tells ws.py NOT to also echo this as a chat message — the
+            # `research_paused` event above already renders the card (otherwise the
+            # pause card showed twice).
+            return {"response_message": pause_msg, "messages": [AIMessage(content=pause_msg)], "paused": True}
         raise
 
     # Walk the message list to count AI and tool messages for log_final.

@@ -1,17 +1,23 @@
 "use client";
 
-// Shared microphone / speech-to-text button for the chat composers (writing-mode
-// ChatInput and research-mode ResearchChat). Wraps @syntropy-labs/react-web-speech's
-// cursor-aware hook so dictated text lands at the textarea caret instead of being
-// appended blindly. Styled to match the other footer buttons (footerBtnStyle).
+// Shared microphone / speech-to-text button for the chat composers (writing,
+// research, and review modes). Streams speech into the textarea LIVE — interim
+// (not-yet-finalized) words appear as you speak and are rewritten in place as the
+// recognizer firms them up, then committed on finalization. Styled to match the
+// other footer buttons (footerBtnStyle).
+//
+// Why not useSpeechInputWithCursor: that helper only inserts on isFinal, so you'd
+// see nothing until Chrome finalizes a phrase after a pause — no live feedback.
+// We use the base useSpeechInput hook (which exposes transcript + interimTranscript)
+// and compose the value ourselves so words show up token by token.
 //
 // The hook is SSR-safe (the Web Speech API is only touched on the client) and
 // reports isSupported=false in browsers without it (e.g. Firefox) — we render
 // nothing in that case so the footer stays clean.
 
-import { useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, type RefObject } from "react";
 import { Mic, MicOff, Lock } from "lucide-react";
-import { useSpeechInputWithCursor } from "@syntropy-labs/react-web-speech";
+import { useSpeechInput } from "@syntropy-labs/react-web-speech";
 import { footerBtnStyle } from "@/components/chat/ChatConfigControls";
 import { useEntitlements } from "@/hooks/useEntitlements";
 
@@ -44,21 +50,72 @@ export default function VoiceInputButton({
     isListening,
     isSupported,
     permissionState,
-    toggle,
+    transcript,
+    interimTranscript,
+    start,
     stop,
-  } = useSpeechInputWithCursor({
-    inputRef,
-    value,
-    onChange,
+    clear,
+  } = useSpeechInput({
     lang,
-    appendSpace: true,
     // Keep the mic open through natural pauses so a dictated sentence isn't cut
     // off mid-thought; the user stops it explicitly by clicking again.
     continuous: true,
+    // Stream partial results so words render as they're spoken (the whole point).
     interimResults: true,
     // Resilient to the transient network blips Chrome's cloud recognizer hits.
     autoRestart: true,
   });
+
+  // The text on either side of the caret, frozen at the moment dictation starts.
+  // Dictated words are spliced between them; the recognizer's growing transcript
+  // is recomposed against this anchor on every update rather than appended, so
+  // rewrites of interim words don't duplicate text. Null when not dictating.
+  const anchorRef = useRef<{ before: string; after: string } | null>(null);
+  // Latest value/onChange for the finalize step, without making the stream effect
+  // depend on `value` (which would refire it on every recomposition).
+  const onChangeRef = useRef(onChange);
+  useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
+
+  const beginDictation = useCallback(() => {
+    const ta = inputRef.current;
+    const cursor = ta?.selectionStart ?? value.length;
+    const rawBefore = value.slice(0, cursor);
+    // Separate dictation from preceding text with a space unless we're at a
+    // boundary already (start of input or right after whitespace).
+    const before = rawBefore && !/\s$/.test(rawBefore) ? rawBefore + " " : rawBefore;
+    anchorRef.current = { before, after: value.slice(cursor) };
+    clear();      // reset any transcript left over from a prior session
+    start();
+  }, [inputRef, value, clear, start]);
+
+  // Live stream: while listening, rebuild the textarea from the anchor + the
+  // recognizer's current text (finalized transcript + the in-flight interim).
+  useEffect(() => {
+    const anchor = anchorRef.current;
+    if (!isListening || !anchor) return;
+    const dictated = [transcript, interimTranscript].filter(Boolean).join(" ");
+    const caret = anchor.before.length + dictated.length;
+    onChangeRef.current(anchor.before + dictated + anchor.after);
+    // Keep the caret at the end of the dictated region so the user sees the live
+    // text and can keep typing there once they stop. rAF so it lands after React
+    // has flushed the new value into the DOM.
+    const ta = inputRef.current;
+    if (ta) requestAnimationFrame(() => { try { ta.setSelectionRange(caret, caret); } catch {} });
+  }, [transcript, interimTranscript, isListening, inputRef]);
+
+  // Finalize when listening ends: leave a clean value (trailing space after the
+  // dictated text) and drop the anchor so later typing isn't overwritten.
+  const wasListening = useRef(false);
+  useEffect(() => {
+    if (wasListening.current && !isListening && anchorRef.current) {
+      const { before, after } = anchorRef.current;
+      const finalText = transcript.trim();
+      onChangeRef.current(before + finalText + (finalText ? " " : "") + after);
+      anchorRef.current = null;
+      clear();
+    }
+    wasListening.current = isListening;
+  }, [isListening, transcript, clear]);
 
   // If the composer gets externally disabled mid-dictation (agent starts, plan
   // lock), stop listening so the mic indicator doesn't linger on a dead input.
@@ -96,12 +153,12 @@ export default function VoiceInputButton({
     ? "Microphone access is blocked. Enable it in your browser's site settings, then reload."
     : isListening
       ? "Stop dictation"
-      : "Dictate — insert speech at the cursor";
+      : "Dictate — speak and your words stream in live at the cursor";
 
   return (
     <button
       type="button"
-      onClick={() => { if (!denied) toggle(); }}
+      onClick={() => { if (denied) return; if (isListening) stop(); else beginDictation(); }}
       disabled={disabled || denied}
       title={title}
       aria-pressed={isListening}
