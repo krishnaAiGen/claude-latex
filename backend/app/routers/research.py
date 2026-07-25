@@ -916,7 +916,10 @@ async def ask_paper(
 ):
     from fastapi.responses import StreamingResponse
     from openai import AsyncOpenAI
-    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts
+    from app.services.paper_indexer import (
+        get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts,
+        build_answer_sources,
+    )
 
     await _require_research_access(db, project_id, user["id"])
 
@@ -955,6 +958,9 @@ async def ask_paper(
         # cancelled (browser tab closed) before OpenRouter emits final usage.
         prompt_chars = 0
         output_chars = 0
+        # Set only on the RAG path; the abstract-only path has no passages to anchor to.
+        chunks_by_n: dict[int, dict] = {}
+        pdf_bytes: bytes | None = None
 
         # Section E2: honor top-bar dropdown via whitelist, else fall back.
         requested_model = (body.model or "").strip()
@@ -1046,7 +1052,13 @@ async def ask_paper(
                 section_names = ", ".join(s["name"] for s in context_sections) or "none"
                 yield _step("Context ready", f"Using: {section_names}", "var(--ok)")
 
-                context_parts = [f"[{s['name'].upper()}]\n{s['text']}" for s in context_sections]
+                # Number the passages so the answer can cite them as [S1], [S2], … The
+                # client turns each marker into a click that jumps to that passage in the
+                # PDF and highlights it, so the numbering must match `chunks_by_n` below.
+                chunks_by_n = {i: s for i, s in enumerate(context_sections, 1)}
+                context_parts = [
+                    f"[S{i} · {s['name'].upper()}]\n{s['text']}" for i, s in chunks_by_n.items()
+                ]
                 context_text = "\n\n---\n\n".join(context_parts)
                 messages = [
                     {
@@ -1054,7 +1066,12 @@ async def ask_paper(
                         "content": (
                             "You are a research assistant helping a user understand a scientific paper. "
                             "Answer using ONLY the provided paper context. "
-                            "Cite section names (e.g. 'In the Methodology section…') when drawing from different parts. "
+                            "Each context passage is labelled [S1], [S2], … — cite the passage you drew "
+                            "from by putting its marker inline right after the claim it supports, e.g. "
+                            "\"the model was trained on 8 GPUs [S2].\" Cite every substantive claim, use "
+                            "the marker EXACTLY as given (square brackets, no spaces), and place several "
+                            "together as [S1][S3] when a sentence draws on more than one. Never invent a "
+                            "marker number that isn't in the context. "
                             "If the answer isn't in the context, say so rather than guessing. "
                             "For math, use $...$ for inline and $$...$$ for display equations — never "
                             "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
@@ -1112,6 +1129,21 @@ async def ask_paper(
 
             logger.info("[ASK] === LLM output (chars=%d) ===", len(full_output))
             logger.info("[ASK] %s", full_output)
+
+            # ── Citation anchors ────────────────────────────────────────────
+            # Emitted AFTER the text: resolving an anchor needs the finished answer
+            # (we match the answer sentence around each marker against the passage to
+            # pick the sentence to highlight). Never fatal — a failure here just means
+            # the markers render as plain text instead of links.
+            if chunks_by_n and pdf_bytes:
+                try:
+                    sources = await asyncio.to_thread(
+                        build_answer_sources, pdf_bytes, chunks_by_n, full_output
+                    )
+                    if sources:
+                        yield f"data: {json.dumps({'type': 'sources', 'sources': sources})}\n\n"
+                except Exception as anchor_err:
+                    logger.warning("[ASK] anchor resolution failed: %r", anchor_err)
 
             if usage_obj is not None:
                 input_tokens = getattr(usage_obj, "prompt_tokens", 0) or 0

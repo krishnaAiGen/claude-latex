@@ -215,6 +215,21 @@ export interface CitationRef {
   id: string;
 }
 
+// "Ask with AI": one retrieved PDF passage the answer cited as [Sn]. Clicking the
+// marker jumps the PDF viewer to `page` and highlights `quote`.
+export interface AnswerSource {
+  n: number;
+  page: number;
+  quote: string;
+  section: string;
+  // false → `page` is the indexer's interpolated estimate, not a located match, so
+  // the highlight may not land. Drives the "couldn't locate exactly" hint.
+  page_exact: boolean;
+  // "sentence" = the specific sentence behind the claim; "passage-start" = the
+  // model paraphrased too far to pin down, so we point at the passage's opening.
+  match: "sentence" | "passage-start";
+}
+
 export interface ChatMessageData {
   id: string;
   role: "user" | "assistant";
@@ -223,6 +238,11 @@ export interface ChatMessageData {
   context?: SelectionContext;
   // Research mode: number→paperId map for resolving [n] citations in `content`.
   citations?: CitationRef[];
+  // "Ask with AI": passage targets for resolving inline [Sn] markers in `content`.
+  sources?: AnswerSource[];
+  // The paper those [Sn] markers belong to — a source click is only actionable
+  // while that paper is the one open in the reader.
+  sourcePaperId?: string;
   // Snapshot of tool-step timeline frozen into a stopped/paused assistant message.
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
   kind?: "divider";

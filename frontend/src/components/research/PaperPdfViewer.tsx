@@ -30,6 +30,9 @@ interface Props {
   onTextSelect?: (quote: string, page: number) => void;
   onAskWithAI?: (quote: string, page: number, anchor?: { x: number; y: number }) => void;
   onHighlight?: (quote: string, page: number, colorId: string) => void;
+  // Fired when a highlightTarget's page was reached but its quote could not be
+  // located in the text layer, so the caller can say so instead of failing silently.
+  onHighlightMiss?: (target: HighlightTarget) => void;
   onRemoveHighlight?: (id: string) => void;
   onDownloadHighlighted?: () => Promise<void>;
 }
@@ -96,7 +99,7 @@ function buildTextNodeRange(textLayer: Element, quote: string): Range | null {
   return range;
 }
 
-export default function PaperPdfViewer({ url, token, title, highlightTarget, highlights = [], colors = [], canHighlight = false, hasHighlights = false, onTextSelect, onAskWithAI, onHighlight, onRemoveHighlight, onDownloadHighlighted }: Props) {
+export default function PaperPdfViewer({ url, token, title, highlightTarget, highlights = [], colors = [], canHighlight = false, hasHighlights = false, onTextSelect, onAskWithAI, onHighlight, onHighlightMiss, onRemoveHighlight, onDownloadHighlighted }: Props) {
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
   // committedScale = the scale the canvases are actually rendered at.
@@ -240,7 +243,15 @@ export default function PaperPdfViewer({ url, token, title, highlightTarget, hig
     const el = scrollRef.current;
     if (el) { el.scrollTop = Math.max(0, (tp - 1) * slotH - 8); setScrollTop(el.scrollTop); }
     let tries = 0;
-    const attempt = () => { if (doHighlight(quote, tp)) return; if (tries++ < 15) setTimeout(attempt, 180); };
+    const attempt = () => {
+      if (doHighlight(quote, tp)) return;
+      if (tries++ < 15) { setTimeout(attempt, 180); return; }
+      // Out of retries. The text layer rendered but the quote didn't match — PDF
+      // extraction inserts line breaks, hyphenation and ligatures that defeat exact
+      // matching. Report it so a failed verification looks different from a dead
+      // link; we still scrolled to the right page.
+      onHighlightMiss?.(highlightTarget);
+    };
     setTimeout(attempt, 220);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightTarget]);

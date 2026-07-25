@@ -24,7 +24,7 @@ import FeedbackButtons from "@/components/FeedbackButtons";
 import { fetchResearchChatHistory, saveResearchChatHistory, getSkills } from "@/lib/api";
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
-import type { ChatMessageData, CitationRef, Skill } from "@/lib/types";
+import type { AnswerSource, ChatMessageData, CitationRef, Skill } from "@/lib/types";
 import { ConfigSection, Segmented, footerBtnStyle, insertBtnStyle } from "@/components/chat/ChatConfigControls";
 import VoiceInputButton from "@/components/chat/VoiceInputButton";
 
@@ -77,10 +77,36 @@ import type { ResearchPaperData } from "@/lib/types";
 interface Props {
   projectId: string;
   onCitationClick?: (paperId: string) => void;
+  // Set by ReadMode: clicking an [Sn] marker scrolls the open PDF to that passage
+  // and highlights it. Absent in the split-pane layout, where no reader is mounted.
+  onSourceClick?: (t: { page: number; quote: string; exact: boolean }) => void;
+}
+
+// A [Sn] marker becomes a self-contained anchor carrying its whole target, because
+// the markdown component map is built once and shared by every message — an `a`
+// renderer has no way to look up which message it came from. Parens must be escaped
+// on top of encodeURIComponent (which leaves them alone): a raw ")" inside a markdown
+// link destination closes it early and mangles the rest of the line.
+function sourceHref(s: AnswerSource): string {
+  const q = encodeURIComponent(s.quote).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return `#src-${s.page}-${s.page_exact ? 1 : 0}-${q}`;
+}
+
+export function parseSourceHref(
+  href: string,
+): { page: number; quote: string; exact: boolean } | null {
+  if (!href.startsWith("#src-")) return null;
+  const m = href.slice(5).match(/^(\d+)-([01])-(.*)$/);
+  if (!m) return null;
+  try {
+    return { page: parseInt(m[1], 10), exact: m[2] === "1", quote: decodeURIComponent(m[3]) };
+  } catch {
+    return null;
+  }
 }
 
 // Pre-process markdown: turn citation markers into links to the exact paper —
-// [text](#paper-id).
+// [text](#paper-id) — and "Ask with AI" passage markers into #src- anchors.
 //
 // Primary path: the backend now hands the model a STABLE [n] number per paper
 // and ships a number→paperId map with the message (`citations`). We resolve
@@ -94,14 +120,27 @@ function linkCitations(
   content: string,
   papers: ResearchPaperData[],
   citations?: CitationRef[],
+  sources?: AnswerSource[],
 ): string {
   const numToId = new Map<number, string>();
   if (citations) for (const c of citations) numToId.set(c.n, c.id);
   const validIds = new Set(papers.map((p) => p.id));
+  const sourceNums = new Set((sources ?? []).map((s) => s.n));
 
   // `(?!\()` so we never corrupt a real markdown link [text](url).
   return content.replace(/\[([^\]]{1,80})\](?!\()/g, (match, inner) => {
     const trimmed = inner.trim();
+
+    // 0) "Ask with AI" passage marker [Sn] → jump-to-page-and-highlight. Only when
+    // the message shipped an anchor for that number; an unresolved marker stays
+    // plain text rather than becoming a link that goes nowhere.
+    const srcMatch = trimmed.match(/^S(\d{1,3})$/);
+    if (srcMatch) {
+      const n = parseInt(srcMatch[1], 10);
+      if (!sourceNums.has(n)) return match;
+      const src = (sources ?? []).find((s) => s.n === n)!;
+      return `[${inner}](${sourceHref(src)})`;
+    }
 
     // 1) Stable numbered citation [n] → resolve via the per-message map.
     const numMatch = trimmed.match(/^(\d{1,4})$/);
@@ -135,11 +174,13 @@ const ResearchMarkdown = memo(function ResearchMarkdown({
   content,
   papers,
   citations,
+  sources,
   components,
 }: {
   content: string;
   papers: ResearchPaperData[];
   citations?: CitationRef[];
+  sources?: AnswerSource[];
   components: ComponentProps<typeof ReactMarkdown>["components"];
 }) {
   return (
@@ -148,7 +189,7 @@ const ResearchMarkdown = memo(function ResearchMarkdown({
       rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
       components={components}
     >
-      {linkCitations(content, papers, citations)}
+      {linkCitations(content, papers, citations, sources)}
     </ReactMarkdown>
   );
 });
@@ -176,7 +217,10 @@ const StreamingMarkdown = memo(function StreamingMarkdown({
   );
 });
 
-function makeMdComponents(onCitationClick?: (id: string) => void) {
+function makeMdComponents(
+  onCitationClick?: (id: string) => void,
+  onSourceClick?: (t: { page: number; quote: string; exact: boolean }) => void,
+) {
   return {
     code: ({ className, children, ...props }: { className?: string; children?: React.ReactNode }) => {
       const isInline = !className;
@@ -202,6 +246,23 @@ function makeMdComponents(onCitationClick?: (id: string) => void) {
       <blockquote style={{ paddingLeft: 12, margin: "8px 0", borderLeft: "2px solid var(--accent)", color: "var(--ink-3)", fontStyle: "italic" }}>{children}</blockquote>
     ),
     a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
+      const src = href ? parseSourceHref(href) : null;
+      if (src) {
+        return (
+          <button
+            className="research-cite"
+            onClick={() => onSourceClick?.(src)}
+            title={
+              src.exact
+                ? `Show this passage on p.${src.page}`
+                : `Jump to p.${src.page} (approximate — exact passage not located)`
+            }
+            style={src.exact ? undefined : { opacity: 0.75, borderStyle: "dashed" }}
+          >
+            {children}
+          </button>
+        );
+      }
       if (href?.startsWith("#paper-")) {
         const paperId = href.slice(7);
         return (
@@ -219,7 +280,7 @@ function makeMdComponents(onCitationClick?: (id: string) => void) {
   };
 }
 
-export default function ResearchChat({ projectId, onCitationClick }: Props) {
+export default function ResearchChat({ projectId, onCitationClick, onSourceClick }: Props) {
   const {
     researchChatMessages, addResearchChatMessage, setResearchChatMessages,
     researchStreaming, clearResearchStreaming, appendResearchStreaming,
@@ -259,8 +320,8 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
   const configDirty = isDeepResearch || researchDataSource !== "papers";
 
   const mdComponents = useMemo(
-    () => makeMdComponents(onCitationClick),
-    [onCitationClick]
+    () => makeMdComponents(onCitationClick, onSourceClick),
+    [onCitationClick, onSourceClick]
   );
 
   // Throttle the live streaming text to ~10x/sec so the bubble renders markdown
@@ -684,7 +745,7 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                     </div>
                   )}
                   <div style={{ fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)", width: "100%" }} className="research-md">
-                    <ResearchMarkdown content={msg.content} papers={researchPapers} citations={msg.citations} components={mdComponents} />
+                    <ResearchMarkdown content={msg.content} papers={researchPapers} citations={msg.citations} sources={msg.sources} components={mdComponents} />
                   </div>
                   {msg.pauseCard && (
                     <div style={{ display: "flex", gap: 8, marginTop: 4, flexWrap: "wrap" }}>
