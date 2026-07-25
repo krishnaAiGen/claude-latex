@@ -1650,7 +1650,10 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
     billed (to the project owner). They were absent in the original — leaving
     these calls unbilled — which is why the caller now passes them.
     """
-    from app.services.paper_indexer import get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts
+    from app.services.paper_indexer import (
+        get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts,
+        build_answer_sources,
+    )
     from app.models.research import ResearchPaper
     from app.services.s3_store import get_s3
     from app.config import settings
@@ -1726,6 +1729,10 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
 
         await step("Paper context", f"Loading: {paper.title[:60]}", "var(--accent-2)")
 
+        # Citation anchors for the answer's [Sn] markers — only the RAG branch below
+        # produces them (the abstract-only path has no passages to point at).
+        sources: list[dict] = []
+
         if not paper.has_pdf:
             # ── No PDF: answer from abstract ─────────────────────────────────
             await step("Abstract only", "No PDF — answering from abstract", "var(--warn)")
@@ -1778,11 +1785,23 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             names = ", ".join(s["name"] for s in sections) or "none"
             await step("Context ready", f"Using: {names}", "var(--ok)")
 
-            context = "\n\n---\n\n".join(f"[{s['name'].upper()}]\n{s['text']}" for s in sections)
+            # Number the passages so the answer can cite them as [S1], [S2], … and the
+            # client can turn each marker into a jump-to-page-and-highlight click.
+            # Mirrors the /ask endpoint (research.ask_paper) — both paths reach the same
+            # retrieval, so both must label passages the same way.
+            chunks_by_n = {i: s for i, s in enumerate(sections, 1)}
+            context = "\n\n---\n\n".join(
+                f"[S{i} · {s['name'].upper()}]\n{s['text']}" for i, s in chunks_by_n.items()
+            )
             messages = [
                 {"role": "system", "content": (
                     "You are a research assistant. Answer using ONLY the provided paper context. "
-                    "Cite section names when drawing from different parts. "
+                    "Each context passage is labelled [S1], [S2], … — cite the passage you drew "
+                    "from by putting its marker inline right after the claim it supports, e.g. "
+                    "\"the model was trained on 8 GPUs [S2].\" Cite every substantive claim, use "
+                    "the marker EXACTLY as given (square brackets, no spaces), and place several "
+                    "together as [S1][S3] when a sentence draws on more than one. Never invent a "
+                    "marker number that isn't in the context. "
                     "If the answer isn't in the context, say so. "
                     "For math, use $...$ for inline and $$...$$ for display equations — never "
                     "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
@@ -1791,7 +1810,21 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             ]
             full = await stream_answer(messages)
 
-        await ws.send_text(json.dumps({"type": "research_chat_response", "message": full}))
+            # Resolve the markers the answer actually used into {page, quote} targets.
+            # Never fatal: on failure the markers just stay plain text.
+            try:
+                sources = await asyncio.to_thread(
+                    build_answer_sources, pdf_bytes, chunks_by_n, full
+                )
+            except Exception as anchor_err:
+                print(f"[paper-chat] anchor resolution failed: {anchor_err!r}")
+                sources = []
+
+        payload_out: dict = {"type": "research_chat_response", "message": full}
+        if sources:
+            payload_out["sources"] = sources
+            payload_out["source_paper_id"] = paper_id
+        await ws.send_text(json.dumps(payload_out))
 
 
 async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str, caller_plan: str = "free") -> None:

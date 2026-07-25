@@ -395,6 +395,10 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
         content: (data.message as string) || "",
         timestamp: new Date(),
         citations: Array.isArray(data.citations) ? (data.citations as never) : undefined,
+        // Paper-scoped answers ship [Sn] passage anchors so the markers become
+        // jump-to-page-and-highlight links in the reader.
+        sources: Array.isArray(data.sources) ? (data.sources as never) : undefined,
+        sourcePaperId: (data.source_paper_id as string) || undefined,
         durationMs: startedAt ? Date.now() - startedAt : undefined,
       });
       store.setResearchProcessing(false);

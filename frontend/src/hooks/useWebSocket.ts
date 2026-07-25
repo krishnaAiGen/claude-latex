@@ -701,6 +701,10 @@ export function useWebSocket() {
             timestamp: new Date(),
             // number→paperId map so inline [n] citations resolve to the exact paper.
             citations: Array.isArray(data.citations) ? data.citations : undefined,
+            // Paper-scoped answers ship [Sn] passage anchors so the markers become
+            // jump-to-page-and-highlight links in the reader.
+            sources: Array.isArray(data.sources) ? data.sources : undefined,
+            sourcePaperId: data.source_paper_id || undefined,
             durationMs: startedAt ? Date.now() - startedAt : undefined,
           });
           store.setResearchProcessing(false);
