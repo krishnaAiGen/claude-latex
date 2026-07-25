@@ -230,6 +230,17 @@ class Settings(BaseSettings):
     research_select_band_trigger: int = 6     # ≥ this many straddlers in the band → cut is ambiguous
     research_select_redundancy_tau: float = 0.92  # max intra-set pairwise cosine → duplication present
 
+    # Compiler wave sizing. The mid-run paper "budget" is NOT a user-facing cap in
+    # the compiler — Stage-2 relevance selection trims the collection at the end, so
+    # total size doesn't affect answer quality. Instead we cap EACH search TASK so a
+    # single query can't pull a huge pile, and a wave = task_cap × (num facets). Kept
+    # per-task (not per-wave-total) so every facet still gets enough candidates to
+    # satisfy the joiner's per-facet "strong papers" requirement (else it would
+    # replan forever). research_compiler_max_papers is a high SILENT safety ceiling
+    # (stops searching and proceeds to synthesis — never shows a pause card).
+    research_task_cap: int = 10           # max new papers fetched per external search task
+    research_compiler_max_papers: int = 300  # silent stop ceiling (no pause card)
+
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar
     review_benchmark_speed: int = 25     # Target benchmark papers for speed review (20-30)

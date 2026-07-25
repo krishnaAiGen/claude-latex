@@ -1482,18 +1482,21 @@ async def _execute_search_plan(
     plan: list[dict],
     *,
     budget: int,
+    task_cap: int | None = None,
 ) -> tuple[list[dict], dict[str, dict]]:
     """Run one wave of the task DAG. Dependency-free tasks start immediately;
     dependents fire as their deps resolve (per-task ``asyncio.Event``, no global
-    barrier). Central budget enforcement: once the session cap is hit, not-yet-run
-    tasks are skipped. Citation numbers are assigned in a SERIAL post-gather pass
-    in plan order → unique and run-to-run stable. Returns
-    ``(all_summaries, per_task)`` where per_task[id] = {query, indexed, top_titles}.
-    Propagates CancelledError / _AnswerNowRequested so the caller can cancel the
-    wave and hand off.
+    barrier). ``budget`` is a high SILENT ceiling (skip not-yet-run tasks past it);
+    ``task_cap`` bounds NEW papers each EXTERNAL search fetches — so a single query
+    can't pull a huge pile, and one parallel wave can't flood the collection (a wave
+    ≈ task_cap × num-facets). Per-task, NOT per-wave-total, so every facet still gets
+    enough candidates for the joiner. Citation numbers are assigned in a SERIAL
+    post-gather pass in plan order → unique and run-to-run stable. Returns
+    ``(all_summaries, per_task)``. Propagates CancelledError / _AnswerNowRequested.
     """
     events: dict[str, _asyncio.Event] = {t["id"]: _asyncio.Event() for t in plan}
     results: dict[str, dict] = {}
+    task_num = task_cap  # None → _run_search_task's default (50)
 
     def _subst(query: str) -> str:
         def _repl(m: "re.Match") -> str:
@@ -1527,6 +1530,7 @@ async def _execute_search_plan(
             else:
                 results[task["id"]] = await _run_search_task(
                     pid, _subst(task["query"]),
+                    num_results=task_num if task_num is not None else 50,
                     venue=task.get("venue"), min_year=task.get("min_year"),
                     max_year=task.get("max_year"), min_citations=task.get("min_citations"),
                     sort=task.get("sort", "relevance"),
@@ -1777,7 +1781,6 @@ async def _run_research_compiler(
     model_name: str,
     is_hybrid: bool,
     spec: dict,
-    existing_papers: list,
     existing_block: str,
     chat_history: list | None,
     editor_content: str | None,
@@ -1788,7 +1791,11 @@ async def _run_research_compiler(
     bounded join/replan → one synthesis call. Replaces the sequential ReAct loop
     when ``research_compiler_enabled`` and a usable ``search_plan`` exist.
     """
-    budget = settings.research_paper_budget
+    # Per-task cap does the real limiting; `ceiling` is only a high SILENT safety
+    # stop (no pause card). Stage-2 selection trims the collection at the end, so
+    # total size doesn't gate answer quality — we don't interrupt the user for it.
+    task_cap = settings.research_task_cap
+    ceiling = settings.research_compiler_max_papers
     plan = spec["search_plan"]
     planner_model = SYNTH_MODEL if is_hybrid else model_name
 
@@ -1804,15 +1811,11 @@ async def _run_research_compiler(
     replans = 0
     try:
         while True:
-            summaries, ptask = await _execute_search_plan(project_id, plan, budget=budget)
+            summaries, ptask = await _execute_search_plan(
+                project_id, plan, budget=ceiling, task_cap=task_cap,
+            )
             all_summaries.extend(summaries)
             per_task.update(ptask)
-            if _session_indexed_count.get(project_id, 0) >= budget:
-                rlog.log_phase("compiler_pause", planner_model, details="paper budget")
-                rlog.close()
-                return await _compiler_pause_card(
-                    project_id, existing_papers, [pt["query"] for pt in per_task.values()]
-                )
             # Stage 0 — score any newly-surfaced papers vs the objective (one batched
             # embed; papers already scored in a prior wave are skipped).
             to_score = [p for p in all_summaries if p.get("n") is not None and p["n"] not in cos_by_n]
@@ -1820,6 +1823,12 @@ async def _run_research_compiler(
                 c, u = await _score_papers_vs_objective(obj_unit, to_score)
                 cos_by_n.update(c)
                 unit_by_n.update(u)
+            # Silent safety stop — NO pause card. The per-wave cap keeps normal runs
+            # far under this; if a pathological run hits it we just stop searching and
+            # let Stage 2 + synthesis produce the answer from what we have.
+            if _session_indexed_count.get(project_id, 0) >= ceiling:
+                rlog.log_phase("compiler_ceiling", planner_model, details=f"papers>={ceiling}")
+                break
             if replans >= settings.research_compiler_max_replans:
                 break
             # Stage 1 — two-tier joiner (relevance, not raw found). Tier 1 finalizes
@@ -2105,7 +2114,7 @@ async def run_research_agent(
         return await _run_research_compiler(
             project_id=project_id, user_instruction=user_instruction,
             model_name=model_name, is_hybrid=is_hybrid, spec=spec,
-            existing_papers=existing_papers, existing_block=existing_block,
+            existing_block=existing_block,
             chat_history=chat_history, editor_content=editor_content, ws=ws, rlog=rlog,
         )
 
