@@ -104,12 +104,11 @@ _SOFT_LIMIT_MSG = "Sorry, need more steps to process this request."
 # we fall back to the V4-Pro model id, since today's UI toggle sets the model to
 # v4-pro for deep (see frontend ResearchChat.tsx `isDeepResearch`).
 DEEP_RESEARCH_FALLBACK_MODELS = {"deepseek/deepseek-v4-pro"}
-# ReAct graph recursion ceilings. Each ReAct cycle = 2 graph steps (LLM + tool),
-# so 50 ≈ ~24 tool rounds. It's a CEILING, not a target — the 50-paper budget
-# usually stops the loop far sooner; the higher deep ceiling just gives complex
-# queries room. Normal queries keep the tighter ceiling.
+# ReAct graph recursion ceilings — the PRIMARY stop for deep mode now (the raw
+# 50-paper pause is gone; each search is capped instead). One ReAct cycle = 2 graph
+# steps (LLM + tool), so the deep ceiling = research_react_max_rounds_deep × 2 tool
+# rounds. Normal (compiler-disabled) ReAct keeps the tighter ceiling.
 _REACT_RECURSION_LIMIT = 20
-_REACT_RECURSION_LIMIT_DEEP = 50
 
 
 class GraphRecursionError(Exception):
@@ -824,11 +823,16 @@ async def search_and_index(
         offset: Pagination offset (0 = first batch, 50 = second batch).
     """
     pid = _current_project_id_ctx.get()
+    # Per-search cap so one query can't flood the collection, and enforce_budget=False
+    # so the ReAct loop paces on reasoning STEPS (recursion ceiling), not a raw
+    # 50-paper wall. prune + relevance-selection clean the result; the cap avoids
+    # paying to fetch+embed papers we'd immediately delete.
     result = await _run_search_task(
         pid, query,
-        num_results=num_results, venue=venue, min_year=min_year, max_year=max_year,
+        num_results=min(num_results, settings.research_react_search_cap),
+        venue=venue, min_year=min_year, max_year=max_year,
         min_citations=min_citations, sort=sort, open_access_only=open_access_only,
-        offset=offset, enforce_budget=True, assign_citations=True,
+        offset=offset, enforce_budget=False, assign_citations=True,
     )
     # Reproduce the exact original tool payloads (internal `_db_id`/`budget_hit`/
     # `already_indexed` plumbing is for the compiler path only).
@@ -1219,7 +1223,7 @@ Writing rules:
 - For math, use $...$ for inline and $$...$$ for display equations — never use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)
 
 General rules:
-- PAPER BUDGET: You have a session cap of 50 papers. Stop searching as soon as you have enough to answer the user's request well — don't max out the cap. If the user explicitly asks for more (e.g. "find 100 papers"), index up to the cap; the user will be prompted to continue for more.
+- SEARCH IN TARGETED ROUNDS: There is no hard paper cap — each search returns a small, focused batch. Build coverage by issuing MULTIPLE targeted searches (one per facet/sub-topic) rather than one giant search. Stop as soon as the indexed papers can answer the request well; don't keep searching once coverage is good.
 - Use specific, targeted search queries — not generic ones
 - After indexing new papers, briefly summarize what you found
 - When brainstorming, reference specific papers by title
@@ -1236,7 +1240,7 @@ Respecting user constraints:
 - SORTING: Use sort="citations" for influential/foundational/highly-cited papers. Use sort="relevance" (default) otherwise.
 - PDF FILTER: Use open_access_only=True when user asks for papers they can read or papers with available PDFs.
 - PAGINATION: Use offset=50 to fetch the next batch from the same query. Maximum 2 pages per query (offset=0 then offset=50).
-- DEFAULT SIZE: Use num_results=50 per call. One broad query often returns enough — don't over-search.
+- DEFAULT SIZE: Leave num_results at its default — each search is capped to a small focused batch regardless. Prefer several targeted queries over one broad one.
 - BULK REMOVE: When removing multiple papers, always use remove_papers_from_collection with a list of titles in one call."""
 
 
@@ -2084,7 +2088,7 @@ async def run_research_agent(
 
     loop_prompt = LOOP_SYSTEM_PROMPT if is_hybrid else SYSTEM_PROMPT
     react_agent = create_react_agent(llm, tools=TOOLS, prompt=SystemMessage(content=loop_prompt))
-    agent_config = {"recursion_limit": _REACT_RECURSION_LIMIT_DEEP if is_deep else _REACT_RECURSION_LIMIT}
+    agent_config = {"recursion_limit": (settings.research_react_max_rounds_deep * 2) if is_deep else _REACT_RECURSION_LIMIT}
 
     # Get WebSocket for streaming
     ws = None

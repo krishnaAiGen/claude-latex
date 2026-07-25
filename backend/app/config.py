@@ -149,9 +149,17 @@ class Settings(BaseSettings):
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
     openalex_api_key: str = ""         # Optional: get free key from openalex.org
 
-    # Research mode — per-session paper cap. Hard limit enforced in code after each
-    # search_and_index batch; triggers the pause card so the user can extend or write.
+    # Research mode — per-session paper cap. Legacy ReAct pause trigger; NO LONGER a
+    # user-facing pause (the ReAct loop now bounds itself by iteration steps + a
+    # per-search cap, not raw paper count). Kept only for the compiler's unrelated
+    # counters and back-compat; the ReAct search tool runs with enforce_budget=False.
     research_paper_budget: int = 50
+    # ReAct now paces on REASONING STEPS, not paper count. Each search is capped so a
+    # single query can't flood the collection (which prune/relevance-selection would
+    # only clean AFTER paying to fetch+embed+delete), and deep mode pauses when it
+    # hits its iteration ceiling — reflecting effort, not an arbitrary 50-paper wall.
+    research_react_search_cap: int = 15       # max new papers per ReAct search_and_index call
+    research_react_max_rounds_deep: int = 40  # deep-mode tool-round ceiling (recursion_limit = ×2)
     research_max_tokens: int = 32_768
     # Dynamic per-query "response spec" (loop engineering). When enabled, a planner
     # model refines the (possibly vague) request and decides the answer's structure
