@@ -1,6 +1,7 @@
 import asyncio
 import contextvars
 import json
+import re
 import time
 import traceback
 from collections import defaultdict
@@ -29,6 +30,7 @@ from app.services.collab_session import (
 )
 from app.services.collaboration import get_member_role
 from app.services.diff import compute_diff
+from app.utils.slug import slugify
 from app.config import settings
 from langgraph.types import Command
 
@@ -288,6 +290,60 @@ def _serialize_paper(p: ResearchPaper) -> dict:
         "doi": p.doi,
         "citations": p.citations or 0,
     }
+
+
+_RESEARCH_MENTION_RE = re.compile(r"/research/([a-z0-9][a-z0-9-]*)(?:/([a-z0-9][a-z0-9-]*))?")
+
+
+async def _refs_from_text(content: str, user_id: str, db) -> list[dict]:
+    """Recover /research/... mentions that arrived as plain text.
+
+    The composer only attaches structured {project_id, paper_id} when the user picks a
+    row from the autocomplete dropdown. A mention that was typed, pasted, or left
+    half-finished (drilled into a collection but no paper chosen) would otherwise reach
+    the agent as a bare string, which it reads as a file path — it then reports the
+    collection "doesn't exist" instead of citing from it.
+
+    Slugs are display-only, so we re-derive them with the same slugify() the
+    autocomplete endpoint uses. Unresolvable slugs are ignored rather than errored:
+    prose that merely looks like a mention must not fail the turn. Returns raw refs for
+    _resolve_collection_refs, which still does the ownership check and hydration.
+    """
+    matches = _RESEARCH_MENTION_RE.findall(content or "")
+    if not matches:
+        return []
+
+    projects_result = await db.execute(
+        select(Project).where(Project.user_id == user_id, Project.source == "research")
+    )
+    by_slug = {slugify(p.name): p for p in projects_result.scalars().all()}
+
+    refs: list[dict] = []
+    seen: set[tuple[str, str | None]] = set()
+    for proj_slug, paper_slug in matches:
+        proj = by_slug.get(proj_slug)
+        if not proj:
+            continue
+        # An unresolvable paper slug degrades to the whole collection rather than
+        # dropping the mention — the user still meant "cite from here".
+        paper_id: str | None = None
+        if paper_slug:
+            papers_result = await db.execute(
+                select(ResearchPaper).where(ResearchPaper.project_id == proj.id)
+            )
+            for p in papers_result.scalars().all():
+                if slugify(p.title) == paper_slug:
+                    paper_id = str(p.id)
+                    break
+        key = (str(proj.id), paper_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        ref: dict = {"project_id": str(proj.id)}
+        if paper_id:
+            ref["paper_id"] = paper_id
+        refs.append(ref)
+    return refs
 
 
 async def _resolve_collection_refs(
@@ -932,6 +988,10 @@ async def websocket_endpoint(
             # {project_id, paper_id?} — we hydrate so the agent never re-resolves by
             # fuzzy name and ownership is checked once, here.
             collection_refs: list[dict] | None = None
+            if not raw_collection_refs and "/research/" in content:
+                # Typed / pasted / half-finished mention — recover it from the text.
+                async with AsyncSessionLocal() as ref_db:
+                    raw_collection_refs = await _refs_from_text(content, user_id, ref_db)
             if raw_collection_refs:
                 async with AsyncSessionLocal() as ref_db:
                     collection_refs, ref_err = await _resolve_collection_refs(

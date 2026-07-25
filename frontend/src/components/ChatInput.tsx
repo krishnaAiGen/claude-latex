@@ -440,6 +440,14 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
       } else {
         // Drill down: insert "/research/<slug>/" so the next keystroke filters papers.
         insertResearchToken(`${token}/`, { project_id: proj.id }, false);
+        // Stash the whole-collection ref now, not only on finalize: a user who drills
+        // in and then types their instruction without picking a paper still means
+        // "cite from this collection". Without it the turn carries no collection_refs
+        // and the agent reads "/research/<slug>/" as a file path.
+        setMentions((prev) => [
+          ...prev.filter((m) => m.token !== token),
+          { token, project_id: proj.id },
+        ]);
         setActiveProject(proj);
         loadPapersForProject(proj.id);
         setResearchStage("papers");
@@ -454,6 +462,12 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     (paper: ResearchPaperData) => {
       if (!activeProject) return;
       const token = `/research/${activeProject.slug}/${slugify(paper.title)}`;
+      // Picking a paper supersedes the drill-down collection ref: the collection token
+      // is a substring of this one, so handleSend's containment check would otherwise
+      // forward both and widen a pinned citation back to the whole collection.
+      setMentions((prev) =>
+        prev.filter((m) => !(m.project_id === activeProject.id && !m.paper_id)),
+      );
       insertResearchToken(token, { project_id: activeProject.id, paper_id: paper.id }, true);
     },
     [activeProject, insertResearchToken],
