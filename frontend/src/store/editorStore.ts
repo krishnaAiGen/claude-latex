@@ -308,6 +308,10 @@ interface EditorStore {
   selectedModel: string;
   setSelectedModel: (model: string) => void;
 
+  // Research data source — "papers" (SS/OpenAlex/Google Scholar) or "patent" (Google Patents)
+  researchDataSource: "papers" | "patent";
+  setResearchDataSource: (src: "papers" | "patent") => void;
+
   // ── AI Paraphraser (editor setting) ──────────────────────────────────────
   // Toggle arms BOTH modes: Mode 1 (on-demand selection paraphrase) shows its
   // affordances, and Mode 2 (auto-paraphrase of AI-generated text) is sent with
@@ -756,6 +760,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   selectedModel: "deepseek/deepseek-v4-flash",
   setSelectedModel: (model) => set({ selectedModel: model }),
+
+  researchDataSource: "papers",
+  setResearchDataSource: (src) => set({ researchDataSource: src }),
 
   // AI Paraphraser — default OFF so out-of-the-box behavior is unchanged.
   paraphraserEnabled:

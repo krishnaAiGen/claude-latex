@@ -552,6 +552,7 @@ export async function sendResearchMessageSSE(
       content,
       model: store.selectedModel,
       paper_id: paperId,
+      data_source: store.researchDataSource,
       chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
     });
   } catch {

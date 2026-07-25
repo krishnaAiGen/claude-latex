@@ -564,6 +564,73 @@ def search_google_scholar(
     return papers
 
 
+def search_patents(
+    query: str,
+    num: int = 20,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    sort: str = "relevance",
+) -> list[dict]:
+    """Search Google Patents via SerpAPI. Returns paper-shaped dicts tagged
+    ``source="patent"``. Snippet-only (no google_patents_details full-text call) —
+    the short snippet becomes the ``abstract``. Patents carry no citation count, so
+    ``citations`` is 0; ``authors``=inventor, ``venue``=assignee. Returns [] on any
+    failure so a patent search degrades gracefully."""
+    if not settings.scholar_serp_api_key:
+        logger.warning("No SCHOLAR_SERP_API_KEY set — skipping Google Patents")
+        return []
+
+    params: dict = {
+        "engine": "google_patents",
+        "q": query,
+        "num": min(max(num, 10), 100),  # API minimum is 10
+        "api_key": settings.scholar_serp_api_key,
+    }
+    if sort == "new":
+        params["sort"] = "new"
+    # Date range uses the type:YYYYMMDD form; we filter on publication date.
+    if min_year:
+        params["after"] = f"publication:{int(min_year)}0101"
+    if max_year:
+        params["before"] = f"publication:{int(max_year)}1231"
+
+    logger.info("Google Patents search: '%s' (max %d)", query[:80], num)
+    t0 = time.monotonic()
+    try:
+        resp = httpx.get(_SERP_URL, params=params, timeout=30.0)
+        resp.raise_for_status()
+        data = resp.json()
+    except (httpx.TimeoutException, httpx.HTTPStatusError) as e:
+        logger.error("Google Patents request failed: %s", e)
+        return []
+    logger.info("Google Patents: %d results in %.1fs",
+                len(data.get("organic_results", [])), time.monotonic() - t0)
+
+    papers = []
+    for item in data.get("organic_results", []):
+        pub_date = item.get("publication_date") or item.get("filing_date") or ""
+        year = 0
+        if len(pub_date) >= 4 and pub_date[:4].isdigit():
+            year = int(pub_date[:4])
+        pub_num = item.get("publication_number", "")
+        papers.append({
+            "title": item.get("title", ""),
+            "authors": item.get("inventor", ""),        # inventor(s)
+            "venue": item.get("assignee", ""),           # assignee (company/holder)
+            "year": year,
+            "citations": 0,                              # patents have no citation count
+            "abstract": "",                              # snippet-only → keep abstract empty
+            "snippet": item.get("snippet", ""),          # so abstract_source resolves to "snippet"
+            "doi": "",
+            "link": item.get("patent_link", "") or (
+                f"https://patents.google.com/patent/{pub_num}/en" if pub_num else ""
+            ),
+            "source": "patent",
+            "publication_number": pub_num,
+        })
+    return papers
+
+
 async def fetch_abstract(title: str) -> dict | None:
     """Look up a paper by title on Semantic Scholar and return abstract + URL."""
     headers: dict[str, str] = {"User-Agent": "academic-os/1.0"}

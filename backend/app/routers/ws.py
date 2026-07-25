@@ -1794,6 +1794,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             # Explicit deep-research mode flag (None if the client doesn't send it,
             # in which case the agent falls back to detecting deep mode by model id).
             deep_research=data.get("deep_research"),
+            # Data source: "papers" (default) or "patent" (Google Patents).
+            data_source=data.get("data_source"),
         ),
         log_label=f"Query: {content[:100]}",
     )

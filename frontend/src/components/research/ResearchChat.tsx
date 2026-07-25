@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo, memo, type ComponentProps } from "react";
-import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal } from "lucide-react";
+import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal, Database } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -228,6 +228,8 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
     user,
     selectedModel,
     setSelectedModel,
+    researchDataSource,
+    setResearchDataSource,
     lockedPaper,
     setLockedPaper,
     setPendingResponseStartedAt,
@@ -1030,7 +1032,29 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                     </div>
                   )}
                 </div>
-                <span style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>/ papers · / skills · Enter send</span>
+                <label
+                  title="Data source — Papers (academic) or Patent (Google Patents)"
+                  style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--ink-3)" }}
+                >
+                  <Database size={12} style={{ color: "var(--accent)" }} />
+                  <select
+                    value={researchDataSource}
+                    onChange={(e) => setResearchDataSource(e.target.value as "papers" | "patent")}
+                    disabled={isResearchProcessing}
+                    style={{
+                      padding: "3px 6px",
+                      background: "var(--bg-3)",
+                      color: "var(--ink-2)",
+                      border: "1px solid var(--border)",
+                      borderRadius: 6,
+                      fontSize: 11,
+                      cursor: isResearchProcessing ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    <option value="papers">Papers</option>
+                    <option value="patent">Patent</option>
+                  </select>
+                </label>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <button

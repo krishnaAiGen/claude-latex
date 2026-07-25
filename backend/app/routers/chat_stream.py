@@ -489,6 +489,7 @@ class ResearchRunBody(BaseModel):
     editor_content: str | None = None
     paper_id: str | None = None
     chat_history: str | None = None  # JSON string, matching the WS payload
+    data_source: str | None = None   # "papers" (default) or "patent" (Google Patents)
 
 
 @router.post("/projects/{project_id}/research/chat/run")
@@ -507,6 +508,7 @@ async def research_chat_run(project_id: str, body: ResearchRunBody, user: dict =
         "editor_content": body.editor_content,
         "paper_id": body.paper_id,
         "chat_history": body.chat_history,
+        "data_source": body.data_source,
     }
     # _handle_research_chat spawns its own task and returns promptly; the shim
     # carries every event (agent_thinking, tool_status, research_chat_response,

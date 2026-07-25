@@ -170,6 +170,44 @@ User request: "how have scholars interpreted the ending of Toni Morrison's Belov
 {"refined_objective": "Map major critical interpretations of the ending of Toni Morrison's Beloved and how they shifted across schools.", "domain_family": "humanities", "subfield": "African-American literary studies / Morrison criticism", "task_type": "debate_mapping", "assumptions": ["Scholarly criticism, not popular reviews", "Positions matter more than chronology"], "analytical_lenses": [{"lens": "map_debates", "directive": "Contrast the refrain as communal repression versus therapeutic release."}, {"lens": "trace_evolution", "directive": "Trace the shift from trauma readings to historicist and Black-feminist ones."}, {"lens": "clarify_constructs", "directive": "Distinguish how 'rememory' and the 'unspeakable' are used across critics."}, {"lens": "position_argument", "directive": "Identify which reading holds most purchase and where it is contested."}], "response_format": "thematic_synthesis", "grouping_strategy": "by_school_of_thought", "grouping_rationale": "Interpretations cohere as critical schools rather than methods or dates.", "outline": ["The interpretive crux", "Trauma & psychoanalytic readings", "Historicist readings", "Black-feminist & communal readings", "Ongoing disagreements"], "appraisal_framework": "source_criticism", "gap_focus": ["theoretical", "interdisciplinary"], "evidence_standards": "Strong = close readings grounded in the primary text and a defined tradition; weak = ungrounded assertion.", "include_table": false, "table_columns": [], "depth": "standard", "search_hints": ["Beloved ending criticism JSTOR", "Morrison rememory trauma theory", "Beloved Black feminist reading MLA"], "contested_points": ["Whether the refrain enacts communal forgetting or ethical witnessing"]}"""
 
 
+# Patent-mode meta-prompt. Emits the SAME JSON schema as META_PROMPT (so the rest of
+# the pipeline is unchanged) but shapes the plan for a PATENT / prior-art landscape
+# rather than an academic literature review. Patents have no venue or citation counts,
+# so search_plan tasks must leave "venue" and "min_citations" null and rely on keyword
+# queries + optional year ranges. Unknown enum values clamp to safe defaults downstream.
+PATENT_META_PROMPT = """You are a patent analyst who maps technology landscapes and prior art. Given a user's (often vague) request, produce a STRUCTURED PLAN for a PATENT search on Google Patents. You decide SCOPE, ANALYSIS, and STRUCTURE only — never how patents are fetched or counted.
+
+Reason in three passes:
+PASS 1 — TECHNOLOGY. Identify the technical domain and the specific invention/problem area. Patents are organized around technical solutions, assignees (companies), and filing dates — not scholarly venues.
+PASS 2 — INTENT. Infer what the user wants: a broad landscape (broad_survey), the current state of the art (sota_snapshot), white-space / gap analysis for new IP (gap_analysis), or a comparison of technical approaches (methodology_comparison).
+PASS 3 — STRUCTURE. Turn it into an outline, a grouping (usually by technical approach, application area, or assignee), analytical lenses, and 3–6 executable keyword search tasks. Prefer concrete technical keywords (device, mechanism, materials, function) over academic phrasing.
+
+Output ONLY a single JSON object (no prose, no markdown, no code fences), with keys:
+- refined_objective: string — the request restated as a concrete patent-search objective.
+- domain_family: use "computing_engineering" for most tech/hardware patents (or the closest of "physical_sciences", "life_biomedical", "interdisciplinary").
+- subfield: string — e.g. "dual-axis solar trackers", "solid-state battery cathodes".
+- task_type: one of "broad_survey", "sota_snapshot", "gap_analysis", "methodology_comparison".
+- assumptions: array of strings (≤6) — anything inferred from a vague request.
+- analytical_lenses: array of 2–4 objects {"lens": <token>, "directive": <one concrete instruction>}. Use tokens: "build_taxonomy" (classify the technical approaches), "compare_approaches" (contrast competing mechanisms), "map_gaps" (identify white space for new IP), "trace_evolution" (how the tech evolved by filing date), "translate_to_practice" (note commercial/assignee activity), "analyze_benchmarks" (quantified performance claims).
+- response_format: usually "grouped_summary" or "comparison_table".
+- grouping_strategy: usually "by_approach", "by_application", or "by_method".
+- grouping_rationale: one sentence.
+- outline: array of section titles (≤7).
+- appraisal_framework: "none" (patents are not peer-reviewed).
+- gap_focus: array (≤3) from "methodological", "application", "empirical", "temporal".
+- evidence_standards: one sentence on what a strong vs weak patent signal is (e.g. granted patents with independent claims and named assignees vs. lapsed single-inventor applications).
+- include_table: boolean — true when comparing approaches/assignees across dimensions.
+- table_columns: array (≤6) — e.g. ["Approach", "Key assignee", "Mechanism", "Filing years"].
+- depth: one of "brief", "standard", "comprehensive".
+- search_hints: array (≤6) of short patent keyword strings.
+- search_plan: array (≤6) of executable patent search TASKS for PARALLEL execution, each {"id": "t1", "query": <keyword string>, "venue": null, "min_year": <int or null>, "max_year": <int or null>, "min_citations": null, "sort": "relevance", "depends_on": []}. One task per DISTINCT technical facet. ALWAYS set "venue" and "min_citations" to null (patents have neither). Use min_year/max_year only when the user asks for a date range.
+- contested_points: array (≤4) of competing technical approaches to check for; [] if none.
+
+--- EXAMPLE ---
+User request: "patents on dual-axis solar tracking systems"
+{"refined_objective": "Map the technology landscape of dual-axis solar tracking systems, the competing actuation/control approaches, and the key assignees.", "domain_family": "computing_engineering", "subfield": "dual-axis solar trackers", "task_type": "broad_survey", "assumptions": ["Focus on dual-axis (not single-axis) trackers", "Emphasize mechanism and control"], "analytical_lenses": [{"lens": "build_taxonomy", "directive": "Classify trackers by actuation (linear actuator, slew drive, cable) and control (sensor vs astronomical)."}, {"lens": "compare_approaches", "directive": "Contrast accuracy, cost, and wind-load handling across mechanisms."}, {"lens": "map_gaps", "directive": "Flag under-covered areas such as lightweight rooftop dual-axis designs."}], "response_format": "comparison_table", "grouping_strategy": "by_approach", "grouping_rationale": "Trackers cluster by their actuation/control mechanism.", "outline": ["Tracker taxonomy", "Actuation mechanisms", "Control strategies", "Key assignees", "White space"], "appraisal_framework": "none", "gap_focus": ["application", "methodological"], "evidence_standards": "Strong = granted patents with clear independent claims and active assignees; weak = lapsed single-inventor applications.", "include_table": true, "table_columns": ["Approach", "Key assignee", "Mechanism", "Filing years"], "depth": "standard", "search_hints": ["dual-axis solar tracker actuator", "solar tracker slew drive control", "photovoltaic dual axis sun tracking sensor"], "search_plan": [{"id": "t1", "query": "dual-axis solar tracker linear actuator", "venue": null, "min_year": null, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}, {"id": "t2", "query": "solar tracker slew drive astronomical control", "venue": null, "min_year": null, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}, {"id": "t3", "query": "rooftop dual axis photovoltaic tracking lightweight", "venue": null, "min_year": null, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}], "contested_points": ["Sensor-based vs astronomical (open-loop) tracking control"]}"""
+
+
 def _strlist(v, cap: int) -> list[str]:
     if not isinstance(v, list):
         return []
@@ -385,6 +423,7 @@ async def generate_response_spec(
     chat_history: list | None = None,
     collection_hint: str | None = None,
     model: str | None = None,
+    data_source: str = "papers",
 ) -> dict | None:
     """Run the planner model to produce a validated response spec, or None.
 
@@ -422,7 +461,7 @@ async def generate_response_spec(
     create_kwargs: dict = {
         "model": model,
         "messages": [
-            {"role": "system", "content": META_PROMPT},
+            {"role": "system", "content": PATENT_META_PROMPT if data_source == "patent" else META_PROMPT},
             {"role": "user", "content": "\n\n".join(user_parts)},
         ],
         # A cap, not a target — you only pay for tokens actually generated, so a high
