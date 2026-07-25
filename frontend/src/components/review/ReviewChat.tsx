@@ -12,6 +12,7 @@ import { REVIEW_AGENTS, PAPER_SECTIONS } from "@/lib/reviewConstants";
 import { preprocessLatex } from "@/lib/preprocessLatex";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import FeedbackButtons from "@/components/FeedbackButtons";
+import VoiceInputButton from "@/components/chat/VoiceInputButton";
 
 interface ChatMsg {
   id: number;
@@ -540,12 +541,20 @@ export default function ReviewChat() {
           )}
         </div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, fontSize: 11, color: "var(--ink-4)" }}>
-          <span>
-            Mentions:{" "}
-            <span className="kbd">@F</span>{" "}
-            <span className="kbd">@B</span>{" "}
-            <span className="kbd">@section</span>
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <VoiceInputButton
+              inputRef={inputRef}
+              value={input}
+              onChange={setInput}
+              disabled={isAgentProcessing}
+            />
+            <span>
+              Mentions:{" "}
+              <span className="kbd">@F</span>{" "}
+              <span className="kbd">@B</span>{" "}
+              <span className="kbd">@section</span>
+            </span>
+          </div>
           <span style={{ fontFamily: "var(--font-mono)" }}>
             {isAgentProcessing
               ? <button onClick={stopStreaming} style={{ color: "var(--err)", background: "none", border: "none", cursor: "pointer", fontSize: 11, fontFamily: "var(--font-mono)" }}>■ Stop</button>

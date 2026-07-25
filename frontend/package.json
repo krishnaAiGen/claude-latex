@@ -23,6 +23,7 @@
     "@codemirror/view": "^6.41.1",
     "@react-oauth/google": "^0.13.5",
     "@sentry/nextjs": "^10.53.1",
+    "@syntropy-labs/react-web-speech": "^0.1.2",
     "@tiptap/extension-collaboration": "^3.22.5",
     "@tiptap/extension-collaboration-caret": "^3.22.5",
     "@tiptap/extension-color": "^3.22.5",

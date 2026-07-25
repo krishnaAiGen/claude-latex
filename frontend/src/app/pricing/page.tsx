@@ -69,6 +69,7 @@ const SECTIONS: Section[] = [
     title: "Plus+ Features",
     rows: [
       { feature: "Rewind (undo agent edits)", desc: "Undo the agent's edits turn by turn.", free: false, plus: true, pro: true },
+      { feature: "Voice dictation", desc: "Speak into the chat — mic to text at your cursor, in every mode.", free: false, plus: true, pro: true },
     ],
   },
   {

@@ -55,6 +55,7 @@ const PAID_FEATURES = new Set([
   "ocr_handwriting",
   "research_filters_advanced",
   "research_graph",
+  "voice_dictation",             // mic → speech-to-text in the chat composers — Plus+
   "fix_all_comments_ai",
   "selection_toolbar_ai",
   "version_history",

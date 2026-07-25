@@ -6,8 +6,10 @@ Two modes:
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import pickle
 import re
 import time
 from contextvars import ContextVar
@@ -44,12 +46,23 @@ from app.agent.nodes.research_synthesis import (
 from app.agent.nodes.research_planner import (
     generate_response_spec,
     join_or_replan,
+    refine_selection,
     render_objective_for_loop,
     render_spec_for_synthesis,
 )
 from sqlalchemy import select, func, delete, text, update, bindparam
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import undefer
 from app.agent.utils import extract_chunk_text
+# Reused retrieval stack — SAME primitives the "Ask with AI" PDF path uses, so
+# collection search stays consistent with the rest of the app:
+#   _ensure_embeddings/_embed_text → write the SAME abstract_embedding column the
+#     knowledge graph uses (identical text formula + model = comparable vectors);
+#   _build_bm25_b64/rerank_chunks   → hybrid candidate scoring + gated cross-encoder;
+#   run_cpu                         → keep NumPy/BM25 off the event loop.
+from app.services.graph_builder import _ensure_embeddings
+from app.services.paper_indexer import _embed_texts, _build_bm25_b64, rerank_chunks
+from app.services.executors import run_cpu
 
 logger = logging.getLogger("agent.research")
 
@@ -473,6 +486,66 @@ async def _run_backfill(pid: str, payload: list[dict]) -> None:
         logger.warning("venue backfill failed (project=%s): %s", pid[:8], e)
 
 
+# ─── Abstract embedding (background, off the answer critical path) ───────────
+#
+# search_collection needs a cached abstract_embedding per paper. We warm those
+# vectors in the background right after insert (same fire-and-forget lifecycle as
+# venue enrichment) so the common case is free. embed_missing_abstracts is also
+# the lazy BACKSTOP called synchronously inside search_collection — the background
+# task is an optimization; this function is the invariant ("vectors always exist
+# when retrieval runs"), which matters because create_task work dies on restart.
+# Reuses graph_builder._ensure_embeddings so the vector written here is byte-for-
+# byte what the knowledge graph would compute (same text formula + model).
+
+_embed_tasks: set[_asyncio.Task] = set()
+
+
+async def embed_missing_abstracts(pid: str, ids: list[str] | None = None) -> int:
+    """Embed papers in this project that lack a cached abstract_embedding and
+    persist the vectors. When `ids` is given, restrict to those rows (the
+    just-inserted batch); otherwise sweep the whole project. Idempotent — papers
+    that already have a vector are skipped by _ensure_embeddings. Returns the
+    number newly embedded."""
+    async with AsyncSessionLocal() as db:
+        stmt = (
+            select(ResearchPaper)
+            .options(undefer(ResearchPaper.abstract_embedding))
+            .where(
+                ResearchPaper.project_id == pid,
+                ResearchPaper.abstract_embedding.is_(None),
+            )
+        )
+        if ids:
+            stmt = stmt.where(ResearchPaper.id.in_(ids))
+        papers = list((await db.execute(stmt)).scalars().all())
+        if not papers:
+            return 0
+        await _ensure_embeddings(db, papers)  # embeds + flushes the new vectors
+        await db.commit()
+        return len(papers)
+
+
+def _spawn_embed(pid: str, ids: list[str]) -> None:
+    """Fire-and-forget abstract embedding for just-inserted papers. Strong task
+    ref (create_task keeps only a weak one) so the loop can't GC it mid-run."""
+    if not ids:
+        return
+    task = _asyncio.create_task(_run_embed(pid, ids))
+    _embed_tasks.add(task)
+    task.add_done_callback(_embed_tasks.discard)
+
+
+async def _run_embed(pid: str, ids: list[str]) -> None:
+    try:
+        n = await embed_missing_abstracts(pid, ids)
+        if n:
+            logger.info("[COLLECTION] embedded %d new abstracts (project=%s)", n, pid[:8])
+    except _asyncio.CancelledError:
+        raise
+    except Exception as e:  # best-effort — the lazy backstop re-embeds on demand
+        logger.warning("abstract embedding failed (project=%s): %s", pid[:8], e)
+
+
 # ─── Tools ───────────────────────────────────────────────────────────────────
 
 async def _run_search_task(
@@ -658,6 +731,9 @@ async def _run_search_task(
             {"id": r["id"], "title": r["title"], "venue": r["venue"], "doi": r["doi"]}
             for r in raw_rows
         ])
+        # Warm abstract embeddings for search_collection in the background — same
+        # detached lifecycle as venue enrichment, off the answer critical path.
+        _spawn_embed(pid, [str(r["id"]) for r in raw_rows])
 
     await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
     if (rlog := _rlog_ctx.get()):
@@ -767,6 +843,214 @@ async def search_and_index(
         p.pop("_db_id", None)
     return json.dumps({"indexed": result["indexed"],
                        "total_found": result["total_found"], "papers": papers})
+
+
+def _score_collection(query_vec, vectors, bm25_b64, query_text):
+    """Pure-CPU hybrid scorer for collection search — offloaded via run_cpu so the
+    NumPy/BM25 work stays off the event loop. Returns (cosine, hybrid) arrays:
+
+      - cosine — the interpretable query↔abstract relevance signal; drives the
+        coverage gate and the per-match score shown to the model.
+      - hybrid — 0.6·cosine + 0.4·BM25 (same weights as the review/PDF paths);
+        drives ranking so exact keyword/author hits aren't lost to embedding drift.
+    """
+    import numpy as np
+
+    n = len(vectors)
+    q = np.asarray(query_vec, dtype=np.float32)
+    q = q / (np.linalg.norm(q) + 1e-9)
+    V = np.asarray(vectors, dtype=np.float32)
+    norms = np.linalg.norm(V, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    cosine = (V / norms) @ q
+
+    if bm25_b64 and query_text.strip():
+        try:
+            bm25 = pickle.loads(base64.b64decode(bm25_b64))
+            bm = np.asarray(bm25.get_scores(query_text.lower().split()), dtype=np.float32)
+            bm_max = bm.max()
+            if bm_max > 0:
+                bm = bm / bm_max
+        except Exception:
+            bm = np.zeros(n, dtype=np.float32)
+    else:
+        bm = np.zeros(n, dtype=np.float32)
+
+    return cosine, 0.6 * cosine + 0.4 * bm
+
+
+async def retrieve_from_collection(pid: str, query: str, top_k: int | None = None) -> dict:
+    """Semantic retrieval over papers ALREADY indexed for this project.
+
+    Shared CORE behind two entry points — the ``search_collection`` ReAct tool and
+    ``source="collection"`` tasks in the LLMCompiler DAG — mirroring how the
+    ``search_and_index`` tool wraps ``_run_search_task``. Returns the SAME result
+    contract as ``_run_search_task`` so the compiler's dedup / citation-assignment /
+    joiner machinery treats a collection task identically to an external search:
+
+        {"indexed": 0, "total_found": N, "papers": [{_db_id, title, authors, year,
+          venue, citations, abstract, score}], "coverage": "...", "message": "..."}
+
+    ``indexed`` is always 0 (a collection lookup adds no rows); ``total_found`` is
+    the number of relevant papers surfaced — the field the joiner judges coverage
+    on. Papers carry ``_db_id`` but NOT ``n``/``cite_as``; the caller assigns
+    citation numbers (the tool immediately; the compiler in its serial post-gather
+    pass) so numbering stays deterministic. Honors cancel / answer-now like every
+    other tool core."""
+    if _is_cancelled(pid):
+        raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(pid):
+        raise _AnswerNowRequested()
+
+    keep = min(top_k or settings.collection_search_top_k, settings.collection_search_top_k)
+
+    def _empty(message: str) -> dict:
+        return {"indexed": 0, "total_found": 0, "papers": [], "coverage": "low", "message": message}
+
+    # Load the collection with the (deferred) embedding column undeferred.
+    async with AsyncSessionLocal() as db:
+        papers = list((await db.execute(
+            select(ResearchPaper)
+            .options(undefer(ResearchPaper.abstract_embedding))
+            .where(ResearchPaper.project_id == pid)
+        )).scalars().all())
+
+        if not papers:
+            return _empty("Collection is empty. Use search_and_index to add papers.")
+
+        # Lazy backstop — guarantee every paper has a vector even if the background
+        # embed task hasn't finished or died on a restart. No-op when already warm.
+        try:
+            await _ensure_embeddings(db, papers)
+        except Exception as e:
+            logger.warning("[COLLECTION] lazy embedding failed (project=%s): %s", pid[:8], e)
+
+        # Snapshot everything we need into plain dicts BEFORE commit (commit expires
+        # ORM attributes; the vectors are already in memory so this touches no IO).
+        rows = [{
+            "id": str(p.id), "title": p.title or "", "authors": p.authors or "",
+            "year": p.year, "venue": p.venue or "", "citations": p.citations or 0,
+            "abstract": p.abstract or "", "vector": p.abstract_embedding,
+        } for p in papers]
+        try:
+            await db.commit()  # persist any freshly-embedded vectors for next time
+        except Exception:
+            pass
+
+    # Only papers with a usable vector can be scored.
+    scored = [r for r in rows if r["vector"]]
+    if not scored:
+        return _empty("No embedded abstracts available yet — use search_and_index.")
+
+    # Embed the query with the SAME model as the abstracts so vectors are comparable.
+    try:
+        query_vec = (await _embed_texts([query]))[0]
+    except Exception as e:
+        logger.warning("[COLLECTION] query embed failed (project=%s): %s", pid[:8], e)
+        return _empty("Could not embed the query — use search_and_index instead.")
+
+    texts = [r["abstract"] or r["title"] for r in scored]
+    vectors = [r["vector"] for r in scored]
+    bm25_b64 = await run_cpu(_build_bm25_b64, texts)
+    cosine, hybrid = await run_cpu(_score_collection, query_vec, vectors, bm25_b64, query)
+
+    import numpy as np
+    order = np.argsort(hybrid)[::-1]
+    max_cos = float(cosine.max())
+
+    # Candidate pool by hybrid rank, floored on cosine. The floor is a NOISE FILTER,
+    # not a decision gate: below it, papers are irrelevant and would only mislead.
+    floor = settings.collection_search_floor
+    pool = [int(i) for i in order[: settings.collection_search_candidates] if float(cosine[i]) >= floor]
+
+    if not pool:
+        # Nothing clears the floor — an EMPTY result is itself the "go search" signal.
+        return _empty(
+            f"No paper in the collection is relevant enough "
+            f"(best match {max_cos:.2f} < floor {floor:.2f}). "
+            f"Call search_and_index to fetch papers on this topic."
+        )
+
+    # Optional cross-encoder rerank (gated by rerank_enabled + key). Reorders the
+    # floored pool and falls back to hybrid order on any error — reuses the exact
+    # reranker the "Ask with AI" path uses. _i maps a candidate back to its row.
+    if settings.rerank_enabled and settings.rerank_api_key:
+        cand = [{"text": scored[i]["abstract"] or scored[i]["title"], "_i": i} for i in pool]
+        try:
+            reranked = await rerank_chunks(query, cand, keep)
+            chosen = [c["_i"] for c in reranked]
+        except Exception as e:
+            logger.warning("[COLLECTION] rerank failed (project=%s): %s — hybrid order", pid[:8], e)
+            chosen = pool[:keep]
+    else:
+        chosen = pool[:keep]
+
+    out_papers = []
+    for i in chosen:
+        r = scored[i]
+        out_papers.append({
+            "title": r["title"], "authors": r["authors"], "year": r["year"],
+            "venue": r["venue"], "citations": r["citations"],
+            "abstract": r["abstract"],  # full abstract — the LLM needs the complete text
+            "score": round(float(cosine[i]), 3),
+            "_db_id": r["id"],  # caller assigns the [n] citation number
+        })
+
+    coverage = "high" if max_cos >= settings.collection_search_high else "partial"
+    msg = ("The collection covers this — answer from these papers."
+           if coverage == "high"
+           else "Partial coverage — answer what you can; call search_and_index for any gaps.")
+    return {"indexed": 0, "total_found": len(out_papers), "papers": out_papers,
+            "coverage": coverage, "message": msg}
+
+
+@tool
+async def search_collection(query: str, top_k: int = 5) -> str:
+    """Semantically search the papers ALREADY in the research collection.
+
+    Use this FIRST for follow-up questions about papers you likely already have
+    (e.g. "what does the collection say about X", "compare the RL papers",
+    "which indexed papers use contrastive learning"). It embeds the query and
+    finds the closest indexed abstracts — no external Scholar/OpenAlex call, so
+    it is fast and free. Prefer it over search_and_index whenever the answer might
+    already be in the collection.
+
+    Read the returned "coverage" field to decide what to do next:
+      - "high"    → the collection covers this; answer from these abstracts.
+      - "partial" → some overlap; answer what you can, then optionally call
+                    search_and_index for the gaps.
+      - "low"     → matches is empty; the collection does NOT cover this, so call
+                    search_and_index to fetch fresh papers.
+
+    Args:
+        query: Natural-language question or topic to look up in the collection.
+        top_k: Max papers to return (default 5).
+    """
+    pid = _current_project_id_ctx.get()
+    result = await retrieve_from_collection(pid, query, top_k)
+
+    # Assign stable [n] citation numbers and reshape into the tool's match payload.
+    matches = []
+    for p in result.get("papers", []):
+        dbid = p.get("_db_id")
+        n = _cite_num(pid, dbid) if dbid else None
+        matches.append({
+            "id": dbid, "n": n, "cite_as": f"[{n}]" if n else None,
+            "title": p["title"], "authors": p["authors"], "year": p["year"],
+            "venue": p["venue"], "citations": p["citations"],
+            "score": p.get("score"),
+            "abstract": p["abstract"],
+        })
+
+    coverage = result.get("coverage", "low")
+    if matches:
+        await _send_status(
+            "Collection",
+            f"{len(matches)} relevant paper(s) in collection (coverage: {coverage})",
+            "var(--accent-2)",
+        )
+    return json.dumps({"query": query, "coverage": coverage,
+                       "matches": matches, "message": result.get("message", "")})
 
 
 @tool
@@ -902,7 +1186,7 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
     return json.dumps({"removed": len(titles), "titles": titles})
 
 
-TOOLS = [search_and_index, get_collection_summary, remove_paper_from_collection, remove_papers_from_collection]
+TOOLS = [search_and_index, search_collection, get_collection_summary, remove_paper_from_collection, remove_papers_from_collection]
 
 
 # ─── System Prompt ───────────────────────────────────────────────────────────
@@ -916,10 +1200,15 @@ You can do everything in a single conversation:
 - Remove irrelevant papers from the collection
 
 Your workflow:
-1. When the user asks to research a topic, call search_and_index with multiple targeted queries to build a comprehensive collection
-2. Call get_collection_summary to see what's already indexed before searching (avoid duplicates)
-3. When asked to write content (reports, tables, summaries), use the indexed papers as your source
-4. If a question can't be answered from the current collection, search for more papers automatically
+1. When the user asks to research a NEW topic, call search_and_index with multiple targeted queries to build a comprehensive collection
+2. For FOLLOW-UP questions about papers you may already have (e.g. "what does the collection say about X", "compare the two RL papers", "summarize the methods"), call search_collection FIRST — it semantically searches the papers already indexed, with no external search cost. Only fall back to search_and_index when it reports coverage "low" (or you genuinely need fresh/new papers).
+3. Call get_collection_summary to see the full list of what's already indexed (use search_collection instead when you want the RELEVANT subset for a specific question)
+4. When asked to write content (reports, tables, summaries), use the indexed papers as your source
+5. If a question can't be answered from the current collection, search for more papers automatically
+
+Choosing a search tool:
+- search_collection — semantic lookup INSIDE the existing collection. Fast, free, no new papers. Returns a "coverage" field: "high" (answer from these), "partial" (answer + optionally fill gaps with search_and_index), "low"/empty (collection doesn't cover it → use search_and_index).
+- search_and_index — external Scholar/OpenAlex search that ADDS new papers. Use for new topics, explicitly-fresh/recent work, or when search_collection coverage is low.
 
 Writing rules:
 - CITATIONS: Every paper you reference has a citation number shown as a leading [n] (in the indexed-collection list, in search_and_index results, and in get_collection_summary output). ALWAYS cite using that exact bracketed number, e.g. "as shown in [12]". You may add author-year for readability after the number — "[12] (Pham et al., 2025)" — but the [n] is required. Only cite numbers that actually appear in the material above; never invent a number. If a paper genuinely has no number, refer to it by title instead of guessing.
@@ -1228,14 +1517,22 @@ async def _execute_search_plan(
             if _session_indexed_count.get(pid, 0) >= budget:
                 results[task["id"]] = {"indexed": 0, "papers": []}
                 return
-            results[task["id"]] = await _run_search_task(
-                pid, _subst(task["query"]),
-                venue=task.get("venue"), min_year=task.get("min_year"),
-                max_year=task.get("max_year"), min_citations=task.get("min_citations"),
-                sort=task.get("sort", "relevance"),
-                open_access_only=task.get("open_access_only", False),
-                enforce_budget=False, assign_citations=False,
-            )
+            # Source router: a task is either an EXTERNAL search (Scholar/OpenAlex,
+            # adds papers) or a COLLECTION lookup (semantic search over papers already
+            # indexed, adds nothing). Both return the same result contract, so the
+            # dedup / citation / joiner passes below don't care which ran. Default
+            # "external" keeps every pre-existing plan behaving exactly as before.
+            if task.get("source") == "collection":
+                results[task["id"]] = await retrieve_from_collection(pid, _subst(task["query"]))
+            else:
+                results[task["id"]] = await _run_search_task(
+                    pid, _subst(task["query"]),
+                    venue=task.get("venue"), min_year=task.get("min_year"),
+                    max_year=task.get("max_year"), min_citations=task.get("min_citations"),
+                    sort=task.get("sort", "relevance"),
+                    open_access_only=task.get("open_access_only", False),
+                    enforce_budget=False, assign_citations=False,
+                )
         except (_asyncio.CancelledError, _AnswerNowRequested):
             raise
         except Exception as e:
@@ -1251,43 +1548,39 @@ async def _execute_search_plan(
     all_summaries: list[dict] = []
     per_task: dict[str, dict] = {}
     seen: set[str] = set()
+    id_to_n: dict[str, int] = {}
     for task in plan:
         r = results.get(task["id"]) or {}
         papers = r.get("papers") or []
+        member_ns: list[int] = []  # citation numbers of EVERY paper this facet surfaced
         for p in papers:
             dbid = p.get("_db_id")
             if dbid:
                 if dbid in seen:
+                    # Surfaced by an earlier task too — still counts toward THIS
+                    # facet's coverage, so record its number without re-adding it.
+                    n_prev = id_to_n.get(dbid)
+                    if n_prev is not None:
+                        member_ns.append(n_prev)
                     continue
                 seen.add(dbid)
                 if "n" not in p:
                     p["n"] = _cite_num(pid, dbid)
                     p["cite_as"] = f"[{p['n']}]"
+                id_to_n[dbid] = p["n"]
+                member_ns.append(p["n"])
             p.pop("_db_id", None)
             all_summaries.append(p)
         per_task[task["id"]] = {
             "query": task["query"],
-            # total_found = papers SURFACED by this search; indexed = NEW rows
-            # inserted. The joiner must judge coverage on total_found — a low
-            # `indexed` usually means the papers were already in the collection
-            # (dedup), NOT that the subtopic is a gap. Feeding `indexed` made the
-            # joiner replan spuriously on overlapping/follow-up queries.
+            "source": task.get("source", "external"),
             "total_found": r.get("total_found", 0),
             "indexed": r.get("indexed", 0),
-            # Top-5 papers WITH content (venue, citations, abstract snippet) so the
-            # joiner can judge whether the surfaced papers are actually on-topic and
-            # meet the objective — not just count them. Snippet capped to keep the
-            # joiner call cheap. `top_titles` kept for backward-compat / logging.
-            "top_titles": [p.get("title", "") for p in papers[:5]],
-            "top_papers": [
-                {
-                    "title": p.get("title", ""),
-                    "venue": p.get("venue", ""),
-                    "citations": p.get("citations", 0),
-                    "snippet": (p.get("abstract") or "")[:300],
-                }
-                for p in papers[:5]
-            ],
+            "top_titles": [p.get("title", "") for p in papers[:5]],  # logging only
+            # member_ns lets the two-tier joiner count STRONG (relevant) papers per
+            # facet from the objective-cosine map — replaces the old 300-char snippet
+            # sample. No abstract text lives here (never trimmed; cut count, not text).
+            "member_ns": member_ns,
         }
     return all_summaries, per_task
 
@@ -1355,6 +1648,129 @@ async def _compiler_pause_card(
     return {"response_message": pause_msg, "messages": [AIMessage(content=pause_msg)]}
 
 
+# ─── Relevance funnel (Stage 0–3) — objective-cosine coverage + selection ─────
+#
+# Judges coverage (joiner) and picks synthesis papers on objective↔abstract cosine
+# instead of raw found-counts / trimmed snippets. Invariant: control context by
+# paper COUNT, never by trimming an abstract.
+
+async def _embed_objective(text: str):
+    """Embed the refined objective once and return its unit vector."""
+    import numpy as np
+    vec = (await _embed_texts([text or ""]))[0]
+    arr = np.asarray(vec, dtype=np.float32)
+    return arr / (np.linalg.norm(arr) + 1e-9)
+
+
+async def _score_papers_vs_objective(obj_unit, papers: list[dict]) -> tuple[dict, dict]:
+    """Stage 0. Embed each paper's abstract (one batched call) and cosine it against
+    the objective unit vector. Returns (cos_by_n, unit_by_n) keyed by citation number
+    — cos drives the coverage gate + selection; unit vectors drive the redundancy
+    check. Papers we can't key (no `n`) are skipped."""
+    import numpy as np
+    scored = [p for p in papers if p.get("n") is not None]
+    if not scored:
+        return {}, {}
+    texts = [(p.get("abstract") or p.get("title") or "") for p in scored]
+    vecs = await _embed_texts(texts)  # batched internally at 100/call
+    cos_by_n: dict[int, float] = {}
+    unit_by_n: dict = {}
+    for p, v in zip(scored, vecs):
+        arr = np.asarray(v, dtype=np.float32)
+        u = arr / (np.linalg.norm(arr) + 1e-9)
+        n = p["n"]
+        unit_by_n[n] = u
+        cos_by_n[n] = float(u @ obj_unit)
+    return cos_by_n, unit_by_n
+
+
+def _max_pairwise_cos(papers: list[dict], unit_by_n: dict) -> float:
+    """Max off-diagonal cosine within a set — a redundancy signal cosine-to-objective
+    is blind to (two papers can both be relevant AND near-duplicates of each other)."""
+    import numpy as np
+    V = [unit_by_n[p["n"]] for p in papers if p.get("n") in unit_by_n]
+    if len(V) < 2:
+        return 0.0
+    M = np.array(V, dtype=np.float32)
+    sim = M @ M.T
+    np.fill_diagonal(sim, -1.0)
+    return float(sim.max())
+
+
+async def _join_decision(spec: dict, per_task: dict, cos_by_n: dict,
+                         all_summaries: list[dict], model: str) -> dict:
+    """Stage 1 — two-tier joiner.
+
+    Tier 1 (free, no LLM): every facet with ≥K papers above cosine τ → final; a
+    facet below target makes the decision go to Tier 2. Tier 2 (LLM, ambiguous only):
+    reads the FULL abstracts of the top-N papers by cosine + a per-facet coverage
+    report and decides final vs. a reformulated, gap-targeted replan."""
+    tau = settings.research_join_tau
+    k = settings.research_join_min_per_facet
+    objective = (spec or {}).get("refined_objective") or ""
+
+    strong = {
+        tid: sum(1 for n in (r.get("member_ns") or []) if cos_by_n.get(n, 0.0) >= tau)
+        for tid, r in per_task.items()
+    }
+    # Tier 1 — clear coverage → finalize without paying for an LLM call.
+    if strong and all(c >= k for c in strong.values()):
+        return {"decision": "final"}
+
+    # Tier 2 — full abstracts of a SMALL cosine shortlist (never trimmed), plus the
+    # per-facet report so the LLM targets the weak facet(s).
+    ranked = sorted(
+        (p for p in all_summaries if p.get("n") in cos_by_n),
+        key=lambda p: cos_by_n[p["n"]], reverse=True,
+    )
+    shortlist = ranked[: settings.research_join_shortlist]
+    facet_summary = [
+        f'[{tid}] "{per_task[tid]["query"]}" — {strong.get(tid, 0)}/{k} strong'
+        + ("  (WEAK)" if strong.get(tid, 0) < k else "")
+        for tid in per_task
+    ]
+    return await join_or_replan(objective, shortlist, facet_summary, model=model)
+
+
+async def _select_papers(spec: dict, all_summaries: list[dict], cos_by_n: dict,
+                         unit_by_n: dict, model: str) -> list[dict]:
+    """Stage 2 — dynamic relevance selection for synthesis. Threshold+clamp over
+    cosine (dynamic count), then an auto-gated LLM refine ONLY when the cosine cut is
+    untrustworthy (binding clamp / crowded τ-band / intra-set redundancy). Survivors
+    keep their FULL abstracts downstream; we cut count, never abstract text."""
+    tau = settings.research_select_tau
+    lo, hi = settings.research_select_min, settings.research_select_max
+    scored = [p for p in all_summaries if p.get("n") in cos_by_n]
+    if not scored:
+        return all_summaries[:hi]  # unscored fallback — never send nothing
+
+    ranked = sorted(scored, key=lambda p: cos_by_n[p["n"]], reverse=True)
+    above = [p for p in ranked if cos_by_n[p["n"]] >= tau]
+    candidates = above if len(above) >= lo else ranked[:lo]  # floor so writer isn't starved
+    selected = candidates[:hi]                                # ceiling replaces the old [:40]
+
+    mode = settings.research_select_refine_mode
+    if mode == "off" or not selected:
+        return selected
+
+    need = (mode == "always")
+    if mode == "auto":
+        delta = settings.research_select_band_delta
+        band = [p for p in scored if abs(cos_by_n[p["n"]] - tau) <= delta]
+        clamp_binding = len(above) > hi
+        boundary_ambiguous = len(band) >= settings.research_select_band_trigger
+        redundant = _max_pairwise_cos(selected, unit_by_n) >= settings.research_select_redundancy_tau
+        need = clamp_binding or boundary_ambiguous or redundant
+
+    if not need:
+        return selected
+
+    objective = (spec or {}).get("refined_objective") or ""
+    kept = set(await refine_selection(objective, selected, cos_by_n, model=model))
+    refined = [p for p in selected if p.get("n") in kept]
+    return refined or selected  # never let a refine hiccup empty the set
+
+
 async def _run_research_compiler(
     project_id: str,
     user_instruction: str,
@@ -1381,6 +1797,10 @@ async def _run_research_compiler(
 
     all_summaries: list[dict] = []
     per_task: dict[str, dict] = {}
+    cos_by_n: dict[int, float] = {}   # Stage 0 objective-relevance, keyed by [n]
+    unit_by_n: dict = {}              # normalized abstract vectors (redundancy check)
+    # Stage 0 — embed the objective ONCE (hideable behind the first wave's search).
+    obj_unit = await _embed_objective((spec or {}).get("refined_objective") or user_instruction)
     replans = 0
     try:
         while True:
@@ -1393,18 +1813,25 @@ async def _run_research_compiler(
                 return await _compiler_pause_card(
                     project_id, existing_papers, [pt["query"] for pt in per_task.values()]
                 )
+            # Stage 0 — score any newly-surfaced papers vs the objective (one batched
+            # embed; papers already scored in a prior wave are skipped).
+            to_score = [p for p in all_summaries if p.get("n") is not None and p["n"] not in cos_by_n]
+            if to_score:
+                c, u = await _score_papers_vs_objective(obj_unit, to_score)
+                cos_by_n.update(c)
+                unit_by_n.update(u)
             if replans >= settings.research_compiler_max_replans:
                 break
-            # Join step — evaluate coverage of what the parallel searches surfaced
-            # and decide whether to run another wave. Surface it so the UI shows
-            # this phase instead of appearing to stall between searches and answer.
+            # Stage 1 — two-tier joiner (relevance, not raw found). Tier 1 finalizes
+            # clear coverage for free; Tier 2 (LLM, full abstracts of a small
+            # shortlist) handles the ambiguous middle and reformulates gap searches.
             await _send_status(
                 "Joining",
                 f"Evaluating coverage of {len(per_task)} searches "
                 f"({_session_indexed_count.get(project_id, 0)} papers so far)...",
                 "var(--accent-2)",
             )
-            decision = await join_or_replan(user_instruction, spec, per_task, model=planner_model)
+            decision = await _join_decision(spec, per_task, cos_by_n, all_summaries, planner_model)
             if not decision or decision.get("decision") != "replan":
                 break
             plan = decision.get("search_plan") or []
@@ -1425,12 +1852,21 @@ async def _run_research_compiler(
             model=model_name, chat_history=chat_history,
         )
 
-    # ─── Synthesis — one call over the structured collection (no transcript) ──
+    # Stage 2 — dynamic relevance selection (cut count, never trim abstracts).
+    selected = await _select_papers(spec, all_summaries, cos_by_n, unit_by_n, planner_model)
+    rlog.log_phase("select", planner_model, details=f"selected={len(selected)}/{len(all_summaries)}")
+    await _send_status(
+        "Selecting",
+        f"Selected {len(selected)} of {len(all_summaries)} papers for the answer...",
+        "var(--accent-2)",
+    )
+
+    # ─── Synthesis — one call over the SELECTED papers (full abstracts) ───────
     queries_run = [pt["query"] for pt in per_task.values()]
     synth_user = build_synthesis_user_content(
         user_instruction=user_instruction,
         existing_papers_block=existing_block,
-        new_papers_summaries=all_summaries,
+        new_papers_summaries=selected,
         queries_run=queries_run,
         chat_history=chat_history,
         structure_block=render_spec_for_synthesis(spec) if spec else None,
@@ -1440,14 +1876,14 @@ async def _run_research_compiler(
 
     rlog.log_phase(
         "synthesis", SYNTH_MODEL if is_hybrid else model_name,
-        details=f"new_papers={len(all_summaries)} queries={len(queries_run)} replans={replans}",
+        details=f"selected={len(selected)}/{len(all_summaries)} queries={len(queries_run)} replans={replans}",
     )
     # Surface the synthesis phase — the final answer streams as agent_message_delta
     # (which doesn't clear tool steps), so without this the UI shows searches then a
     # silent gap while the write happens.
     await _send_status(
         "Synthesis",
-        f"Writing the analysis from {len(all_summaries)} papers...",
+        f"Writing the analysis from {len(selected)} papers...",
         "var(--accent-2)",
     )
     if is_hybrid:
@@ -1597,9 +2033,29 @@ async def run_research_agent(
     # Best-effort; spec=None → unchanged static behavior.
     spec = None
     try:
-        collection_hint = (
-            f"The collection already has {len(existing_papers)} papers." if existing_papers else None
-        )
+        # Feed the planner a titles+years DIGEST of the collection so it can route
+        # each sub-topic: source="collection" (semantic lookup over papers we already
+        # have) vs source="external" (fresh Scholar/OpenAlex search). Mis-routing is
+        # self-healing — a collection task that whiffs returns 0 found, and the joiner
+        # replans an external search for the gap. Gated by the kill-switch; when off we
+        # pass only the count and the planner emits all-external plans as before.
+        if existing_papers and settings.research_collection_tasks_enabled:
+            digest = "\n".join(
+                f"- {(r[1] or '')[:120]} ({r[2] or '?'})" for r in existing_papers[:60]
+            )
+            more = f" (first 60 of {len(existing_papers)})" if len(existing_papers) > 60 else ""
+            collection_hint = (
+                f"The collection already has {len(existing_papers)} indexed papers"
+                f"{more}, titles + year:\n{digest}\n\n"
+                'ROUTING: for any sub-topic likely ALREADY covered by these papers, emit '
+                'the search_plan task with "source": "collection" (semantic lookup over '
+                'the indexed papers — no external call). For NEW or explicitly-recent '
+                'sub-topics, use "source": "external" (the default).'
+            )
+        elif existing_papers:
+            collection_hint = f"The collection already has {len(existing_papers)} papers."
+        else:
+            collection_hint = None
         # Use the UI-selected model for the planner JSON. In hybrid mode the selected
         # id is virtual (no pricing, not directly callable), so use its real writer
         # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.

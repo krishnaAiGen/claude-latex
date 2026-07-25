@@ -196,6 +196,40 @@ class Settings(BaseSettings):
     rerank_candidates: int = 16          # Hybrid candidate pool size handed to the reranker
     rerank_top_k: int = 5                # Reranked chunks kept for LLM context
 
+    # Research-mode "search inside the collection" tool (search_collection). Semantic
+    # retrieval over papers ALREADY indexed for a project, so follow-up questions about
+    # known papers answer from the collection instead of re-hitting Scholar/OpenAlex.
+    # Reuses the same hosted embedding model + the rerank_* cross-encoder (gated by
+    # rerank_enabled). These knobs are independent of the PDF rerank_* pool so they can
+    # be tuned separately — abstract-level query↔abstract cosine runs LOWER than the
+    # abstract↔abstract 0.62 the graph uses, so the floor/high thresholds are looser.
+    collection_search_candidates: int = 16   # Hybrid candidate pool scored before rerank
+    collection_search_top_k: int = 5         # Matches returned to the loop
+    collection_search_floor: float = 0.30    # Min cosine to count as a real match (noise filter, NOT a gate)
+    collection_search_high: float = 0.50     # Min top-match cosine to report coverage="high"
+    # LLMCompiler routing: let the planner emit source="collection" tasks (semantic
+    # lookup over already-indexed papers) alongside external Scholar/OpenAlex tasks in
+    # the same search DAG. Kill-switch — when False, the planner isn't shown the
+    # collection digest and any source="collection" task is coerced back to "external"
+    # (every plan behaves exactly as it did before).
+    research_collection_tasks_enabled: bool = True
+
+    # Relevance-driven compiler funnel (Stage 0–3). The joiner judges coverage and
+    # synthesis selects papers on objective↔abstract COSINE, not raw found-counts or
+    # trimmed snippets. Invariant: control context by paper COUNT, never by trimming
+    # an abstract. Full abstracts only ever reach small sets (Tier-2 shortlist + the
+    # selected survivors).
+    research_join_tau: float = 0.35           # cosine ≥ this = a "strong" (relevant) paper
+    research_join_min_per_facet: int = 3      # K strong papers/facet → Tier-1 auto-final (no LLM)
+    research_join_shortlist: int = 8          # top-N by cosine (FULL abstracts) to the Tier-2 LLM joiner
+    research_select_tau: float = 0.32         # keep a paper for synthesis if cosine ≥ this
+    research_select_min: int = 3              # floor — never starve the writer
+    research_select_max: int = 25             # ceiling — replaces the old static [:40] cut
+    research_select_refine_mode: str = "auto" # "off" | "auto" | "always" — Stage-2 LLM refine gate
+    research_select_band_delta: float = 0.04  # τ±δ boundary band (ambiguity signal)
+    research_select_band_trigger: int = 6     # ≥ this many straddlers in the band → cut is ambiguous
+    research_select_redundancy_tau: float = 0.92  # max intra-set pairwise cosine → duplication present
+
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar
     review_benchmark_speed: int = 25     # Target benchmark papers for speed review (20-30)

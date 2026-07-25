@@ -142,7 +142,7 @@ Output ONLY a single JSON object (no prose, no markdown, no code fences), with k
 - table_columns: array of column names (≤6, only if include_table).
 - depth: one of "brief", "standard", "comprehensive".
 - search_hints: array of short search strings (≤6); where useful, name field-specific venues/databases (e.g. PubMed/Cochrane, arXiv/ACL, JSTOR/MLA, PhilPapers).
-- search_plan: array (≤6) of executable search TASKS for PARALLEL execution, each {"id": "t1", "query": <string>, "venue": <exact venue name or null>, "min_year": <int or null>, "max_year": <int or null>, "min_citations": <int or null>, "sort": "relevance" or "citations", "depends_on": [<ids of EARLIER tasks>]}. One task per DISTINCT sub-topic/facet of the objective. STRONGLY prefer independent tasks (depends_on: []) so they run concurrently. Use depends_on ONLY when a task genuinely needs an earlier task's result — then you may reference it inside the query via a ${t1.top_title} or ${t1.top_venue} placeholder. These are the concrete, executable form of search_hints. VENUE RULE: if the user names a specific conference or journal (e.g. "from NeurIPS", "in ICML", "CVPR papers"), set "venue" to that venue on EVERY relevant task — the acronym alone is fine (the search backend resolves it) — and DO NOT put the venue name in the query string. If the user instead asks for a QUALITY TIER or category rather than a named venue (e.g. "A*/A conferences", "top-tier venues", "the best ML conferences"), EXPAND it into MULTIPLE tasks — one per representative top venue in that field (ML/AI: NeurIPS, ICML, ICLR, AAAI; NLP: ACL, EMNLP, NAACL; vision: CVPR, ICCV, ECCV; security: CCS, USENIX Security, NDSS, IEEE S&P; data mining: KDD, WWW, SIGIR) — each task with its OWN concrete "venue". NEVER use a tier label like "A*", "A", or "top-tier" as a "venue" value (the search backend cannot resolve it). If no venue is named, leave "venue": null.
+- search_plan: array (≤10) of executable search TASKS for PARALLEL execution, each {"id": "t1", "query": <string>, "source": "external" or "collection", "venue": <exact venue name or null>, "min_year": <int or null>, "max_year": <int or null>, "min_citations": <int or null>, "sort": "relevance" or "citations", "depends_on": [<ids of EARLIER tasks>]}. One task per DISTINCT sub-topic/facet of the objective. STRONGLY prefer independent tasks (depends_on: []) so they run concurrently. SOURCE RULE: "external" (the DEFAULT) searches Scholar/OpenAlex and ADDS new papers — use it for new topics, fresh/recent work, or anything the current collection does not already cover. "collection" runs a semantic lookup over the papers ALREADY indexed (shown in the collection digest above, if any) and adds nothing — use it for a sub-topic the existing papers likely already answer. External and collection tasks can run together in the same plan; a collection task may also be a dependency of an external one. If no collection digest is provided, use "external" for every task. Use depends_on ONLY when a task genuinely needs an earlier task's result — then you may reference it inside the query via a ${t1.top_title} or ${t1.top_venue} placeholder. These are the concrete, executable form of search_hints. VENUE RULE: if the user names a specific conference or journal (e.g. "from NeurIPS", "in ICML", "CVPR papers"), set "venue" to that venue on EVERY relevant task — the acronym alone is fine (the search backend resolves it) — and DO NOT put the venue name in the query string. If the user instead asks for a QUALITY TIER or category rather than a named venue (e.g. "A*/A conferences", "top-tier venues", "the best ML conferences"), EXPAND it into MULTIPLE tasks — one per representative top venue in that field (ML/AI: NeurIPS, ICML, ICLR, AAAI; NLP: ACL, EMNLP, NAACL; vision: CVPR, ICCV, ECCV; security: CCS, USENIX Security, NDSS, IEEE S&P; data mining: KDD, WWW, SIGIR) — each task with its OWN concrete "venue". NEVER use a tier label like "A*", "A", or "top-tier" as a "venue" value (the search backend cannot resolve it). If no venue is named, leave "venue": null.
 - contested_points: array (≤4) of specific debates/disagreements to check for; [] if the topic is not contested.
 
 Conventions cheat-sheet (use to calibrate PASS 1 and PASS 4):
@@ -200,7 +200,7 @@ Output ONLY a single JSON object (no prose, no markdown, no code fences), with k
 - table_columns: array (≤6) — e.g. ["Approach", "Key assignee", "Mechanism", "Filing years"].
 - depth: one of "brief", "standard", "comprehensive".
 - search_hints: array (≤6) of short patent keyword strings.
-- search_plan: array (≤6) of executable patent search TASKS for PARALLEL execution, each {"id": "t1", "query": <keyword string>, "venue": null, "min_year": <int or null>, "max_year": <int or null>, "min_citations": null, "sort": "relevance", "depends_on": []}. One task per DISTINCT technical facet. ALWAYS set "venue" and "min_citations" to null (patents have neither). Use min_year/max_year only when the user asks for a date range.
+- search_plan: array (≤10) of executable patent search TASKS for PARALLEL execution, each {"id": "t1", "query": <keyword string>, "venue": null, "min_year": <int or null>, "max_year": <int or null>, "min_citations": null, "sort": "relevance", "depends_on": []}. One task per DISTINCT technical facet. ALWAYS set "venue" and "min_citations" to null (patents have neither). Use min_year/max_year only when the user asks for a date range.
 - contested_points: array (≤4) of competing technical approaches to check for; [] if none.
 
 --- EXAMPLE ---
@@ -259,7 +259,7 @@ def _coerce_int(v) -> int | None:
         return None
 
 
-def _coerce_search_plan(v, max_tasks: int = 6) -> list[dict]:
+def _coerce_search_plan(v, max_tasks: int = 10) -> list[dict]:
     """Validate the model's search_plan into a forward-only task DAG.
 
     Canonical ids are reassigned t1..tN by position; each task's ORIGINAL id is
@@ -296,6 +296,12 @@ def _coerce_search_plan(v, max_tasks: int = 6) -> list[dict]:
         sort = str(item.get("sort") or "").strip().lower()
         if sort not in _ALLOWED_SORT:
             sort = "relevance"
+        # Source routing (external Scholar/OpenAlex vs semantic lookup over the
+        # existing collection). Default and kill-switch both collapse to "external",
+        # so an old plan or a disabled feature behaves exactly as before.
+        source = str(item.get("source") or "external").strip().lower()
+        if source != "collection" or not settings.research_collection_tasks_enabled:
+            source = "external"
         deps_out: list[str] = []
         for d in (item.get("depends_on") if isinstance(item.get("depends_on"), list) else []):
             dref = canon.get(str(d).strip(), str(d).strip())
@@ -304,6 +310,7 @@ def _coerce_search_plan(v, max_tasks: int = 6) -> list[dict]:
         out.append({
             "id": cid,
             "query": query[:300],
+            "source": source,
             "venue": (str(item.get("venue") or "").strip() or None),
             "min_year": _coerce_int(item.get("min_year")),
             "max_year": _coerce_int(item.get("max_year")),
@@ -606,73 +613,50 @@ def render_spec_for_synthesis(spec: dict) -> str:
 
 # ─── Joiner (LLMCompiler-style bounded replan) ────────────────────────────────
 
-_JOINER_PROMPT = """You are coordinating a parallel literature search. A plan of search tasks has run; below is the objective and each task's result: "<N> found" = papers the search SURFACED, "<M> new" = how many were newly added (the rest were already in the collection).
+_JOINER_PROMPT = """You are coordinating a parallel literature search. Below is the objective, a per-subtopic COVERAGE report (how many highly-relevant "strong" papers each search facet produced), and the FULL abstracts of the most relevant papers found so far.
 
 Decide ONE of:
-- "final": coverage is adequate — proceed to write the answer.
-- "replan": there is a GENUINE gap. Emit 1–3 NEW targeted search tasks that fill ONLY that gap. NEVER repeat a query already run.
+- "final": every facet of the objective has enough strong, on-topic papers to write a well-supported answer.
+- "replan": a facet is genuinely under-covered. Emit 1–3 NEW targeted search tasks that fill ONLY the weak facet(s). NEVER repeat a query already run — reformulate (different keywords/angle) so the search surfaces papers the prior queries missed.
 
-Each task lists its top papers with venue, citation count, and a short abstract snippet — use them to judge whether the surfaced papers are actually ON-TOPIC and relevant to the objective, not just how many were found.
+Judge on RELEVANCE, not raw counts. A facet marked WEAK (few strong papers) is the gap to fill. Read the full abstracts to confirm whether the surfaced papers actually answer the objective's facet; a pile of loosely-related papers is still a gap.
 
-Judge coverage by papers FOUND, not by "new". A task that found many papers but added few new ones is NOT a gap — it just means those papers were already collected; that is GOOD coverage, not a reason to replan. Only replan when a required sub-topic returned ~0 FOUND papers, a distinct facet of the objective was never searched at all, or the surfaced papers are clearly OFF-TOPIC for a required facet.
-
-Bias strongly toward "final". Extra searches cost time; replan only when a real gap is unmistakable.
+Bias strongly toward "final". Extra searches cost time; replan only when a facet is unmistakably thin.
 
 Output ONLY a JSON object (no prose, no code fences), exactly one of:
 {"decision": "final"}
-{"decision": "replan", "search_plan": [{"id": "r1", "query": "...", "venue": null, "min_year": null, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}]}"""
+{"decision": "replan", "search_plan": [{"id": "r1", "query": "...", "source": "external", "venue": null, "min_year": null, "max_year": null, "min_citations": null, "sort": "relevance", "depends_on": []}]}"""
 
 
 async def join_or_replan(
-    user_query: str,
-    spec: dict,
-    task_results: dict[str, dict],
+    objective: str,
+    shortlist: list[dict],
+    facet_summary: list[str],
     model: str | None = None,
 ) -> dict:
-    """One bounded LLM call over STRUCTURED per-task summaries (counts + top papers
-    with venue/citations/short abstract snippet — enough to judge relevance, but
-    capped so context stays small; never the full transcript). Returns
+    """Tier-2 LLM joiner: judge coverage from a per-facet strong-paper report plus
+    the FULL, untrimmed abstracts of a small cosine-ranked shortlist. Returns
     ``{"decision": "final"}`` or ``{"decision": "replan", "search_plan": [...]}``.
 
-    Best-effort: any failure (no results, API error, bad JSON) resolves to
-    ``final`` so the run always proceeds to synthesis. Bills under the planner
-    source via ``_bill_planner``.
+    Called only for the ambiguous middle — the compiler's cheap Tier-1 numeric gate
+    (every facet ≥ K strong papers) already finalizes the clear cases without an LLM.
+    Abstracts are NEVER trimmed; context is bounded by shortlisting FEW papers, not by
+    cutting abstract text. Best-effort: any failure resolves to ``final``.
     """
-    if not task_results:
-        return {"decision": "final"}
-
-    # Short-circuit: if EVERY task surfaced papers, coverage is adequate by
-    # construction — skip the joiner LLM call entirely (saves ~3.5s in the common
-    # case). Only when some subtopic genuinely returned ~0 found do we pay for a
-    # judgment call. `total_found` (papers surfaced) is the right signal;
-    # `indexed` (new rows) is deflated by dedup and must NOT gate this.
-    if all((r.get("total_found", 0) or 0) > 0 for r in task_results.values()):
+    if not shortlist and not facet_summary:
         return {"decision": "final"}
 
     model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
 
-    lines = [f"Objective: {(spec or {}).get('refined_objective') or user_query}"]
-    if (spec or {}).get("gap_focus"):
-        lines.append("Gap types worth covering: " + ", ".join(spec["gap_focus"]))
-    lines.append("\nSearch results so far:")
-    for tid, r in task_results.items():
-        found = r.get("total_found", 0)
-        new = r.get("indexed", 0)
-        lines.append(f'- [{tid}] "{r.get("query", "")}" -> {found} found / {new} new:')
-        top_papers = r.get("top_papers")
-        if top_papers:
-            # Show top papers WITH content so the joiner can judge relevance/quality,
-            # not just count. venue + citations + a short abstract snippet.
-            for p in top_papers[:5]:
-                snip = (p.get("snippet") or "").strip()
-                lines.append(
-                    f'    • {str(p.get("title",""))[:90]} '
-                    f'({p.get("venue") or "?"}, {p.get("citations", 0)} cit)'
-                    + (f': {snip}' if snip else '')
-                )
-        else:  # backward-compat: titles-only
-            for t in (r.get("top_titles") or [])[:5]:
-                lines.append(f'    • {str(t)[:90]}')
+    lines = [f"Objective: {objective}", "", "Per-subtopic coverage (strong = highly relevant):"]
+    lines += [f"- {s}" for s in facet_summary]
+    lines += ["", "Most relevant papers found so far (FULL abstracts):"]
+    for p in shortlist:
+        lines.append(
+            f'[{p.get("n")}] {p.get("title","")} '
+            f'({p.get("venue") or "?"}, {p.get("year") or "?"}, {p.get("citations", 0)} cit)'
+        )
+        lines.append(f'  Abstract: {p.get("abstract") or ""}')  # full — never trimmed
     user_content = "\n".join(lines)
 
     client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
@@ -707,3 +691,75 @@ async def join_or_replan(
         if plan:
             return {"decision": "replan", "search_plan": plan}
     return {"decision": "final"}
+
+
+async def refine_selection(
+    objective: str,
+    candidates: list[dict],
+    cos_by_n: dict[int, float],
+    model: str | None = None,
+) -> list[int]:
+    """Stage-2 LLM refine: over paper METADATA ONLY (title/venue/year/citations +
+    the objective-relevance score — NO abstracts, so it stays cheap), return the
+    subset of citation numbers actually needed to answer the objective, dropping
+    off-topic papers and near-duplicates cosine can't see. Dynamic size.
+
+    Only invoked by the compiler's auto-gate (crowded threshold band / binding clamp
+    / intra-set redundancy). Best-effort: on any failure, keep ALL candidates so a
+    refine hiccup never silently drops papers. Bills under the planner source."""
+    if not candidates:
+        return []
+    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
+    keep_all = [p.get("n") for p in candidates if p.get("n") is not None]
+
+    lines = [
+        f"Objective: {objective}", "",
+        "Candidate papers already found (metadata only). Return the SUBSET actually "
+        "needed to answer the objective — drop off-topic papers and near-duplicates. "
+        "Keep as many or as few as are genuinely useful; do not pad.", "",
+    ]
+    for p in candidates:
+        n = p.get("n")
+        lines.append(
+            f'[{n}] {p.get("title","")} — {p.get("venue") or "?"}, '
+            f'{p.get("year") or "?"}, {p.get("citations", 0)} cit (rel={cos_by_n.get(n, 0.0):.2f})'
+        )
+    lines.append('\nOutput ONLY JSON: {"keep": [<citation numbers to keep>]}')
+    user_content = "\n".join(lines)
+
+    client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
+    create_kwargs: dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": user_content}],
+        "max_tokens": 400,
+        "temperature": 0.1,
+    }
+    extras = openrouter_extra_body(model, reasoning=False)
+    if extras:
+        create_kwargs["extra_body"] = extras
+
+    try:
+        resp = await client.chat.completions.create(**create_kwargs)
+    except Exception as e:
+        logger.warning("[research-select] refine API failed; keeping all: %s", e)
+        return keep_all
+    await _bill_planner(resp, model)
+
+    try:
+        content = resp.choices[0].message.content
+    except Exception:
+        content = None
+    parsed = _parse_json(content) or {}
+    raw = parsed.get("keep")
+    if not isinstance(raw, list):
+        return keep_all
+    valid = set(keep_all)
+    kept = []
+    for x in raw:
+        try:
+            xi = int(x)
+        except (TypeError, ValueError):
+            continue
+        if xi in valid and xi not in kept:
+            kept.append(xi)
+    return kept or keep_all

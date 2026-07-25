@@ -471,13 +471,16 @@ export function useWebSocket() {
             break;
           }
           // Credit exhaustion → hard redirect to /billing. The caller can fix
-          // it (themselves or via coupon). window.location.assign forces a
+          // it (themselves or via coupon). window.location.replace forces a
           // fresh page load which also re-fetches /auth/me so the new balance
-          // (if any) is reflected immediately.
+          // (if any) is reflected immediately. We use replace (not assign) so
+          // this page isn't left in history — otherwise "back" returns here and
+          // the next spend re-fires out_of_credits, looping the user to /billing.
+          // replace makes "back" land on the dashboard instead.
           if (data.code === "out_of_credits") {
             store.setAgentProcessing(false);
             store.setResearchProcessing(false);
-            if (typeof window !== "undefined") window.location.assign("/billing");
+            if (typeof window !== "undefined") window.location.replace("/billing");
             break;
           }
           // owner_no_credits → collaborator can't fix it. Surface the

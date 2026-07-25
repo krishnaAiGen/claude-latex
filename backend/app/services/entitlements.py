@@ -122,6 +122,7 @@ PAID_FEATURES: frozenset[str] = frozenset({
     "ocr_handwriting",
     "research_filters_advanced",   # Q1/A*/SJR filters
     "research_graph",              # 3D knowledge graph ("Visualize papers") — Plus+
+    "voice_dictation",             # mic → speech-to-text in the chat composers — Plus+
     "fix_all_comments_ai",
     "selection_toolbar_ai",
     "version_history",

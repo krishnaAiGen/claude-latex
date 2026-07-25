@@ -48,6 +48,7 @@ const PLANS: Plan[] = [
       "All three modes — full access",
       "Speed Review 5 / mo · Deep Review 2 / mo",
       "AI chat + agent edits",
+      "Voice dictation — speak to the chat in every mode",
       "Rewind — undo agent edits turn by turn",
       "10 projects · 2 collaborators",
     ],

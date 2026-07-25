@@ -25,7 +25,7 @@ export function ConfigSection({ label, last, children }: { label: string; last?:
 // Themed segmented control — the active option gets an accent fill (per the app's
 // established selection style), not a bare chip.
 export function Segmented({ options, value, onChange }: {
-  options: { v: string; label: string; badge?: string }[];
+  options: { v: string; label: string; badge?: string; disabled?: boolean }[];
   value: string;
   onChange: (v: string) => void;
 }) {
@@ -36,13 +36,16 @@ export function Segmented({ options, value, onChange }: {
         return (
           <button
             key={o.v}
-            onClick={() => onChange(o.v)}
-            className="hover:opacity-90"
+            onClick={() => { if (!o.disabled) onChange(o.v); }}
+            disabled={o.disabled}
+            title={o.disabled ? "Coming soon" : undefined}
+            className={o.disabled ? undefined : "hover:opacity-90"}
             style={{
-              flex: 1, cursor: "pointer", fontSize: 11, fontWeight: active ? 600 : 400,
+              flex: 1, cursor: o.disabled ? "not-allowed" : "pointer", fontSize: 11, fontWeight: active ? 600 : 400,
               padding: "4px 6px", borderRadius: 4, border: "none",
               background: active ? "var(--accent)" : "transparent",
               color: active ? "#fff" : "var(--ink-2)",
+              opacity: o.disabled ? 0.45 : 1,
               display: "flex", alignItems: "center", justifyContent: "center", gap: 4,
             }}
           >
