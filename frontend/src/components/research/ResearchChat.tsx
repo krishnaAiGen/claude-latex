@@ -25,7 +25,8 @@ import { fetchResearchChatHistory, saveResearchChatHistory, getSkills } from "@/
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
 import type { ChatMessageData, CitationRef, Skill } from "@/lib/types";
-import { ConfigSection, footerBtnStyle, insertBtnStyle } from "@/components/chat/ChatConfigControls";
+import { ConfigSection, Segmented, footerBtnStyle, insertBtnStyle } from "@/components/chat/ChatConfigControls";
+import VoiceInputButton from "@/components/chat/VoiceInputButton";
 
 // Namespaced slash commands in research chat (parity with writing-mode chat):
 //   /papers/<query>  → pick a paper from this collection (inserts a 📄 mention)
@@ -245,9 +246,17 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
   const { canUseAI, aiTooltip } = useEntitlements();
 
   const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
-  const toggleDeepResearch = useCallback(() => {
-    setSelectedModel(isDeepResearch ? "deepseek/deepseek-v4-flash" : "deepseek/deepseek-v4-pro");
-  }, [isDeepResearch, setSelectedModel]);
+  // Effort tiers map to the research model: Medium = fast parallel compiler
+  // (Flash, default), High = deep sequential research (Pro). Max — read inside
+  // papers by downloading the PDF — is future work (disabled in the picker).
+  const effort = isDeepResearch ? "high" : "medium";
+  const setEffort = useCallback((v: string) => {
+    if (v === "high") setSelectedModel("deepseek/deepseek-v4-pro");
+    else if (v === "medium") setSelectedModel("deepseek/deepseek-v4-flash");
+  }, [setSelectedModel]);
+  // Any non-default setting active → surface a dot on the collapsed Config button
+  // so hidden state (High effort / Patent source) stays discoverable.
+  const configDirty = isDeepResearch || researchDataSource !== "papers";
 
   const mdComponents = useMemo(
     () => makeMdComponents(onCitationClick),
@@ -1007,19 +1016,25 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                 <div ref={configRef} style={{ position: "relative" }}>
                   <button
                     onClick={() => setConfigOpen((o) => !o)}
-                    title="Config — insert commands"
+                    title="Config — insert, data source & effort"
                     className="hover:opacity-80"
-                    style={{ ...footerBtnStyle, background: configOpen ? "color-mix(in oklab, var(--accent) 12%, var(--bg-3))" : "var(--bg-3)" }}
+                    style={{ ...footerBtnStyle, position: "relative", background: configOpen ? "color-mix(in oklab, var(--accent) 12%, var(--bg-3))" : "var(--bg-3)" }}
                   >
                     <SlidersHorizontal size={12} style={{ color: "var(--accent)" }} />
                     <span>Config</span>
+                    {configDirty && !configOpen && (
+                      <span
+                        title="Non-default settings active"
+                        style={{ position: "absolute", top: -2, right: -2, width: 7, height: 7, borderRadius: "50%", background: "var(--accent)", border: "1.5px solid var(--bg)" }}
+                      />
+                    )}
                   </button>
                   {configOpen && (
                     <div
                       className="card animate-fadeIn"
-                      style={{ position: "absolute", left: 0, bottom: "calc(100% + 6px)", width: 230, padding: 0, zIndex: 50, overflow: "hidden", fontFamily: "var(--font-ui)" }}
+                      style={{ position: "absolute", left: 0, bottom: "calc(100% + 6px)", width: 250, padding: 0, zIndex: 50, overflow: "hidden", fontFamily: "var(--font-ui)" }}
                     >
-                      <ConfigSection label="Insert" last>
+                      <ConfigSection label="Insert">
                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                           <button onClick={() => insertCommand("papers")} className="hover:opacity-80" style={insertBtnStyle} title="Insert a paper from this collection">
                             <FileText size={12} style={{ color: "var(--accent)" }} /> / Papers
@@ -1029,50 +1044,52 @@ export default function ResearchChat({ projectId, onCitationClick }: Props) {
                           </button>
                         </div>
                       </ConfigSection>
+                      <ConfigSection label="Data source">
+                        <div style={{ opacity: isResearchProcessing ? 0.5 : 1, pointerEvents: isResearchProcessing ? "none" : "auto" }}>
+                          <Segmented
+                            value={researchDataSource}
+                            onChange={(v) => setResearchDataSource(v as "papers" | "patent")}
+                            options={[
+                              { v: "papers", label: "Papers" },
+                              { v: "patent", label: "Patent" },
+                            ]}
+                          />
+                        </div>
+                        <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, display: "flex", alignItems: "center", gap: 4 }}>
+                          <Database size={11} style={{ color: "var(--accent)" }} />
+                          {researchDataSource === "patent" ? "Google Patents" : "Academic papers (Scholar / OpenAlex)"}
+                        </div>
+                      </ConfigSection>
+                      <ConfigSection label="Effort" last>
+                        <div style={{ opacity: isResearchProcessing ? 0.5 : 1, pointerEvents: isResearchProcessing ? "none" : "auto" }}>
+                          <Segmented
+                            value={effort}
+                            onChange={setEffort}
+                            options={[
+                              { v: "medium", label: "Medium" },
+                              { v: "high", label: "High" },
+                              { v: "max", label: "Max", badge: "Soon", disabled: true },
+                            ]}
+                          />
+                        </div>
+                        <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, display: "flex", alignItems: "center", gap: 4, lineHeight: 1.4 }}>
+                          <Telescope size={11} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                          {effort === "high"
+                            ? "Deep research — thorough, sequential (slower)."
+                            : "Fast parallel search (default)."}
+                        </div>
+                      </ConfigSection>
                     </div>
                   )}
                 </div>
-                <label
-                  title="Data source — Papers (academic) or Patent (Google Patents)"
-                  style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--ink-3)" }}
-                >
-                  <Database size={12} style={{ color: "var(--accent)" }} />
-                  <select
-                    value={researchDataSource}
-                    onChange={(e) => setResearchDataSource(e.target.value as "papers" | "patent")}
-                    disabled={isResearchProcessing}
-                    style={{
-                      padding: "3px 6px",
-                      background: "var(--bg-3)",
-                      color: "var(--ink-2)",
-                      border: "1px solid var(--border)",
-                      borderRadius: 6,
-                      fontSize: 11,
-                      cursor: isResearchProcessing ? "not-allowed" : "pointer",
-                    }}
-                  >
-                    <option value="papers">Papers</option>
-                    <option value="patent">Patent</option>
-                  </select>
-                </label>
+                <VoiceInputButton
+                  inputRef={inputRef}
+                  value={input}
+                  onChange={setInput}
+                  disabled={isResearchProcessing || !canUseAI}
+                />
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <button
-                  onClick={toggleDeepResearch}
-                  disabled={isResearchProcessing}
-                  title={isDeepResearch
-                    ? "Deep Research on — DeepSeek V4 Pro (slower, more grounded). Click to switch back to Gemini Flash."
-                    : "Deep Research off — Gemini Flash (fast default). Click to switch to DeepSeek V4 Pro for more grounded answers."}
-                  className={`btn sm ${isDeepResearch ? "accent" : ""}`}
-                  style={{
-                    padding: "5px 10px",
-                    ...(isDeepResearch
-                      ? {}
-                      : { background: "transparent", color: "var(--ink-3)" }),
-                  }}
-                >
-                  <Telescope size={11} /> Deep Research
-                </button>
                 {isResearchProcessing ? (
                   <>
                     <button

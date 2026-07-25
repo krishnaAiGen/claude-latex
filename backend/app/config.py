@@ -149,9 +149,17 @@ class Settings(BaseSettings):
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
     openalex_api_key: str = ""         # Optional: get free key from openalex.org
 
-    # Research mode — per-session paper cap. Hard limit enforced in code after each
-    # search_and_index batch; triggers the pause card so the user can extend or write.
+    # Research mode — per-session paper cap. Legacy ReAct pause trigger; NO LONGER a
+    # user-facing pause (the ReAct loop now bounds itself by iteration steps + a
+    # per-search cap, not raw paper count). Kept only for the compiler's unrelated
+    # counters and back-compat; the ReAct search tool runs with enforce_budget=False.
     research_paper_budget: int = 50
+    # ReAct now paces on REASONING STEPS, not paper count. Each search is capped so a
+    # single query can't flood the collection (which prune/relevance-selection would
+    # only clean AFTER paying to fetch+embed+delete), and deep mode pauses when it
+    # hits its iteration ceiling — reflecting effort, not an arbitrary 50-paper wall.
+    research_react_search_cap: int = 15       # max new papers per ReAct search_and_index call
+    research_react_max_rounds_deep: int = 40  # deep-mode tool-round ceiling (recursion_limit = ×2)
     research_max_tokens: int = 32_768
     # Dynamic per-query "response spec" (loop engineering). When enabled, a planner
     # model refines the (possibly vague) request and decides the answer's structure
@@ -177,7 +185,7 @@ class Settings(BaseSettings):
     # toward "final", so this is a CEILING rarely reached, not a target. 2 gives
     # exploratory/complex queries up to two adaptive passes (≈3 waves worst case)
     # while keeping the common case fast; 1 was effectively one-shot (often 0 replans).
-    research_compiler_max_replans: int = 5
+    research_compiler_max_replans: int = 3
 
     # Chat-with-PDF ("Ask with AI") retrieval — embedding + chunking + reranking.
     # Embeddings stay hosted (OpenRouter, zero box load). The reranker is a hosted
@@ -195,6 +203,59 @@ class Settings(BaseSettings):
     rerank_base_url: str = ""            # Optional override (e.g. self-hosted SIE score endpoint)
     rerank_candidates: int = 16          # Hybrid candidate pool size handed to the reranker
     rerank_top_k: int = 5                # Reranked chunks kept for LLM context
+
+    # Research-mode "search inside the collection" tool (search_collection). Semantic
+    # retrieval over papers ALREADY indexed for a project, so follow-up questions about
+    # known papers answer from the collection instead of re-hitting Scholar/OpenAlex.
+    # Reuses the same hosted embedding model + the rerank_* cross-encoder (gated by
+    # rerank_enabled). These knobs are independent of the PDF rerank_* pool so they can
+    # be tuned separately — abstract-level query↔abstract cosine runs LOWER than the
+    # abstract↔abstract 0.62 the graph uses, so the floor/high thresholds are looser.
+    collection_search_candidates: int = 16   # Hybrid candidate pool scored before rerank
+    collection_search_top_k: int = 5         # Matches returned to the loop
+    collection_search_floor: float = 0.30    # Min cosine to count as a real match (noise filter, NOT a gate)
+    collection_search_high: float = 0.50     # Min top-match cosine to report coverage="high"
+    # LLMCompiler routing: let the planner emit source="collection" tasks (semantic
+    # lookup over already-indexed papers) alongside external Scholar/OpenAlex tasks in
+    # the same search DAG. Kill-switch — when False, the planner isn't shown the
+    # collection digest and any source="collection" task is coerced back to "external"
+    # (every plan behaves exactly as it did before).
+    research_collection_tasks_enabled: bool = True
+
+    # Relevance-driven compiler funnel (Stage 0–3). The joiner judges coverage and
+    # synthesis selects papers on objective↔abstract COSINE, not raw found-counts or
+    # trimmed snippets. Invariant: control context by paper COUNT, never by trimming
+    # an abstract. Full abstracts only ever reach small sets (Tier-2 shortlist + the
+    # selected survivors).
+    research_join_tau: float = 0.35           # cosine ≥ this = a "strong" (relevant) paper
+    research_join_min_per_facet: int = 3      # K strong papers/facet → Tier-1 auto-final (no LLM)
+    research_join_shortlist: int = 8          # top-N by cosine (FULL abstracts) to the Tier-2 LLM joiner
+    research_select_tau: float = 0.32         # keep a paper for synthesis if cosine ≥ this
+    research_select_min: int = 3              # floor — never starve the writer
+    research_select_max: int = 25             # ceiling — replaces the old static [:40] cut
+    research_select_refine_mode: str = "auto" # "off" | "auto" | "always" — Stage-2 LLM refine gate
+    research_select_band_delta: float = 0.04  # τ±δ boundary band (ambiguity signal)
+    research_select_band_trigger: int = 6     # ≥ this many straddlers in the band → cut is ambiguous
+    research_select_redundancy_tau: float = 0.92  # max intra-set pairwise cosine → duplication present
+
+    # Compiler wave sizing. The mid-run paper "budget" is NOT a user-facing cap in
+    # the compiler — Stage-2 relevance selection trims the collection at the end, so
+    # total size doesn't affect answer quality. Instead we cap EACH search TASK so a
+    # single query can't pull a huge pile, and a wave = task_cap × (num facets). Kept
+    # per-task (not per-wave-total) so every facet still gets enough candidates to
+    # satisfy the joiner's per-facet "strong papers" requirement (else it would
+    # replan forever). research_compiler_max_papers is a high SILENT safety ceiling
+    # (stops searching and proceeds to synthesis — never shows a pause card).
+    research_task_cap: int = 10           # max new papers fetched per external search task
+    research_compiler_max_papers: int = 300  # silent stop ceiling (no pause card)
+
+    # Answer-from-collection paper selection (tool-less synthesize_from_collection).
+    # A tiny collection passes through whole; a larger one is filtered by an LLM over
+    # the TITLES — it returns the DYNAMIC subset actually needed to answer the query
+    # (1 if 1, none if none), and only those abstracts are sent. research_select_max
+    # is a ceiling on that subset, not a target.
+    research_answer_passthrough: int = 5    # ≤ this many → send all, skip the filter (>5 can carry noise)
+    research_answer_title_limit: int = 250  # cap titles shown to the filter (cosine-prefilter beyond this)
 
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar

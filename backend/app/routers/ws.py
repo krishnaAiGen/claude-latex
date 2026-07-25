@@ -1951,6 +1951,11 @@ async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, run
         from app.agent.nodes.research_agent import clear_cancel_flag, prune_uncited_papers
         try:
             result = await runner()
+            # A paused run already delivered its card via a `research_paused` event;
+            # echoing response_message here too is what showed the pause card TWICE.
+            if result.get("paused"):
+                print("[research-chat] paused — card already sent, skipping echo")
+                return
             await ws.send_text(json.dumps({
                 "type": "research_chat_response",
                 "message": result.get("response_message", ""),

@@ -48,7 +48,9 @@ async function check402(res: Response): Promise<void> {
     detail = undefined;
   }
   if (detail?.code === "out_of_credits") {
-    if (typeof window !== "undefined") window.location.assign("/billing");
+    // replace (not assign) so the current page isn't kept in history; otherwise
+    // "back" returns to the page that just got rejected and re-fires the redirect.
+    if (typeof window !== "undefined") window.location.replace("/billing");
     throw new Error(detail.message || "Out of credits");
   }
   throw new Error(detail?.message || "Payment required");

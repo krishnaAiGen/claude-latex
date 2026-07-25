@@ -14,6 +14,7 @@ import {
 import type { ResearchPaperData, Skill } from "@/lib/types";
 import { slugify } from "@/lib/slug";
 import { ConfigSection, Segmented, footerBtnStyle, insertBtnStyle } from "@/components/chat/ChatConfigControls";
+import VoiceInputButton from "@/components/chat/VoiceInputButton";
 
 interface AttachmentData {
   attachment_id: string;
@@ -1015,6 +1016,13 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
           <Paperclip size={13} style={{ color: "var(--ink-1)" }} />
           <span>Attach</span>
         </button>
+
+        <VoiceInputButton
+          inputRef={textareaRef}
+          value={input}
+          onChange={setInput}
+          disabled={isAgentProcessing || disabled}
+        />
 
         <div ref={configRef} style={{ position: "relative" }}>
           <button

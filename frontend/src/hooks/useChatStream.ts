@@ -223,7 +223,11 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
       }
       if (code === "out_of_credits") {
         store.setAgentProcessing(false);
-        if (typeof window !== "undefined") window.location.assign("/billing");
+        // replace (not assign) so this page — where the spend was rejected —
+        // doesn't linger in history. Otherwise "back" returns here and the next
+        // action re-fires out_of_credits, bouncing the user to /billing again.
+        // With replace, back goes to the dashboard cleanly.
+        if (typeof window !== "undefined") window.location.replace("/billing");
         break;
       }
       const msg =
@@ -428,7 +432,9 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
       const code = data.code as string | undefined;
       if (code === "out_of_credits") {
         store.setResearchProcessing(false);
-        if (typeof window !== "undefined") window.location.assign("/billing");
+        // replace (not assign) — see the writing-mode branch above: assign would
+        // leave this page in history and "back" would re-trigger the redirect loop.
+        if (typeof window !== "undefined") window.location.replace("/billing");
         break;
       }
       if (code === "research_in_progress") {
