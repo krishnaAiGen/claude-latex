@@ -429,8 +429,10 @@ async def collection_search(query: str, num_results: int = 5) -> str:
     for i, (score, p) in enumerate(top, 1):
         abstract = p.get("abstract") or ""
         formatted.append({
-            "id": f"C{i}",
-            "paper_id": p.get("id"),
+            # The pool's own catalog id, NOT a result index — the model feeds these back
+            # into get_papers, and renumbering matches here would fetch the wrong paper.
+            "id": p.get("id") or f"C{i}",
+            "paper_id": p.get("paper_id") or p.get("id"),
             "title": p.get("title", ""),
             "authors": p.get("authors", ""),
             "year": p.get("year", 0),
@@ -612,6 +614,46 @@ def _format_bibtex(p: dict, key: str) -> str:
     return f"@{entry}{{{key}, " + ", ".join(fields) + "}"
 
 
+def _pool_bibkeys(pool: list[dict]) -> dict[str, str]:
+    """Collision-free bibkey per pool entry, keyed by that entry's catalog id.
+
+    `_bibkey` is lastname+year, so two papers by the same first author in the same year
+    collide — harmless when one paper is emitted at a time, but a duplicate key in
+    references.bib is a BibTeX error, and whole-collection emission makes that likely.
+    Suffixes are assigned by a paper's own identity (not pool position) so the same paper
+    keeps the same key across turns even though the index query has no ORDER BY tiebreaker.
+    """
+    groups: dict[str, list[dict]] = {}
+    for p in pool:
+        groups.setdefault(_bibkey(p), []).append(p)
+
+    out: dict[str, str] = {}
+    for base, members in groups.items():
+        if len(members) == 1:
+            cid = members[0].get("id")
+            if cid:
+                out[str(cid)] = base
+            continue
+        ordered = sorted(
+            members,
+            key=lambda p: str(p.get("paper_id") or p.get("id") or p.get("title") or ""),
+        )
+        for n, p in enumerate(ordered):
+            cid = p.get("id")
+            if not cid:
+                continue
+            # a, b, … z, then aa, ab, … — plain arithmetic, no cap needed in practice.
+            suffix = ""
+            i = n
+            while True:
+                suffix = chr(ord("a") + i % 26) + suffix
+                i = i // 26 - 1
+                if i < 0:
+                    break
+            out[str(cid)] = f"{base}{suffix}"
+    return out
+
+
 def _format_catalog(pool: list[dict], limit: int = 300) -> str:
     """Cheap title+ID catalog (NO abstracts) for stage-1 selection — the model picks relevant
     IDs from this, then fetches abstracts for only those via get_papers/by-id."""
@@ -619,32 +661,102 @@ def _format_catalog(pool: list[dict], limit: int = 300) -> str:
     for p in pool[:limit]:
         au = (p.get("authors") or "").split(",")[0].strip()
         lines.append(f"[{p.get('id', '?')}] {p.get('title', '?')} ({p.get('year', '?')})" + (f" · {au}" if au else ""))
+    if len(pool) > limit:
+        # Never let the listing imply the collection ends here — get_papers(["all"])
+        # reads the whole pool, so say what the catalog is hiding.
+        lines.append(
+            f"… and {len(pool) - limit} more paper(s) in this collection, not listed above. "
+            "get_papers([\"all\"]) covers ALL of them, including these."
+        )
     return "\n".join(lines)
+
+
+# Above this many papers, an ids=["all"] fetch returns metadata + BibTeX but NO
+# abstracts — abstracts are never truncated, so the choice is all-or-nothing per paper
+# and the model is told to name IDs for the ones it actually needs to read.
+_GET_ALL_ABSTRACTS_MAX = 40
 
 
 @tool
 async def get_papers(ids: list[str]) -> str:
-    """Fetch FULL details (abstract + ready-made BibTeX) for specific papers in the user's
-    collection, BY ID. After picking relevant IDs from the catalog in the prompt, call
-    get_papers(["C1","C7", ...]) to read their abstracts before citing.
+    """Fetch FULL details (abstract + ready-made BibTeX) for papers in the user's collection.
+
+    Two ways to call it:
+    - By ID, after picking relevant IDs from the catalog: get_papers(["C1", "C7"]).
+    - Whole collection: get_papers(["all"]) — every paper, no need to enumerate IDs. Use
+      this when the user says "use all of them" / "cite everything in the collection".
+
+    A large `all` fetch returns metadata + BibTeX for every paper but omits abstracts
+    (they are never truncated); re-call with specific IDs to read those abstracts.
 
     Args:
-        ids: Collection IDs from the catalog (e.g. ["C1", "C7"]).
+        ids: Collection IDs from the catalog (e.g. ["C1", "C7"]), or ["all"].
     """
     pool = _active_collection_ctx.get()
     by_id = {p.get("id"): p for p in pool if p.get("id")}
-    chosen = [by_id[i] for i in (ids or []) if i in by_id]
-    print(f"\n[TOOL] 📄 get_papers  ids={ids}  matched={len(chosen)}/{len(by_id)}")
+    want_all = any(str(i).strip().lower() == "all" for i in (ids or []))
+    chosen = list(pool) if want_all else [by_id[i] for i in (ids or []) if i in by_id]
+    print(f"\n[TOOL] 📄 get_papers  ids={'all' if want_all else ids}  matched={len(chosen)}/{len(by_id)}")
     if not chosen:
-        return json.dumps({"papers": [], "message": "No matching IDs in the collection. Re-check the catalog IDs, or call paper_search if external search is allowed."})
-    await _send_tool_status("Collection", f"Loaded {len(chosen)} paper(s) from collection", "var(--ok)")
+        hint = (
+            "Re-check the catalog IDs, or call get_papers([\"all\"]) for the whole collection."
+            if pool else
+            "The collection pool is empty for this turn — tell the user their /research/... "
+            "mention did not resolve instead of citing anything."
+        )
+        return json.dumps({"papers": [], "message": f"No matching IDs in the collection. {hint}"})
+
+    # Abstracts are all-or-nothing: never trimmed, so a big `all` fetch drops them
+    # wholesale rather than shipping half an abstract per paper.
+    with_abstracts = not (want_all and len(chosen) > _GET_ALL_ABSTRACTS_MAX)
+    await _send_tool_status(
+        "Collection",
+        f"Loaded {len(chosen)} paper(s) from collection" + ("" if with_abstracts else " (metadata + BibTeX only)"),
+        "var(--ok)",
+    )
+    keys = _pool_bibkeys(pool)
     blocks: list[str] = []
     for p in chosen:
-        key = _bibkey(p)
+        key = keys.get(str(p.get("id"))) or _bibkey(p)
         blocks.append(
-            f"{_format_paper_entry(p, include_abstract=True)}\n  bibkey: {key}\n  bibtex: {_format_bibtex(p, key)}"
+            f"{_format_paper_entry(p, include_abstract=with_abstracts)}\n  bibkey: {key}\n  bibtex: {_format_bibtex(p, key)}"
         )
-    return json.dumps({"papers_text": "\n\n".join(blocks), "count": len(chosen)})
+    out: dict = {"papers_text": "\n\n".join(blocks), "count": len(chosen)}
+    if not with_abstracts:
+        out["message"] = (
+            f"{len(chosen)} papers is too many to include abstracts for. Metadata + BibTeX are "
+            "complete above and safe to cite bibliographically, but do NOT describe any paper's "
+            "content from these entries — call get_papers([ids]) for the specific papers whose "
+            "abstracts you need to summarise."
+        )
+    return json.dumps(out)
+
+
+@tool
+async def collection_bibtex() -> str:
+    """Ready-to-paste BibTeX for EVERY paper in the user's collection — one entry per paper,
+    with the exact keys to use in \\cite{}. Cheap at any collection size (no abstracts).
+
+    Use this when building or refreshing references.bib so the .bib covers the whole
+    collection. It does NOT return abstracts, so never describe a paper's content from
+    its output — use get_papers for that.
+    """
+    pool = _active_collection_ctx.get()
+    print(f"\n[TOOL] 📚 collection_bibtex  pool={len(pool)}")
+    if not pool:
+        return json.dumps({
+            "entries": "",
+            "count": 0,
+            "message": "No collection attached to this turn — tell the user their /research/... mention did not resolve.",
+        })
+    await _send_tool_status("Collection", f"Built BibTeX for {len(pool)} paper(s)", "var(--ok)")
+    keys = _pool_bibkeys(pool)
+    resolved = [(keys.get(str(p.get("id"))) or _bibkey(p), p) for p in pool]
+    return json.dumps({
+        "entries": "\n".join(_format_bibtex(p, k) for k, p in resolved),
+        "count": len(resolved),
+        "keys": [k for k, _ in resolved],
+    })
 
 
 def _build_references_block(refs: list[dict]) -> tuple[str, list[dict]]:
@@ -682,14 +794,18 @@ def _build_references_block(refs: list[dict]) -> tuple[str, list[dict]]:
     pool_seen: set[str] = set()
     for r in full_groups:
         papers = r.get("papers") or []
-        # Build pool for collection_search (dedup across multiple collections)
+        # Build pool for get_papers / collection_search (dedup across collections).
+        # ws._serialize_paper puts the DB UUID in "id", but the catalog asks the model to
+        # echo ids back, and a 36-char UUID is both expensive and easy to mistype. Renumber
+        # to the same short C1..Cn scheme _load_project_index uses and keep the UUID in
+        # "paper_id" so the stored row is still reachable.
         for p in papers:
-            pid = p.get("id")
-            if pid and pid in pool_seen:
+            uid = p.get("paper_id") or p.get("id")
+            if uid and uid in pool_seen:
                 continue
-            if pid:
-                pool_seen.add(pid)
-            pool.append(p)
+            if uid:
+                pool_seen.add(uid)
+            pool.append({**p, "id": f"C{len(pool) + 1}", "paper_id": uid})
         name = r.get("project_name") or "(unnamed)"
         if len(papers) <= _FULL_COLLECTION_FULL_DETAIL_MAX:
             body = "\n\n".join(_format_paper_entry(p, include_abstract=True) for p in papers)
@@ -701,7 +817,8 @@ def _build_references_block(refs: list[dict]) -> tuple[str, list[dict]]:
             body = "\n\n".join(_format_paper_entry(p, include_abstract=False) for p in papers)
             blocks.append(
                 f'AVAILABLE REFERENCES (from collection "{name}", {len(papers)} papers — '
-                "title-only listing; call `collection_search` to retrieve abstracts before citing):\n"
+                "title-only listing. Call `get_papers([\"all\"])` to load every paper, or "
+                "`get_papers([ids])` from the catalog below, to read abstracts before citing):\n"
                 f"{body}"
             )
 

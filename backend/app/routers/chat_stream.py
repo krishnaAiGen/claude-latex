@@ -49,6 +49,7 @@ from app.routers.ws import (
     _handle_answer_from_collection,
     _handle_research_chat,
     _handle_review_chat,
+    _refs_from_text,
     _resolve_collection_refs,
     _send_edit_review,
     broadcast_to_project,
@@ -238,9 +239,14 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
 
     # Resolve /research/... mentions to a closed corpus (ownership-checked).
     collection_refs = None
-    if body.collection_refs:
+    raw_collection_refs = body.collection_refs
+    if not raw_collection_refs and "/research/" in content:
+        # Typed / pasted / half-finished mention — recover it from the text.
         async with AsyncSessionLocal() as ref_db:
-            collection_refs, ref_err = await _resolve_collection_refs(body.collection_refs, user_id, ref_db)
+            raw_collection_refs = await _refs_from_text(content, user_id, ref_db)
+    if raw_collection_refs:
+        async with AsyncSessionLocal() as ref_db:
+            collection_refs, ref_err = await _resolve_collection_refs(raw_collection_refs, user_id, ref_db)
         if ref_err:
             return JSONResponse({"type": "error", "message": ref_err}, status_code=400)
 

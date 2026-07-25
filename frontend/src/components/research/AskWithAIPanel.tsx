@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles, X, Send, Loader2 } from "lucide-react";
 import { askPaperQuestion } from "@/lib/api";
+import type { AnswerSource } from "@/lib/types";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 
@@ -59,9 +60,15 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
     onClose();
 
     let fullAnswer = "";
+    // Passage anchors for the answer's [Sn] markers. Arrives once, after the text
+    // stream — resolving them needs the finished answer — so markers are plain text
+    // while streaming and become clickable when the message is finalized below.
+    let sources: AnswerSource[] | undefined;
     try {
       for await (const event of askPaperQuestion(projectId, paperId, q, selectedText, page, abstract, selectedModel)) {
-        if (event.type === "step") {
+        if (event.type === "sources") {
+          sources = event.sources;
+        } else if (event.type === "step") {
           addResearchToolStep({
             label: event.step ?? "Step",
             message: event.message ?? "",
@@ -94,6 +101,8 @@ export default function AskWithAIPanel({ projectId, paperId, selectedText, page,
       content: fullAnswer || "No response received.",
       timestamp: new Date(),
       durationMs: Date.now() - startedAt,
+      sources,
+      sourcePaperId: sources?.length ? paperId : undefined,
     });
 
     setBusy(false);

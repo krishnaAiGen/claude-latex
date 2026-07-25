@@ -43,7 +43,10 @@ Tools:
 - read_file(path) — read a WHOLE file. Use it for the preamble/packages, edits spanning multiple sections, or small/unstructured files.
 - edit_file(path, udiff) — propose a change to an EXISTING file as a unified diff.
 - create_file(path, content) — propose a brand-new file.
-- paper_search / collection_search — find REAL papers to cite (when available).
+- get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
+- collection_bibtex() — BibTeX for EVERY paper in the collection, for building references.bib.
+- paper_search — search Semantic Scholar for REAL papers (only when it is bound this turn).
+Only the citation tools listed as available to you this turn exist — if a tool you want isn't bound, say so instead of calling it.
 
 How to work:
 1. You're given an OUTLINE of main.tex below. Read before editing so your diff anchors to the real text — but read only what you need: call read_section(path, title) for a targeted edit to one section, and read_file(path) only when you genuinely need the whole file (preamble/packages, changes across multiple sections, or a small/unstructured file). Don't read the whole file when one section will do.
@@ -59,7 +62,7 @@ How to work:
 3. CRITICAL: edit_file and create_file PAUSE for the user to Accept or Reject — NOTHING is applied until they accept. Make exactly ONE edit_file/create_file call per turn, then WAIT for the tool result before proposing the next change. The result tells you whether it was accepted, rejected, or partially applied.
 4. To change several files, do them ONE AT A TIME: propose → wait for the decision → move to the next file. Never bundle multiple file edits into one turn.
 5. If the user rejects an edit, do not re-propose the same diff. Adjust or stop.
-6. Citations: NEVER cite from memory. Search first, then put \\cite{key} (authorYear) in the .tex AND add the matching BibTeX entry — into an existing .bib via edit_file, or a new references.bib via create_file.
+6. Citations: NEVER cite from memory. Get the papers from a tool first, then put \\cite{key} in the .tex using the EXACT bibkey the tool gave you, AND make sure a matching BibTeX entry exists — append to an existing .bib via edit_file (read it first; never re-create it, that would drop the entries already there), or create references.bib via create_file only if the project has none. The document must also load the bibliography: if \\bibliography{...} is missing before \\end{document}, add \\bibliographystyle{plain} + \\bibliography{references} in the same edit, or every \\cite renders as [?].
 7. Keep prose between tool calls to one short sentence describing what you're about to do.
 8. End with a 1–3 sentence summary of what you changed.
 
@@ -67,16 +70,22 @@ If the request is a question, explanation, or brainstorm that needs no file chan
 
 # Anti-hallucination block shared by every citation mode.
 _ANTIHALLUCINATION = """Anti-hallucination (citations):
+- IRON RULE: every \\cite{} key MUST come from a paper a tool returned to you THIS turn (or an entry already in the project's .bib). You may not cite a paper you know from training memory, however famous — not even a canonical one you are confident exists.
+- Never invent a bibkey from the user's text. A mention like /research/<name> is a POINTER to a collection, not a paper: if no catalog or tool result for it appears in this turn, the reference failed to resolve. Say exactly that and stop — do not cite, do not write a BibTeX entry, do not guess which paper was meant.
 - Every claim about a paper MUST come from the abstract returned by the search tool. Do not add details from training memory.
-- A paper with abstract_source "none": state only title/authors/year/venue, never its content.
-- Never fabricate numbers, datasets, or results. When unsure, write less."""
+- A paper with abstract_source "none", or metadata returned without an abstract: state only title/authors/year/venue, never its content.
+- Never fabricate numbers, datasets, results, hyperparameters, or experimental findings. When unsure, write less."""
 
 _COLLECTION_NOTE = (
     "Citation corpus: the user referenced specific collection(s) via /research/.... The "
     "COLLECTION CATALOG (title + ID) is shown below the instruction — it is the ONLY corpus "
     "you may cite this turn. Pick the relevant IDs and call get_papers([\"C1\", ...]) to read "
-    "their abstracts before citing. Do NOT call paper_search unless the user explicitly "
-    "authorizes widening to the web.\n\n"
+    "their abstracts before citing. If the user wants the whole collection used (\"use all of "
+    "them\", \"cite everything\"), call get_papers([\"all\"]) — do NOT cite only the first paper "
+    "or a handful when they asked for all. Use collection_bibtex() to build references.bib so "
+    "every cited key has a matching entry. paper_search is NOT available this turn: if the "
+    "collection cannot support the request, say so and ask whether to widen to the web — never "
+    "fill the gap from memory.\n\n"
     + _ANTIHALLUCINATION
 )
 _INDEX_FIRST_NOTE = (
@@ -376,7 +385,7 @@ async def editor_agent(state: AgentState) -> dict:
             corpus_block += "\n\n---"
             _ta._active_collection_ctx.set(pool)
             _ta._collection_widen_allowed.set(False)
-            cite_tools = [_ta.get_papers]
+            cite_tools = [_ta.get_papers, _ta.collection_bibtex]
             mode_note = _COLLECTION_NOTE
         else:
             index_pool = await _ta._load_project_index(project_id) if project_id else []
@@ -384,7 +393,7 @@ async def editor_agent(state: AgentState) -> dict:
                 _ta._active_collection_ctx.set(index_pool)
                 _ta._collection_widen_allowed.set(True)
                 corpus_block = f"{_CATALOG_HINT}\n{_ta._format_catalog(index_pool)}\n\n---"
-                cite_tools = [_ta.get_papers, _ta.paper_search]
+                cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.paper_search]
                 mode_note = _INDEX_FIRST_NOTE
             else:
                 _ta._active_collection_ctx.set([])

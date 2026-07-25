@@ -8,7 +8,7 @@ import type {
   FileNode, Project, DocumentDraft, DocumentVersion,
   ProjectMember, Comment, MemberDraft,
   ReviewConfig, ReviewFinding, ReviewStrength, DimensionScore, MetaRecommendation, BenchmarkPaper,
-  VenueSearchResult, Skill, PaperGraphResponse,
+  VenueSearchResult, Skill, PaperGraphResponse, AnswerSource,
 } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -1390,7 +1390,7 @@ export async function* askPaperQuestion(
   page?: number,
   abstract?: string,
   model?: string,
-): AsyncGenerator<{ type: string; text?: string; step?: string; message?: string; color?: string }> {
+): AsyncGenerator<{ type: string; text?: string; step?: string; message?: string; color?: string; sources?: AnswerSource[] }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/ask`, {
     method: "POST",
     headers: jsonAuthHeaders(),

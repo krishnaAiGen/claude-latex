@@ -67,7 +67,10 @@ _paraphrased_udiffs: dict[str, dict[str, str]] = {}
 
 
 # Tool name classes — used by the system prompt + ws.py status labelling.
-READ_ONLY_TOOLS = {"list_project_files", "read_file", "read_section", "paper_search", "collection_search"}
+READ_ONLY_TOOLS = {
+    "list_project_files", "read_file", "read_section",
+    "paper_search", "collection_search", "get_papers", "collection_bibtex",
+}
 MUTATING_TOOLS = {"edit_file", "create_file"}
 
 
@@ -348,12 +351,32 @@ async def create_file(path: str, content: str = "") -> str:
     LaTeX for .tex files."""
     owner_id = _owner_id_ctx.get()
     project_id = _project_id_ctx.get()
+    edit_id = stable_edit_id("create_file", {"path": path, "content": content})
 
-    # No `await` before interrupt() (see edit_file note) — keep the prefix sync.
+    # ── PURE prefix (safe to re-run on resume; same pattern as edit_file) ──
+    # create_file writes unconditionally, so a create over an existing file DESTROYS it
+    # — and the review card would show a diff against "" (is_new: True), hiding the loss
+    # from the user. Refuse instead: an agent building references.bib incrementally
+    # across turns must append via edit_file, not re-create and drop earlier entries.
+    # Skipped for an edit already resolved earlier in this run: the file exists precisely
+    # BECAUSE we just created it, and _gated's short-circuit must produce the result.
+    resolved = _resolved_edits.get(_project_id_ctx.get(None) or "") or set()
+    if edit_id not in resolved:
+        existing = await _read_current_text(owner_id, project_id, path)
+        if existing.strip():
+            return (
+                f"{path} ALREADY EXISTS and create_file would overwrite it, losing its "
+                f"current contents ({len(existing)} chars). Call read_file('{path}') and "
+                "then edit_file with a unified diff that ADDS to it — e.g. append new "
+                "BibTeX entries while keeping the existing ones. Only use create_file for "
+                "a genuinely new path."
+            )
+
+    # No `await` may precede interrupt() from here (see edit_file note) — keep it sync.
     review = {
         "kind": "edit_review",
         "tool": "create_file",
-        "edit_id": stable_edit_id("create_file", {"path": path, "content": content}),
+        "edit_id": edit_id,
         "file_path": path,
         "udiff": None,
         "diff": compute_diff("", content),

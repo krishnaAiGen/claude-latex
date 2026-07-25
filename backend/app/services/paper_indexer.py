@@ -20,6 +20,7 @@ import base64
 import json
 import logging
 import pickle
+import re
 
 import fitz  # PyMuPDF
 import httpx
@@ -152,6 +153,195 @@ def _chunk_text(text: str, max_chars: int, overlap: int) -> list[str]:
             break
         start = max(end - overlap, start + 1)
     return chunks
+
+
+# ── Citation anchors for "Ask with AI" ────────────────────────────────────────
+# Turns an answer's [Sn] markers into {page, quote} targets the PDF viewer can jump
+# to and highlight. Two problems to solve:
+#
+#  1. A chunk is up to `chunk_max_chars` long — highlighting all of it is useless for
+#     verification. So we pick the ONE sentence in the chunk that best matches the
+#     answer sentence carrying the marker.
+#  2. Chunk `page_start` is INTERPOLATED (see `line_to_page`), so it drifts. We locate
+#     the chosen sentence in the real PDF to get a true page, and only fall back to the
+#     estimate when the text can't be found.
+
+_MARKER_RE = re.compile(r"\[S(\d{1,3})\]")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_WORD_RE = re.compile(r"[a-z0-9]+")
+# PyMuPDF's search_for degrades on long strings (line wraps, hyphenation), and an
+# over-long highlight defeats the purpose. Keep anchors to about one sentence.
+_ANCHOR_MAX_CHARS = 180
+_MIN_ANCHOR_WORDS = 4
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for s in _SENTENCE_SPLIT_RE.split(text or "") if s.strip()]
+
+
+def _overlap_score(a: str, b: str) -> float:
+    """Fraction of the answer sentence's content words present in a chunk sentence.
+
+    Containment rather than Jaccard: the answer sentence is usually a compressed
+    paraphrase, so penalising the source sentence for being longer would bias every
+    pick toward short fragments.
+    """
+    aw = {w for w in _WORD_RE.findall(a.lower()) if len(w) > 3}
+    bw = {w for w in _WORD_RE.findall(b.lower()) if len(w) > 3}
+    if not aw:
+        return 0.0
+    return len(aw & bw) / len(aw)
+
+
+def _answer_sentence_for(answer: str, marker: str) -> str:
+    """The answer sentence containing `marker` (first occurrence), marker stripped."""
+    idx = answer.find(marker)
+    if idx < 0:
+        return ""
+    # Walk out to sentence bounds around the marker rather than splitting the whole
+    # answer, so markers inside lists/headings still yield their local context.
+    start = max(
+        answer.rfind(". ", 0, idx), answer.rfind("\n", 0, idx),
+        answer.rfind("! ", 0, idx), answer.rfind("? ", 0, idx),
+    )
+    start = 0 if start < 0 else start + 1
+    tail = answer[idx + len(marker):]
+    end_rel = min(
+        [p for p in (tail.find(". "), tail.find("\n"), tail.find("! "), tail.find("? ")) if p >= 0],
+        default=len(tail),
+    )
+    span = answer[start: idx + len(marker) + end_rel]
+    return _MARKER_RE.sub("", span).strip()
+
+
+def _first_substantive(sentences: list[str]) -> str:
+    """First sentence long enough to locate in the PDF, else the longest available.
+
+    Chunking regularly makes the section heading its own "sentence" ("Methodology."),
+    which is both useless as a highlight and too short for search_for to place — so
+    anchoring on sentences[0] would silently drop back to the interpolated page.
+    """
+    for s in sentences:
+        if len(_WORD_RE.findall(s.lower())) >= _MIN_ANCHOR_WORDS:
+            return s
+    return max(sentences, key=len) if sentences else ""
+
+
+def _shorten_anchor(sentence: str) -> str:
+    """Trim to a searchable length on a word boundary."""
+    s = " ".join((sentence or "").split())
+    if len(s) <= _ANCHOR_MAX_CHARS:
+        return s
+    cut = s.rfind(" ", 0, _ANCHOR_MAX_CHARS)
+    return s[: cut if cut > 40 else _ANCHOR_MAX_CHARS].strip()
+
+
+def _find_page(doc, quote: str, near: int | None) -> int | None:
+    """1-indexed page containing `quote`, searching outward from `near` first.
+
+    Tries the full quote, then a shorter prefix — PDF text extraction inserts line
+    breaks and hyphenation that can defeat an exact match on a long string.
+    """
+    if not quote:
+        return None
+    candidates = [quote]
+    words = quote.split()
+    if len(words) > 8:
+        candidates.append(" ".join(words[:8]))
+    if len(words) > 5:
+        candidates.append(" ".join(words[:5]))
+
+    n = doc.page_count
+    order = list(range(n))
+    if near and 1 <= near <= n:
+        # Nearest-first: the estimate is usually close, so this avoids scanning a
+        # 30-page PDF three times over for the common case.
+        order.sort(key=lambda p: abs(p - (near - 1)))
+    for cand in candidates:
+        if len(_WORD_RE.findall(cand.lower())) < _MIN_ANCHOR_WORDS:
+            continue
+        for pno in order:
+            try:
+                if doc[pno].search_for(cand):
+                    return pno + 1
+            except Exception:
+                continue
+    return None
+
+
+def build_answer_sources(
+    pdf_bytes: bytes,
+    chunks_by_n: dict[int, dict],
+    answer_text: str,
+) -> list[dict]:
+    """Resolve the [Sn] markers an answer actually used into jump-and-highlight targets.
+
+    Only markers present in `answer_text` are returned, in first-use order, so the
+    client never renders a link the model didn't cite. CPU-bound (PyMuPDF) — call via
+    asyncio.to_thread.
+    """
+    used: list[int] = []
+    for m in _MARKER_RE.finditer(answer_text or ""):
+        n = int(m.group(1))
+        if n in chunks_by_n and n not in used:
+            used.append(n)
+    if not used:
+        return []
+
+    doc = None
+    try:
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    except Exception as e:  # a broken PDF must not fail the answer
+        logger.warning("[ANCHOR] could not open PDF: %r", e)
+
+    sources: list[dict] = []
+    try:
+        for n in used:
+            chunk = chunks_by_n[n]
+            marker = f"[S{n}]"
+            chunk_sentences = _sentences(chunk.get("text", ""))
+            ctx = _answer_sentence_for(answer_text, marker)
+
+            best, best_score = "", 0.0
+            for s in chunk_sentences:
+                if len(_WORD_RE.findall(s.lower())) < _MIN_ANCHOR_WORDS:
+                    continue
+                sc = _overlap_score(ctx, s)
+                if sc > best_score:
+                    best, best_score = s, sc
+
+            # 0.25 keeps a weak lexical coincidence from beating "just show me the
+            # start of the passage", which is at least honest about being approximate.
+            exact = best_score >= 0.25
+            fallback = _shorten_anchor(_first_substantive(chunk_sentences))
+            quote = _shorten_anchor(best) if exact else fallback
+
+            est_page = int(chunk.get("page_start") or 1)
+            page = _find_page(doc, quote, est_page) if doc else None
+            if page is None and doc and fallback and fallback != quote:
+                # The chosen sentence wasn't locatable; try the passage's opening text so
+                # the jump still lands on the right page even if the highlight misses.
+                page = _find_page(doc, fallback, est_page)
+
+            sources.append({
+                "n": n,
+                "marker": marker,
+                "page": page or est_page,
+                "page_exact": page is not None,
+                "quote": quote,
+                "section": chunk.get("name") or "",
+                "match": "sentence" if exact else "passage-start",
+            })
+    finally:
+        if doc is not None:
+            doc.close()
+
+    logger.info(
+        "[ANCHOR] resolved %d source(s): %s",
+        len(sources),
+        ", ".join(f"S{s['n']}→p{s['page']}{'' if s['page_exact'] else '~'}({s['match']})" for s in sources),
+    )
+    return sources
 
 
 def _sections_to_chunks(sections: list[dict], max_chars: int, overlap: int) -> list[dict]:

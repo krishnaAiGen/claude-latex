@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare, Trash2 } from "lucide-react";
+import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare, Trash2, X } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl, downloadHighlightedPdf } from "@/lib/api";
@@ -87,6 +87,9 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const [noteFilter, setNoteFilter] = useState<"all" | "paper">("all");
   const [highlightTarget, setHighlightTarget] = useState<{ quote: string; page: number } | null>(null);
   const [pendingQuote, setPendingQuote] = useState<{ text: string; page: number } | null>(null);
+  // Transient banner for a citation click that reached the page but couldn't place
+  // the highlight — silence would read as a broken link.
+  const [sourceNotice, setSourceNotice] = useState<string | null>(null);
   const [notes, setNotes] = useState<{
     id: string; color: string; subject: string; text: string; time: string;
     paper_id?: string; paper_title?: string; quote?: string; page?: number;
@@ -206,6 +209,27 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   const handleAskWithAI = useCallback((quote: string, page: number, anchor?: { x: number; y: number }) => {
     setAskAIContext({ text: quote, page, x: anchor?.x, y: anchor?.y });
   }, []);
+
+  // An [Sn] marker in an "Ask with AI" answer was clicked: scroll the PDF to that
+  // passage and highlight it. A fresh object each time so clicking the same marker
+  // twice re-triggers the viewer's effect.
+  const handleSourceClick = useCallback((t: { page: number; quote: string; exact: boolean }) => {
+    setSourceNotice(
+      t.exact ? null : `Jumped to p.${t.page} — approximate location, exact passage not found in the PDF.`,
+    );
+    setHighlightTarget({ quote: t.quote, page: t.page });
+  }, []);
+
+  const handleHighlightMiss = useCallback((t: { quote: string; page: number }) => {
+    setSourceNotice(`Showing p.${t.page} — couldn't highlight the exact passage on this page.`);
+  }, []);
+
+  // Auto-dismiss the notice; also clears when a later click resolves cleanly.
+  useEffect(() => {
+    if (!sourceNotice) return;
+    const id = setTimeout(() => setSourceNotice(null), 6000);
+    return () => clearTimeout(id);
+  }, [sourceNotice]);
 
   // page > 0 → PDF page; page === 0 → abstract.
   const addHighlight = useCallback((quote: string, page: number, color: string) => {
@@ -647,6 +671,21 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               </div>
             )}
 
+            {sourceNotice && (
+              <div style={{
+                padding: "8px 11px", marginBottom: 10, borderRadius: 8, fontSize: 11.5,
+                fontFamily: "var(--font-ui)", color: "var(--ink-3)",
+                background: "color-mix(in oklab, var(--warn) 10%, transparent)",
+                border: "1px solid color-mix(in oklab, var(--warn) 30%, var(--rule))",
+                display: "flex", alignItems: "center", gap: 7,
+              }}>
+                <span style={{ flex: 1 }}>{sourceNotice}</span>
+                <button className="btn ghost sm icon" onClick={() => setSourceNotice(null)} title="Dismiss">
+                  <X size={11} />
+                </button>
+              </div>
+            )}
+
             {pdfStreamUrl ? (
               <PaperPdfViewer
                 url={pdfStreamUrl}
@@ -662,6 +701,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                 onTextSelect={handleTextSelect}
                 onAskWithAI={handleAskWithAI}
                 onHighlight={addHighlight}
+                onHighlightMiss={handleHighlightMiss}
                 onRemoveHighlight={removeHighlight}
                 onDownloadHighlighted={handleDownloadHighlighted}
               />
@@ -861,7 +901,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
       <Panel defaultSize={20} minSize={15}>
       {/* Chat panel */}
       <div style={{ height: "100%", overflow: "hidden" }}>
-        <ResearchChat projectId={projectId} />
+        <ResearchChat projectId={projectId} onSourceClick={handleSourceClick} />
       </div>
       </Panel>
       </Group>
