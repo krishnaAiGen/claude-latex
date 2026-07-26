@@ -31,7 +31,11 @@ from sqlalchemy.orm import undefer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models.research import ResearchPaper, ResearchPaperGraph
+from app.models.research import (
+    ResearchPaper,
+    ResearchConversationGraph,
+    ResearchConversationPaper,
+)
 
 logger = logging.getLogger("graph_builder")
 logger.setLevel(logging.INFO)
@@ -63,10 +67,18 @@ def _fingerprint(papers: list[ResearchPaper]) -> str:
     return hashlib.sha256(joined.encode()).hexdigest()
 
 
-async def _load_papers(db: AsyncSession, project_id: str) -> list[ResearchPaper]:
+async def _load_papers(
+    db: AsyncSession, project_id: str, conversation_id: str
+) -> list[ResearchPaper]:
+    """The papers visible in ONE chat. Each chat has its own collection, so each gets
+    its own graph — hashing this set means the cache goes stale correctly when links
+    change, with no extra bookkeeping."""
+    link = select(ResearchConversationPaper.paper_id).where(
+        ResearchConversationPaper.conversation_id == conversation_id
+    )
     result = await db.execute(
         select(ResearchPaper)
-        .where(ResearchPaper.project_id == project_id)
+        .where(ResearchPaper.project_id == project_id, ResearchPaper.id.in_(link))
         .options(undefer(ResearchPaper.abstract_embedding))  # graph needs the vectors
     )
     return list(result.scalars().all())
@@ -74,12 +86,12 @@ async def _load_papers(db: AsyncSession, project_id: str) -> list[ResearchPaper]
 
 # ─── Cache read + staleness ──────────────────────────────────────────────────
 
-async def get_cached_graph(db: AsyncSession, project_id: str) -> dict:
+async def get_cached_graph(db: AsyncSession, project_id: str, conversation_id: str) -> dict:
     """Return {graph, exists, stale, paper_count}. `stale` is True when the live
     paper set no longer matches the fingerprint the graph was built from."""
-    papers = await _load_papers(db, project_id)
+    papers = await _load_papers(db, project_id, conversation_id)
     live_fp = _fingerprint(papers)
-    row = await db.get(ResearchPaperGraph, project_id)
+    row = await db.get(ResearchConversationGraph, conversation_id)
     if row is None:
         return {"graph": None, "exists": False, "stale": len(papers) > 0, "paper_count": len(papers)}
     graph = json.loads(row.graph_json)
@@ -353,12 +365,12 @@ def _annotate_metrics(nodes: list[dict], edges: list[dict], cluster_ids: list[in
     return {"gaps": gaps[:10], "hub_threshold": hub_cut}
 
 
-async def build_graph(db: AsyncSession, project_id: str) -> tuple[dict, dict]:
+async def build_graph(db: AsyncSession, project_id: str, conversation_id: str) -> tuple[dict, dict]:
     """Build (or rebuild) and persist the graph. Returns (graph, usage)."""
-    papers = await _load_papers(db, project_id)
+    papers = await _load_papers(db, project_id, conversation_id)
     if not papers:
         graph = {"nodes": [], "edges": [], "clusters": [], "meta": {"empty": True}}
-        await _upsert(db, project_id, papers, graph)
+        await _upsert(db, project_id, conversation_id, papers, graph)
         return graph, {"input": 0, "output": 0}
 
     await _ensure_embeddings(db, papers)
@@ -409,17 +421,20 @@ async def build_graph(db: AsyncSession, project_id: str) -> tuple[dict, dict]:
         "clusters": list(clusters_map.values()),
         "meta": meta,
     }
-    await _upsert(db, project_id, papers, graph)
+    await _upsert(db, project_id, conversation_id, papers, graph)
     return graph, usage
 
 
-async def _upsert(db: AsyncSession, project_id: str, papers: list[ResearchPaper], graph: dict) -> None:
-    row = await db.get(ResearchPaperGraph, project_id)
+async def _upsert(
+    db: AsyncSession, project_id: str, conversation_id: str,
+    papers: list[ResearchPaper], graph: dict,
+) -> None:
+    row = await db.get(ResearchConversationGraph, conversation_id)
     blob = json.dumps(graph, ensure_ascii=False)
     fp = _fingerprint(papers)
     if row is None:
-        db.add(ResearchPaperGraph(
-            project_id=project_id, graph_json=blob, fingerprint=fp,
+        db.add(ResearchConversationGraph(
+            conversation_id=conversation_id, project_id=project_id, graph_json=blob, fingerprint=fp,
             paper_count=len(papers), embed_model=settings.embed_model, label_model=settings.light_model,
         ))
     else:
@@ -433,9 +448,11 @@ async def _upsert(db: AsyncSession, project_id: str, papers: list[ResearchPaper]
 
 # ─── On-demand: explain one edge ─────────────────────────────────────────────
 
-async def explain_edge(db: AsyncSession, project_id: str, source_id: str, target_id: str) -> tuple[str, dict]:
+async def explain_edge(
+    db: AsyncSession, project_id: str, conversation_id: str, source_id: str, target_id: str
+) -> tuple[str, dict]:
     """1 LLM call → why two papers relate. Cached back onto the edge in graph_json."""
-    row = await db.get(ResearchPaperGraph, project_id)
+    row = await db.get(ResearchConversationGraph, conversation_id)
     if row is None:
         raise ValueError("No graph built yet")
     graph = json.loads(row.graph_json)
@@ -479,10 +496,10 @@ async def explain_edge(db: AsyncSession, project_id: str, source_id: str, target
 
 # ─── On-demand: cluster → lit-review outline ─────────────────────────────────
 
-async def build_outline(db: AsyncSession, project_id: str) -> tuple[str, dict]:
+async def build_outline(db: AsyncSession, project_id: str, conversation_id: str) -> tuple[str, dict]:
     """1 LLM call → a literature-review outline organised by the graph's clusters,
     with each cluster's papers grouped under its section. Cached in graph meta."""
-    row = await db.get(ResearchPaperGraph, project_id)
+    row = await db.get(ResearchConversationGraph, conversation_id)
     if row is None:
         raise ValueError("No graph built yet")
     graph = json.loads(row.graph_json)

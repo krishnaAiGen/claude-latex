@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.user import Project, ChatMessage
-from app.models.research import ResearchPaper
+from app.models.research import ResearchPaper, ResearchConversation
 from app.models.review import Review
 from app.services.s3_store import get_s3
 from app.config import settings
@@ -74,18 +74,40 @@ async def get_dashboard_stats(
         )
         papers = result.scalar() or 0
 
-    # ── Research: conversations (user messages in S3 brainstorm threads) ─────
-    # Research chat is NOT stored in the ChatMessage table — it lives in S3 as
-    # research/{user}/{project}/chat_history.json (a shared owner+editor thread).
-    # Count the user-role turns there, mirroring how writing counts user messages.
+    # ── Research: conversations (user messages across the project's chats) ───
+    # Research chat is NOT stored in the ChatMessage table — it lives in S3, one blob
+    # per conversation. `research_conversations.user_message_count` is maintained by
+    # the history PUT precisely so this stays a single query instead of one S3 GET per
+    # project. Conversations that predate this feature and haven't been re-saved sit at
+    # 0, so fall back to the legacy blob for those — and only those, so nothing is
+    # double-counted.
     research_convos = 0
-    for pid in research_ids:
-        data = _s3_read_json(f"research/{user_id_str}/{pid}/chat_history.json")
-        if isinstance(data, dict):
-            research_convos += sum(
-                1 for m in data.get("messages", [])
-                if isinstance(m, dict) and m.get("role") == "user"
+    if research_uuids:
+        rows = (
+            await db.execute(
+                select(ResearchConversation.project_id, ResearchConversation.user_message_count)
+                .where(ResearchConversation.project_id.in_(research_uuids))
+                .order_by(ResearchConversation.created_at.asc())
             )
+        ).all()
+        research_convos = sum(int(r[1] or 0) for r in rows)
+
+        # Projects whose every conversation is still at 0 may have an unread legacy
+        # thread. Keeps the caller-id key the old code used — switching to the owner
+        # id here would silently change reported numbers.
+        counted_by_project: dict[str, int] = {}
+        for project_id_val, count in rows:
+            key = str(project_id_val)
+            counted_by_project[key] = counted_by_project.get(key, 0) + int(count or 0)
+        for pid in research_ids:
+            if counted_by_project.get(str(pid), 0) > 0:
+                continue
+            data = _s3_read_json(f"research/{user_id_str}/{pid}/chat_history.json")
+            if isinstance(data, dict):
+                research_convos += sum(
+                    1 for m in data.get("messages", [])
+                    if isinstance(m, dict) and m.get("role") == "user"
+                )
 
     # ── Writing: total conversations (all projects) ──────────────────────────
     result = await db.execute(

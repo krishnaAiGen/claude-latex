@@ -15,7 +15,7 @@ import app.agent.graph as agent_module
 from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
-from app.models.research import ResearchPaper
+from app.models.research import ResearchPaper, ResearchConversation
 from app.services.document_store import aread_primary_document
 from app.services import entitlements
 from app.services.auth import decode_token
@@ -758,27 +758,39 @@ async def websocket_endpoint(
             #    old socket, so the user would be locked out by the
             #    research_in_progress guard with no visible Stop button.) ──
             if msg_type == "get_research_status":
-                task = _active_research_tasks.get(project_id)
-                in_progress = bool(task and not task.done())
+                # Report EVERY running chat, not just one: the client needs to badge
+                # the right tab and must not lock the composer of a quiet chat just
+                # because a sibling is mid-run.
+                running = [
+                    k.split(":", 1)[1] if ":" in k else ""
+                    for k, t in _active_research_tasks.items()
+                    if (k == project_id or k.startswith(f"{project_id}:")) and t and not t.done()
+                ]
+                requested_cid = data.get("conversation_id") or ""
                 await ws.send_text(json.dumps({
                     "type": "research_status",
-                    "in_progress": in_progress,
+                    # Back-compat: pre-conversations clients read this as "is the
+                    # project busy". With an id, it answers for THAT chat.
+                    "in_progress": bool(requested_cid in running) if requested_cid else bool(running),
+                    "running_conversation_ids": [c for c in running if c],
                 }))
                 continue
 
             # ── Stop research agent ───────────────────────────────────────
             if msg_type == "stop_research":
-                from app.agent.nodes.research_agent import set_cancel_flag
-                set_cancel_flag(project_id)  # cooperative: tools check this flag and stop themselves
-                task = _active_research_tasks.get(project_id)
+                from app.agent.nodes.research_agent import set_cancel_flag, run_key as _rkf
+                stop_cid = data.get("conversation_id") or ""
+                stop_key = _rkf(project_id, stop_cid)
+                set_cancel_flag(stop_key)  # cooperative: tools check this flag and stop themselves
+                task = _active_research_tasks.get(stop_key)
                 if task and not task.done():
                     task.cancel()            # also cancel outer task
                 continue
 
             # ── Answer Now: stop tool loop, synthesise from current state ─
             if msg_type == "answer_now":
-                from app.agent.nodes.research_agent import set_answer_now_flag
-                set_answer_now_flag(project_id)
+                from app.agent.nodes.research_agent import set_answer_now_flag, run_key as _rkf
+                set_answer_now_flag(_rkf(project_id, data.get("conversation_id") or ""))
                 # Don't cancel the outer task — the synthesis handler runs inside it.
                 continue
 
@@ -1876,6 +1888,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     if not content:
         return
 
+    conversation_id = await _resolve_research_conversation(project_id, data.get("conversation_id"), user_id)
+
     await _spawn_research_task(
         ws, user_id, project_id,
         runner=lambda: run_research_agent(
@@ -1889,8 +1903,11 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             deep_research=data.get("deep_research"),
             # Data source: "papers" (default) or "patent" (Google Patents).
             data_source=data.get("data_source"),
+            conversation_id=conversation_id,
         ),
         log_label=f"Query: {content[:100]}",
+        conversation_id=conversation_id,
+        title_seed=content,
     )
 
 
@@ -1913,6 +1930,8 @@ async def _handle_answer_from_collection(ws: WebSocket, data: dict, user_id: str
         chat_history = None
     instruction = data.get("content") or "Write the analysis from the papers already in the collection."
 
+    conversation_id = await _resolve_research_conversation(project_id, data.get("conversation_id"), user_id)
+
     await _spawn_research_task(
         ws, user_id, project_id,
         runner=lambda: synthesize_from_collection(
@@ -1920,8 +1939,11 @@ async def _handle_answer_from_collection(ws: WebSocket, data: dict, user_id: str
             user_instruction=instruction,
             model=model,
             chat_history=chat_history,
+            conversation_id=conversation_id,
         ),
         log_label="Answer from collection (tool-less synthesis)",
+        conversation_id=conversation_id,
+        title_seed=instruction,
     )
 
 
@@ -1976,13 +1998,127 @@ async def _handle_paraphrase_request(ws: WebSocket, data: dict, user_id: str, pr
     asyncio.create_task(_run())
 
 
-async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, runner, log_label: str = "") -> None:
+async def _resolve_research_conversation(
+    project_id: str, conversation_id: str | None, user_id: str
+) -> str:
+    """Chat id for a research turn, tolerantly.
+
+    Unlike the REST endpoints this never raises: a WS turn arriving with a stale or
+    missing conversation id should still produce an answer (in the project's default
+    chat) rather than dying mid-socket. Returns "" only if even the default can't be
+    resolved, which degrades the run to the old project-wide behaviour.
+    """
+    from app.services import research_conversations as convs
+
+    try:
+        async with AsyncSessionLocal() as db:
+            conv = await convs.resolve_conversation(
+                db, project_id, conversation_id, created_by=user_id
+            )
+            return str(conv.id)
+    except convs.ConversationNotFound:
+        try:
+            async with AsyncSessionLocal() as db:
+                conv = await convs.get_or_create_default(db, project_id, created_by=user_id)
+                return str(conv.id)
+        except Exception as e:
+            print(f"[research-chat] could not resolve default conversation: {e!r}")
+            return ""
+    except Exception as e:
+        print(f"[research-chat] conversation resolve failed: {e!r}")
+        return ""
+
+
+class _ConvTaggedWS:
+    """WebSocket proxy that stamps `conversation_id` onto every JSON frame.
+
+    The research agent emits status through the socket it finds in `ws_ctx`, so
+    wrapping once here tags every event a run produces without touching the dozens of
+    `send_text` call sites inside the agent. The client uses the tag to drop events for
+    chats it isn't displaying — otherwise a background run's tokens would stream into
+    whatever chat is on screen.
+
+    Only `send_text` is intercepted; everything else delegates, so this stands in for a
+    real WebSocket anywhere the agent uses one.
+    """
+
+    __slots__ = ("_ws", "_cid")
+
+    def __init__(self, ws, conversation_id: str):
+        self._ws = ws
+        self._cid = conversation_id
+
+    async def send_text(self, data: str) -> None:
+        try:
+            payload = json.loads(data)
+            if isinstance(payload, dict):
+                payload.setdefault("conversation_id", self._cid)
+                data = json.dumps(payload)
+        except Exception:
+            # Not JSON (shouldn't happen on this path) — forward untouched rather
+            # than dropping a frame.
+            pass
+        await self._ws.send_text(data)
+
+    def __getattr__(self, name):
+        return getattr(self._ws, name)
+
+
+async def _maybe_title_conversation(
+    ws, user_id: str, project_id: str, conversation_id: str, user_message: str, answer: str,
+) -> None:
+    """Give an untitled chat a short LLM-generated name, then tell the client.
+
+    Billed to the same payer as the run (the ctx vars are already set) using the cheap
+    `light_model`. Fully best-effort: any failure leaves the chat named "New chat".
+    """
+    from app.services import research_conversations as convs
+    from app.services.usage_tracker import record_usage, usage_billed_user_id_ctx
+
+    try:
+        async with AsyncSessionLocal() as db:
+            conv = await db.get(ResearchConversation, conversation_id)
+            if conv is None or conv.title_generated:
+                return
+            title, usage = await convs.generate_conversation_title(user_message, answer)
+            await convs.set_title(db, conversation_id, title)
+        try:
+            await record_usage(
+                user_id, project_id, "research", "conversation_title",
+                settings.light_model, usage.get("input", 0), usage.get("output", 0),
+                billed_user_id=usage_billed_user_id_ctx.get(),
+            )
+        except Exception as bill_err:
+            print(f"[research-chat] title usage bill failed: {bill_err}")
+        await ws.send_text(json.dumps({
+            "type": "research_conversation_titled",
+            "conversation_id": conversation_id,
+            "title": title,
+        }))
+    except Exception as e:
+        print(f"[research-chat] title generation skipped: {e!r}")
+
+
+async def _spawn_research_task(
+    ws: WebSocket,
+    user_id: str,
+    project_id: str,
+    runner,
+    log_label: str = "",
+    conversation_id: str = "",
+    title_seed: str = "",
+) -> None:
     """Shared scaffolding for research background runs (full ReAct loop and
     tool-less synthesis alike): in-flight guard, owner-billed quota reservation,
     usage context vars, a fire-and-forget task that runs `runner()` and emits the
     `research_chat_response`, and reservation release in the finally.
 
     `runner` is a zero-arg async callable returning {response_message, citations}.
+
+    `conversation_id` scopes EVERYTHING per chat: the in-flight guard (so two chats
+    don't share one slot), the cancel flag, the prune, and the conversation_id stamped
+    on every event so the client can drop events belonging to a chat it isn't showing.
+    `title_seed` is the user's message, used to name an as-yet-untitled chat.
     """
     from app.services.usage_tracker import (
         check_quota,
@@ -1992,16 +2128,46 @@ async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, run
         usage_billed_user_id_ctx,
     )
 
-    # Reject if an agent run is already in flight for this project. Without
-    # this, two rapid messages spawn parallel agent runs that race on
-    # research_papers inserts (deadlock). `task.done()` covers crashed/cancelled
-    # prior tasks, so the guard self-heals.
-    existing_task = _active_research_tasks.get(project_id)
+    from app.agent.nodes.research_agent import run_key as _run_key
+
+    rkey = _run_key(project_id, conversation_id)
+
+    # Reject if a run is already in flight for THIS chat. Without this, two rapid
+    # messages spawn parallel agent runs that race on research_papers inserts
+    # (deadlock). `task.done()` covers crashed/cancelled prior tasks, so it self-heals.
+    existing_task = _active_research_tasks.get(rkey)
     if existing_task and not existing_task.done():
         await ws.send_text(json.dumps({
             "type": "error",
             "code": "research_in_progress",
-            "message": "A research run is already in progress on this project. Stop it first to start a new one.",
+            "conversation_id": conversation_id or None,
+            "message": "This chat already has a research run in progress. Stop it first to start a new one.",
+        }))
+        return
+
+    # Cap concurrent runs per project. Defaults to 1, which reproduces the old
+    # one-run-per-project serialization exactly while all the plumbing above is
+    # already per-chat — raising the cap later is a config change, not a rewrite.
+    live = [k for k, t in _active_research_tasks.items()
+            if k.startswith(f"{project_id}:") and t and not t.done()]
+    if len(live) >= max(1, settings.research_max_concurrent_runs_per_project):
+        busy_title = ""
+        try:
+            async with AsyncSessionLocal() as _db:
+                busy_cid = live[0].split(":", 1)[1]
+                busy = await _db.get(ResearchConversation, busy_cid)
+                busy_title = busy.title if busy else ""
+        except Exception:
+            busy_title = ""
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "code": "research_in_progress",
+            "conversation_id": conversation_id or None,
+            "message": (
+                f'"{busy_title}" is still running. Stop it first to start another chat.'
+                if busy_title else
+                "Another chat in this project is still running. Stop it first."
+            ),
         }))
         return
 
@@ -2033,7 +2199,14 @@ async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, run
     usage_user_id_ctx.set(user_id)
     usage_project_id_ctx.set(project_id)
     usage_billed_user_id_ctx.set(billed_uid)
-    ws_ctx.set(ws)
+    # Stamp conversation_id on EVERY frame this run emits. One wrapper covers
+    # agent_thinking / tool_status / agent_message_delta / research_chat_response /
+    # research_paused / research_stopped / error, because the agent's _send_status
+    # reads the socket back out of ws_ctx. Without it, a background chat's tokens
+    # would stream into whichever chat the user is currently looking at.
+    tagged_ws = _ConvTaggedWS(ws, conversation_id) if conversation_id else ws
+    ws_ctx.set(tagged_ws)
+    ws = tagged_ws
 
     # Fire-and-forget: run the agent in a background task and return immediately.
     # If we awaited here, the WebSocket main loop would be blocked for the entire
@@ -2061,9 +2234,19 @@ async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, run
             # this run's uncited papers (protected ones survive); only on a real
             # answer (the pause-card return omits "prune").
             if result.get("prune"):
-                pruned = await prune_uncited_papers(project_id, result.get("response_message", ""))
+                pruned = await prune_uncited_papers(
+                    project_id, result.get("response_message", ""), conversation_id or None
+                )
                 if pruned:
                     await ws.send_text(json.dumps({"type": "research_papers_updated"}))
+                # Name the chat from its first exchange. After the answer, so it adds no
+                # latency, and inside the existing reservation so there's no second
+                # quota check. Never fatal — an unnamed chat is cosmetic.
+                if conversation_id and title_seed:
+                    await _maybe_title_conversation(
+                        ws, user_id, project_id, conversation_id, title_seed,
+                        result.get("response_message", ""),
+                    )
         except asyncio.CancelledError:
             try:
                 await ws.send_text(json.dumps({"type": "research_stopped", "message": "Research stopped."}))
@@ -2078,12 +2261,12 @@ async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, run
             except Exception:
                 pass
         finally:
-            _active_research_tasks.pop(project_id, None)
-            clear_cancel_flag(project_id)
+            _active_research_tasks.pop(rkey, None)
+            clear_cancel_flag(rkey)
             # Release the reservation. Real usage rows (including partial bills
             # from the agent's own CancelledError handler) are already written
             # by the agent itself.
             await void_reservation(reservation_id)
 
     task = asyncio.create_task(_run_and_respond())
-    _active_research_tasks[project_id] = task
+    _active_research_tasks[rkey] = task

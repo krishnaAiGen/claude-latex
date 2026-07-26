@@ -8,7 +8,7 @@ import type {
   FileNode, Project, DocumentDraft, DocumentVersion,
   ProjectMember, Comment, MemberDraft,
   ReviewConfig, ReviewFinding, ReviewStrength, DimensionScore, MetaRecommendation, BenchmarkPaper,
-  VenueSearchResult, Skill, PaperGraphResponse, AnswerSource,
+  VenueSearchResult, Skill, PaperGraphResponse, AnswerSource, ResearchConversationData,
 } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -127,7 +127,7 @@ export async function postChatStop(projectId: string): Promise<void> {
 /** Start a research-chat run over HTTP+SSE (events arrive on the open kind=research stream). */
 export async function postResearchRun(
   projectId: string,
-  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; chat_history?: string | null; data_source?: "papers" | "patent" },
+  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; chat_history?: string | null; data_source?: "papers" | "patent"; conversation_id?: string | null },
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/run`, {
     method: "POST",
@@ -140,8 +140,9 @@ export async function postResearchRun(
 }
 
 /** Stop the current research run. */
-export async function postResearchStop(projectId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/stop`, {
+export async function postResearchStop(projectId: string, conversationId?: string | null): Promise<void> {
+  const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/stop${qs}`, {
     method: "POST",
     headers: authHeaders(),
   });
@@ -149,8 +150,9 @@ export async function postResearchStop(projectId: string): Promise<void> {
 }
 
 /** Ask the research agent to answer now from current state. */
-export async function postResearchAnswerNow(projectId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/answer_now`, {
+export async function postResearchAnswerNow(projectId: string, conversationId?: string | null): Promise<void> {
+  const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/answer_now${qs}`, {
     method: "POST",
     headers: authHeaders(),
   });
@@ -160,7 +162,7 @@ export async function postResearchAnswerNow(projectId: string): Promise<void> {
 /** Pause-card "A": tool-less synthesis from the existing collection (cannot search). */
 export async function postResearchAnswerFromCollection(
   projectId: string,
-  body: { content?: string; model?: string | null; chat_history?: string | null },
+  body: { content?: string; model?: string | null; chat_history?: string | null; conversation_id?: string | null },
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/answer_from_collection`, {
     method: "POST",
@@ -1029,12 +1031,16 @@ import type { ResearchPaperData } from "./types";
 export async function fetchResearchPapers(
   projectId: string,
   q?: string,
-  opts?: { limit?: number; offset?: number },
+  // `conversationId` restricts to ONE chat's collection. Omit it for the whole
+  // project — writing mode does that for the /research/<slug> autocomplete and the
+  // Paper Index panel, where no conversation exists.
+  opts?: { limit?: number; offset?: number; conversationId?: string | null },
 ): Promise<{ papers: ResearchPaperData[]; total: number }> {
   const url = new URL(`${API_BASE}/api/projects/${projectId}/research/papers`);
   if (q) url.searchParams.set("q", q);
   if (opts?.limit != null) url.searchParams.set("limit", String(opts.limit));
   if (opts?.offset != null) url.searchParams.set("offset", String(opts.offset));
+  if (opts?.conversationId) url.searchParams.set("conversation_id", opts.conversationId);
   const res = await fetch(url.toString(), { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to fetch papers");
   return res.json();
@@ -1048,12 +1054,13 @@ export async function fetchResearchPapers(
 export async function fetchAllResearchPapers(
   projectId: string,
   q?: string,
+  conversationId?: string | null,
 ): Promise<{ papers: ResearchPaperData[]; total: number }> {
   const CHUNK = 500; // matches backend per-request ceiling (le=1000, default=500)
   const all: ResearchPaperData[] = [];
   let total = 0;
   for (let offset = 0; ; offset += CHUNK) {
-    const page = await fetchResearchPapers(projectId, q, { limit: CHUNK, offset });
+    const page = await fetchResearchPapers(projectId, q, { limit: CHUNK, offset, conversationId });
     all.push(...page.papers);
     total = page.total;
     if (page.papers.length < CHUNK || all.length >= total) break;
@@ -1064,15 +1071,18 @@ export async function fetchAllResearchPapers(
 // ── Knowledge graph ("Visualize papers") ─────────────────────────────────────
 
 /** Read the cached graph + a `stale` flag. Cheap — no build, no LLM. */
-export async function fetchPaperGraph(projectId: string): Promise<PaperGraphResponse> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph`, { headers: authHeaders() });
+export async function fetchPaperGraph(projectId: string, conversationId?: string | null): Promise<PaperGraphResponse> {
+  const url = new URL(`${API_BASE}/api/projects/${projectId}/research/graph`);
+  if (conversationId) url.searchParams.set("conversation_id", conversationId);
+  const res = await fetch(url.toString(), { headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to fetch graph");
   return res.json();
 }
 
 /** Build/rebuild the graph (embeds new papers + 1 LLM label call). */
-export async function buildPaperGraph(projectId: string): Promise<PaperGraphResponse["graph"]> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/build`, {
+export async function buildPaperGraph(projectId: string, conversationId?: string | null): Promise<PaperGraphResponse["graph"]> {
+  const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/build${qs}`, {
     method: "POST", headers: jsonAuthHeaders(),
   });
   check401(res); await check402(res); if (!res.ok) throw new Error("Failed to build graph");
@@ -1080,8 +1090,9 @@ export async function buildPaperGraph(projectId: string): Promise<PaperGraphResp
 }
 
 /** On-demand: explain why two linked papers relate (1 LLM call, cached). */
-export async function explainGraphEdge(projectId: string, sourceId: string, targetId: string): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/edge-explain`, {
+export async function explainGraphEdge(projectId: string, sourceId: string, targetId: string, conversationId?: string | null): Promise<string> {
+  const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/edge-explain${qs}`, {
     method: "POST", headers: jsonAuthHeaders(),
     body: JSON.stringify({ source_id: sourceId, target_id: targetId }),
   });
@@ -1090,8 +1101,9 @@ export async function explainGraphEdge(projectId: string, sourceId: string, targ
 }
 
 /** On-demand: turn the graph's clusters into a lit-review outline (1 LLM call). */
-export async function buildGraphOutline(projectId: string): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/outline`, {
+export async function buildGraphOutline(projectId: string, conversationId?: string | null): Promise<string> {
+  const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/graph/outline${qs}`, {
     method: "POST", headers: jsonAuthHeaders(),
   });
   check401(res); await check402(res); if (!res.ok) throw new Error("Failed to build outline");
@@ -1111,8 +1123,12 @@ export async function fetchResearchProjects(): Promise<{ projects: ResearchProje
   return res.json();
 }
 
-export async function deleteResearchPaper(projectId: string, paperId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}`, { method: "DELETE", headers: authHeaders() });
+// With `conversationId` this removes the paper from THAT chat only — the row survives
+// if another chat still uses it, or if the user pinned / annotated / attached a PDF to
+// it. Without it, the paper is deleted from the whole project (legacy behaviour).
+export async function deleteResearchPaper(projectId: string, paperId: string, conversationId?: string | null): Promise<void> {
+  const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/papers/${paperId}${qs}`, { method: "DELETE", headers: authHeaders() });
   check401(res); if (!res.ok) throw new Error("Failed to delete paper");
 }
 
@@ -1134,10 +1150,15 @@ export interface AddPaperInput {
   pdf_url?: string | null;     // open-access PDF source URL (enables one-click fetch)
   doi?: string | null;
   citations?: number;
+  // Which chat to make the paper visible in. Omit → the project's default chat.
+  conversation_id?: string | null;
 }
 
 export type AddPaperResult =
+  // "linked" = the paper row already existed (another chat had it) and was added to
+  // THIS chat. Distinct from "duplicate", which means it was already in this chat.
   | { status: "added"; paper_id: string }
+  | { status: "linked"; paper_id: string; message: string }
   | { status: "duplicate"; message: string };
 
 // Manually add a paper to a research collection. The backend dedups on
@@ -1347,16 +1368,99 @@ type SavedChatMessage = {
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
 };
 
-export async function fetchResearchChatHistory(projectId: string): Promise<{ messages: SavedChatMessage[] }> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, { headers: authHeaders() });
+export async function fetchResearchChatHistory(
+  projectId: string,
+  conversationId?: string | null,
+): Promise<{ messages: SavedChatMessage[] }> {
+  const url = new URL(`${API_BASE}/api/projects/${projectId}/research/chat/history`);
+  if (conversationId) url.searchParams.set("conversation_id", conversationId);
+  const res = await fetch(url.toString(), { headers: authHeaders() });
   check401(res); if (!res.ok) return { messages: [] };
   return res.json();
 }
 
-export async function saveResearchChatHistory(projectId: string, messages: SavedChatMessage[]): Promise<void> {
+export async function saveResearchChatHistory(
+  projectId: string,
+  messages: SavedChatMessage[],
+  conversationId?: string | null,
+): Promise<void> {
   await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/history`, {
-    method: "PUT", headers: jsonAuthHeaders(), body: JSON.stringify({ messages }),
+    method: "PUT",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ messages, conversation_id: conversationId ?? null }),
   }).catch(() => {});
+}
+
+// ── Research conversations (chats within a project) ──────────────────────────
+
+export async function fetchResearchConversations(
+  projectId: string,
+): Promise<{ conversations: ResearchConversationData[] }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/conversations`, {
+    headers: authHeaders(),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to load chats");
+  return res.json();
+}
+
+export async function createResearchConversation(
+  projectId: string,
+  opts?: { title?: string; importSource?: "project" | "conversation"; importConversationId?: string },
+): Promise<{ conversation: ResearchConversationData; imported: number }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/conversations`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({
+      title: opts?.title ?? null,
+      import_source: opts?.importSource ?? null,
+      import_conversation_id: opts?.importConversationId ?? null,
+    }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to create chat");
+  return res.json();
+}
+
+export async function renameResearchConversation(
+  projectId: string,
+  conversationId: string,
+  title: string,
+): Promise<{ status: string; title: string }> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/research/conversations/${conversationId}`,
+    { method: "PATCH", headers: jsonAuthHeaders(), body: JSON.stringify({ title }) },
+  );
+  check401(res); if (!res.ok) throw new Error("Failed to rename chat");
+  return res.json();
+}
+
+export async function deleteResearchConversation(
+  projectId: string,
+  conversationId: string,
+): Promise<{ status: string; next_conversation_id: string; papers_deleted: number; papers_relinked: number }> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/research/conversations/${conversationId}`,
+    { method: "DELETE", headers: authHeaders() },
+  );
+  check401(res); if (!res.ok) throw new Error("Failed to delete chat");
+  return res.json();
+}
+
+export async function importIntoResearchConversation(
+  projectId: string,
+  conversationId: string,
+  source: "project" | "conversation",
+  sourceConversationId?: string,
+): Promise<{ status: string; linked: number; skipped: number }> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/research/conversations/${conversationId}/import`,
+    {
+      method: "POST",
+      headers: jsonAuthHeaders(),
+      body: JSON.stringify({ source, source_conversation_id: sourceConversationId ?? null }),
+    },
+  );
+  check401(res); if (!res.ok) throw new Error("Failed to import papers");
+  return res.json();
 }
 
 export interface ResearchHighlight {

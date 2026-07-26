@@ -161,6 +161,12 @@ class Settings(BaseSettings):
     research_react_search_cap: int = 15       # max new papers per ReAct search_and_index call
     research_react_max_rounds_deep: int = 40  # deep-mode tool-round ceiling (recursion_limit = ×2)
     research_max_tokens: int = 32_768
+    # A research project now holds multiple chats, each with its own paper collection
+    # and its own in-flight slot. This caps how many of them may run AT ONCE. 1 keeps
+    # today's one-run-per-project serialization (no new deadlock surface on the
+    # research_papers upsert, no owner holding two credit reservations); the per-chat
+    # keying is already in place, so raising this is a config change, not a rewrite.
+    research_max_concurrent_runs_per_project: int = 1
     # Dynamic per-query "response spec" (loop engineering). When enabled, a planner
     # model refines the (possibly vague) request and decides the answer's structure
     # (outline / grouping / comparison table), injected as an ADVISORY block on top

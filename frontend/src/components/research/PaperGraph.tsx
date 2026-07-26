@@ -23,6 +23,8 @@ type EdgeToggle = { similarity: boolean; citation: boolean };
 
 export default function PaperGraph({ projectId }: Props) {
   const researchPapers = useEditorStore((s) => s.researchPapers);
+  // Each chat has its own paper set, so each has its own cached graph.
+  const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
   const abstractById = useMemo(
     () => new Map(researchPapers.map((p) => [p.id, p])),
     [researchPapers],
@@ -58,7 +60,7 @@ export default function PaperGraph({ projectId }: Props) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    fetchPaperGraph(projectId)
+    fetchPaperGraph(projectId, activeConversationId)
       .then((r) => {
         if (cancelled) return;
         setGraph(r.graph);
@@ -100,7 +102,7 @@ export default function PaperGraph({ projectId }: Props) {
     setBuilding(true);
     setError(null);
     try {
-      const g = await buildPaperGraph(projectId);
+      const g = await buildPaperGraph(projectId, activeConversationId);
       setGraph(g);
       setExists(true);
       setStale(false);
@@ -147,7 +149,7 @@ export default function PaperGraph({ projectId }: Props) {
     if (edge.explanation) return;
     setEdgeExplaining(true);
     try {
-      const text = await explainGraphEdge(projectId, srcId, tgtId);
+      const text = await explainGraphEdge(projectId, srcId, tgtId, activeConversationId);
       setSelectedEdge((prev) => (prev ? { ...prev, explanation: text } : prev));
       // Cache back into the graph so re-clicks are free.
       setGraph((g) => {
@@ -170,7 +172,7 @@ export default function PaperGraph({ projectId }: Props) {
     if (graph?.meta?.outline) { setOutline(graph.meta.outline); return; }
     setOutlineLoading(true);
     try {
-      const text = await buildGraphOutline(projectId);
+      const text = await buildGraphOutline(projectId, activeConversationId);
       setOutline(text);
       setGraph((g) => (g ? { ...g, meta: { ...g.meta, outline: text } } : g));
     } catch (e: any) {

@@ -24,7 +24,8 @@ from langgraph.prebuilt import create_react_agent
 
 from app.config import settings
 from app.db import AsyncSessionLocal, with_deadlock_retry
-from app.models.research import ResearchPaper
+from app.models.research import ResearchPaper, ResearchConversationPaper
+from app.services import research_conversations as _convs
 from app.services.paper_search import (
     search_semantic_scholar_bulk,
     search_openalex_bulk,
@@ -50,7 +51,7 @@ from app.agent.nodes.research_planner import (
     render_objective_for_loop,
     render_spec_for_synthesis,
 )
-from sqlalchemy import select, func, delete, text, update, bindparam
+from sqlalchemy import select, func, delete, text, update, bindparam, true as sa_true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import undefer
 from app.agent.utils import extract_chunk_text
@@ -68,6 +69,11 @@ logger = logging.getLogger("agent.research")
 
 # ContextVars — each async task gets its own isolated copy (safe for concurrent users)
 _current_project_id_ctx: ContextVar[str] = ContextVar("research_project_id", default="")
+# The chat this run belongs to. A project holds many conversations, each with its own
+# paper collection, so every piece of per-run state below is keyed by BOTH ids — see
+# `run_key`. Empty string means "pre-conversations caller", which degrades to the old
+# project-only key rather than crashing.
+_current_conversation_id_ctx: ContextVar[str] = ContextVar("research_conversation_id", default="")
 _rlog_ctx: ContextVar[ResearchLogger | None] = ContextVar("research_rlog", default=None)
 # Data source for the run: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
 # (Google Patents). Set once per run in run_research_agent; read in _run_search_task
@@ -77,12 +83,56 @@ _data_source_ctx: ContextVar[str] = ContextVar("research_data_source", default="
 import asyncio as _asyncio
 
 
+def run_key(project_id: str | None, conversation_id: str | None) -> str:
+    """Identity of ONE research run: a (project, chat) pair.
 
-# Per-project cancellation flags. Tools check this cooperatively so backend work stops
-# immediately even though LangGraph's internal tool tasks aren't children of the outer task.
+    Every module-level dict below is keyed by this instead of the bare project id, so
+    two chats in the same project can't stomp each other's cancellation flags, paper
+    budgets, citation numbering or pause context. Callers outside the run (the WS stop
+    / answer-now handlers) build the key with this function; code inside the run uses
+    `_rk()`, which reads the ContextVars.
+
+    A missing conversation id falls back to the project-only key — that is what keeps a
+    pre-conversations client working instead of erroring.
+    """
+    pid = str(project_id or "")
+    cid = str(conversation_id or "")
+    return f"{pid}:{cid}" if cid else pid
+
+
+def _conv_filter():
+    """SQL predicate restricting a ResearchPaper query to the ACTIVE chat's papers.
+
+    Returns `true()` when the run has no conversation (a pre-conversations caller), so
+    the query keeps its old whole-project behaviour instead of erroring or silently
+    returning nothing.
+
+    Deliberately NOT applied to three places: the venue-metrics UPDATE and the
+    embedding warm-up (both target explicit ids), and the title→id resolution in
+    search_and_index (it runs BEFORE linking, so scoping it would resolve nothing).
+    """
+    cid = _current_conversation_id_ctx.get()
+    if not cid:
+        return sa_true()
+    return ResearchPaper.id.in_(
+        select(ResearchConversationPaper.paper_id).where(
+            ResearchConversationPaper.conversation_id == cid
+        )
+    )
+
+
+def _rk(project_id: str | None = None) -> str:
+    """Run key for the CURRENT run, from the ContextVars. `project_id` may be passed
+    when the caller already has it (identical result; avoids a second lookup)."""
+    return run_key(project_id or _current_project_id_ctx.get(), _current_conversation_id_ctx.get())
+
+
+# Per-run cancellation flags, keyed by `run_key`. Tools check this cooperatively so
+# backend work stops immediately even though LangGraph's internal tool tasks aren't
+# children of the outer task.
 _cancel_flags: dict[str, _asyncio.Event] = {}
 
-# Per-project "answer now" flags. Same cooperative-check pattern as cancel, but the
+# Per-run "answer now" flags. Same cooperative-check pattern as cancel, but the
 # resulting exception triggers a synthesis pass over the existing collection instead of
 # aborting the run with no answer.
 _answer_now_flags: dict[str, _asyncio.Event] = {}
@@ -145,13 +195,13 @@ _citation_registry: dict[str, dict[str, int]] = {}
 
 
 def _reset_citation_registry(project_id: str) -> None:
-    _citation_registry[project_id] = {}
+    _citation_registry[_rk(project_id)] = {}
 
 
 def _cite_num(project_id: str, paper_id) -> int:
     """Return this paper's stable citation number, assigning the next one on
     first sight. Idempotent per paper_id within a run."""
-    reg = _citation_registry.setdefault(project_id, {})
+    reg = _citation_registry.setdefault(_rk(project_id), {})
     pid = str(paper_id)
     n = reg.get(pid)
     if n is None:
@@ -162,7 +212,7 @@ def _cite_num(project_id: str, paper_id) -> int:
 
 def _citation_map(project_id: str) -> list[dict]:
     """[{n, id}] for everything cited-able this run — shipped to the client."""
-    reg = _citation_registry.get(project_id, {})
+    reg = _citation_registry.get(_rk(project_id), {})
     return [{"n": n, "id": pid} for pid, n in reg.items()]
 
 
@@ -170,17 +220,30 @@ def _citation_map(project_id: str) -> list[dict]:
 _CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
 
-async def prune_uncited_papers(project_id: str, answer_text: str) -> int:
-    """Delete the papers THIS run added that the answer didn't cite.
+async def prune_uncited_papers(
+    project_id: str, answer_text: str, conversation_id: str | None = None
+) -> int:
+    """Drop the papers THIS run added to THIS chat that the answer didn't cite.
 
     Runs AFTER the answer has been streamed (see the caller in ws.py), so it
     adds no user-perceived latency. Only this run's insertions
     (`_session_indexed_ids`) are candidates — papers from earlier turns are
     never touched. User-invested papers (pinned, noted, manually uploaded, or
-    with a fetched PDF / indexed sections) are protected in the DELETE itself.
-    Returns the number of rows removed.
+    with a fetched PDF / indexed sections) are protected. Returns the number of rows
+    removed.
+
+    Conversation-aware in two ways:
+      * the candidate list is keyed by (project, chat), so pruning one chat can't
+        consider another chat's insertions;
+      * an uncited paper is UNLINKED from this chat and its row deleted only when no
+        other chat references it. A blind DELETE would tear a paper out from under a
+        sibling chat that cites it.
+
+    `conversation_id` is passed explicitly rather than read from the ContextVar
+    because the caller runs after `run_research_agent` has returned.
     """
-    candidate_ids = set(_session_indexed_ids.get(project_id, []))
+    key = run_key(project_id, conversation_id) if conversation_id else _rk(project_id)
+    candidate_ids = set(_session_indexed_ids.get(key, []))
     if not candidate_ids:
         return 0
 
@@ -194,11 +257,55 @@ async def prune_uncited_papers(project_id: str, answer_text: str) -> int:
 
     to_delete = candidate_ids - cited_ids
     if not to_delete:
-        _session_indexed_ids[project_id] = []
+        _session_indexed_ids[key] = []
         return 0
+
+    ids = [str(i) for i in to_delete]
 
     async def _do_delete() -> int:
         async with AsyncSessionLocal() as db:
+            if conversation_id:
+                # Unlink the unprotected candidates from this chat first…
+                await db.execute(
+                    text(
+                        """
+                        DELETE FROM research_conversation_papers link
+                        USING research_papers rp
+                        WHERE link.paper_id = rp.id
+                          AND link.conversation_id = :cid
+                          AND link.paper_id = ANY(:ids)
+                          AND rp.added_by = 'ai'
+                          AND NOT rp.pinned
+                          AND rp.user_notes IS NULL
+                          AND NOT rp.has_pdf
+                          AND rp.sections_json IS NULL
+                        """
+                    ),
+                    {"cid": str(conversation_id), "ids": ids},
+                )
+                # …then delete only the rows nothing references any more.
+                result = await db.execute(
+                    text(
+                        """
+                        DELETE FROM research_papers rp
+                        WHERE rp.id = ANY(:ids)
+                          AND rp.project_id = :pid
+                          AND rp.added_by = 'ai'
+                          AND NOT rp.pinned
+                          AND rp.user_notes IS NULL
+                          AND NOT rp.has_pdf
+                          AND rp.sections_json IS NULL
+                          AND NOT EXISTS (
+                            SELECT 1 FROM research_conversation_papers l WHERE l.paper_id = rp.id
+                          )
+                        """
+                    ),
+                    {"ids": ids, "pid": str(project_id)},
+                )
+                await db.commit()
+                return result.rowcount or 0
+
+            # No conversation (pre-conversations caller): original whole-project delete.
             result = await db.execute(
                 delete(ResearchPaper).where(
                     ResearchPaper.project_id == project_id,
@@ -216,7 +323,7 @@ async def prune_uncited_papers(project_id: str, answer_text: str) -> int:
             return result.rowcount or 0
 
     pruned = await with_deadlock_retry(_do_delete)
-    _session_indexed_ids[project_id] = []
+    _session_indexed_ids[key] = []
     if (rlog := _rlog_ctx.get()):
         try:
             rlog.log_phase(
@@ -240,31 +347,33 @@ class _AnswerNowRequested(Exception):
     """Raised inside any tool when the user clicks 'Answer Now' — handler synthesises from current state."""
 
 
-def set_cancel_flag(project_id: str) -> None:
-    _cancel_flags.setdefault(project_id, _asyncio.Event()).set()
+# `key` is a run key (see run_key) — NOT a bare project id. Stopping one chat must not
+# stop a sibling chat in the same project.
+def set_cancel_flag(key: str) -> None:
+    _cancel_flags.setdefault(key, _asyncio.Event()).set()
 
 
-def clear_cancel_flag(project_id: str) -> None:
-    if project_id in _cancel_flags:
-        _cancel_flags[project_id].clear()
+def clear_cancel_flag(key: str) -> None:
+    if key in _cancel_flags:
+        _cancel_flags[key].clear()
 
 
-def _is_cancelled(project_id: str) -> bool:
-    flag = _cancel_flags.get(project_id)
+def _is_cancelled(key: str) -> bool:
+    flag = _cancel_flags.get(key)
     return flag is not None and flag.is_set()
 
 
-def set_answer_now_flag(project_id: str) -> None:
-    _answer_now_flags.setdefault(project_id, _asyncio.Event()).set()
+def set_answer_now_flag(key: str) -> None:
+    _answer_now_flags.setdefault(key, _asyncio.Event()).set()
 
 
-def clear_answer_now_flag(project_id: str) -> None:
-    if project_id in _answer_now_flags:
-        _answer_now_flags[project_id].clear()
+def clear_answer_now_flag(key: str) -> None:
+    if key in _answer_now_flags:
+        _answer_now_flags[key].clear()
 
 
-def _is_answer_now_requested(project_id: str) -> bool:
-    flag = _answer_now_flags.get(project_id)
+def _is_answer_now_requested(key: str) -> bool:
+    flag = _answer_now_flags.get(key)
     return flag is not None and flag.is_set()
 
 
@@ -459,24 +568,31 @@ async def backfill_venue_metrics(pid: str, papers: list[dict]) -> int:
     return await with_deadlock_retry(_do_update)
 
 
-def _spawn_backfill(pid: str, payload: list[dict]) -> None:
+def _spawn_backfill(pid: str, payload: list[dict], conversation_id: str = "") -> None:
     """Fire-and-forget venue enrichment for just-inserted papers. Holds a strong
     task ref (create_task keeps only a weak one) so the loop can't GC it mid-run;
-    the done-callback releases the ref."""
+    the done-callback releases the ref.
+
+    `conversation_id` is passed EXPLICITLY, not read from the ContextVar: this task is
+    detached and can outlive the run, so it must carry the chat it belongs to for the
+    invalidation broadcast (the client drops events for other chats)."""
     if not payload:
         return
-    task = _asyncio.create_task(_run_backfill(pid, payload))
+    task = _asyncio.create_task(_run_backfill(pid, payload, conversation_id))
     _backfill_tasks.add(task)
     task.add_done_callback(_backfill_tasks.discard)
 
 
-async def _run_backfill(pid: str, payload: list[dict]) -> None:
+async def _run_backfill(pid: str, payload: list[dict], conversation_id: str = "") -> None:
     try:
         updated = await backfill_venue_metrics(pid, payload)
         if updated:
             try:
                 from app.routers.ws import broadcast_to_project
-                await broadcast_to_project(pid, {"type": "research_papers_updated"})
+                await broadcast_to_project(
+                    pid,
+                    {"type": "research_papers_updated", "conversation_id": conversation_id or None},
+                )
             except Exception as e:  # pragma: no cover — broadcast is best-effort
                 logger.debug("papers_updated broadcast failed (project=%s): %s", pid[:8], e)
     except _asyncio.CancelledError:
@@ -572,9 +688,9 @@ async def _run_search_task(
     is False, each paper carries an internal ``_db_id`` but no ``n``/``cite_as`` —
     the caller assigns citation numbers serially (deterministic order).
     """
-    if _is_cancelled(pid):
+    if _is_cancelled(_rk(pid)):
         raise _asyncio.CancelledError("Stopped by user")
-    if _is_answer_now_requested(pid):
+    if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
 
     status = f'Searching: "{query[:50]}"'
@@ -636,11 +752,22 @@ async def _run_search_task(
         return {"indexed": 0, "total_found": 0, "papers": [],
                 "message": "No papers found. Try different keywords."}
 
-    # Deduplicate against existing collection
+    # Deduplicate against THIS CHAT's collection, not the whole project. A paper
+    # another chat already holds must still surface here — otherwise it would be
+    # skipped as a "duplicate" and never linked, leaving this chat unable to cite it.
+    # (The row itself is still deduped by the (project, title) constraint on insert.)
+    cid = _current_conversation_id_ctx.get()
     async with AsyncSessionLocal() as db:
-        existing_rows = await db.execute(
-            select(ResearchPaper.title).where(ResearchPaper.project_id == pid)
-        )
+        existing_q = select(ResearchPaper.title).where(ResearchPaper.project_id == pid)
+        if cid:
+            existing_q = existing_q.where(
+                ResearchPaper.id.in_(
+                    select(ResearchConversationPaper.paper_id).where(
+                        ResearchConversationPaper.conversation_id == cid
+                    )
+                )
+            )
+        existing_rows = await db.execute(existing_q)
         existing_titles = {row[0] for row in existing_rows.all()}
 
     new_papers = [p for p in papers if p.get("title", "") not in existing_titles]
@@ -655,7 +782,7 @@ async def _run_search_task(
         await _send_status("Indexed", f"All {len(papers)} papers already in collection", "var(--ok)")
         return {"indexed": 0, "total_found": len(papers), "already_indexed": already_have,
                 "message": "All found papers are already in your collection.", "papers": [],
-                "budget_hit": _session_indexed_count.get(pid, 0) >= settings.research_paper_budget}
+                "budget_hit": _session_indexed_count.get(_rk(pid), 0) >= settings.research_paper_budget}
 
     await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
 
@@ -729,7 +856,7 @@ async def _run_search_task(
         _spawn_backfill(pid, [
             {"id": r["id"], "title": r["title"], "venue": r["venue"], "doi": r["doi"]}
             for r in raw_rows
-        ])
+        ], conversation_id=cid)
         # Warm abstract embeddings for search_collection in the background — same
         # detached lifecycle as venue enrichment, off the answer critical path.
         _spawn_embed(pid, [str(r["id"]) for r in raw_rows])
@@ -746,16 +873,16 @@ async def _run_search_task(
             ),
         )
 
-    _session_indexed_count[pid] = _session_indexed_count.get(pid, 0) + indexed
+    _session_indexed_count[_rk(pid)] = _session_indexed_count.get(_rk(pid), 0) + indexed
     # Record this run's inserted ids as prune candidates. Conflict-skipped ids
     # (rare; we dedupe by title pre-insert) just become no-op deletes later.
     if raw_rows:
-        _session_indexed_ids.setdefault(pid, []).extend(str(r["id"]) for r in raw_rows)
-    budget_hit = _session_indexed_count[pid] >= settings.research_paper_budget
+        _session_indexed_ids.setdefault(_rk(pid), []).extend(str(r["id"]) for r in raw_rows)
+    budget_hit = _session_indexed_count[_rk(pid)] >= settings.research_paper_budget
     if budget_hit and enforce_budget:
         raise _BudgetExceeded(
             f"Budget of {settings.research_paper_budget} papers reached "
-            f"(session total: {_session_indexed_count[pid]})"
+            f"(session total: {_session_indexed_count[_rk(pid)]})"
         )
 
     # Build the summary for the caller. Attach a STABLE citation number to each
@@ -772,6 +899,17 @@ async def _run_search_task(
                 )
             )
             title_to_id = {t: str(i) for i, t in id_rows.all()}
+
+    # Make every paper we're about to hand the model visible in this chat. Covers
+    # rows we just inserted AND rows that already existed in another chat (the
+    # ON CONFLICT DO NOTHING insert returns no id for those, so linking by resolved
+    # title is the only way they become citable here).
+    if cid and title_to_id:
+        try:
+            async with AsyncSessionLocal() as db:
+                await _convs.link_papers(db, cid, list(title_to_id.values()), added_by="ai")
+        except Exception as link_err:
+            logger.warning("could not link papers to conversation %s: %r", cid[:8], link_err)
 
     summaries = []
     for p in papers:
@@ -901,9 +1039,9 @@ async def retrieve_from_collection(pid: str, query: str, top_k: int | None = Non
     citation numbers (the tool immediately; the compiler in its serial post-gather
     pass) so numbering stays deterministic. Honors cancel / answer-now like every
     other tool core."""
-    if _is_cancelled(pid):
+    if _is_cancelled(_rk(pid)):
         raise _asyncio.CancelledError("Stopped by user")
-    if _is_answer_now_requested(pid):
+    if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
 
     keep = min(top_k or settings.collection_search_top_k, settings.collection_search_top_k)
@@ -916,7 +1054,7 @@ async def retrieve_from_collection(pid: str, query: str, top_k: int | None = Non
         papers = list((await db.execute(
             select(ResearchPaper)
             .options(undefer(ResearchPaper.abstract_embedding))
-            .where(ResearchPaper.project_id == pid)
+            .where(ResearchPaper.project_id == pid, _conv_filter())
         )).scalars().all())
 
         if not papers:
@@ -1063,15 +1201,15 @@ async def get_collection_summary() -> str:
     Call this to see what papers are already indexed before searching for more.
     """
     pid = _current_project_id_ctx.get()
-    if _is_cancelled(pid):
+    if _is_cancelled(_rk(pid)):
         raise _asyncio.CancelledError("Stopped by user")
-    if _is_answer_now_requested(pid):
+    if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
 
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             select(ResearchPaper)
-            .where(ResearchPaper.project_id == pid)
+            .where(ResearchPaper.project_id == pid, _conv_filter())
             .order_by(ResearchPaper.created_at.desc())
         )
         papers = result.scalars().all()
@@ -1106,9 +1244,9 @@ async def remove_paper_from_collection(paper_title: str) -> str:
         paper_title: The title of the paper to remove (exact or partial match).
     """
     pid = _current_project_id_ctx.get()
-    if _is_cancelled(pid):
+    if _is_cancelled(_rk(pid)):
         raise _asyncio.CancelledError("Stopped by user")
-    if _is_answer_now_requested(pid):
+    if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
 
     # Stage 1 — resolve pattern → concrete (id, title). SELECT-only, no
@@ -1117,6 +1255,7 @@ async def remove_paper_from_collection(paper_title: str) -> str:
         row = (await db.execute(
             select(ResearchPaper.id, ResearchPaper.title).where(
                 ResearchPaper.project_id == pid,
+                _conv_filter(),
                 ResearchPaper.title.ilike(f"%{paper_title}%"),
             ).limit(1)
         )).first()
@@ -1145,9 +1284,9 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
         paper_titles: List of paper titles to remove (exact or partial match).
     """
     pid = _current_project_id_ctx.get()
-    if _is_cancelled(pid):
+    if _is_cancelled(_rk(pid)):
         raise _asyncio.CancelledError("Stopped by user")
-    if _is_answer_now_requested(pid):
+    if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
 
     if not paper_titles:
@@ -1162,6 +1301,7 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
             row = (await db.execute(
                 select(ResearchPaper.id, ResearchPaper.title).where(
                     ResearchPaper.project_id == pid,
+                    _conv_filter(),
                     ResearchPaper.title.ilike(f"%{pattern}%"),
                 ).limit(1)
             )).first()
@@ -1278,7 +1418,7 @@ async def _select_relevant_for_synthesis(
         rows = list((await db.execute(
             select(ResearchPaper)
             .options(undefer(ResearchPaper.abstract_embedding))
-            .where(ResearchPaper.project_id == project_id)
+            .where(ResearchPaper.project_id == project_id, _conv_filter())
             .order_by(ResearchPaper.citations.desc().nullslast())
         )).scalars().all())
         if not rows:
@@ -1345,6 +1485,7 @@ async def synthesize_from_collection(
     user_instruction: str,
     model: str | None = None,
     chat_history: list | None = None,
+    conversation_id: str | None = None,
 ) -> dict:
     """Tool-less synthesis over the papers already indexed for this project.
 
@@ -1357,6 +1498,9 @@ async def synthesize_from_collection(
     {response_message, citations}.
     """
     _current_project_id_ctx.set(project_id)
+    # Must be set BEFORE any collection read — _conv_filter() and every per-run dict
+    # key off it. Empty string keeps the old whole-project behaviour.
+    _current_conversation_id_ctx.set(str(conversation_id or ""))
     rlog = ResearchLogger(project_id, f"[answer-now] {user_instruction}")
     _rlog_ctx.set(rlog)
 
@@ -1480,7 +1624,7 @@ async def synthesize_from_collection(
                     logger.warning("track_llm_response failed for answer_from_collection", exc_info=True)
         rlog.log_final(len(final_text), 0, 0, 1)
         rlog.close()
-        clear_answer_now_flag(project_id)
+        clear_answer_now_flag(_rk(project_id))
 
     return {
         "response_message": final_text or "(no answer produced)",
@@ -1600,7 +1744,7 @@ async def _execute_search_plan(
                         await _asyncio.wait_for(ev.wait(), timeout=120)
                     except _asyncio.TimeoutError:
                         break  # defensive: never hang the wave on a stuck dep
-            if _session_indexed_count.get(pid, 0) >= budget:
+            if _session_indexed_count.get(_rk(pid), 0) >= budget:
                 results[task["id"]] = {"indexed": 0, "papers": []}
                 return
             # Source router: a task is either an EXTERNAL search (Scholar/OpenAlex,
@@ -1682,18 +1826,18 @@ async def _compiler_pause_card(
     try:
         async with AsyncSessionLocal() as db:
             total = (await db.execute(
-                select(func.count()).where(ResearchPaper.project_id == project_id)
+                select(func.count()).where(ResearchPaper.project_id == project_id, _conv_filter())
             )).scalar() or 0
             venue_rows = await db.execute(
                 select(ResearchPaper.venue, func.count(ResearchPaper.id))
-                .where(ResearchPaper.project_id == project_id)
+                .where(ResearchPaper.project_id == project_id, _conv_filter())
                 .group_by(ResearchPaper.venue)
                 .order_by(func.count(ResearchPaper.id).desc()).limit(5)
             )
             top_venues = ", ".join(f"{v or 'other'}({n})" for v, n in venue_rows.all()) or "none yet"
             top_paper_rows = await db.execute(
                 select(ResearchPaper.title, ResearchPaper.venue, ResearchPaper.year, ResearchPaper.citations)
-                .where(ResearchPaper.project_id == project_id)
+                .where(ResearchPaper.project_id == project_id, _conv_filter())
                 .order_by(ResearchPaper.citations.desc().nullslast()).limit(8)
             )
             top_papers = top_paper_rows.all()
@@ -1704,7 +1848,7 @@ async def _compiler_pause_card(
         f"  - {t} ({v or '?'}, {y or '?'}) — {c or 0} citations" for t, v, y, c in top_papers
     ) or "  (none yet)"
     query_lines = "\n".join(f"  - {q}" for q in queries_run) or "  (none recorded)"
-    _pause_context[project_id] = (
+    _pause_context[_rk(project_id)] = (
         f"RESEARCH SESSION SUMMARY (paused at paper budget):\n"
         f"- Searches run:\n{query_lines}\n"
         f"- Papers indexed: {total} (top venues: {top_venues})\n"
@@ -1889,7 +2033,7 @@ async def _run_research_compiler(
             # Silent safety stop — NO pause card. The per-wave cap keeps normal runs
             # far under this; if a pathological run hits it we just stop searching and
             # let Stage 2 + synthesis produce the answer from what we have.
-            if _session_indexed_count.get(project_id, 0) >= ceiling:
+            if _session_indexed_count.get(_rk(project_id), 0) >= ceiling:
                 rlog.log_phase("compiler_ceiling", planner_model, details=f"papers>={ceiling}")
                 break
             if replans >= settings.research_compiler_max_replans:
@@ -1900,7 +2044,7 @@ async def _run_research_compiler(
             await _send_status(
                 "Joining",
                 f"Evaluating coverage of {len(per_task)} searches "
-                f"({_session_indexed_count.get(project_id, 0)} papers so far)...",
+                f"({_session_indexed_count.get(_rk(project_id), 0)} papers so far)...",
                 "var(--accent-2)",
             )
             decision = await _join_decision(spec, per_task, cos_by_n, all_summaries, planner_model)
@@ -1985,6 +2129,7 @@ async def run_research_agent(
     chat_history: list | None = None,
     deep_research: bool | None = None,
     data_source: str | None = None,
+    conversation_id: str | None = None,
 ) -> dict:
     """Run the unified research agent and return response.
 
@@ -1996,10 +2141,13 @@ async def run_research_agent(
     ``data_source``: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
     (Google Patents). Works in BOTH modes — normal (compiler) and deep (ReAct).
     """
-    clear_cancel_flag(project_id)
-    clear_answer_now_flag(project_id)
-    _session_indexed_count[project_id] = 0
-    _session_indexed_ids[project_id] = []
+    # Set the conversation FIRST: _rk() and _conv_filter() both read it, so every
+    # flag clear, counter reset and collection read below must see it already bound.
+    _current_conversation_id_ctx.set(str(conversation_id or ""))
+    clear_cancel_flag(_rk(project_id))
+    clear_answer_now_flag(_rk(project_id))
+    _session_indexed_count[_rk(project_id)] = 0
+    _session_indexed_ids[_rk(project_id)] = []
     _reset_citation_registry(project_id)
     _current_project_id_ctx.set(project_id)
     data_source = "patent" if data_source == "patent" else "papers"
@@ -2037,13 +2185,13 @@ async def run_research_agent(
     async with AsyncSessionLocal() as db:
         existing_rows = await db.execute(
             select(ResearchPaper.id, ResearchPaper.title, ResearchPaper.year, ResearchPaper.authors)
-            .where(ResearchPaper.project_id == project_id)
+            .where(ResearchPaper.project_id == project_id, _conv_filter())
             .order_by(ResearchPaper.created_at.desc())
         )
         existing_papers = existing_rows.all()
 
     # Check if we're resuming from a previous pause — inject the stored rich summary
-    stored_pause = _pause_context.pop(project_id, None)
+    stored_pause = _pause_context.pop(_rk(project_id), None)
 
     if existing_papers:
         lines = [
@@ -2301,12 +2449,12 @@ async def run_research_agent(
             try:
                 async with AsyncSessionLocal() as db:
                     total_row = await db.execute(
-                        select(func.count()).where(ResearchPaper.project_id == project_id)
+                        select(func.count()).where(ResearchPaper.project_id == project_id, _conv_filter())
                     )
                     total = total_row.scalar() or 0
                     venue_rows = await db.execute(
                         select(ResearchPaper.venue, func.count(ResearchPaper.id))
-                        .where(ResearchPaper.project_id == project_id)
+                        .where(ResearchPaper.project_id == project_id, _conv_filter())
                         .group_by(ResearchPaper.venue)
                         .order_by(func.count(ResearchPaper.id).desc())
                         .limit(5)
@@ -2317,7 +2465,7 @@ async def run_research_agent(
                     # Top papers by citations for the summary
                     top_paper_rows = await db.execute(
                         select(ResearchPaper.title, ResearchPaper.venue, ResearchPaper.year, ResearchPaper.citations)
-                        .where(ResearchPaper.project_id == project_id)
+                        .where(ResearchPaper.project_id == project_id, _conv_filter())
                         .order_by(ResearchPaper.citations.desc().nullslast())
                         .limit(8)
                     )
@@ -2363,7 +2511,7 @@ async def run_research_agent(
                     for r in existing_papers[:60]
                 )
             )
-            _pause_context[project_id] = pause_summary
+            _pause_context[_rk(project_id)] = pause_summary
 
             if is_budget_exceeded:
                 header = (

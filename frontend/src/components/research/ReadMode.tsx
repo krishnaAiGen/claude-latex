@@ -72,6 +72,8 @@ interface Props {
 
 export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: Props) {
   const { researchPapers, setResearchPapers, token, researchLibraryFilters, setResearchLibraryFilters, lockedPaper, setLockedPaper, addResearchChatMessage } = useEditorStore();
+  // The reading queue is `researchPapers`, i.e. the active chat's collection.
+  const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
   // canEditText covers note authoring + PDF upload. Both backend endpoints
   // (PUT /research/notes and POST /research/papers/{id}/pdf) reject viewers
   // with 403; this disables the UI so they don't get the "click → error" loop.
@@ -111,9 +113,11 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   // Load papers if store is empty (e.g. navigated directly to Read mode)
   useEffect(() => {
     if (researchPapers.length === 0 && projectId) {
-      fetchAllResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
+      fetchAllResearchPapers(projectId, undefined, activeConversationId).then((r) => setResearchPapers(r.papers)).catch(() => {});
     }
-  }, [projectId, researchPapers.length, setResearchPapers]);
+    // activeConversationId is a dep because switching chats clears researchPapers,
+    // and in read submode PaperLibrary isn't mounted to refetch for us.
+  }, [projectId, researchPapers.length, activeConversationId, setResearchPapers]);
 
   // Load persisted notes on mount
   useEffect(() => {
@@ -172,7 +176,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     try {
       await uploadPaperPdf(projectId, paper.id, file);
       // Refresh paper list so has_pdf becomes true
-      const refreshed = await fetchAllResearchPapers(projectId);
+      const refreshed = await fetchAllResearchPapers(projectId, undefined, activeConversationId);
       setResearchPapers(refreshed.papers);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed");
