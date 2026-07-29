@@ -121,21 +121,24 @@ export default function ConversationTabs({
           <div key={c.id} style={{ position: "relative", display: "flex", flexShrink: 0 }}>
             <button
               style={tabStyle(active)}
-              title={`${c.title} — ${c.paper_count} paper${c.paper_count === 1 ? "" : "s"}`}
-              onClick={() => onSelect(c.id)}
+              title={
+                active
+                  ? `${c.title} — ${c.paper_count} paper${c.paper_count === 1 ? "" : "s"} · click for options`
+                  : `${c.title} — ${c.paper_count} paper${c.paper_count === 1 ? "" : "s"}`
+              }
+              // Clicking an inactive tab switches to it; clicking the one you're already
+              // on opens its menu. The chevron is then just an affordance hint, not the
+              // only hit target — which is what made the menu feel hard to reach.
+              onClick={() => {
+                if (!active) { onSelect(c.id); return; }
+                if (canEdit) setMenuFor(menuFor === c.id ? null : c.id);
+              }}
               onDoubleClick={() => { if (canEdit) { setDraft(c.title); setEditingId(c.id); } }}
             >
               {running && <Loader2 size={9} style={{ animation: "spin .8s linear infinite", color: "var(--accent-2)", flexShrink: 0 }} />}
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</span>
               {active && canEdit && (
-                <span
-                  role="button"
-                  aria-label="Chat options"
-                  onClick={(e) => { e.stopPropagation(); setMenuFor(menuFor === c.id ? null : c.id); }}
-                  style={{ display: "flex", alignItems: "center", color: "var(--ink-4)", marginLeft: 1 }}
-                >
-                  <ChevronDown size={10} />
-                </span>
+                <ChevronDown size={10} style={{ color: "var(--ink-4)", marginLeft: 1, flexShrink: 0 }} />
               )}
             </button>
             {menuFor === c.id && (
@@ -144,7 +147,7 @@ export default function ConversationTabs({
                   <Pencil size={11} /> Rename
                 </button>
                 <button style={menuItem} onClick={() => { setMenuFor(null); onImport(c.id); }}>
-                  <Library size={11} /> Bring papers in…
+                  <Library size={11} /> Bring papers or chat in…
                 </button>
                 <button style={{ ...menuItem, color: "var(--err)" }} onClick={() => { setMenuFor(null); onDelete(c.id); }}>
                   <Trash2 size={11} /> Delete chat

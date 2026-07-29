@@ -304,7 +304,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   // when locked; the backend role gate on `research_chat_message` already
   // rejects WS frames from viewers, but the UX is much better when the
   // chat input itself is greyed out.
-  const { canUseAI, aiTooltip } = useEntitlements();
+  const { canUseAI, aiTooltip, canUseCollections } = useEntitlements();
 
   const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
   // Effort tiers pick the research STRATEGY (the backend routes on the model id):
@@ -332,6 +332,11 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
 
   // Every research action and every history read/write is scoped to this chat.
   const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
+  // Bumped when a transcript is copied into the chat we're already showing.
+  const researchHistoryVersion = useEditorStore((s) => s.researchHistoryVersion);
+  // ⊕ opens the New-chat dialog owned by ResearchModeWrapper — signalled through the
+  // store because this component is mounted from two places.
+  const requestNewChat = useEditorStore((s) => s.requestNewChat);
 
   const ws = useWebSocketContext();
   // Hold the research SSE stream open when CHAT_SSE is on (no-op otherwise); the
@@ -587,7 +592,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   // because a project holds many chats and each has its own transcript blob.
   useEffect(() => {
     if (!activeConversationId) return; // wait for the conversation list to resolve
-    const key = `${projectId}:${activeConversationId}`;
+    const key = `${projectId}:${activeConversationId}:${researchHistoryVersion}`;
     if (loadedProjectRef.current === key) return; // already loaded this chat
     // Leaving a chat: flush its pending debounced save before the timer is cleared,
     // otherwise the last message of the chat you're switching away from is lost.
@@ -607,13 +612,13 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       }
     }).catch(() => { });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, activeConversationId, setResearchChatMessages]);
+  }, [projectId, activeConversationId, researchHistoryVersion, setResearchChatMessages]);
 
   // Persist chat history whenever messages change (debounced)
   useEffect(() => {
     // Only save when we're fully loaded for this chat and have messages
     if (!activeConversationId) return;
-    if (loadedProjectRef.current !== `${projectId}:${activeConversationId}`) return;
+    if (loadedProjectRef.current !== `${projectId}:${activeConversationId}:${researchHistoryVersion}`) return;
     if (researchChatMessages.length === 0) return;
     const payload = researchChatMessages.map((m) => ({
       role: m.role,
@@ -631,7 +636,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       pendingSaveRef.current = null;
     }, 1000);
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
-  }, [projectId, activeConversationId, researchChatMessages]);
+  }, [projectId, activeConversationId, researchHistoryVersion, researchChatMessages]);
 
   // Flush on unmount too (navigating away from research mode entirely).
   useEffect(() => () => { flushPendingSave(); }, [flushPendingSave]);
@@ -706,7 +711,14 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
             Research assistant
           </div>
           <div style={{ display: "flex", gap: 4 }}>
-            <button className="btn ghost icon sm" title="New chat"><Plus size={12} /></button>
+            <button
+              className="btn ghost icon sm"
+              title="New chat — starts empty; you choose what to bring over"
+              onClick={requestNewChat}
+              disabled={!canUseCollections}
+            >
+              <Plus size={12} />
+            </button>
             <button className="btn ghost icon sm" title="More"><MoreHorizontal size={12} /></button>
           </div>
         </div>

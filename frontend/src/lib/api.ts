@@ -1403,18 +1403,28 @@ export async function fetchResearchConversations(
   return res.json();
 }
 
+// What to bring into a chat. The two are INDEPENDENT: papers, messages, or both.
+// Papers are LINKED (shared rows); messages are COPIED as a point-in-time snapshot,
+// so the two chats diverge from that moment.
+export interface ConversationSeed {
+  papers_source?: "project" | "conversation" | null;
+  papers_conversation_id?: string | null;
+  messages_from?: string | null;
+}
+
+export interface SeedResult {
+  papers_linked: number;
+  messages_copied: number;
+}
+
 export async function createResearchConversation(
   projectId: string,
-  opts?: { title?: string; importSource?: "project" | "conversation"; importConversationId?: string },
-): Promise<{ conversation: ResearchConversationData; imported: number }> {
+  opts?: { title?: string; seed?: ConversationSeed },
+): Promise<{ conversation: ResearchConversationData } & SeedResult> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/conversations`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({
-      title: opts?.title ?? null,
-      import_source: opts?.importSource ?? null,
-      import_conversation_id: opts?.importConversationId ?? null,
-    }),
+    body: JSON.stringify({ title: opts?.title ?? null, seed: opts?.seed ?? null }),
   });
   check401(res); if (!res.ok) throw new Error("Failed to create chat");
   return res.json();
@@ -1448,18 +1458,13 @@ export async function deleteResearchConversation(
 export async function importIntoResearchConversation(
   projectId: string,
   conversationId: string,
-  source: "project" | "conversation",
-  sourceConversationId?: string,
-): Promise<{ status: string; linked: number; skipped: number }> {
+  seed: ConversationSeed,
+): Promise<{ status: string } & SeedResult> {
   const res = await fetch(
     `${API_BASE}/api/projects/${projectId}/research/conversations/${conversationId}/import`,
-    {
-      method: "POST",
-      headers: jsonAuthHeaders(),
-      body: JSON.stringify({ source, source_conversation_id: sourceConversationId ?? null }),
-    },
+    { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify(seed) },
   );
-  check401(res); if (!res.ok) throw new Error("Failed to import papers");
+  check401(res); if (!res.ok) throw new Error("Failed to import");
   return res.json();
 }
 

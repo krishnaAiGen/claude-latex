@@ -297,6 +297,16 @@ interface EditorStore {
   renameResearchConversation: (id: string, title: string) => void;
   removeResearchConversation: (id: string) => void;
   setRunningResearchConversationIds: (ids: string[]) => void;
+  // Bumped when the chat panel's ⊕ is pressed. ResearchModeWrapper owns the New-chat
+  // dialog but the button lives in ResearchChat, which is mounted from two different
+  // places (the split pane and ReadMode) — a signal avoids threading a callback
+  // through both. A counter, not a boolean, so pressing ⊕ twice re-opens it.
+  newChatRequests: number;
+  requestNewChat: () => void;
+  // Bumped when a chat's transcript changes underneath the UI (a copied conversation),
+  // forcing ResearchChat to re-read history for the chat it is already showing.
+  researchHistoryVersion: number;
+  bumpResearchHistoryVersion: () => void;
   researchChatMode: "plan" | "edit";
   researchChatMessages: ChatMessageData[];
   researchStreaming: string;
@@ -687,6 +697,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     researchConversations: s.researchConversations.filter((c) => c.id !== id),
   })),
   setRunningResearchConversationIds: (ids) => set({ runningResearchConversationIds: ids }),
+  newChatRequests: 0,
+  requestNewChat: () => set((s) => ({ newChatRequests: s.newChatRequests + 1 })),
+  researchHistoryVersion: 0,
+  bumpResearchHistoryVersion: () => set((s) => ({ researchHistoryVersion: s.researchHistoryVersion + 1 })),
   researchChatMode: "plan",
   researchChatMessages: [],
   researchStreaming: "",

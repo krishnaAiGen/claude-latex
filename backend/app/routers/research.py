@@ -904,11 +904,73 @@ async def list_conversations(
     }
 
 
+class SeedSpec(BaseModel):
+    """What to bring into a chat. The two are INDEPENDENT — papers, messages, or both.
+
+    `papers_source`  : "project" (whole library) | "conversation" (one chat's set) | None
+    `messages_from`  : copy that chat's transcript so the new chat opens mid-discussion
+    """
+    papers_source: str | None = None
+    papers_conversation_id: str | None = None
+    messages_from: str | None = None
+
+
+async def _seed_conversation(
+    db: AsyncSession,
+    project_id: str,
+    owner_id: str,
+    target_id: str,
+    seed: SeedSpec,
+) -> dict:
+    """Apply a SeedSpec to a conversation. Returns {papers_linked, messages_copied}.
+
+    Papers are LINKED (shared rows, see research_conversation_papers) while messages
+    are COPIED — a transcript is a point-in-time snapshot, so the two chats diverge
+    from here rather than staying in sync.
+    """
+    papers_linked = 0
+    if seed.papers_source in ("project", "conversation"):
+        if seed.papers_source == "conversation":
+            # Validate the source belongs to this project so a stale id can't pull
+            # papers across projects.
+            await convs.resolve_conversation(db, project_id, seed.papers_conversation_id)
+        papers_linked, _skipped = await convs.import_papers(
+            db,
+            target_id,
+            project_id=project_id,
+            source=seed.papers_source,
+            source_conversation_id=seed.papers_conversation_id,
+        )
+
+    messages_copied = 0
+    if seed.messages_from:
+        source = await convs.resolve_conversation(db, project_id, seed.messages_from)
+        default = await convs.get_default(db, project_id)
+        messages = await _load_chat_history(
+            owner_id, project_id, str(source.id), bool(default and default.id == source.id)
+        )
+        if messages:
+            await aput_object_bytes(
+                _conv_chat_history_key(owner_id, project_id, target_id),
+                json.dumps({"messages": messages}).encode("utf-8"),
+                "application/json",
+            )
+            messages_copied = len(messages)
+            await convs.touch(
+                db,
+                target_id,
+                user_message_count=sum(
+                    1 for m in messages if (m or {}).get("role") == "user"
+                ),
+            )
+    return {"papers_linked": papers_linked, "messages_copied": messages_copied}
+
+
 class CreateConversationRequest(BaseModel):
     title: str | None = None
-    # Optional seed so "New chat, bring my library" is one round-trip.
-    import_source: str | None = None  # "project" | "conversation"
-    import_conversation_id: str | None = None
+    # Optional seed applied in the SAME round-trip, so "New chat + bring things in" is
+    # one request and the chat only exists once the user has confirmed.
+    seed: SeedSpec | None = None
 
 
 @router.post("/projects/{project_id}/research/conversations")
@@ -918,22 +980,29 @@ async def create_conversation(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create an EMPTY chat. Emptiness is the point — a new chat starts with a clean
-    paper collection; pass import_source to seed it."""
+    """Create a chat, optionally seeded with papers and/or another chat's transcript.
+
+    Empty by default — that's the feature. The seed is applied here rather than in a
+    follow-up call so the chat is only created once the user has confirmed what they
+    want; cancelling the dialog leaves nothing behind.
+    """
     await _require_research_editor(db, project_id, user["id"])
+    owner_id, _role = await _resolve_research_owner_and_role(db, project_id, user["id"])
     conv = await convs.create_conversation(
         db, project_id, title=body.title, created_by=user["id"]
     )
-    linked = 0
-    if body.import_source in ("project", "conversation"):
-        linked, _skipped = await convs.import_papers(
-            db,
-            str(conv.id),
-            project_id=project_id,
-            source=body.import_source,
-            source_conversation_id=body.import_conversation_id,
-        )
-    return {"conversation": _conversation_payload(conv, linked, False), "imported": linked}
+    seeded = {"papers_linked": 0, "messages_copied": 0}
+    if body.seed:
+        try:
+            seeded = await _seed_conversation(
+                db, project_id, owner_id, str(conv.id), body.seed
+            )
+        except convs.ConversationNotFound:
+            raise HTTPException(status_code=404, detail="Source chat not found")
+    return {
+        "conversation": _conversation_payload(conv, seeded["papers_linked"], False),
+        **seeded,
+    }
 
 
 class RenameConversationRequest(BaseModel):
@@ -997,40 +1066,29 @@ async def delete_conversation(
     }
 
 
-class ImportPapersRequest(BaseModel):
-    source: str  # "project" | "conversation"
-    source_conversation_id: str | None = None
-
-
 @router.post("/projects/{project_id}/research/conversations/{conversation_id}/import")
 async def import_conversation_papers(
     project_id: str,
     conversation_id: str,
-    body: ImportPapersRequest,
+    body: SeedSpec,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Add another chat's papers — or the whole project library — to this chat."""
+    """Bring papers and/or another chat's transcript into an EXISTING chat.
+
+    Same SeedSpec the create endpoint takes, so the dialog has one shape for both
+    "new chat, seeded" and "add to this chat".
+    """
     await _require_research_editor(db, project_id, user["id"])
-    if body.source not in ("project", "conversation"):
-        raise HTTPException(status_code=400, detail="source must be 'project' or 'conversation'")
+    if body.papers_source not in ("project", "conversation", None):
+        raise HTTPException(status_code=400, detail="papers_source must be 'project' or 'conversation'")
+    owner_id, _role = await _resolve_research_owner_and_role(db, project_id, user["id"])
     try:
         conv = await convs.resolve_conversation(db, project_id, conversation_id)
-        if body.source == "conversation":
-            # Validate the source belongs to this project too, so a stale id from
-            # another project can't pull papers across.
-            await convs.resolve_conversation(db, project_id, body.source_conversation_id)
+        seeded = await _seed_conversation(db, project_id, owner_id, str(conv.id), body)
     except convs.ConversationNotFound:
         raise HTTPException(status_code=404, detail="Conversation not found")
-
-    linked, skipped = await convs.import_papers(
-        db,
-        str(conv.id),
-        project_id=project_id,
-        source=body.source,
-        source_conversation_id=body.source_conversation_id,
-    )
-    return {"status": "imported", "linked": linked, "skipped": skipped}
+    return {"status": "imported", **seeded}
 
 
 # ─── Research Chat History (S3) ─────────────────────────────────────────────
