@@ -175,7 +175,6 @@ export default function HeroAuthCard() {
   const [name, setName] = useState("");
   const [org, setOrg] = useState("");
   const [orgRole, setOrgRole] = useState("");
-  const [institution, setInstitution] = useState("");
   const [howHeard, setHowHeard] = useState("");
   const [referralDetail, setReferralDetail] = useState("");
   const [otp, setOtp] = useState("");
@@ -197,7 +196,6 @@ export default function HeroAuthCard() {
   const enterCompleteProfileMode = useCallback((authUser: AuthUser) => {
     setOrg(authUser.organization || "");
     setOrgRole(authUser.role || "");
-    setInstitution(authUser.institution || "");
     setHowHeard(authUser.how_heard || "");
     setReferralDetail(authUser.referral_detail || "");
     setMode("signup");
@@ -308,7 +306,6 @@ export default function HeroAuthCard() {
           const result = await submitOnboarding({
             role: orgRole,
             organization: org.trim(),
-            institution: institution.trim() || undefined,
             how_heard: howHeard,
             referral_detail: referralDetail.trim() || undefined,
           });
@@ -325,7 +322,6 @@ export default function HeroAuthCard() {
             name,
             organization: org.trim(),
             role: orgRole,
-            institution: institution.trim() || undefined,
             how_heard: howHeard,
             referral_detail: referralDetail.trim() || undefined,
           });
@@ -350,7 +346,7 @@ export default function HeroAuthCard() {
         setErr(e instanceof Error ? e.message : "Verification failed");
       } finally { setLoading(false); }
     }
-  }, [mode, authStep, email, password, name, org, orgRole, institution, howHeard, referralDetail, otp, newPassword, confirmPassword, completeProfile, setAuth, redirectAfterAuth, goAfterAuth, router]);
+  }, [mode, authStep, email, password, name, org, orgRole, howHeard, referralDetail, otp, newPassword, confirmPassword, completeProfile, setAuth, redirectAfterAuth, goAfterAuth, router]);
 
   // Skip the "Welcome back" short-circuit when we're mid-completion: a Google OAuth
   // user is technically logged in (setAuth already fired) but still owes us their org
@@ -533,7 +529,7 @@ export default function HeroAuthCard() {
               : authStep === "reset_password" ? "Choose a new password for your account."
                 : mode === "signin" ? "Pick up a paper where you left off."
                   : authStep === "credentials" ? "250 one-time credits on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more."
-                    : authStep === "org" ? "Tell us your institution so we can route you to the right venue templates."
+                    : authStep === "org" ? "Tell us your organization so we can route you to the right venue templates."
                       : info || `We emailed a 6-digit code to ${email}.`}
       </p>
 
@@ -636,15 +632,6 @@ export default function HeroAuthCard() {
               <option value="industry">Industry Researcher</option>
               <option value="other">Other</option>
             </select>
-          </label>
-          <label style={{ display: "block", marginBottom: 14 }}>
-            <div style={fieldLabelStyle}>Academic institution (optional)</div>
-            <input
-              style={fieldInputStyle}
-              value={institution}
-              onChange={(e) => setInstitution(e.target.value)}
-              placeholder="e.g. MIT, Stanford University"
-            />
           </label>
           <label style={{ display: "block", marginBottom: howHeard === "instagram" ? 14 : 0 }}>
             <div style={fieldLabelStyle}>
