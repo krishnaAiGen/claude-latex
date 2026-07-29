@@ -2302,13 +2302,13 @@ async def run_research_agent(
             user_content += "\n\n" + render_spec_for_synthesis(spec)
 
     # ─── LLMCompiler branch ──────────────────────────────────────────────
-    # When enabled and the planner produced a usable search_plan DAG, skip the
-    # sequential ReAct loop entirely: execute the planned searches in parallel
-    # (no LLM between them), optionally join/replan, then synthesize once. Falls
-    # through to the ReAct loop below on any other condition (zero regression).
-    # Deep Research (is_deep) always takes the ReAct path — never the compiler —
-    # so complex queries get the thorough, higher-ceiling sequential loop.
-    if settings.research_compiler_enabled and not is_deep and spec and spec.get("search_plan"):
+    # Effort tiers pick the strategy: High effort (is_deep) runs the LLMCompiler —
+    # skip the sequential ReAct loop and instead plan → execute the searches in
+    # parallel (no LLM between them) → optionally join/replan → synthesize once.
+    # Medium effort runs the ReAct loop below. `research_compiler_enabled` remains a
+    # global override that forces the compiler on for any tier (dev A/B). A missing
+    # search_plan falls through to the ReAct loop (zero regression).
+    if (is_deep or settings.research_compiler_enabled) and spec and spec.get("search_plan"):
         if existing_papers:
             existing_block = (
                 f"Already indexed in this collection ({len(existing_papers)} papers). "

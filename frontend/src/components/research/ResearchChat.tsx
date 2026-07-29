@@ -307,9 +307,10 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const { canUseAI, aiTooltip } = useEntitlements();
 
   const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
-  // Effort tiers map to the research model: Medium = fast parallel compiler
-  // (Flash, default), High = deep sequential research (Pro). Max — read inside
-  // papers by downloading the PDF — is future work (disabled in the picker).
+  // Effort tiers pick the research STRATEGY (the backend routes on the model id):
+  // Medium = ReAct sequential loop (Flash, default), High = LLMCompiler parallel
+  // plan → search → synthesize (Pro). Max — read inside papers by downloading the
+  // PDF — is future work (disabled in the picker).
   const effort = isDeepResearch ? "high" : "medium";
   const setEffort = useCallback((v: string) => {
     if (v === "high") setSelectedModel("deepseek/deepseek-v4-pro");
@@ -1170,8 +1171,8 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                         <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, display: "flex", alignItems: "center", gap: 4, lineHeight: 1.4 }}>
                           <Telescope size={11} style={{ color: "var(--accent)", flexShrink: 0 }} />
                           {effort === "high"
-                            ? "Deep research — thorough, sequential (slower)."
-                            : "Fast parallel search (default)."}
+                            ? "LLMCompiler — parallel plan & search."
+                            : "ReAct — sequential search (default)."}
                         </div>
                       </ConfigSection>
                     </div>
