@@ -78,19 +78,16 @@ export default function ResearchModeWrapper({ projectId }: Props) {
     }
   }, [seedDialog, create, projectId, bumpResearchPapersVersion, reloadActiveConversation]);
 
+  // Confirmation happens INLINE in the tab menu (ConversationTabs), so by the time
+  // this runs the user has already agreed — no window.confirm here, which used to
+  // block the page and show the chat panel's empty state behind it.
   const handleDelete = useCallback(async (id: string) => {
-    const conv = conversations.find((c) => c.id === id);
-    const count = conv?.paper_count ?? 0;
-    const warning = count
-      ? `Delete "${conv?.title}"?\n\nPapers used only by this chat are removed (${count} in this chat). Pinned papers, notes and attached PDFs are kept and moved to your first chat.`
-      : `Delete "${conv?.title}"?`;
-    if (!window.confirm(warning)) return;
     try {
       await remove(id);
     } catch {
       /* leave the tab in place if the delete failed */
     }
-  }, [conversations, remove]);
+  }, [remove]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", overflow: "hidden" }}>
@@ -116,7 +113,6 @@ export default function ResearchModeWrapper({ projectId }: Props) {
           runningIds={runningIds}
           canEdit={canUseCollections}
           onSelect={select}
-          onNew={handleNew}
           onRename={rename}
           onDelete={handleDelete}
           onImport={(id) => { setSeedError(null); setSeedDialog({ mode: "import", targetId: id }); }}

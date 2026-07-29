@@ -6,9 +6,13 @@
  * Lives in the shared 44px header (ResearchModeWrapper) so it is visible in every
  * submode — read, search, visualize — not just the chat pane. That header is tight, so
  * at most `INLINE_MAX` tabs render inline and the rest collapse into a "+N" popover.
+ *
+ * Switching only — no New-chat button. That control lives in the chat sidebar header
+ * (next to "Research assistant"), because this strip sits directly above the Paper
+ * Library column, where a + reads as "add to the collection".
  */
 import { useEffect, useRef, useState } from "react";
-import { Plus, ChevronDown, Pencil, Trash2, Library, Loader2 } from "lucide-react";
+import { ChevronDown, Pencil, Trash2, Library, Loader2 } from "lucide-react";
 import type { ResearchConversationData } from "@/lib/types";
 
 const INLINE_MAX = 4;
@@ -19,7 +23,6 @@ interface Props {
   runningIds: string[];
   canEdit: boolean;
   onSelect: (id: string) => void;
-  onNew: () => void;
   onRename: (id: string, title: string) => Promise<void>;
   onDelete: (id: string) => void;
   onImport: (id: string) => void;
@@ -27,9 +30,13 @@ interface Props {
 
 export default function ConversationTabs({
   conversations, activeId, runningIds, canEdit,
-  onSelect, onNew, onRename, onDelete, onImport,
+  onSelect, onRename, onDelete, onImport,
 }: Props) {
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  // Delete confirms INLINE, inside this menu. A window.confirm() blocks the whole page
+  // and renders the panel behind it as its empty state, which read like the chat had
+  // already been deleted before you'd answered.
+  const [confirmDeleteFor, setConfirmDeleteFor] = useState<string | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -41,6 +48,7 @@ export default function ConversationTabs({
     const onDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setMenuFor(null);
+        setConfirmDeleteFor(null);
         setOverflowOpen(false);
       }
     };
@@ -131,7 +139,9 @@ export default function ConversationTabs({
               // only hit target — which is what made the menu feel hard to reach.
               onClick={() => {
                 if (!active) { onSelect(c.id); return; }
-                if (canEdit) setMenuFor(menuFor === c.id ? null : c.id);
+                if (!canEdit) return;
+                setConfirmDeleteFor(null);
+                setMenuFor(menuFor === c.id ? null : c.id);
               }}
               onDoubleClick={() => { if (canEdit) { setDraft(c.title); setEditingId(c.id); } }}
             >
@@ -142,16 +152,55 @@ export default function ConversationTabs({
               )}
             </button>
             {menuFor === c.id && (
-              <div className="card animate-fadeIn" style={{ position: "absolute", top: "calc(100% + 5px)", left: 0, zIndex: 50, minWidth: 168, padding: "4px 0" }}>
-                <button style={menuItem} onClick={() => { setMenuFor(null); setDraft(c.title); setEditingId(c.id); }}>
-                  <Pencil size={11} /> Rename
-                </button>
-                <button style={menuItem} onClick={() => { setMenuFor(null); onImport(c.id); }}>
-                  <Library size={11} /> Bring papers or chat in…
-                </button>
-                <button style={{ ...menuItem, color: "var(--err)" }} onClick={() => { setMenuFor(null); onDelete(c.id); }}>
-                  <Trash2 size={11} /> Delete chat
-                </button>
+              <div
+                className="card animate-fadeIn"
+                style={{
+                  position: "absolute", top: "calc(100% + 5px)", left: 0, zIndex: 50,
+                  minWidth: confirmDeleteFor === c.id ? 244 : 168, padding: "4px 0",
+                }}
+              >
+                {confirmDeleteFor === c.id ? (
+                  <div style={{ padding: "8px 11px", display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div style={{ fontFamily: "var(--font-ui)", fontSize: 11.5, color: "var(--ink)", lineHeight: 1.5 }}>
+                      Delete <strong>{c.title}</strong>?
+                    </div>
+                    <div style={{ fontFamily: "var(--font-ui)", fontSize: 10.5, color: "var(--ink-4)", lineHeight: 1.5 }}>
+                      {c.paper_count > 0
+                        ? `Papers used only by this chat are removed (${c.paper_count} here). Pinned papers, notes and attached PDFs move to your first chat.`
+                        : "This chat has no papers of its own."}
+                    </div>
+                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                      <button
+                        className="btn ghost sm"
+                        onClick={() => setConfirmDeleteFor(null)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        className="btn sm"
+                        style={{ background: "var(--err)", color: "#fff", borderColor: "var(--err)" }}
+                        onClick={() => { setConfirmDeleteFor(null); setMenuFor(null); onDelete(c.id); }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <button style={menuItem} onClick={() => { setMenuFor(null); setDraft(c.title); setEditingId(c.id); }}>
+                      <Pencil size={11} /> Rename
+                    </button>
+                    <button style={menuItem} onClick={() => { setMenuFor(null); onImport(c.id); }}>
+                      <Library size={11} /> Bring papers or chat in…
+                    </button>
+                    <button
+                      style={{ ...menuItem, color: "var(--err)" }}
+                      onClick={() => setConfirmDeleteFor(c.id)}
+                    >
+                      <Trash2 size={11} /> Delete chat
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -185,16 +234,6 @@ export default function ConversationTabs({
         </div>
       )}
 
-      {canEdit && (
-        <button
-          className="btn ghost icon sm"
-          title="New chat — starts with an empty paper collection"
-          onClick={onNew}
-          style={{ flexShrink: 0 }}
-        >
-          <Plus size={12} />
-        </button>
-      )}
       <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
     </div>
   );
