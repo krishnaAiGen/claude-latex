@@ -362,9 +362,24 @@ export function useChatStream(enabled: boolean): void {
 
 function dispatchResearchSSE(data: Record<string, unknown>): void {
   const type = data.type as string;
+  const store0 = useEditorStore.getState();
+
+  // The SSE channel is per PROJECT (one stream, kept open across tab switches), so a
+  // background chat's events arrive here too. Drop anything belonging to a chat the
+  // user isn't looking at — otherwise its tokens would stream into the visible chat.
+  // Two exceptions: a title is just a label, and the running-ids list describes all
+  // chats by definition.
+  const eventConv = (data.conversation_id as string) || "";
+  const activeConv = store0.activeResearchConversationId || "";
+  const alwaysApply = type === "research_conversation_titled" || type === "research_status";
+  if (!alwaysApply && eventConv && activeConv && eventConv !== activeConv) return;
+
   if (type !== "agent_message_delta") researchBatcher.flush();
   const store = useEditorStore.getState();
   switch (type) {
+    case "research_conversation_titled":
+      store.renameResearchConversation(data.conversation_id as string, data.title as string);
+      break;
     case "stream_ready":
       break;
     case "agent_thinking":
@@ -425,12 +440,18 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
       store.setResearchProcessing(false);
       break;
     }
+    case "research_status": {
+      const ids = (data.running_conversation_ids as string[]) || [];
+      store.setRunningResearchConversationIds(ids);
+      // Only lock THIS chat's composer if THIS chat is the one running.
+      if (data.in_progress && (ids.length === 0 || ids.includes(activeConv))) {
+        store.setResearchProcessing(true);
+      }
+      break;
+    }
     case "research_papers_updated":
       // Collection changed server-side (post-answer prune) — refetch the Library.
       store.bumpResearchPapersVersion();
-      break;
-    case "research_status":
-      if (data.in_progress) store.setResearchProcessing(true);
       break;
     case "error": {
       const code = data.code as string | undefined;
@@ -552,6 +573,7 @@ export async function sendResearchMessageSSE(
   projectId: string,
   content: string,
   paperId?: string | null,
+  conversationId?: string | null,
 ): Promise<void> {
   const store = useEditorStore.getState();
   const history = store.researchChatMessages
@@ -564,17 +586,20 @@ export async function sendResearchMessageSSE(
       paper_id: paperId,
       data_source: store.researchDataSource,
       chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
+      conversation_id: conversationId ?? null,
     });
   } catch {
     store.setResearchProcessing(false);
   }
 }
 
-export const stopResearchSSE = (projectId: string) => postResearchStop(projectId).catch(() => {});
-export const answerNowResearchSSE = (projectId: string) => postResearchAnswerNow(projectId).catch(() => {});
+export const stopResearchSSE = (projectId: string, conversationId?: string | null) =>
+  postResearchStop(projectId, conversationId).catch(() => {});
+export const answerNowResearchSSE = (projectId: string, conversationId?: string | null) =>
+  postResearchAnswerNow(projectId, conversationId).catch(() => {});
 
 /** Pause-card "A": tool-less synthesis from the existing collection over SSE. */
-export const answerFromCollectionSSE = (projectId: string, model?: string) => {
+export const answerFromCollectionSSE = (projectId: string, model?: string, conversationId?: string | null) => {
   const store = useEditorStore.getState();
   const history = store.researchChatMessages
     .slice(-6)
@@ -583,6 +608,7 @@ export const answerFromCollectionSSE = (projectId: string, model?: string) => {
   return postResearchAnswerFromCollection(projectId, {
     model: model || store.selectedModel,
     chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
+    conversation_id: conversationId ?? null,
   }).catch(() => store.setResearchProcessing(false));
 };
 

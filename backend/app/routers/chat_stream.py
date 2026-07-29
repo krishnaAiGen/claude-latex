@@ -26,7 +26,7 @@ import asyncio
 import json
 import traceback
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
@@ -450,10 +450,16 @@ async def chat_stream(
                     except Exception:
                         traceback.print_exc()
             elif kind == "research":
-                # Re-surface a still-running research task (ghost-run recovery).
-                task = _active_research_tasks.get(project_id)
-                if task is not None and not task.done():
-                    yield f"data: {json.dumps({'type': 'research_status', 'in_progress': True})}\n\n"
+                # Re-surface still-running research tasks (ghost-run recovery). Keyed
+                # per chat now, so report the ids — the client badges those tabs and
+                # leaves the others' composers usable.
+                running = [
+                    k.split(":", 1)[1] if ":" in k else ""
+                    for k, t in _active_research_tasks.items()
+                    if (k == project_id or k.startswith(f"{project_id}:")) and t and not t.done()
+                ]
+                if running:
+                    yield f"data: {json.dumps({'type': 'research_status', 'in_progress': True, 'running_conversation_ids': [c for c in running if c]})}\n\n"
 
             # Tell the client the stream is live (lets it safely POST a run).
             yield f"data: {json.dumps({'type': 'stream_ready'})}\n\n"
@@ -496,6 +502,9 @@ class ResearchRunBody(BaseModel):
     paper_id: str | None = None
     chat_history: str | None = None  # JSON string, matching the WS payload
     data_source: str | None = None   # "papers" (default) or "patent" (Google Patents)
+    # Which chat in the project this turn belongs to. Omitted → the project's default
+    # conversation, so a pre-conversations client keeps working.
+    conversation_id: str | None = None
 
 
 @router.post("/projects/{project_id}/research/chat/run")
@@ -515,6 +524,7 @@ async def research_chat_run(project_id: str, body: ResearchRunBody, user: dict =
         "paper_id": body.paper_id,
         "chat_history": body.chat_history,
         "data_source": body.data_source,
+        "conversation_id": body.conversation_id,
     }
     # _handle_research_chat spawns its own task and returns promptly; the shim
     # carries every event (agent_thinking, tool_status, research_chat_response,
@@ -524,25 +534,35 @@ async def research_chat_run(project_id: str, body: ResearchRunBody, user: dict =
 
 
 @router.post("/projects/{project_id}/research/chat/stop")
-async def research_chat_stop(project_id: str, user: dict = Depends(get_current_user)):
+async def research_chat_stop(
+    project_id: str,
+    conversation_id: str | None = Query(default=None),
+    user: dict = Depends(get_current_user),
+):
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
-    from app.agent.nodes.research_agent import set_cancel_flag
+    from app.agent.nodes.research_agent import set_cancel_flag, run_key
 
-    set_cancel_flag(project_id)  # cooperative — tools check this and stop themselves
-    task = _active_research_tasks.get(project_id)
+    # Per-chat: stopping one chat must leave a sibling chat's run alone.
+    key = run_key(project_id, conversation_id or "")
+    set_cancel_flag(key)  # cooperative — tools check this and stop themselves
+    task = _active_research_tasks.get(key)
     if task is not None and not task.done():
         task.cancel()
     return {"ok": True}
 
 
 @router.post("/projects/{project_id}/research/chat/answer_now")
-async def research_chat_answer_now(project_id: str, user: dict = Depends(get_current_user)):
+async def research_chat_answer_now(
+    project_id: str,
+    conversation_id: str | None = Query(default=None),
+    user: dict = Depends(get_current_user),
+):
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
-    from app.agent.nodes.research_agent import set_answer_now_flag
+    from app.agent.nodes.research_agent import set_answer_now_flag, run_key
 
-    set_answer_now_flag(project_id)
+    set_answer_now_flag(run_key(project_id, conversation_id or ""))
     return {"ok": True}
 
 
@@ -563,6 +583,7 @@ async def research_chat_answer_from_collection(project_id: str, body: ResearchRu
         "content": body.content,
         "model": body.model,
         "chat_history": body.chat_history,
+        "conversation_id": body.conversation_id,
     }
     await _handle_answer_from_collection(shim, data, user_id, project_id, caller_plan)
     return {"ok": True}

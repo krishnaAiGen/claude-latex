@@ -101,6 +101,9 @@ export default function PaperSearchPanel({ projectId }: Props) {
   filtersRef.current = filters;
 
   const researchPapers = useEditorStore((s) => s.researchPapers);
+  // Manual adds land in the chat you're looking at.
+
+  const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
   const bumpResearchPapersVersion = useEditorStore((s) => s.bumpResearchPapersVersion);
   const collectionTitles = useMemo(
     () => new Set(researchPapers.map((p) => normTitle(p.title))),
@@ -168,6 +171,7 @@ export default function PaperSearchPanel({ projectId }: Props) {
     setAddState((s) => ({ ...s, [key]: "adding" }));
     try {
       await addPaper(projectId, {
+        conversation_id: activeConversationId,
         title: paper.title,
         authors: paper.authors.map((a) => a.name).join(", "),
         year: paper.year,

@@ -17,11 +17,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db, with_deadlock_retry
 from app.middleware.auth import get_current_user
-from app.models.research import ResearchPaper
+from app.models.research import (
+    ResearchPaper,
+    ResearchConversation,
+    ResearchConversationPaper,
+)
 from app.models.user import Project, User
 from app.services.collaboration import get_member_role
 from app.services import entitlements
-from app.services.s3_store import get_s3, aget_object_bytes, aput_object_bytes
+from app.services import research_conversations as convs
+from app.services.s3_store import (
+    get_s3,
+    aget_object_bytes,
+    aput_object_bytes,
+    adelete_object,
+)
 from app.services.paper_search import search_semantic_scholar_ui
 from app.services.openalex_pdf import (
     resolve_pdf_url,
@@ -190,11 +200,35 @@ async def list_papers(
     # comes from the client loop, not from a single huge response.
     limit: int = Query(default=500, le=1000),
     offset: int = Query(default=0, ge=0),
+    conversation_id: str | None = Query(
+        default=None,
+        description="Restrict to one chat's papers. Omit for the whole project.",
+    ),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await _require_research_access(db, project_id, user["id"])
+
+    # conversation_id is OPTIONAL and omitting it must stay byte-identical to the
+    # pre-conversations behaviour: writing mode calls this with a DIFFERENT project's
+    # id for the /research/<slug> autocomplete (ChatInput.tsx) and with its own
+    # project id for the Paper Index panel — neither has a conversation.
+    conv = None
+    if conversation_id:
+        try:
+            conv = await convs.resolve_conversation(db, project_id, conversation_id)
+        except convs.ConversationNotFound:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
     query = select(ResearchPaper).where(ResearchPaper.project_id == project_id)
+    count_q = select(func.count()).select_from(ResearchPaper).where(ResearchPaper.project_id == project_id)
+    if conv is not None:
+        link = select(ResearchConversationPaper.paper_id).where(
+            ResearchConversationPaper.conversation_id == conv.id
+        )
+        query = query.where(ResearchPaper.id.in_(link))
+        count_q = count_q.where(ResearchPaper.id.in_(link))
+
     if q:
         pattern = f"%{q}%"
         query = query.where(
@@ -205,8 +239,6 @@ async def list_papers(
     result = await db.execute(query)
     papers = result.scalars().all()
 
-    # Count total
-    count_q = select(func.count()).select_from(ResearchPaper).where(ResearchPaper.project_id == project_id)
     total = (await db.execute(count_q)).scalar() or 0
 
     return {
@@ -257,6 +289,9 @@ class AddPaperRequest(BaseModel):
     pdf_url: str | None = None
     doi: str | None = None
     citations: int = 0
+    # Which chat to make this paper visible in. Omitted → the project's default
+    # conversation, so pre-conversations clients keep working.
+    conversation_id: str | None = None
 
 
 @router.post("/projects/{project_id}/research/papers")
@@ -267,6 +302,12 @@ async def add_paper(
     db: AsyncSession = Depends(get_db),
 ):
     await _require_research_editor(db, project_id, user["id"])
+    try:
+        conv = await convs.resolve_conversation(
+            db, project_id, body.conversation_id, created_by=user["id"]
+        )
+    except convs.ConversationNotFound:
+        raise HTTPException(status_code=404, detail="Conversation not found")
     new_id = uuid4()
 
     # Hybrid availability: best-effort resolve (OpenAlex → arXiv) so the "Get PDF"
@@ -308,8 +349,33 @@ async def add_paper(
         return res.rowcount or 0
 
     inserted = await with_deadlock_retry(_do_insert)
+
     if inserted == 0:
-        return {"status": "duplicate", "message": "Paper already in collection"}
+        # The (project_id, title) row already exists — possibly in ANOTHER chat, or
+        # created by a concurrent agent search. ON CONFLICT DO NOTHING gives no id
+        # back, so look it up and link THAT row: the user asked for this paper in this
+        # chat, and a bare "duplicate" would leave the chat without it.
+        existing = (
+            await db.execute(
+                select(ResearchPaper.id).where(
+                    ResearchPaper.project_id == project_id,
+                    ResearchPaper.title == body.title,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            # Vanished between the insert and this read (deleted concurrently).
+            return {"status": "duplicate", "message": "Paper already in collection"}
+        linked = await convs.link_papers(db, str(conv.id), [str(existing)], added_by="manual")
+        if linked:
+            return {
+                "status": "linked",
+                "paper_id": str(existing),
+                "message": "Added to this chat from your project library",
+            }
+        return {"status": "duplicate", "message": "Paper already in this chat"}
+
+    await convs.link_papers(db, str(conv.id), [str(new_id)], added_by="manual")
     return {"status": "added", "paper_id": str(new_id)}
 
 
@@ -358,6 +424,10 @@ async def search_external_papers(
 async def delete_paper(
     project_id: str,
     paper_id: str,
+    conversation_id: str | None = Query(
+        default=None,
+        description="Remove from this chat only; the paper survives if another chat uses it.",
+    ),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -365,6 +435,24 @@ async def delete_paper(
     paper = await db.get(ResearchPaper, paper_id)
     if not paper or str(paper.project_id) != project_id:
         raise HTTPException(status_code=404, detail="Paper not found")
+
+    if conversation_id:
+        # Scoped delete: the user removed it from THIS chat. Unlink, and only drop the
+        # row when no other chat references it and the user hasn't invested in it
+        # (pin / notes / PDF) — see unlink_and_gc.
+        try:
+            conv = await convs.resolve_conversation(db, project_id, conversation_id)
+        except convs.ConversationNotFound:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        default = await convs.get_default(db, project_id)
+        fallback = str(default.id) if default and default.id != conv.id else None
+        _relinked, deleted = await convs.unlink_and_gc(
+            db, str(conv.id), [paper_id], fallback_conversation_id=fallback
+        )
+        return {"status": "deleted" if deleted else "removed_from_chat"}
+
+    # Unscoped delete keeps the pre-conversations behaviour: drop the paper from the
+    # whole project (links cascade).
     await db.delete(paper)
     await db.commit()
     return {"status": "deleted"}
@@ -769,19 +857,224 @@ async def save_content(
     return {"status": "saved"}
 
 
+# ─── Research Conversations (chat threads) ──────────────────────────────────
+
+
+def _conversation_payload(conv: ResearchConversation, paper_count: int, is_default: bool) -> dict:
+    return {
+        "id": str(conv.id),
+        "title": conv.title,
+        "title_generated": conv.title_generated,
+        "paper_count": paper_count,
+        "user_message_count": conv.user_message_count,
+        "is_default": is_default,
+        "last_message_at": conv.last_message_at.isoformat() if conv.last_message_at else None,
+        "created_at": conv.created_at.isoformat() if conv.created_at else None,
+    }
+
+
+@router.get("/projects/{project_id}/research/conversations")
+async def list_conversations(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Every chat in this project, oldest first (tab order).
+
+    Self-heals a project with no conversations — projects created after migration
+    038, or one whose last chat was deleted — so the UI never has to render an empty
+    tab strip.
+    """
+    await _require_research_access(db, project_id, user["id"])
+    result = await db.execute(
+        select(ResearchConversation)
+        .where(ResearchConversation.project_id == project_id)
+        .order_by(ResearchConversation.created_at.asc())
+    )
+    rows = list(result.scalars().all())
+    if not rows:
+        rows = [await convs.get_or_create_default(db, project_id, created_by=user["id"])]
+
+    counts = await convs.paper_counts(db, project_id)
+    default_id = rows[0].id
+    return {
+        "conversations": [
+            _conversation_payload(c, counts.get(str(c.id), 0), c.id == default_id) for c in rows
+        ]
+    }
+
+
+class CreateConversationRequest(BaseModel):
+    title: str | None = None
+    # Optional seed so "New chat, bring my library" is one round-trip.
+    import_source: str | None = None  # "project" | "conversation"
+    import_conversation_id: str | None = None
+
+
+@router.post("/projects/{project_id}/research/conversations")
+async def create_conversation(
+    project_id: str,
+    body: CreateConversationRequest,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create an EMPTY chat. Emptiness is the point — a new chat starts with a clean
+    paper collection; pass import_source to seed it."""
+    await _require_research_editor(db, project_id, user["id"])
+    conv = await convs.create_conversation(
+        db, project_id, title=body.title, created_by=user["id"]
+    )
+    linked = 0
+    if body.import_source in ("project", "conversation"):
+        linked, _skipped = await convs.import_papers(
+            db,
+            str(conv.id),
+            project_id=project_id,
+            source=body.import_source,
+            source_conversation_id=body.import_conversation_id,
+        )
+    return {"conversation": _conversation_payload(conv, linked, False), "imported": linked}
+
+
+class RenameConversationRequest(BaseModel):
+    title: str
+
+
+@router.patch("/projects/{project_id}/research/conversations/{conversation_id}")
+async def rename_conversation(
+    project_id: str,
+    conversation_id: str,
+    body: RenameConversationRequest,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _require_research_editor(db, project_id, user["id"])
+    if not (body.title or "").strip():
+        raise HTTPException(status_code=400, detail="Title can't be empty.")
+    try:
+        conv = await convs.resolve_conversation(db, project_id, conversation_id)
+    except convs.ConversationNotFound:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    title = await convs.set_title(db, str(conv.id), body.title)
+    return {"status": "renamed", "title": title}
+
+
+@router.delete("/projects/{project_id}/research/conversations/{conversation_id}")
+async def delete_conversation(
+    project_id: str,
+    conversation_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a chat, keeping papers worth keeping.
+
+    Papers linked only to this chat are dropped UNLESS the user invested in them
+    (manual add / pin / notes / PDF), in which case they move to the project's default
+    chat — a stranded PDF would keep consuming the account-wide PDF cap while being
+    invisible. Always leaves the project with at least one chat.
+    """
+    await _require_research_editor(db, project_id, user["id"])
+    try:
+        conv = await convs.resolve_conversation(db, project_id, conversation_id)
+    except convs.ConversationNotFound:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    owner_id, _role = await _resolve_research_owner_and_role(db, project_id, user["id"])
+    next_id, relinked, deleted = await convs.delete_conversation(db, conv)
+
+    # Drop the transcript. Best-effort: a stale blob is harmless (its conversation id
+    # is gone), and failing the request after the DB commit would be worse.
+    try:
+        await adelete_object(_conv_chat_history_key(owner_id, project_id, str(conv.id)))
+    except Exception as e:
+        logger.warning("could not delete chat blob for conversation %s: %r", conversation_id, e)
+
+    return {
+        "status": "deleted",
+        "next_conversation_id": next_id,
+        "papers_deleted": deleted,
+        "papers_relinked": relinked,
+    }
+
+
+class ImportPapersRequest(BaseModel):
+    source: str  # "project" | "conversation"
+    source_conversation_id: str | None = None
+
+
+@router.post("/projects/{project_id}/research/conversations/{conversation_id}/import")
+async def import_conversation_papers(
+    project_id: str,
+    conversation_id: str,
+    body: ImportPapersRequest,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Add another chat's papers — or the whole project library — to this chat."""
+    await _require_research_editor(db, project_id, user["id"])
+    if body.source not in ("project", "conversation"):
+        raise HTTPException(status_code=400, detail="source must be 'project' or 'conversation'")
+    try:
+        conv = await convs.resolve_conversation(db, project_id, conversation_id)
+        if body.source == "conversation":
+            # Validate the source belongs to this project too, so a stale id from
+            # another project can't pull papers across.
+            await convs.resolve_conversation(db, project_id, body.source_conversation_id)
+    except convs.ConversationNotFound:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    linked, skipped = await convs.import_papers(
+        db,
+        str(conv.id),
+        project_id=project_id,
+        source=body.source,
+        source_conversation_id=body.source_conversation_id,
+    )
+    return {"status": "imported", "linked": linked, "skipped": skipped}
+
+
 # ─── Research Chat History (S3) ─────────────────────────────────────────────
 
 def _chat_history_key(user_id: str, project_id: str) -> str:
+    """LEGACY single-thread key. Still READ as a fallback for a project's oldest
+    conversation (see `_load_chat_history`) so pre-conversations transcripts survive;
+    never written again, and never deleted, so a rollback still finds it."""
     return f"research/{user_id}/{project_id}/chat_history.json"
+
+
+def _conv_chat_history_key(user_id: str, project_id: str, conversation_id: str) -> str:
+    return f"research/{user_id}/{project_id}/conversations/{conversation_id}/chat_history.json"
+
+
+async def _load_chat_history(owner_id: str, project_id: str, conversation_id: str, is_default: bool) -> list[dict]:
+    """Read a conversation's messages, lazily seeding the default chat from the
+    legacy blob. No S3 work happened during the migration, so the first read after
+    deploy is what surfaces a project's existing transcript."""
+    try:
+        data = json.loads(
+            (await aget_object_bytes(_conv_chat_history_key(owner_id, project_id, conversation_id))).decode("utf-8")
+        )
+        return data.get("messages", [])
+    except Exception:
+        pass
+    if not is_default:
+        return []
+    try:
+        data = json.loads((await aget_object_bytes(_chat_history_key(owner_id, project_id))).decode("utf-8"))
+        return data.get("messages", [])
+    except Exception:
+        return []
 
 
 @router.get("/projects/{project_id}/research/chat/history")
 async def get_chat_history(
     project_id: str,
+    conversation_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return the project's shared research brainstorm thread.
+    """Return one chat thread. `conversation_id` omitted → the project's default chat,
+    which keeps the pre-conversations client working unchanged.
 
     Research mode treats the chat as a communal log among owner + editors
     (different from writing/review chat, which is per-user private). All
@@ -796,16 +1089,20 @@ async def get_chat_history(
         # is already gated to read-only by useEntitlements.
         return {"messages": []}
 
-    key = _chat_history_key(owner_id, project_id)
     try:
-        data = json.loads((await aget_object_bytes(key)).decode("utf-8"))
-        return {"messages": data.get("messages", [])}
-    except Exception:
-        return {"messages": []}
+        conv = await convs.resolve_conversation(db, project_id, conversation_id, created_by=user["id"])
+    except convs.ConversationNotFound:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    default = await convs.get_default(db, project_id)
+    is_default = bool(default and default.id == conv.id)
+
+    messages = await _load_chat_history(owner_id, project_id, str(conv.id), is_default)
+    return {"messages": messages, "conversation_id": str(conv.id)}
 
 
 class SaveChatHistoryRequest(BaseModel):
     messages: list[dict]
+    conversation_id: str | None = None
 
 
 @router.put("/projects/{project_id}/research/chat/history")
@@ -815,7 +1112,7 @@ async def save_chat_history(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Append to the project's shared brainstorm thread.
+    """Overwrite one chat thread's blob.
 
     Same write target as read: the owner's S3 key. Editors writing to the
     same key means a brainstorm conversation a collaborator starts shows
@@ -826,9 +1123,18 @@ async def save_chat_history(
     if role not in ("owner", "editor"):
         raise HTTPException(status_code=403, detail="Viewers can't write to the research brainstorm.")
 
-    key = _chat_history_key(owner_id, project_id)
+    try:
+        conv = await convs.resolve_conversation(db, project_id, body.conversation_id, created_by=user["id"])
+    except convs.ConversationNotFound:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    key = _conv_chat_history_key(owner_id, project_id, str(conv.id))
     await aput_object_bytes(key, json.dumps({"messages": body.messages}).encode("utf-8"), "application/json")
-    return {"status": "saved"}
+    # Keep the turn counter fresh so /api/stats can count conversations without
+    # reading every blob.
+    user_turns = sum(1 for m in body.messages if (m or {}).get("role") == "user")
+    await convs.touch(db, str(conv.id), user_message_count=user_turns)
+    return {"status": "saved", "conversation_id": str(conv.id)}
 
 
 # ─── Research Notes (S3) ────────────────────────────────────────────────────
@@ -1229,9 +1535,20 @@ async def _graph_quota_gate(user: dict, project_id: str):
     return reservation_id
 
 
+async def _resolve_graph_conversation(db: AsyncSession, project_id: str, conversation_id: str | None, user_id: str) -> str:
+    """Each chat has its own paper set, so each has its own graph. Omitted id →
+    the project's default chat, keeping pre-conversations clients working."""
+    try:
+        conv = await convs.resolve_conversation(db, project_id, conversation_id, created_by=user_id)
+    except convs.ConversationNotFound:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return str(conv.id)
+
+
 @router.get("/projects/{project_id}/research/graph")
 async def get_paper_graph(
     project_id: str,
+    conversation_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1239,12 +1556,14 @@ async def get_paper_graph(
     added/deleted since it was built). Does not build — cheap, no LLM."""
     await _require_research_access(db, project_id, user["id"])
     from app.services.graph_builder import get_cached_graph
-    return await get_cached_graph(db, project_id)
+    cid = await _resolve_graph_conversation(db, project_id, conversation_id, user["id"])
+    return await get_cached_graph(db, project_id, cid)
 
 
 @router.post("/projects/{project_id}/research/graph/build")
 async def build_paper_graph(
     project_id: str,
+    conversation_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1256,7 +1575,8 @@ async def build_paper_graph(
     from app.services.usage_tracker import void_reservation
     reservation_id = await _graph_quota_gate(user, project_id)
     try:
-        graph, usage = await build_graph(db, project_id)
+        cid = await _resolve_graph_conversation(db, project_id, conversation_id, user["id"])
+        graph, usage = await build_graph(db, project_id, cid)
         await _bill_graph_llm(user, project_id, "graph_build", usage)
         return {"graph": graph}
     finally:
@@ -1272,6 +1592,7 @@ class ExplainEdgeRequest(BaseModel):
 async def explain_graph_edge(
     project_id: str,
     body: ExplainEdgeRequest,
+    conversation_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1283,7 +1604,8 @@ async def explain_graph_edge(
     reservation_id = await _graph_quota_gate(user, project_id)
     try:
         try:
-            text, usage = await explain_edge(db, project_id, body.source_id, body.target_id)
+            cid = await _resolve_graph_conversation(db, project_id, conversation_id, user["id"])
+            text, usage = await explain_edge(db, project_id, cid, body.source_id, body.target_id)
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
         await _bill_graph_llm(user, project_id, "graph_edge_explain", usage)
@@ -1295,6 +1617,7 @@ async def explain_graph_edge(
 @router.post("/projects/{project_id}/research/graph/outline")
 async def build_graph_outline(
     project_id: str,
+    conversation_id: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1306,7 +1629,8 @@ async def build_graph_outline(
     reservation_id = await _graph_quota_gate(user, project_id)
     try:
         try:
-            text, usage = await build_outline(db, project_id)
+            cid = await _resolve_graph_conversation(db, project_id, conversation_id, user["id"])
+            text, usage = await build_outline(db, project_id, cid)
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
         await _bill_graph_llm(user, project_id, "graph_outline", usage)

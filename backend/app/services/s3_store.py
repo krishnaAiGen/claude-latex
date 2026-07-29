@@ -130,6 +130,18 @@ async def aput_object_bytes(key: str, data: bytes, content_type: str | None = No
     await asyncio.to_thread(put_object_bytes, key, data, content_type)
 
 
+def delete_object(key: str) -> None:
+    """Delete ONE object by absolute key. Unlike `delete_file` this takes no
+    user/project prefix and does no folder expansion — for keys outside the project
+    file tree (research chat-history blobs, PDFs). S3 delete is idempotent, so a
+    missing key is not an error."""
+    get_s3().delete_object(Bucket=settings.s3_bucket, Key=key)
+
+
+async def adelete_object(key: str) -> None:
+    await asyncio.to_thread(delete_object, key)
+
+
 def delete_file(user_id: str, project_id: str, path: str) -> None:
     s3 = get_s3()
     prefix = _prefix(user_id, project_id) + path

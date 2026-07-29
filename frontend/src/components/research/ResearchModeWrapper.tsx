@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
 import { Sparkles, BookOpen, FileText, Download, Search } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
@@ -10,6 +10,10 @@ import ResearchChat from "./ResearchChat";
 import ReadMode from "./ReadMode";
 import PaperSearchPanel from "./PaperSearchPanel";
 import PaperGraph from "./PaperGraph";
+import ConversationTabs from "./ConversationTabs";
+import ConversationImportModal from "./ConversationImportModal";
+import { useResearchConversations } from "@/hooks/useResearchConversations";
+import { useEntitlements } from "@/hooks/useEntitlements";
 
 interface Props {
   projectId: string;
@@ -20,8 +24,41 @@ export default function ResearchModeWrapper({ projectId }: Props) {
   const [readingPaperId, setReadingPaperId] = useState<string | null>(null);
   const [highlightPaperId, setHighlightPaperId] = useState<string | null>(null);
   const { currentProjectName, researchPapers } = useEditorStore();
+  const runningIds = useEditorStore((s) => s.runningResearchConversationIds);
+  // Mounted HERE, not in the chat pane: the tab strip lives in the shared header and
+  // PaperLibrary / PaperGraph / ReadMode all need the active chat too.
+  const { conversations, activeId, select, create, rename, remove } =
+    useResearchConversations(projectId);
+  const { canUseCollections } = useEntitlements();
+  const [importTarget, setImportTarget] = useState<string | null>(null);
 
+  // `researchPapers` is now the ACTIVE CHAT's collection, so this count follows the tab.
   const paperCount = researchPapers.length;
+
+  const handleNew = useCallback(async () => {
+    try {
+      const conv = await create();
+      // Offer to seed the empty collection straight away — that's the whole point of
+      // "start clean, then bring papers in".
+      if (conv) setImportTarget(conv.id);
+    } catch {
+      /* create failed — the tab strip is unchanged */
+    }
+  }, [create]);
+
+  const handleDelete = useCallback(async (id: string) => {
+    const conv = conversations.find((c) => c.id === id);
+    const count = conv?.paper_count ?? 0;
+    const warning = count
+      ? `Delete "${conv?.title}"?\n\nPapers used only by this chat are removed (${count} in this chat). Pinned papers, notes and attached PDFs are kept and moved to your first chat.`
+      : `Delete "${conv?.title}"?`;
+    if (!window.confirm(warning)) return;
+    try {
+      await remove(id);
+    } catch {
+      /* leave the tab in place if the delete failed */
+    }
+  }, [conversations, remove]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", overflow: "hidden" }}>
@@ -38,6 +75,20 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             {currentProjectName || "Untitled"}
           </span>
         </div>
+
+        {/* Chat tabs — present in every submode, so switching chats also re-scopes the
+            reader queue, the library and the graph. */}
+        <ConversationTabs
+          conversations={conversations}
+          activeId={activeId}
+          runningIds={runningIds}
+          canEdit={canUseCollections}
+          onSelect={select}
+          onNew={handleNew}
+          onRename={rename}
+          onDelete={handleDelete}
+          onImport={(id) => setImportTarget(id)}
+        />
 
         <div style={{ flex: 1 }} />
 
@@ -101,7 +152,7 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))",
             color: "var(--accent)", fontFamily: "var(--font-mono)",
           }}>
-            <FileText size={11} /> {paperCount} papers
+            <FileText size={11} /> {paperCount} in this chat
           </span>
           <button className="btn ghost icon" title="Export"><Download size={14} /></button>
         </div>
@@ -164,6 +215,15 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             </Panel>
           </Group>
         </div>
+      )}
+
+      {importTarget && (
+        <ConversationImportModal
+          projectId={projectId}
+          targetConversationId={importTarget}
+          conversations={conversations}
+          onClose={() => setImportTarget(null)}
+        />
       )}
     </div>
   );

@@ -251,6 +251,18 @@ export function useWebSocket() {
         return;
       }
 
+      // Research events carry the chat they belong to. The socket is per PROJECT, so
+      // a background chat's events arrive here too — drop them unless they're for the
+      // chat on screen. `research_conversation_titled` (a label) and `research_status`
+      // (describes all chats) are handled in their own cases and must always apply.
+      {
+        const eventConv = (data as Record<string, unknown>).conversation_id as string | undefined;
+        const activeConv = store.activeResearchConversationId || "";
+        const alwaysApply =
+          data.type === "research_conversation_titled" || data.type === "research_status";
+        if (!alwaysApply && eventConv && activeConv && eventConv !== activeConv) return;
+      }
+
       switch (data.type) {
         case "agent_thinking":
           if (store.appMode === "research") {
@@ -739,12 +751,27 @@ export function useWebSocket() {
           break;
         }
 
+        case "research_conversation_titled": {
+          // A label — apply regardless of which chat is on screen.
+          store.renameResearchConversation(
+            data.conversation_id as string,
+            data.title as string,
+          );
+          break;
+        }
+
         case "research_status": {
           // Fired on ResearchChat mount so a ghost run (left over from a
           // previous page load) re-surfaces the Stop button. We can't replay
           // the deltas the old socket missed — surfacing the in-flight state
           // is enough to unblock the user.
-          if (data.in_progress && store.appMode === "research") {
+          const running = (data.running_conversation_ids as string[]) || [];
+          store.setRunningResearchConversationIds(running);
+          const activeConv = store.activeResearchConversationId || "";
+          // Only lock THIS chat's composer — a sibling chat running must not make
+          // this one look busy.
+          const mineIsRunning = running.length === 0 || running.includes(activeConv);
+          if (data.in_progress && mineIsRunning && store.appMode === "research") {
             store.setResearchProcessing(true);
           }
           break;
@@ -870,7 +897,7 @@ export function useWebSocket() {
   }, [connect, currentProjectId]);
 
   const sendResearchMessage = useCallback(
-    (content: string, model?: string, editorContent?: string, paperId?: string) => {
+    (content: string, model?: string, editorContent?: string, paperId?: string, conversationId?: string | null) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
       const payload: Record<string, string> = {
         type: "research_chat_message",
@@ -880,6 +907,9 @@ export function useWebSocket() {
       };
       if (editorContent) payload.editor_content = editorContent;
       if (paperId) payload.paper_id = paperId;
+      // Which chat this turn belongs to. Omitted → the backend uses the project's
+      // default chat, so an older client still works.
+      if (conversationId) payload.conversation_id = conversationId;
       // Send last 6 messages (3 turns) so the agent knows what was previously discussed
       const history = useEditorStore.getState().researchChatMessages
         .slice(-6)
@@ -890,24 +920,26 @@ export function useWebSocket() {
     []
   );
 
-  const sendStopResearch = useCallback(() => {
+  const sendStopResearch = useCallback((conversationId?: string | null) => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(JSON.stringify({ type: "stop_research" }));
+    // Per chat: stopping this chat must not kill a sibling chat's run.
+    wsRef.current.send(JSON.stringify({ type: "stop_research", conversation_id: conversationId ?? null }));
   }, []);
 
-  const sendAnswerNow = useCallback(() => {
+  const sendAnswerNow = useCallback((conversationId?: string | null) => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(JSON.stringify({ type: "answer_now" }));
+    wsRef.current.send(JSON.stringify({ type: "answer_now", conversation_id: conversationId ?? null }));
   }, []);
 
   // Pause-card "A) Write the analysis": route to the tool-less synthesis path
   // (no search tools bound) instead of a fresh, search-capable ReAct loop.
-  const sendAnswerFromCollection = useCallback((model?: string) => {
+  const sendAnswerFromCollection = useCallback((model?: string, conversationId?: string | null) => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) return;
     const payload: Record<string, string> = {
       type: "answer_from_collection",
       model: model || useEditorStore.getState().selectedModel,
     };
+    if (conversationId) payload.conversation_id = conversationId;
     const history = useEditorStore.getState().researchChatMessages
       .slice(-6)
       .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }));
@@ -915,9 +947,9 @@ export function useWebSocket() {
     wsRef.current.send(JSON.stringify(payload));
   }, []);
 
-  const sendGetResearchStatus = useCallback(() => {
+  const sendGetResearchStatus = useCallback((conversationId?: string | null) => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(JSON.stringify({ type: "get_research_status" }));
+    wsRef.current.send(JSON.stringify({ type: "get_research_status", conversation_id: conversationId ?? null }));
   }, []);
 
   return { sendMessage, sendResearchMessage, sendStopResearch, sendAnswerNow, sendAnswerFromCollection, sendGetResearchStatus, stopStream };

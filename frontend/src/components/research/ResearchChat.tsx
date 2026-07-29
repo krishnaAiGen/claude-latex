@@ -307,9 +307,10 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const { canUseAI, aiTooltip } = useEntitlements();
 
   const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
-  // Effort tiers map to the research model: Medium = fast parallel compiler
-  // (Flash, default), High = deep sequential research (Pro). Max — read inside
-  // papers by downloading the PDF — is future work (disabled in the picker).
+  // Effort tiers pick the research STRATEGY (the backend routes on the model id):
+  // Medium = ReAct sequential loop (Flash, default), High = LLMCompiler parallel
+  // plan → search → synthesize (Pro). Max — read inside papers by downloading the
+  // PDF — is future work (disabled in the picker).
   const effort = isDeepResearch ? "high" : "medium";
   const setEffort = useCallback((v: string) => {
     if (v === "high") setSelectedModel("deepseek/deepseek-v4-pro");
@@ -329,6 +330,9 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   // that froze the tab). Tokens still flow into the store at the pacer's rate.
   const throttledStreaming = useThrottledValue(researchStreaming, 100);
 
+  // Every research action and every history read/write is scoped to this chat.
+  const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
+
   const ws = useWebSocketContext();
   // Hold the research SSE stream open when CHAT_SSE is on (no-op otherwise); the
   // four actions below route to HTTP POSTs in that case, else the WebSocket.
@@ -338,42 +342,42 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     (content: string, model?: string, editorContent?: string, paperId?: string) => {
       if (CHAT_SSE) {
         const p = useEditorStore.getState().currentProjectId;
-        if (p) sendResearchMessageSSE(p, content, paperId);
+        if (p) sendResearchMessageSSE(p, content, paperId, activeConversationId);
       } else {
-        ws.sendResearchMessage(content, model, editorContent, paperId);
+        ws.sendResearchMessage(content, model, editorContent, paperId, activeConversationId);
       }
     },
-    [ws],
+    [ws, activeConversationId],
   );
   const sendStopResearch = useCallback(() => {
     if (CHAT_SSE) {
       const p = useEditorStore.getState().currentProjectId;
-      if (p) stopResearchSSE(p);
+      if (p) stopResearchSSE(p, activeConversationId);
     } else {
-      ws.sendStopResearch();
+      ws.sendStopResearch(activeConversationId);
     }
-  }, [ws]);
+  }, [ws, activeConversationId]);
   const sendAnswerNow = useCallback(() => {
     if (CHAT_SSE) {
       const p = useEditorStore.getState().currentProjectId;
-      if (p) answerNowResearchSSE(p);
+      if (p) answerNowResearchSSE(p, activeConversationId);
     } else {
-      ws.sendAnswerNow();
+      ws.sendAnswerNow(activeConversationId);
     }
-  }, [ws]);
+  }, [ws, activeConversationId]);
   // Pause-card "A": tool-less synthesis from the existing collection.
   const sendAnswerFromCollection = useCallback((model?: string) => {
     if (CHAT_SSE) {
       const p = useEditorStore.getState().currentProjectId;
-      if (p) answerFromCollectionSSE(p, model);
+      if (p) answerFromCollectionSSE(p, model, activeConversationId);
     } else {
-      ws.sendAnswerFromCollection(model);
+      ws.sendAnswerFromCollection(model, activeConversationId);
     }
-  }, [ws]);
+  }, [ws, activeConversationId]);
   const sendGetResearchStatus = useCallback(() => {
     // Under SSE the stream replays research_status on connect — nothing to send.
-    if (!CHAT_SSE) ws.sendGetResearchStatus();
-  }, [ws]);
+    if (!CHAT_SSE) ws.sendGetResearchStatus(activeConversationId);
+  }, [ws, activeConversationId]);
 
   // On mount (and after each reconnect), ask the backend whether a research
   // task is still running for this project. If yes, the WS handler flips
@@ -448,7 +452,21 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const saveTimerRef = useRef<NodeJS.Timeout>(undefined);
+  // Keyed `${projectId}:${conversationId}` — a project holds many chats.
   const loadedProjectRef = useRef<string | null>(null);
+  // What a debounced save would have written. Lets `flushPendingSave` persist the
+  // transcript of the chat we're leaving instead of dropping its last message.
+  const pendingSaveRef = useRef<{ projectId: string; conversationId: string; payload: Parameters<typeof saveResearchChatHistory>[1] } | null>(null);
+
+  // Write out a pending debounced save immediately. Called when switching chats and on
+  // unmount; a no-op when nothing is pending.
+  const flushPendingSave = useCallback(() => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (!pending) return;
+    saveResearchChatHistory(pending.projectId, pending.payload, pending.conversationId);
+  }, []);
   const skillsLoaded = useRef(false);
   const configRef = useRef<HTMLDivElement>(null);
 
@@ -565,12 +583,18 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     }
   }, [activePaper, ensureSkillsLoaded]);
 
-  // Load history whenever projectId changes — clears old messages first
+  // Load history whenever the project OR the active chat changes. Keyed on the pair
+  // because a project holds many chats and each has its own transcript blob.
   useEffect(() => {
-    if (loadedProjectRef.current === projectId) return; // already loaded this project
-    loadedProjectRef.current = projectId;
-    setResearchChatMessages([]); // clear previous project's messages immediately
-    fetchResearchChatHistory(projectId).then((r) => {
+    if (!activeConversationId) return; // wait for the conversation list to resolve
+    const key = `${projectId}:${activeConversationId}`;
+    if (loadedProjectRef.current === key) return; // already loaded this chat
+    // Leaving a chat: flush its pending debounced save before the timer is cleared,
+    // otherwise the last message of the chat you're switching away from is lost.
+    flushPendingSave();
+    loadedProjectRef.current = key;
+    setResearchChatMessages([]); // clear the previous chat's messages immediately
+    fetchResearchChatHistory(projectId, activeConversationId).then((r) => {
       if (r.messages.length > 0) {
         setResearchChatMessages(r.messages.map((m) => ({
           id: crypto.randomUUID(),
@@ -582,24 +606,35 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
         })));
       }
     }).catch(() => { });
-  }, [projectId, setResearchChatMessages]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, activeConversationId, setResearchChatMessages]);
 
   // Persist chat history whenever messages change (debounced)
   useEffect(() => {
-    // Only save when we're fully loaded for this project and have messages
-    if (loadedProjectRef.current !== projectId || researchChatMessages.length === 0) return;
+    // Only save when we're fully loaded for this chat and have messages
+    if (!activeConversationId) return;
+    if (loadedProjectRef.current !== `${projectId}:${activeConversationId}`) return;
+    if (researchChatMessages.length === 0) return;
+    const payload = researchChatMessages.map((m) => ({
+      role: m.role,
+      content: m.content,
+      timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
+      ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
+      ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
+    }));
+    // Stash what a flush would need to send, so switching chats mid-debounce still
+    // persists the transcript we're leaving.
+    pendingSaveRef.current = { projectId, conversationId: activeConversationId, payload };
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
-      saveResearchChatHistory(projectId, researchChatMessages.map((m) => ({
-        role: m.role,
-        content: m.content,
-        timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
-        ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
-        ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
-      })));
+      saveResearchChatHistory(projectId, payload, activeConversationId);
+      pendingSaveRef.current = null;
     }, 1000);
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
-  }, [projectId, researchChatMessages]);
+  }, [projectId, activeConversationId, researchChatMessages]);
+
+  // Flush on unmount too (navigating away from research mode entirely).
+  useEffect(() => () => { flushPendingSave(); }, [flushPendingSave]);
 
   // Auto-scroll
   useEffect(() => {
@@ -1136,8 +1171,8 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                         <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, display: "flex", alignItems: "center", gap: 4, lineHeight: 1.4 }}>
                           <Telescope size={11} style={{ color: "var(--accent)", flexShrink: 0 }} />
                           {effort === "high"
-                            ? "Deep research — thorough, sequential (slower)."
-                            : "Fast parallel search (default)."}
+                            ? "LLMCompiler — parallel plan & search."
+                            : "ReAct — sequential search (default)."}
                         </div>
                       </ConfigSection>
                     </div>

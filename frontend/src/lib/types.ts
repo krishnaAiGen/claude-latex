@@ -215,6 +215,20 @@ export interface CitationRef {
   id: string;
 }
 
+// One chat inside a research project. Each carries its own paper collection, so
+// `paper_count` is that chat's set — not the project's total.
+export interface ResearchConversationData {
+  id: string;
+  title: string;
+  title_generated: boolean;
+  paper_count: number;
+  user_message_count: number;
+  // The project's oldest chat. Legacy single-thread history seeds into this one.
+  is_default: boolean;
+  last_message_at: string | null;
+  created_at: string | null;
+}
+
 // "Ask with AI": one retrieved PDF passage the answer cited as [Sn]. Clicking the
 // marker jumps the PDF viewer to `page` and highlights `quote`.
 export interface AnswerSource {
@@ -498,7 +512,15 @@ export type WSMessage =
     }
   | { type: "research_stopped"; message: string }
   | { type: "research_paused"; message: string }
-  | { type: "research_status"; in_progress: boolean }
+  | {
+      type: "research_status";
+      in_progress: boolean;
+      // Which chats have a run in flight. Absent from pre-conversations servers, in
+      // which case `in_progress` is read as "the project is busy".
+      running_conversation_ids?: string[];
+    }
+  // The LLM named an untitled chat after its first exchange.
+  | { type: "research_conversation_titled"; conversation_id: string; title: string }
   | { type: "research_papers_updated" }
   | { type: "file_created"; path: string }
   | { type: "file_renamed"; old_path: string; new_path: string }

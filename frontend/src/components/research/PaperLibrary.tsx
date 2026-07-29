@@ -19,6 +19,9 @@ interface Props {
 
 export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisualize, onReadPaper }: Props) {
   const { researchPapers, setResearchPapers, removeResearchPaper, researchLibraryFilters, setResearchLibraryFilters } = useEditorStore();
+  // The library shows the ACTIVE CHAT's papers. Switching tabs bumps
+  // researchPapersVersion (see setActiveResearchConversation), which refetches below.
+  const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
   const { query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType, advCoreRank } = researchLibraryFilters;
   const setQuery = (v: string) => setResearchLibraryFilters({ query: v });
   const setFilter = (v: string) => setResearchLibraryFilters({ filter: v });
@@ -63,8 +66,12 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
   }, [highlightPaperId, setResearchLibraryFilters]);
 
   const loadPapers = useCallback(() => {
-    fetchAllResearchPapers(projectId).then((r) => setResearchPapers(r.papers)).catch(() => {});
-  }, [projectId, setResearchPapers]);
+    // Scoped to the ACTIVE CHAT: each chat has its own collection, so a new chat shows
+    // an empty library until papers are found or imported.
+    fetchAllResearchPapers(projectId, undefined, activeConversationId)
+      .then((r) => setResearchPapers(r.papers))
+      .catch(() => {});
+  }, [projectId, activeConversationId, setResearchPapers]);
 
   // Refetch on mount AND whenever the backend bumps the version (post-answer
   // prune deletes uncited papers server-side).
@@ -158,7 +165,7 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
   }, [researchPapers, query, filter, sortBy, advPublisher, advQuartile, advMinSjr, advMinCitations, advPaperType, advCoreRank, canUseAdvFilters]);
 
   const handleDelete = async (id: string) => {
-    try { await deleteResearchPaper(projectId, id); removeResearchPaper(id); } catch { /* */ }
+    try { await deleteResearchPaper(projectId, id, activeConversationId); removeResearchPaper(id); } catch { /* */ }
   };
   // Fetch + store the open-access PDF, then refresh so has_pdf flips to true.
   // Errors propagate to PaperRow, which surfaces them inline (Retry PDF).

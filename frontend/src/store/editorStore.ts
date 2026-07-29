@@ -22,6 +22,7 @@ import type {
   ReviewConfig,
   UsageSummary,
   ResearchPaperData,
+  ResearchConversationData,
 } from "@/lib/types";
 
 export interface ParaphraserParams {
@@ -281,6 +282,21 @@ interface EditorStore {
     query: string; filter: string; sortBy: string;
     advPublisher: string; advQuartile: string; advMinSjr: string; advMinCitations: string; advPaperType: string; advCoreRank: string;
   }>) => void;
+  // Conversations (chats) within the active research project. A project holds many;
+  // each has its OWN paper collection, so switching the active one re-scopes the
+  // library, the reader queue and the knowledge graph as well as the transcript.
+  researchConversations: ResearchConversationData[];
+  activeResearchConversationId: string | null;
+  researchConversationsLoaded: boolean;
+  // Chats with a run in flight — drives the per-tab busy badge. Keyed by id because
+  // a sibling chat running must not lock this chat's composer.
+  runningResearchConversationIds: string[];
+  setResearchConversations: (list: ResearchConversationData[]) => void;
+  setActiveResearchConversation: (id: string | null) => void;
+  addResearchConversation: (conv: ResearchConversationData) => void;
+  renameResearchConversation: (id: string, title: string) => void;
+  removeResearchConversation: (id: string) => void;
+  setRunningResearchConversationIds: (ids: string[]) => void;
   researchChatMode: "plan" | "edit";
   researchChatMessages: ChatMessageData[];
   researchStreaming: string;
@@ -452,6 +468,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     isAgentProcessing: false,
     isResearchProcessing: false,
     researchToolSteps: [],
+    // Research chat is now per-conversation, and conversations are per-project — so a
+    // stale list would render another project's tabs. `researchChatMessages` was
+    // previously left behind here (ResearchChat cleared it via its own load effect);
+    // clearing it centrally stops a visible flash of the old project's transcript.
+    researchChatMessages: [],
+    researchConversations: [],
+    activeResearchConversationId: null,
+    researchConversationsLoaded: false,
+    runningResearchConversationIds: [],
+    researchPapers: [],
     toolSteps: [],
     reviewMode: false,
     pendingLatex: null,
@@ -634,6 +660,33 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   researchPapersVersion: 0,
   researchLibraryFilters: { query: "", filter: "all", sortBy: "relevance", advPublisher: "", advQuartile: "", advMinSjr: "", advMinCitations: "", advPaperType: "", advCoreRank: "" },
   setResearchLibraryFilters: (f) => set((s) => ({ researchLibraryFilters: { ...s.researchLibraryFilters, ...f } })),
+  researchConversations: [],
+  activeResearchConversationId: null,
+  researchConversationsLoaded: false,
+  runningResearchConversationIds: [],
+  setResearchConversations: (list) => set({ researchConversations: list, researchConversationsLoaded: true }),
+  // Switching chats clears the visible transcript and any in-flight stream, and bumps
+  // the papers version so every pane refetches for the new chat. Messages are
+  // reloaded from S3 by ResearchChat rather than cached per chat — a background run's
+  // final answer is saved server-side, so nothing is lost.
+  setActiveResearchConversation: (id) => set((s) => ({
+    activeResearchConversationId: id,
+    researchChatMessages: [],
+    researchStreaming: "",
+    researchToolSteps: [],
+    researchPapers: [],
+    researchPapersVersion: s.researchPapersVersion + 1,
+  })),
+  addResearchConversation: (conv) => set((s) => ({
+    researchConversations: [...s.researchConversations, conv],
+  })),
+  renameResearchConversation: (id, title) => set((s) => ({
+    researchConversations: s.researchConversations.map((c) => (c.id === id ? { ...c, title } : c)),
+  })),
+  removeResearchConversation: (id) => set((s) => ({
+    researchConversations: s.researchConversations.filter((c) => c.id !== id),
+  })),
+  setRunningResearchConversationIds: (ids) => set({ runningResearchConversationIds: ids }),
   researchChatMode: "plan",
   researchChatMessages: [],
   researchStreaming: "",
