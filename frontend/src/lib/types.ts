@@ -115,6 +115,9 @@ export interface Comment {
   resolved: boolean;
   replies: Comment[];
   createdAt: string;
+  // Set on every write; only meaningful as an "edited" marker when it differs
+  // from createdAt. Older payloads omit it.
+  updatedAt?: string | null;
 }
 
 export interface PresenceUser {
@@ -502,6 +505,7 @@ export type WSMessage =
   | { type: "ai_done"; user_id: string }
   | { type: "comment_added"; comment: Comment }
   | { type: "comment_resolved"; comment_id: string; resolved: boolean }
+  | { type: "comment_updated"; comment_id: string; content: string; updated_at: string }
   | { type: "tool_status"; tool?: string; step?: string; message: string; color?: string; is_sub_item?: boolean; paper_count?: number }
   | {
       type: "research_chat_response";

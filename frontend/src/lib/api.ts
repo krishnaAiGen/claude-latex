@@ -785,6 +785,22 @@ export async function resolveComment(projectId: string, commentId: string, resol
   invalidateComments(projectId);
 }
 
+export async function editComment(
+  projectId: string,
+  commentId: string,
+  content: string,
+): Promise<{ id: string; content: string; resolved: boolean; updatedAt: string | null }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/comments/${commentId}`, {
+    method: "PATCH",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ content }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to edit comment");
+  const data = await res.json();
+  invalidateComments(projectId);
+  return data;
+}
+
 export async function deleteComment(projectId: string, commentId: string): Promise<void> {
   await fetch(`${API_BASE}/api/projects/${projectId}/comments/${commentId}`, {
     method: "DELETE",

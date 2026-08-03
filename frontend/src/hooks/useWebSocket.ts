@@ -700,6 +700,10 @@ export function useWebSocket() {
           store.updateCommentResolved(data.comment_id, data.resolved);
           break;
 
+        case "comment_updated":
+          store.updateCommentContent(data.comment_id, data.content, data.updated_at);
+          break;
+
         // ── Research mode messages ──────────────────────────────────
         case "research_chat_response": {
           store.clearResearchToolSteps();

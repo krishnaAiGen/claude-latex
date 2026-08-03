@@ -211,6 +211,7 @@ interface EditorStore {
   setComments: (comments: Comment[]) => void;
   addComment: (comment: Comment) => void;
   updateCommentResolved: (commentId: string, resolved: boolean) => void;
+  updateCommentContent: (commentId: string, content: string, updatedAt?: string | null) => void;
   setShowShareModal: (show: boolean) => void;
   setShowPushModal: (show: boolean) => void;
 
@@ -776,6 +777,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     set((state) => ({
       comments: state.comments.map((c) =>
         c.id === commentId ? { ...c, resolved } : c
+      ),
+    })),
+
+  // Edits can land on a thread root or on any reply, so walk both levels.
+  updateCommentContent: (commentId, content, updatedAt) =>
+    set((state) => ({
+      comments: state.comments.map((c) =>
+        c.id === commentId
+          ? { ...c, content, updatedAt: updatedAt ?? c.updatedAt }
+          : {
+              ...c,
+              replies: c.replies.map((r) =>
+                r.id === commentId ? { ...r, content, updatedAt: updatedAt ?? r.updatedAt } : r
+              ),
+            }
       ),
     })),
 

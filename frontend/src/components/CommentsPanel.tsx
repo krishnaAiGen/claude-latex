@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bot, Check, CornerDownRight, MessageSquare, Trash2, Wand2 } from "lucide-react";
+import { Bot, Check, CornerDownRight, MessageSquare, Pencil, Trash2, Wand2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { getComments, createComment, resolveComment, deleteComment } from "@/lib/api";
+import { getComments, createComment, resolveComment, deleteComment, editComment } from "@/lib/api";
 import type { Comment } from "@/lib/types";
 
 const COLORS = [
@@ -114,6 +114,25 @@ export default function CommentsPanel({ projectId }: Props) {
       lines.join("\n") +
       `\n\nApply every change to the LaTeX document.`;
     window.dispatchEvent(new CustomEvent("comment-ai-action", { detail: { message } }));
+  };
+
+  // Works for a thread root or any reply — the id decides which level to patch.
+  const handleEdit = async (id: string, content: string) => {
+    const previous = comments;
+    // Optimistic: the textarea closes immediately, so a failure needs a rollback.
+    setComments(
+      comments.map((c) =>
+        c.id === id
+          ? { ...c, content }
+          : { ...c, replies: c.replies.map((r) => (r.id === id ? { ...r, content } : r)) }
+      )
+    );
+    try {
+      await editComment(projectId, id, content);
+    } catch (e) {
+      console.error(e);
+      setComments(previous);
+    }
   };
 
   const handleReply = async (parentId: string) => {
@@ -232,6 +251,7 @@ export default function CommentsPanel({ projectId }: Props) {
             onResolve={handleResolve}
             onReply={() => handleReply(c.id)}
             onDelete={handleDelete}
+            onEdit={handleEdit}
             onAskAI={handleAskAI}
             onFixAI={handleFixAI}
             aiDisabled={commentAIDisabled}
@@ -240,6 +260,89 @@ export default function CommentsPanel({ projectId }: Props) {
         ))}
       </div>
     </>
+  );
+}
+
+/** Comment text that swaps to a textarea while `editing`. Used for both thread
+ *  roots and replies — `fontSize` is the only visual difference between them. */
+function CommentBody({
+  content,
+  editing,
+  fontSize,
+  onSave,
+  onCancel,
+}: {
+  content: string;
+  editing: boolean;
+  fontSize: number;
+  onSave: (next: string) => void;
+  onCancel: () => void;
+}) {
+  if (!editing) {
+    return (
+      <div style={{ fontSize, color: "var(--ink-2)", lineHeight: 1.5, whiteSpace: "pre-wrap" }}>
+        {content}
+      </div>
+    );
+  }
+  // Mounted only while editing, so the draft starts from the current text on
+  // every open without an effect to resync it.
+  return <CommentEditor initial={content} fontSize={fontSize} onSave={onSave} onCancel={onCancel} />;
+}
+
+function CommentEditor({
+  initial,
+  fontSize,
+  onSave,
+  onCancel,
+}: {
+  initial: string;
+  fontSize: number;
+  onSave: (next: string) => void;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState(initial);
+  const trimmed = text.trim();
+
+  return (
+    // The card is click-to-reveal-in-editor; keep those clicks off the form.
+    <div onClick={(e) => e.stopPropagation()} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+      <textarea
+        className="input"
+        value={text}
+        autoFocus
+        rows={2}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            if (trimmed) onSave(trimmed);
+          } else if (e.key === "Escape") {
+            onCancel();
+          }
+        }}
+        style={{
+          fontSize,
+          padding: "6px 8px",
+          lineHeight: 1.45,
+          fontFamily: "inherit",
+          resize: "vertical",
+          width: "100%",
+        }}
+      />
+      <div style={{ display: "flex", gap: 5, justifyContent: "flex-end" }}>
+        <button className="btn sm" onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          className="btn sm accent"
+          disabled={!trimmed || trimmed === initial}
+          onClick={() => onSave(trimmed)}
+        >
+          Save
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -252,6 +355,7 @@ function CommentCard({
   onResolve,
   onReply,
   onDelete,
+  onEdit,
   onAskAI,
   onFixAI,
   aiDisabled,
@@ -265,6 +369,7 @@ function CommentCard({
   onResolve: (id: string, resolved: boolean) => void;
   onReply: () => void;
   onDelete: (id: string) => void;
+  onEdit: (id: string, content: string) => void;
   onAskAI: (c: Comment) => void;
   onFixAI: (c: Comment) => void;
   // External role/plan gate for the per-comment AI buttons. When true,
@@ -274,6 +379,9 @@ function CommentCard({
 }) {
   const color = nameToColor(comment.userName);
   const initials = (comment.userName || "?").slice(0, 2).toUpperCase();
+  // Which body is in edit mode — the thread root (comment.id) or one reply id.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const isMine = currentUserId === comment.userId;
 
   return (
     <div
@@ -354,15 +462,27 @@ function CommentCard({
             </button>
           </>
         )}
-        {currentUserId === comment.userId && (
-          <button
-            className="btn icon ghost sm"
-            onClick={(e) => { e.stopPropagation(); onDelete(comment.id); }}
-            title="Delete comment"
-            style={{ color: "var(--err)" }}
-          >
-            <Trash2 size={13} />
-          </button>
+        {isMine && (
+          <>
+            <button
+              className="btn icon ghost sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditingId(editingId === comment.id ? null : comment.id);
+              }}
+              title="Edit comment"
+            >
+              <Pencil size={13} />
+            </button>
+            <button
+              className="btn icon ghost sm"
+              onClick={(e) => { e.stopPropagation(); onDelete(comment.id); }}
+              title="Delete comment"
+              style={{ color: "var(--err)" }}
+            >
+              <Trash2 size={13} />
+            </button>
+          </>
         )}
         <button
           className="btn icon ghost sm"
@@ -375,9 +495,13 @@ function CommentCard({
       </div>
 
       {/* Body */}
-      <div style={{ fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5 }}>
-        {comment.content}
-      </div>
+      <CommentBody
+        content={comment.content}
+        editing={editingId === comment.id}
+        fontSize={12.5}
+        onSave={(next) => { onEdit(comment.id, next); setEditingId(null); }}
+        onCancel={() => setEditingId(null)}
+      />
 
       {/* Replies */}
       {comment.replies.length > 0 && (
@@ -395,7 +519,7 @@ function CommentCard({
             const rColor = nameToColor(r.userName);
             const rInitials = (r.userName || "?").slice(0, 2).toUpperCase();
             return (
-              <div key={i} style={{ display: "flex", gap: 7 }}>
+              <div key={r.id || i} style={{ display: "flex", gap: 7 }}>
                 <div
                   style={{
                     width: 18,
@@ -413,11 +537,30 @@ function CommentCard({
                   {rInitials}
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 10.5, color: "var(--ink-3)" }}>
+                  <div style={{ fontSize: 10.5, color: "var(--ink-3)", display: "flex", alignItems: "center", gap: 4 }}>
                     <span style={{ fontWeight: 600, color: "var(--ink-2)" }}>{r.userName}</span>
                     {" · "}{timeAgo(r.createdAt)}
+                    {currentUserId === r.userId && (
+                      <button
+                        className="btn icon ghost sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingId(editingId === r.id ? null : r.id);
+                        }}
+                        title="Edit reply"
+                        style={{ marginLeft: "auto" }}
+                      >
+                        <Pencil size={11} />
+                      </button>
+                    )}
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--ink-2)", lineHeight: 1.4 }}>{r.content}</div>
+                  <CommentBody
+                    content={r.content}
+                    editing={editingId === r.id}
+                    fontSize={12}
+                    onSave={(next) => { onEdit(r.id, next); setEditingId(null); }}
+                    onCancel={() => setEditingId(null)}
+                  />
                 </div>
               </div>
             );

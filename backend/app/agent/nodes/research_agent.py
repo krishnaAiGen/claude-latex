@@ -80,6 +80,15 @@ _rlog_ctx: ContextVar[ResearchLogger | None] = ContextVar("research_rlog", defau
 # to route the search. A ContextVar so concurrent users' runs stay isolated.
 _data_source_ctx: ContextVar[str] = ContextVar("research_data_source", default="papers")
 
+
+def _noun(n: int = 2) -> str:
+    """User-facing noun for what this run collects — "patent(s)" in patent mode,
+    "paper(s)" otherwise. Streaming status text only; DB columns, tool schemas and
+    model-facing wording stay "paper" everywhere."""
+    base = "patent" if _data_source_ctx.get() == "patent" else "paper"
+    return base if n == 1 else base + "s"
+
+
 import asyncio as _asyncio
 
 
@@ -748,7 +757,7 @@ async def _run_search_task(
         papers = _merge_dedup_papers(ss_papers, oa_papers)
     _search_secs = time.monotonic() - _t_search
     if not papers:
-        await _send_status("Search", "No papers found", "var(--err)")
+        await _send_status("Search", f"No {_noun()} found", "var(--err)")
         return {"indexed": 0, "total_found": 0, "papers": [],
                 "message": "No papers found. Try different keywords."}
 
@@ -779,12 +788,12 @@ async def _run_search_task(
     already_have = len(papers) - len(new_papers)
 
     if not new_papers:
-        await _send_status("Indexed", f"All {len(papers)} papers already in collection", "var(--ok)")
+        await _send_status("Indexed", f"All {len(papers)} {_noun(len(papers))} already in collection", "var(--ok)")
         return {"indexed": 0, "total_found": len(papers), "already_indexed": already_have,
                 "message": "All found papers are already in your collection.", "papers": [],
                 "budget_hit": _session_indexed_count.get(_rk(pid), 0) >= settings.research_paper_budget}
 
-    await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
+    await _send_status("Found", f"Found {len(papers)} {_noun(len(papers))} ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
 
     # Build RAW rows — venue metrics (sjr/h_index/sjr_quartile/publisher/
     # paper_type/core_rank) are left None and backfilled asynchronously AFTER
@@ -861,7 +870,7 @@ async def _run_search_task(
         # detached lifecycle as venue enrichment, off the answer critical path.
         _spawn_embed(pid, [str(r["id"]) for r in raw_rows])
 
-    await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
+    await _send_status("Indexed", f"Added {indexed} new {_noun(indexed)} to collection", "var(--ok)")
     if (rlog := _rlog_ctx.get()):
         rlog.log_search(query, len(papers))
         rlog.log_index(indexed, len(papers) - indexed)
@@ -1188,7 +1197,7 @@ async def search_collection(query: str, top_k: int = 5) -> str:
     if matches:
         await _send_status(
             "Collection",
-            f"{len(matches)} relevant paper(s) in collection (coverage: {coverage})",
+            f"{len(matches)} relevant {_noun(1)}(s) in collection (coverage: {coverage})",
             "var(--accent-2)",
         )
     return json.dumps({"query": query, "coverage": coverage,
@@ -1310,7 +1319,7 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
                 matched.append((row[0], row[1]))
 
     if not matched:
-        await _send_status("Removed", "Removed 0 papers", "var(--ok)")
+        await _send_status("Removed", f"Removed 0 {_noun()}", "var(--ok)")
         return json.dumps({"removed": 0, "titles": []})
 
     # Stage 2 — sort by id (stringified UUID) so concurrent callers acquire
@@ -1326,7 +1335,7 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
             await db.commit()
 
     await with_deadlock_retry(_do_delete)
-    await _send_status("Removed", f"Removed {len(titles)} papers", "var(--ok)")
+    await _send_status("Removed", f"Removed {len(titles)} {_noun(len(titles))}", "var(--ok)")
     return json.dumps({"removed": len(titles), "titles": titles})
 
 
@@ -1860,14 +1869,14 @@ async def _compiler_pause_card(
         )
     )
     pause_msg = (
-        f"⏸ **Paused — reached {settings.research_paper_budget}-paper budget. "
-        f"Collected {total} papers.**\n\n"
+        f"⏸ **Paused — reached {settings.research_paper_budget}-{_noun(1)} budget. "
+        f"Collected {total} {_noun(total)}.**\n\n"
         f"**Venues:** {top_venues}\n\n"
         f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
-        f"**Top papers:**\n{paper_lines}\n\n"
+        f"**Top {_noun()}:**\n{paper_lines}\n\n"
         f"Would you like me to:\n"
         f"**A)** Write the analysis / insights from what I have now\n"
-        f"**B)** Continue searching for more papers"
+        f"**B)** Continue searching for more {_noun()}"
     )
     try:
         from app.routers.ws import ws_ctx
@@ -2044,7 +2053,7 @@ async def _run_research_compiler(
             await _send_status(
                 "Joining",
                 f"Evaluating coverage of {len(per_task)} searches "
-                f"({_session_indexed_count.get(_rk(project_id), 0)} papers so far)...",
+                f"({_session_indexed_count.get(_rk(project_id), 0)} {_noun()} so far)...",
                 "var(--accent-2)",
             )
             decision = await _join_decision(spec, per_task, cos_by_n, all_summaries, planner_model)
@@ -2073,7 +2082,7 @@ async def _run_research_compiler(
     rlog.log_phase("select", planner_model, details=f"selected={len(selected)}/{len(all_summaries)}")
     await _send_status(
         "Selecting",
-        f"Selected {len(selected)} of {len(all_summaries)} papers for the answer...",
+        f"Selected {len(selected)} of {len(all_summaries)} {_noun(len(all_summaries))} for the answer...",
         "var(--accent-2)",
     )
 
@@ -2099,7 +2108,7 @@ async def _run_research_compiler(
     # silent gap while the write happens.
     await _send_status(
         "Synthesis",
-        f"Writing the analysis from {len(selected)} papers...",
+        f"Writing the analysis from {len(selected)} {_noun(len(selected))}...",
         "var(--accent-2)",
     )
     if is_hybrid:
@@ -2515,20 +2524,20 @@ async def run_research_agent(
 
             if is_budget_exceeded:
                 header = (
-                    f"⏸ **Paused — reached {settings.research_paper_budget}-paper budget. "
-                    f"Collected {total} papers.**"
+                    f"⏸ **Paused — reached {settings.research_paper_budget}-{_noun(1)} budget. "
+                    f"Collected {total} {_noun(total)}.**"
                 )
             else:
-                header = f"⏸ **Paused — collected {total} papers so far.**"
+                header = f"⏸ **Paused — collected {total} {_noun(total)} so far.**"
 
             pause_msg = (
                 f"{header}\n\n"
                 f"**Venues:** {top_venues}\n\n"
                 f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
-                f"**Top papers:**\n{paper_lines}\n\n"
+                f"**Top {_noun()}:**\n{paper_lines}\n\n"
                 f"Would you like me to:\n"
                 f"**A)** Write the analysis / insights from what I have now\n"
-                f"**B)** Continue searching for more papers"
+                f"**B)** Continue searching for more {_noun()}"
             )
             if ws:
                 try:

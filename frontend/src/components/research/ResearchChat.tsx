@@ -319,6 +319,9 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   // Any non-default setting active → surface a dot on the collapsed Config button
   // so hidden state (High effort / Patent source) stays discoverable.
   const configDirty = isDeepResearch || researchDataSource !== "papers";
+  // What this run collects, for user-facing copy — the backend's streaming status
+  // text switches the same way (see _noun in research_agent.py).
+  const itemNoun = researchDataSource === "patent" ? "patents" : "papers";
 
   const mdComponents = useMemo(
     () => makeMdComponents(onCitationClick, onSourceClick),
@@ -799,7 +802,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                       <button
                         onClick={handlePauseAnswer}
                         disabled={isResearchProcessing}
-                        title="Write the analysis from the papers already collected — no further searching"
+                        title={`Write the analysis from the ${itemNoun} already collected — no further searching`}
                         className="btn sm accent"
                         style={{ padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: 5 }}
                       >
@@ -808,7 +811,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                       <button
                         onClick={handlePauseContinue}
                         disabled={isResearchProcessing}
-                        title="Keep searching for more papers"
+                        title={`Keep searching for more ${itemNoun}`}
                         className="btn sm"
                         style={{ padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: 5 }}
                       >
