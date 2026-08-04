@@ -1,11 +1,12 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from "react";
-import { ZoomIn, ZoomOut, FileCode, Copy, Check, Sparkles, Wand2 } from "lucide-react";
+import { ZoomIn, ZoomOut, FileCode, Copy, Check, Sparkles, Wand2, AlertTriangle, X } from "lucide-react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import { useEditorStore } from "@/store/editorStore";
+import { useEntitlements } from "@/hooks/useEntitlements";
 import { getToken } from "@/lib/auth";
 import { expandWithContext, expandWithOffsets } from "@/lib/selectionContext";
 import { startParaphrase } from "@/lib/paraphrase";
@@ -255,7 +256,16 @@ function revealSourceFromSelection(text: string, sentence: string): void {
 }
 
 export default function PdfPreviewPanel() {
-  const { pdfUrl, pdfTimestamp, compilationStatus, myRole, setPdfUrl, paraphraserEnabled } = useEditorStore();
+  const { pdfUrl, pdfTimestamp, compilationStatus, compilationErrors, myRole, setPdfUrl, paraphraserEnabled } = useEditorStore();
+  const { canUseAI } = useEntitlements();
+  // Dismissal is keyed on the error list's identity, not a boolean reset in an
+  // effect: the store hands us a new array per compile, so the next failure
+  // shows the banner again even if the user dismissed the previous one.
+  const [dismissedFor, setDismissedFor] = useState<typeof compilationErrors | null>(null);
+  const showCompileError =
+    compilationStatus === "error" &&
+    compilationErrors.length > 0 &&
+    dismissedFor !== compilationErrors;
   const [numPages, setNumPages] = useState(0);
   const [zoom, setZoom] = useState(1.0);
   const [renderZoom, setRenderZoom] = useState(1.0);
@@ -563,6 +573,86 @@ export default function PdfPreviewPanel() {
         </div>
       </div>
 
+      {/* Compile-failure banner. Lives here, directly above the preview, because
+          this is where the eye goes after hitting Compile — the status bar's
+          12px "N errors" line at the very bottom of the window was missable,
+          and latexmk -f often still emits a stale/partial PDF, so the preview
+          alone looks like the build succeeded. */}
+      {showCompileError && (
+        <div
+          className="animate-slideDown"
+          style={{
+            borderTop: "1px solid color-mix(in oklab, var(--err) 35%, var(--rule))",
+            borderBottom: "2px solid var(--err)",
+            background: "color-mix(in oklab, var(--err) 10%, var(--bg-2))",
+            padding: "8px 12px",
+            flexShrink: 0,
+            maxHeight: 168,
+            overflowY: "auto",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 5 }}>
+            <AlertTriangle size={14} style={{ color: "var(--err)", flexShrink: 0 }} />
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: "var(--err)" }}>
+              Compilation failed — {compilationErrors.length} error
+              {compilationErrors.length !== 1 ? "s" : ""}
+            </span>
+            <div style={{ flex: 1 }} />
+            <button
+              className="btn sm"
+              disabled={!canUseAI}
+              onClick={() => {
+                const errorText = compilationErrors
+                  .map((e) => `${e.line ? `Line ${e.line}: ` : ""}${e.message}`)
+                  .join("\n");
+                window.dispatchEvent(
+                  new CustomEvent("fix-compilation-errors", {
+                    detail: {
+                      message: `Fix these LaTeX compilation errors in my document:\n\n${errorText}\n\nPlease identify the issues and provide the corrected LaTeX code.`,
+                    },
+                  }),
+                );
+              }}
+              style={{ gap: 4, fontSize: 11, padding: "2px 8px" }}
+            >
+              <Sparkles size={11} /> Fix with AI
+            </button>
+            <button
+              className="btn ghost icon sm"
+              title="Dismiss until the next compile"
+              onClick={() => setDismissedFor(compilationErrors)}
+              style={{ color: "var(--ink-3)" }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+          {/* First few errors inline. The rest stay in the status-bar panel —
+              LaTeX cascades, and the first error is nearly always the real one. */}
+          {compilationErrors.slice(0, 4).map((err, i) => (
+            <div
+              key={i}
+              style={{
+                fontSize: 11.5,
+                fontFamily: "var(--font-mono)",
+                color: "var(--ink)",
+                padding: "2px 0 2px 21px",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {err.line && (
+                <span style={{ color: "var(--err)", fontWeight: 600 }}>Line {err.line}: </span>
+              )}
+              {err.message}
+            </div>
+          ))}
+          {compilationErrors.length > 4 && (
+            <div style={{ fontSize: 11, color: "var(--ink-3)", padding: "3px 0 0 21px" }}>
+              +{compilationErrors.length - 4} more — see the status bar below.
+            </div>
+          )}
+        </div>
+      )}
+
       {/* PDF Content */}
       <div
         ref={containerRef}
@@ -593,6 +683,9 @@ export default function PdfPreviewPanel() {
             <p className="text-sm text-center" style={{ color: "var(--ink-3)" }}>
               {myRole === "commenter" || myRole === "viewer"
                 ? "No compiled PDF yet — waiting for the owner to compile."
+                : compilationStatus === "error"
+                // Don't say "click Compile" when they just did and it failed.
+                ? "No PDF produced — fix the errors above and compile again."
                 : "Click “Compile” to generate PDF"}
             </p>
           </div>
