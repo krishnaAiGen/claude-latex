@@ -18,6 +18,7 @@ callback rather than by yielding, so the same coroutine serves a socket handler
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Awaitable, Callable
 
@@ -215,6 +216,77 @@ def _dedupe_key(paper_id: str, chunk: dict) -> tuple:
     return (paper_id, chunk.get("name", ""), (chunk.get("text") or "")[:120])
 
 
+# ── Per-turn retrieval budget ────────────────────────────────────────────────
+#
+# Characters of retrieved passage text spent per turn, keyed by run. Module-level
+# for the same reason as research_agent's _citation_registry: a LangChain tool
+# returns a string and has no other channel to carry state across calls, and this
+# must survive an interrupt/resume within one turn.
+#
+# It exists because of how a ReAct loop bills. Every LLM call re-sends the entire
+# message list, and no node trims history, so the k-th read is still being paid
+# for on call 40. Capping *content per turn* rather than calls per turn is what
+# bounds that: accumulated passages can never exceed the budget, so the cumulative
+# cost is (calls × budget) instead of (calls² / 2 × payload).
+_turn_spend: dict[str, int] = {}
+
+# Serialized bytes a chunk carries beyond its text — UUID, title, section, page
+# span, sub-question, JSON punctuation. Measured at ~310; used only to size the
+# per-call floor and the "reads remaining" estimate, never to charge (that uses
+# the real serialized length).
+_CHUNK_META_CHARS = 310
+
+
+def _paper_cost() -> int:
+    """Serialized cost of reading one paper to its per-paper cap."""
+    return settings.deep_read_chunks_per_paper * (settings.deep_read_chunk_chars + _CHUNK_META_CHARS)
+
+
+def reset_turn_budget(key: str | None) -> None:
+    """Start a fresh turn. Called from the run-completion / run-start hooks that
+    already mark a turn boundary — approval.clear_resolved (writing) and
+    _reset_citation_registry (research) — never from a node, which re-runs on
+    every interrupt resume and would hand out an unlimited budget."""
+    if key:
+        _turn_spend.pop(key, None)
+
+
+def turn_budget_remaining(key: str | None) -> int:
+    """Characters of passage text still available this turn."""
+    if not key:
+        return settings.deep_read_turn_char_budget
+    return max(0, settings.deep_read_turn_char_budget - _turn_spend.get(key, 0))
+
+
+def _charge_turn_budget(key: str | None, chars: int) -> None:
+    if key:
+        _turn_spend[key] = _turn_spend.get(key, 0) + chars
+
+
+def budget_note(key: str | None) -> str:
+    """The sentence appended to a tool result telling the model what it has left.
+
+    Deliberately in the tool RESULT rather than the system prompt: a number in the
+    prompt is stale the moment it is written, costs tokens on every one of the
+    loop's re-sends, and asks the model to track spend by arithmetic across dozens
+    of steps. Here it is computed at call time, costs nothing extra, and arrives
+    exactly when the next read is being decided.
+    """
+    left = turn_budget_remaining(key)
+    if left <= 0:
+        return (
+            " That was the last passage budget available this turn — further reads will "
+            "return nothing. Write the answer from what you already have, and say plainly "
+            "where the detail is only abstract-level. Do NOT fill gaps from memory."
+        )
+    papers = max(1, left // max(1, _paper_cost()))
+    return (
+        f" About {papers} more paper(s) can be read this turn. Reading is ordered by "
+        "relevance to what you asked for, so name the papers that matter most to the "
+        "claim you are making rather than reading broadly and hoping."
+    )
+
+
 async def deep_read_papers(
     papers: list[ResearchPaper],
     task: str,
@@ -223,6 +295,7 @@ async def deep_read_papers(
     questions: list[str] | None = None,
     max_papers: int | None = None,
     on_step: StepFn | None = None,
+    budget_key: str | None = None,
 ) -> dict:
     """Read INSIDE several papers to serve one task.
 
@@ -240,8 +313,16 @@ async def deep_read_papers(
     path). The agent already has every abstract from the collection; the entire
     point of a deep read is the material the abstract doesn't cover.
 
-    Returns ``{questions, papers_read, skipped, chunks}``. Never raises for a
-    single bad paper — that paper lands in `skipped` with a reason.
+    Budget is a three-tier cascade (see config): `chunks_per_query` bounds one
+    retrieval, `chunks_per_paper` bounds a paper across all its sub-questions, and
+    the call cap scales with the number of papers actually read rather than being
+    a flat constant — so a single attached PDF gets a real read instead of the
+    per-paper share of a pool-sized ceiling. `budget_key` adds the fourth bound,
+    across every call in the turn.
+
+    Returns ``{questions, papers_read, skipped, chunks, budget_remaining,
+    budget_exhausted}``. Never raises for a single bad paper — that paper lands in
+    `skipped` with a reason.
     """
     step = on_step or _noop_step
     limit = max(1, min(max_papers or settings.deep_read_max_papers, settings.deep_read_max_papers))
@@ -252,7 +333,20 @@ async def deep_read_papers(
         for p in papers if not is_readable(p)
     ]
     if not readable:
-        return {"questions": [], "papers_read": [], "skipped": skipped, "chunks": []}
+        return {"questions": [], "papers_read": [], "skipped": skipped, "chunks": [],
+                "budget_remaining": turn_budget_remaining(budget_key), "budget_exhausted": False}
+
+    # Turn budget checked BEFORE any work: indexing a paper is an embedding call
+    # per paper, and there is no point paying for one whose passages can't be
+    # returned. An exhausted budget is reported as such rather than as an empty
+    # result, so the model can tell "ran out" from "nothing relevant exists" —
+    # confusing the two is what drives it to fill the gap from memory.
+    remaining = turn_budget_remaining(budget_key)
+    if remaining <= 0:
+        return {
+            "questions": [], "papers_read": [], "skipped": skipped, "chunks": [],
+            "budget_remaining": 0, "budget_exhausted": True,
+        }
 
     # Prefer already-indexed papers when trimming to the cap: they cost nothing to
     # read, so a call that must drop papers should drop the expensive ones.
@@ -304,37 +398,60 @@ async def deep_read_papers(
         payload, _ = result
         papers_read.append({"id": str(paper.id), "title": paper.title})
 
+        # Tier 2. Round-robin over questions rather than draining question 1 first,
+        # so the per-paper cap is spent evenly across what was asked instead of
+        # letting the first sub-question consume the whole paper's allowance.
+        per_question: list[list[dict]] = []
         for question, qvec in zip(questions, question_vectors):
             _, candidates = await asyncio.to_thread(
                 retrieve_sections, payload, qvec, question, None,
-                settings.deep_read_chunks_per_paper,
+                settings.deep_read_chunks_per_query,   # tier 1
             )
-            for chunk in candidates:
+            per_question.append([{**c, "_question": question} for c in candidates])
+
+        taken = 0
+        for rank in range(settings.deep_read_chunks_per_query):
+            if taken >= settings.deep_read_chunks_per_paper:
+                break
+            for candidates in per_question:
+                if taken >= settings.deep_read_chunks_per_paper:
+                    break
+                if rank >= len(candidates):
+                    continue
+                chunk = candidates[rank]
                 key = _dedupe_key(str(paper.id), chunk)
                 if key in seen:
                     continue
                 seen.add(key)
                 pool.append({**chunk, "_paper_id": str(paper.id),
-                             "_paper_title": paper.title, "_question": question})
+                             "_paper_title": paper.title})
+                taken += 1
 
     if not pool:
         return {"questions": questions, "papers_read": papers_read,
-                "skipped": skipped, "chunks": []}
+                "skipped": skipped, "chunks": [],
+                "budget_remaining": remaining, "budget_exhausted": False}
+
+    # Tier 3. Scales with the papers actually read instead of a flat constant: 12
+    # was the right ceiling for a 5-paper pool and the wrong one for a single
+    # attached PDF, which used to compete for a budget meant to be split five ways.
+    call_cap = min(settings.deep_read_max_chunks,
+                   settings.deep_read_chunks_per_paper * max(1, len(papers_read)))
 
     # ONE rerank over the merged pool, scored against the task rather than any
     # single sub-question — the task is what the caller is actually serving, and
     # per-question reranking would be one hosted call per question per paper.
-    if settings.rerank_enabled and settings.rerank_api_key and len(pool) > settings.deep_read_max_chunks:
+    if settings.rerank_enabled and settings.rerank_api_key and len(pool) > call_cap:
         await step("Reranking", f"Scoring {len(pool)} passages against the task…", "var(--accent-2)")
         try:
-            pool = await rerank_chunks(task, pool, settings.deep_read_max_chunks)
+            pool = await rerank_chunks(task, pool, call_cap)
         except Exception as e:
             logger.warning("[deep-read] rerank failed, using hybrid order: %r", e)
-            pool = pool[: settings.deep_read_max_chunks]
+            pool = pool[:call_cap]
     else:
-        pool = pool[: settings.deep_read_max_chunks]
+        pool = pool[:call_cap]
 
-    chunks = [
+    built = [
         {
             "paper_id": c["_paper_id"],
             "paper_title": c["_paper_title"],
@@ -345,13 +462,46 @@ async def deep_read_papers(
         }
         for c in pool
     ]
+
+    # Tier 4. Trim to what this call may take, highest-ranked first, so a
+    # partially-funded read returns its best passages rather than failing whole.
+    #
+    # Two bounds apply. `remaining` is the turn's; `allowance` reserves room for
+    # the reads that come after this one — without it the first broad call can
+    # swallow the turn and every follow-up comes back empty, which is exactly when
+    # a model starts answering from memory. Floored at one paper's worth so a late
+    # call is never too small to be worth making.
+    allowance = min(remaining,
+                    max(_paper_cost(), int(remaining * settings.deep_read_call_budget_fraction)))
+
+    kept: list[dict] = []
+    spent = 0
+    for c in built:
+        # Charge the SERIALIZED chunk: the UUID, title, section, page span and
+        # sub-question are ~11% of what actually goes on the wire, and metering
+        # only `text` understated every read by that much.
+        size = len(json.dumps(c))
+        # Always keep at least one passage: a read that indexed a paper and paid
+        # for a rerank should never come back empty over a few hundred characters.
+        if kept and spent + size > allowance:
+            break
+        kept.append(c)
+        spent += size
+    truncated_by_budget = len(kept) < len(built)
+    chunks = kept
+    _charge_turn_budget(budget_key, spent)
     await step("Read", f"{len(chunks)} passage(s) from {len(papers_read)} paper(s)", "var(--ok)")
     logger.info(
-        "[deep-read] task=%r papers=%d questions=%d pool=%d returned=%d",
+        "[deep-read] task=%r papers=%d questions=%d pool=%d returned=%d "
+        "cap=%d spent=%d left=%d%s",
         task[:120], len(papers_read), len(questions), len(seen), len(chunks),
+        call_cap, spent, turn_budget_remaining(budget_key),
+        " TRUNCATED-BY-BUDGET" if truncated_by_budget else "",
     )
     return {"questions": questions, "papers_read": papers_read,
-            "skipped": skipped, "chunks": chunks}
+            "skipped": skipped, "chunks": chunks,
+            "budget_remaining": turn_budget_remaining(budget_key),
+            "budget_exhausted": truncated_by_budget}
 
 
 async def stream_steps(coro):

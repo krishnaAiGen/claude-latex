@@ -99,6 +99,13 @@ def clear_resolved(project_id: str) -> None:
     _resolved_edits.pop(project_id, None)
     _paraphrased_udiffs.pop(project_id, None)
     _rendered_images.pop(project_id, None)
+    # The writing-mode turn boundary for deep_read's retrieval budget too. It has
+    # to reset HERE and not in editor_agent: that node re-runs from the top on
+    # every Accept/Reject resume, so resetting there would refill the budget on
+    # each approval and make the per-turn cap unenforceable.
+    from app.services.deep_read import reset_turn_budget
+
+    reset_turn_budget(project_id)
 
 
 def stable_edit_id(tool_name: str, args: dict) -> str:

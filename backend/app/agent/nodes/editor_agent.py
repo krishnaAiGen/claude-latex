@@ -83,7 +83,9 @@ Reading inside papers (when deep_read is bound this turn):
 - get_papers returns ABSTRACTS. An abstract is enough to say a paper exists and what it claims — never enough to describe how its method works, what it was evaluated on, or what it scored.
 - Before writing anything substantive FROM a source — a related-work paragraph that compares approaches, a method description, slides about a paper, any specific number or dataset — call deep_read with a one-sentence description of what you are writing. It returns the papers' real passages with the bibkey to cite each one by.
 - Pick the IDs first (from the catalog or get_papers), then deep_read those. Don't deep_read the whole collection.
-- If deep_read returns nothing, or lists a paper as skipped, write at abstract level and say so. Never fill the gap from memory."""
+- If deep_read returns nothing, or lists a paper as skipped, write at abstract level and say so. Never fill the gap from memory.
+- Reading is BUDGETED per turn, and every result tells you what remains. Spend it on few, well-aimed reads. When a result says the budget is spent, write from what you have — do not retry it, and do not fill the gap from memory.
+- An ATTACHED PDF arrives as passages already retrieved for this request, at the end of this message. Those are the paper's real text; write from them directly. Only deep_read the attachment if you need something the passages plainly don't cover."""
 
 _COLLECTION_NOTE = (
     "Citation corpus: the user referenced specific collection(s) via /research/.... The "

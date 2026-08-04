@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 
 import app.agent.graph as agent_module
+from app.agent.attachments import prepare_attachments
 from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
@@ -29,6 +30,7 @@ from app.services.collab_session import (
     COLLAB_KINDS,
 )
 from app.services.collaboration import get_member_role
+from app.services.deep_read import reset_turn_budget
 from app.services.diff import compute_diff
 from app.utils.slug import slugify
 from app.config import settings
@@ -1094,6 +1096,22 @@ async def websocket_endpoint(
             # thread_id below. Setting them to None would overwrite the checkpoint
             # because only `messages` has a reducer in AgentState — every other
             # field uses the default LastValue reducer.
+            # Turn start is the only boundary EVERY turn crosses. approval's
+            # clear_resolved() also resets this, but it only runs when the turn
+            # reached editor_agent — a turn routed to answer_question/modify_latex
+            # would otherwise leak its spend forward and drain the project's budget.
+            # Resumes don't come through here (they use the edit_decision handler),
+            # so this stays once-per-turn rather than once-per-approval.
+            reset_turn_budget(project_id)
+
+            # Retrieve inside any ingested PDF attachment ONCE, here, against what
+            # the user actually asked. Every node then reads passages out of
+            # checkpointed state, so the single-shot nodes benefit without needing
+            # deep_read bound, and interrupt resumes replay identical prompts.
+            prepared_attachments = await prepare_attachments(
+                context.get("attachments"), content, budget_key=project_id,
+            )
+
             initial_state: dict = {
                 # Per-turn inputs (must update each turn)
                 "messages": [HumanMessage(content=content)],
@@ -1114,7 +1132,7 @@ async def websocket_endpoint(
                 # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
                 "edit_mode": data.get("edit_mode") or "manual",
                 "reasoning": data.get("reasoning") or "hybrid",
-                "attachments": context.get("attachments") or None,
+                "attachments": prepared_attachments,
                 # Plan gate for generate_figure, resolved here (the node has no DB).
                 "can_generate_images": entitlements.has_feature(caller_plan, "image_generation"),
                 "tool_shortcut": tool_shortcut,

@@ -762,6 +762,7 @@ async def deep_read(task: str, ids: list[str] | None = None) -> str:
     """
     from app.db import AsyncSessionLocal
     from app.models.research import ResearchPaper
+    from app.services import deep_read as _dr
     from app.services.deep_read import deep_read_papers
     from sqlalchemy import select
 
@@ -793,7 +794,11 @@ async def deep_read(task: str, ids: list[str] | None = None) -> str:
             return json.dumps({"chunks": [], "papers_read": [], "message": "Papers not found."})
 
         await _send_tool_status("Reading", f"Opening {len(rows)} paper(s)…", "var(--accent-2)")
-        result = await deep_read_papers(rows, task, db, on_step=_send_tool_status)
+        # Budget is keyed on the project, matching approval.clear_resolved() which
+        # resets it at the writing-mode turn boundary.
+        budget_key = _index_project_id_ctx.get()
+        result = await deep_read_papers(rows, task, db, on_step=_send_tool_status,
+                                        budget_key=budget_key)
 
     # Map back to the collection IDs and bibkeys the agent already cites with, so a
     # passage can be turned into a \cite without a second lookup.
@@ -815,14 +820,25 @@ async def deep_read(task: str, ids: list[str] | None = None) -> str:
         f"{len(result['chunks'])} passage(s) from {n_papers} paper(s)",
         "var(--ok)" if result["chunks"] else "var(--warn)",
     )
-    result["message"] = (
-        f"{len(result['chunks'])} passage(s) from {n_papers} paper(s). Write from THESE "
-        "passages — they are the paper's actual text. Cite with the bibkey given on each "
-        "passage. Anything not supported by a passage, you do not know."
-        if result["chunks"] else
-        "Nothing could be read (no PDF or stored text on these papers). Fall back to the "
-        "abstracts and say the detail is abstract-level."
-    )
+    if result["chunks"]:
+        result["message"] = (
+            f"{len(result['chunks'])} passage(s) from {n_papers} paper(s). Write from THESE "
+            "passages — they are the paper's actual text. Cite with the bibkey given on each "
+            "passage. Anything not supported by a passage, you do not know."
+        )
+    elif result.get("budget_exhausted"):
+        # "Ran out of budget" and "these papers don't cover it" call for opposite
+        # responses, so they must never look the same to the model.
+        result["message"] = (
+            "No passages returned — this turn's reading budget is spent, not because the "
+            "papers lack the answer."
+        )
+    else:
+        result["message"] = (
+            "Nothing could be read (no PDF or stored text on these papers). Fall back to the "
+            "abstracts and say the detail is abstract-level."
+        )
+    result["message"] += _dr.budget_note(budget_key)
     return json.dumps(result)
 
 

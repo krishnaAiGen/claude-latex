@@ -17,9 +17,12 @@ what the attachment is actually for.
 """
 from __future__ import annotations
 
+import logging
 import re
 
 from app.config import settings
+
+logger = logging.getLogger("agent.attachments")
 
 # A references/bibliography section is dead weight for drafting — it is often 15–25%
 # of an extracted paper and contributes nothing the model should be copying from.
@@ -87,22 +90,38 @@ _PDF_GUIDANCE = (
     "conclusion — one idea per frame, phrases rather than sentences."
 )
 
-# Shown instead of _PDF_GUIDANCE once the PDF is in the collection: the document
-# is reachable through deep_read, so it must NOT also be pasted in whole.
-_INGESTED_PDF_GUIDANCE = (
-    "The attached PDF is in this project's collection, so its full text is NOT "
-    "reproduced above — only an opening excerpt for orientation. Attaching a paper "
-    "and asking you to write from it IS the statement that its abstract is not "
-    "enough: call deep_read with a sentence describing what you are writing, and "
-    "work from the passages it returns. Do not describe the method, the results, "
-    "the datasets or any number from the excerpt alone. If you are asked to turn "
-    "it into slides, deep_read for motivation, method and results, then map each "
-    "onto its own frame — one idea per frame, phrases rather than sentences."
+# Shown when the PDF arrived as RETRIEVED PASSAGES rather than as raw text.
+_RETRIEVED_PDF_GUIDANCE = (
+    "The passages above were retrieved from the attached PDF against what you were "
+    "asked to do — they are the document's actual text, not a summary, and they are "
+    "what you should write from. They are not the whole paper: if you need something "
+    "they don't cover and deep_read is available to you this turn, call it with a "
+    "sentence describing what you are establishing. Never describe a method, result, "
+    "dataset or number that no passage supports. If you are asked to turn the paper "
+    "into slides, map the passages onto frames — motivation, method, results, "
+    "conclusion — one idea per frame, phrases rather than sentences."
 )
 
-# How much of an ingested PDF still ships inline. Enough to know what the paper is
-# and pick a deep_read task; far short of enough to write from.
-_ORIENTATION_CHARS = 1200
+
+def format_retrieved_block(att: dict) -> str | None:
+    """Render an attachment's pre-retrieved passages, or None if it has none.
+
+    The passages are put there by `prepare_attachments` once per turn and carried
+    in checkpointed state, so this stays a pure function of the attachment dict —
+    `_build_human_message` re-runs from the top on every interrupt resume and must
+    produce byte-identical output each time.
+    """
+    retrieved = att.get("retrieved") or []
+    if not retrieved:
+        return None
+    name = att.get("filename", "document")
+    title = att.get("paper_title") or name
+    header = f'Attached PDF ({name}) — "{title}". Passages retrieved for this request:'
+    body = "\n\n".join(
+        f"[{i} · {(c.get('section') or 'text').upper()}]\n{c.get('text', '')}"
+        for i, c in enumerate(retrieved, 1)
+    )
+    return f"{header}\n\n{body}"
 
 
 def format_attachment_blocks(attachments: list[dict] | None) -> list[str]:
@@ -119,26 +138,23 @@ def format_attachment_blocks(attachments: list[dict] | None) -> list[str]:
         return []
 
     blocks: list[str] = []
-    has_pdf = has_image = has_ingested = False
+    has_pdf = has_image = has_retrieved = False
 
     for att in attachments:
         kind = att.get("file_type")
         if kind == "pdf":
             name = att.get("filename", "document")
-            if att.get("paper_id"):
-                # In the collection → reachable via deep_read. Shipping the whole
-                # document here as well would re-bill ~20k tokens on every
-                # iteration of the ReAct loop, which is exactly what deep_read
-                # exists to avoid.
-                has_ingested = True
-                title = att.get("paper_title") or name
-                excerpt = (att.get("content") or "")[:_ORIENTATION_CHARS].strip()
-                blocks.append(
-                    f'Attached PDF ({name}) — in this project\'s collection as "{title}". '
-                    f"Read inside it with deep_read; the opening excerpt below is for "
-                    f"orientation only:\n```\n{excerpt}\n```"
-                )
+            # Retrieval is the intended path: passages selected against what the
+            # user actually asked, rather than the first N characters of the file.
+            block = format_retrieved_block(att)
+            if block is not None:
+                has_retrieved = True
+                blocks.append(block)
             else:
+                # Fallback, and the ONLY place raw document text still ships. A
+                # scanned PDF, a failed index or an embedding error must degrade to
+                # the old behaviour rather than to nothing — a silently empty
+                # attachment is worse than an untargeted one.
                 has_pdf = True
                 body = trim_pdf_text(att.get("content") or "")
                 blocks.append(f"Attached PDF ({name}):\n```\n{body}\n```")
@@ -149,13 +165,85 @@ def format_attachment_blocks(attachments: list[dict] | None) -> list[str]:
                 f"included with this message)"
             )
 
-    if has_ingested:
-        blocks.append(_INGESTED_PDF_GUIDANCE)
+    if has_retrieved:
+        blocks.append(_RETRIEVED_PDF_GUIDANCE)
     if has_pdf:
         blocks.append(_PDF_GUIDANCE)
     if has_image:
         blocks.append(_IMAGE_GUIDANCE)
     return blocks
+
+
+async def prepare_attachments(
+    attachments: list[dict] | None,
+    instruction: str,
+    *,
+    budget_key: str | None = None,
+) -> list[dict] | None:
+    """Retrieve inside each ingested PDF attachment, ONCE, before the graph runs.
+
+    This is the whole reason attachment handling can be retrieval-based on every
+    path, including the single-shot nodes (`answer_question`, `modify_latex`) that
+    have no `deep_read` tool bound: the passages are fetched here and travel in
+    the prompt as text, so no node needs a tool to benefit.
+
+    Called at the transport while building initial state, for three reasons:
+      - the user's instruction is the retrieval query, and it is known here;
+      - the result is checkpointed, so `_build_human_message` stays deterministic
+        across Accept/Reject resumes (it must be — the node re-runs from its top);
+      - it is one retrieval per turn, not one per loop iteration.
+
+    Best-effort throughout: any failure leaves the attachment untouched, and
+    `format_attachment_blocks` falls back to inline text.
+    """
+    attachments = attachments or []
+    targets = [a for a in attachments
+               if a.get("file_type") == "pdf" and a.get("paper_id")]
+    if not targets or not (instruction or "").strip():
+        return attachments or None
+
+    from uuid import UUID
+
+    from sqlalchemy import select
+
+    from app.db import AsyncSessionLocal
+    from app.models.research import ResearchPaper
+    from app.services.deep_read import deep_read_papers
+
+    out = list(attachments)
+    try:
+        ids = []
+        for a in targets:
+            try:
+                ids.append(UUID(str(a["paper_id"])))
+            except (ValueError, TypeError):
+                continue
+        if not ids:
+            return out
+
+        async with AsyncSessionLocal() as db:
+            rows = list((await db.execute(
+                select(ResearchPaper).where(ResearchPaper.id.in_(ids))
+            )).scalars().all())
+            if not rows:
+                return out
+            result = await deep_read_papers(
+                rows, instruction, db, max_papers=len(rows), budget_key=budget_key,
+            )
+
+        by_paper: dict[str, list[dict]] = {}
+        for c in result.get("chunks") or []:
+            by_paper.setdefault(str(c["paper_id"]), []).append(c)
+
+        for i, a in enumerate(out):
+            got = by_paper.get(str(a.get("paper_id") or ""))
+            if got:
+                out[i] = {**a, "retrieved": got}
+    except Exception:
+        logger.warning("attachment pre-retrieval failed; falling back to inline text",
+                       exc_info=True)
+        return attachments or None
+    return out
 
 
 def image_content_parts(attachments: list[dict] | None) -> list[dict]:

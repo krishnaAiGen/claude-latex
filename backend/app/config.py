@@ -264,14 +264,36 @@ class Settings(BaseSettings):
     research_answer_title_limit: int = 250  # cap titles shown to the filter (cosine-prefilter beyond this)
 
     # ── deep_read: retrieval INSIDE papers, for agents ───────────────────────
-    # Questions × papers multiplies retrievals, so both are capped. Questions are
-    # embedded in one batch and reranked once over merged candidates, so the cost
-    # that actually scales is the per-paper indexing on first read.
+    # Questions × papers multiplies retrievals, so the budget is a three-tier
+    # cascade that mirrors the retrieval loop itself:
+    #
+    #   per (paper × question)  → how deep one retrieval goes
+    #   per paper               → so one paper can't eat a whole multi-paper read
+    #   per call                → scales with paper count, not a flat constant
+    #   per turn                → total across EVERY deep_read call in one turn
+    #
+    # The per-turn tier is the structural one. A ReAct loop re-sends the whole
+    # message list on every LLM call, and nothing trims history, so N reads cost
+    # N(N+1)/2 × payload in cumulative input tokens. Bounding total retrieved
+    # content per turn turns that back into N × budget — linear, not quadratic.
+    # (Measured: 10 reads at the old caps ≈ 410k input tokens; 40 reads ≈ 5.3M.)
     deep_read_max_questions: int = 5
     deep_read_max_papers: int = 5          # papers deep-read in one tool call
-    deep_read_chunks_per_paper: int = 3    # chunks kept per paper after merge
-    deep_read_max_chunks: int = 12         # hard ceiling on chunks returned to the agent
-    deep_read_chunk_chars: int = 1600      # per-chunk truncation in the tool result
+    deep_read_chunks_per_query: int = 3    # retrieval depth per (paper × question)
+    deep_read_chunks_per_paper: int = 8    # cap per paper, summed across its questions
+    deep_read_max_chunks: int = 24         # hard ceiling; effective = per_paper × papers
+    deep_read_chunk_chars: int = 2400      # per-chunk truncation (~375 words)
+    # Measured with tiktoken: one chunk serializes to ~2710 chars ≈ 531 tokens, so
+    # this is ~50k tokens ≈ 11-12 papers read end to end — a real literature review,
+    # where 60k chars allowed only 3 papers and a single 5-paper call consumed 96%
+    # of the turn. Charged against the SERIALIZED chunk, not just its text, so the
+    # number means what it says (metadata is ~11% of a chunk and used to ride free).
+    deep_read_turn_char_budget: int = 250000
+    # No single call may take more than this share of what's LEFT, so an early
+    # broad read cannot starve the follow-ups. Decays naturally (40% of the
+    # remainder each time) and is floored at one paper, so a late call is never
+    # too small to be worth making.
+    deep_read_call_budget_fraction: float = 0.4
 
     # Chat attachments — how much extracted PDF text reaches the model. Was an
     # inline 8000 in three nodes, which kept ~9% of a real 88k-char paper and made

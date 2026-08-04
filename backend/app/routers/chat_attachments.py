@@ -1,6 +1,7 @@
 """Chat attachment upload endpoint — accepts PDF and images, stores in S3."""
 import asyncio
 import base64
+import logging
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from app.services.pdf_extract import extract_text_from_pdf
 from app.services.attachment_ingest import ingest_pdf_attachment
 
 router = APIRouter()
+logger = logging.getLogger("routers.chat_attachments")
 
 _ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
 _MAX_FILE_SIZE = 20 * 1024 * 1024  # 20MB
@@ -21,6 +23,36 @@ _MAX_FILE_SIZE = 20 * 1024 * 1024  # 20MB
 
 def _s3_key(project_id: str, attachment_id: str, filename: str) -> str:
     return f"chat_attachments/{project_id}/{attachment_id}_{filename}"
+
+
+async def _index_in_background(paper_id: str) -> None:
+    """Chunk + embed a freshly-ingested attachment, off the request path.
+
+    Uses its own session: the request's `db` is closed by the dependency as soon
+    as the response is returned, and this outlives it. Failure is silent by
+    design — the index rebuilds lazily on the first `deep_read`, so the worst case
+    is the latency this was meant to hide, not a broken attachment.
+    """
+    from uuid import UUID
+
+    from sqlalchemy import select
+
+    from app.db import AsyncSessionLocal
+    from app.models.research import ResearchPaper
+    from app.services.deep_read import load_payload, load_stored_text
+
+    try:
+        async with AsyncSessionLocal() as db:
+            paper = (await db.execute(
+                select(ResearchPaper).where(ResearchPaper.id == UUID(str(paper_id)))
+            )).scalar_one_or_none()
+            if paper is None or paper.sections_json:
+                return
+            stored = await load_stored_text(paper, db)
+            await load_payload(paper, db, stored_text=stored)
+        logger.info("[attachment-index] indexed %s", paper_id)
+    except Exception:
+        logger.warning("[attachment-index] failed for %s", paper_id, exc_info=True)
 
 
 @router.post("/projects/{project_id}/chat/attachment")
@@ -74,6 +106,14 @@ async def upload_chat_attachment(
         ingested = await ingest_pdf_attachment(
             project_id, pdf_bytes=raw_bytes, text=text_content, filename=filename, db=db,
         )
+
+        # Build the chunk index NOW, in the background. Retrieval is the only way
+        # an attached PDF reaches the model, and a first read costs one embedding
+        # pass over the whole document — a few seconds. Paying it here, while the
+        # user is still typing their message, makes it free; paying it on the first
+        # turn would stall every attach-and-ask before the first token.
+        if ingested and ingested.get("paper_id"):
+            asyncio.create_task(_index_in_background(ingested["paper_id"]))
 
         return {
             "attachment_id": attachment_id,

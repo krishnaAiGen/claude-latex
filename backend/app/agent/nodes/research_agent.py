@@ -215,6 +215,11 @@ _illustration_registry: dict[str, list[dict]] = {}
 def _reset_citation_registry(project_id: str) -> None:
     _citation_registry[_rk(project_id)] = {}
     _illustration_registry[_rk(project_id)] = []
+    # Same turn boundary for deep_read's retrieval budget — called once at the top
+    # of run_research_agent, which is exactly one research turn.
+    from app.services.deep_read import reset_turn_budget
+
+    reset_turn_budget(_rk(project_id))
 
 
 def _illustration_map(project_id: str) -> list[dict]:
@@ -1570,6 +1575,7 @@ async def deep_read(task: str, citations: list[int] | None = None) -> str:
             relevant readable papers in this chat be chosen.
     """
     from uuid import UUID
+    from app.services import deep_read as _dr
     from app.services.deep_read import deep_read_papers
 
     pid = _current_project_id_ctx.get()
@@ -1597,25 +1603,43 @@ async def deep_read(task: str, citations: list[int] | None = None) -> str:
             })
 
     q = select(ResearchPaper).where(ResearchPaper.project_id == pid, _conv_filter())
+    ranked: list[str] = []
     if wanted:
         q = q.where(ResearchPaper.id.in_(wanted))
     else:
-        # No explicit picks: only consider papers that CAN be read, newest-cited
-        # first, so the cap inside deep_read_papers doesn't spend itself on
-        # abstract-only rows.
+        # No explicit picks, so WE choose which papers get the budget — and the
+        # budget is small enough that the choice decides the answer's quality.
+        # Rank by relevance to the task (the same abstract-level semantic pass
+        # search_collection runs) instead of by pinned/citations: popularity is a
+        # property of the paper, relevance is a property of the question, and only
+        # the second predicts whether reading it will help.
+        try:
+            hits = await retrieve_from_collection(pid, task, settings.deep_read_max_papers)
+            ranked = [str(p["_db_id"]) for p in hits.get("papers", []) if p.get("_db_id")]
+        except (_asyncio.CancelledError, _AnswerNowRequested):
+            raise
+        except Exception:
+            logger.warning("deep_read relevance ranking failed; falling back to pinned/cited",
+                           exc_info=True)
         q = q.where(
             (ResearchPaper.has_pdf.is_(True)) | (ResearchPaper.full_text_source.isnot(None))
         ).order_by(ResearchPaper.pinned.desc(), ResearchPaper.citations.desc())
 
     async with AsyncSessionLocal() as db:
         rows = list((await db.execute(q)).scalars().all())
+        if ranked:
+            # Relevance order first, then the pinned/cited tail — so a collection
+            # whose abstracts don't match still gets read rather than skipped.
+            order = {pid_: i for i, pid_ in enumerate(ranked)}
+            rows.sort(key=lambda r: order.get(str(r.id), len(order)))
         if not rows:
             return json.dumps({
                 "chunks": [], "papers_read": [],
                 "message": "No paper in this chat has a PDF or stored text to read. Answer from "
                            "the abstracts and say the detail is abstract-level.",
             })
-        result = await deep_read_papers(rows, task, db, on_step=_send_status)
+        result = await deep_read_papers(rows, task, db, on_step=_send_status,
+                                        budget_key=_rk(pid))
 
     # Tag every passage with the [n] the rest of the answer cites by.
     for c in result["chunks"]:
@@ -1623,13 +1647,25 @@ async def deep_read(task: str, citations: list[int] | None = None) -> str:
         c["n"] = n
         c["cite_as"] = f"[{n}]" if n else None
 
-    result["message"] = (
-        f"{len(result['chunks'])} passage(s) from {len(result['papers_read'])} paper(s). These "
-        "are the papers' actual text — write from them and cite with the [n] on each passage. "
-        "Anything not supported by a passage, you do not know."
-        if result["chunks"] else
-        "Nothing could be read. Fall back to the abstracts and say the detail is abstract-level."
-    )
+    if result["chunks"]:
+        result["message"] = (
+            f"{len(result['chunks'])} passage(s) from {len(result['papers_read'])} paper(s). These "
+            "are the papers' actual text — write from them and cite with the [n] on each passage. "
+            "Anything not supported by a passage, you do not know."
+        )
+    elif result.get("budget_exhausted"):
+        # Distinct from "nothing found": the papers may well answer the question,
+        # there is simply no budget left to read them. Saying so is what stops the
+        # model retrying, or worse, answering from memory.
+        result["message"] = (
+            "No passages returned — this turn's reading budget is spent, not because the "
+            "papers lack the answer."
+        )
+    else:
+        result["message"] = (
+            "Nothing could be read. Fall back to the abstracts and say the detail is abstract-level."
+        )
+    result["message"] += _dr.budget_note(_rk(pid))
     if (rlog := _rlog_ctx.get()):
         rlog.log_phase(
             "deep_read", "retrieval",
@@ -1743,7 +1779,8 @@ READING INSIDE PAPERS — you have deep_read this run:
 - Before you write anything COMPARATIVE or SPECIFIC — how a method works, how two papers differ, what score was reported, what data was used — call deep_read with a one-sentence description of what you are establishing. It returns the papers' real passages, each tagged with its [n].
 - Triage cheaply first: search_collection to find WHICH papers matter, then deep_read on those [n] numbers. Don't deep_read the whole collection.
 - A literature review written only from abstracts is a list of claims. One written from deep_read passages can say how the work actually differs. Prefer the second.
-- If deep_read reports a paper was skipped, or returns nothing, say the detail is abstract-level. Never fill the gap by guessing what a paper contains."""
+- If deep_read reports a paper was skipped, or returns nothing, say the detail is abstract-level. Never fill the gap by guessing what a paper contains.
+- Reading is BUDGETED per turn, and each result tells you how much is left. Few well-aimed reads beat many broad ones: name the specific [n] numbers and describe one thing you are establishing. When a result says the budget is spent, stop reading and write — do not retry, and do not substitute memory for the passages you did not get."""
 
 # Bound ON TOP of TOOLS only when the run's data source is "patent" — in paper
 # mode the tool has nothing to act on, so keeping it out of the schema saves
