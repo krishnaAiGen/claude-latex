@@ -24,6 +24,7 @@ import re
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.prebuilt import create_react_agent
 
+from app.agent.attachments import format_attachment_blocks, image_content_parts
 from app.agent.state import AgentState
 from app.agent.tools import approval
 from app.agent.nodes.modify_latex import _build_llm
@@ -45,7 +46,9 @@ Tools:
 - create_file(path, content) — propose a brand-new file.
 - get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
 - collection_bibtex() — BibTeX for EVERY paper in the collection, for building references.bib.
+- deep_read(task, ids) — read INSIDE the collection's papers: real method, results and numbers, not just abstracts.
 - paper_search — search Semantic Scholar for REAL papers (only when it is bound this turn).
+- generate_figure(prompt, path, caption) — render an illustration and pause for Accept/Reject (only when it is bound this turn; see the image-generation rules below if so).
 Only the citation tools listed as available to you this turn exist — if a tool you want isn't bound, say so instead of calling it.
 
 How to work:
@@ -74,7 +77,13 @@ _ANTIHALLUCINATION = """Anti-hallucination (citations):
 - Never invent a bibkey from the user's text. A mention like /research/<name> is a POINTER to a collection, not a paper: if no catalog or tool result for it appears in this turn, the reference failed to resolve. Say exactly that and stop — do not cite, do not write a BibTeX entry, do not guess which paper was meant.
 - Every claim about a paper MUST come from the abstract returned by the search tool. Do not add details from training memory.
 - A paper with abstract_source "none", or metadata returned without an abstract: state only title/authors/year/venue, never its content.
-- Never fabricate numbers, datasets, results, hyperparameters, or experimental findings. When unsure, write less."""
+- Never fabricate numbers, datasets, results, hyperparameters, or experimental findings. When unsure, write less.
+
+Reading inside papers (when deep_read is bound this turn):
+- get_papers returns ABSTRACTS. An abstract is enough to say a paper exists and what it claims — never enough to describe how its method works, what it was evaluated on, or what it scored.
+- Before writing anything substantive FROM a source — a related-work paragraph that compares approaches, a method description, slides about a paper, any specific number or dataset — call deep_read with a one-sentence description of what you are writing. It returns the papers' real passages with the bibkey to cite each one by.
+- Pick the IDs first (from the catalog or get_papers), then deep_read those. Don't deep_read the whole collection.
+- If deep_read returns nothing, or lists a paper as skipped, write at abstract level and say so. Never fill the gap from memory."""
 
 _COLLECTION_NOTE = (
     "Citation corpus: the user referenced specific collection(s) via /research/.... The "
@@ -113,6 +122,7 @@ Tools:
 - list_project_files / read_section(path, title) / read_file(path) — read-only inspection.
 - edit_file(path, udiff) — propose a change to an EXISTING file as a unified diff.
 - create_file(path, content) — propose a brand-new file.
+- generate_figure(prompt, path, caption) — render an illustration and pause for Accept/Reject (only when it is bound this turn; see the image-generation rules below if so).
 
 How to work (AUTONOMOUS — batch everything):
 1. You are given an OUTLINE of main.tex below, plus (if relevant) the papers already found for you. Read only what you must to anchor your diff (prefer read_section over read_file).
@@ -156,7 +166,43 @@ _BEAMER_NOTE = """This document is a BEAMER SLIDE DECK, not a paper. Write for s
 - Never write paragraphs of prose into a frame.
 - Reveal progressively with \\pause or \\item<2->; emphasise with \\alert{}; box content with block / alertblock / examples; put side-by-side content in a columns environment.
 - A frame containing verbatim, lstlisting or minted MUST be declared \\begin{frame}[fragile]{Title} or the compile fails.
-- Titles come from \\frame{\\titlepage}, not \\maketitle. Don't use \\subsubsection in a deck."""
+- Titles come from \\frame{\\titlepage}, not \\maketitle. Don't use \\subsubsection in a deck.
+- Images belong on slides, and a visual usually beats four more bullets — but no figure environment and no \\caption in a deck. Put \\centering then \\includegraphics[width=0.8\\textwidth]{...} directly in the frame, and let the frame title do the captioning."""
+
+
+# Appended to the system prompt ONLY when the caller's plan includes image
+# generation (see editor_agent). The bulk of it is about restraint: an image model
+# will happily render a confident-looking "results chart" full of invented numbers,
+# and in an academic document that is fabrication, not decoration.
+_FIGURE_NOTE = """Image generation (generate_figure) is available to you this turn.
+
+generate_figure(prompt, path, caption) renders an image from a description and PAUSES for Accept/Reject, exactly like edit_file. Nothing is saved unless the user accepts.
+
+Use it ONLY for:
+- Conceptual or schematic illustrations (an idea, an architecture, a metaphor, a process at a glance).
+- Slide artwork, title-page imagery, decorative or sectional visuals.
+
+NEVER use it for:
+- Plots of data, charts, graphs, or anything with axes and numbers. Write those as TikZ/pgfplots so the numbers are real and the vectors stay sharp in print. An image model INVENTS plausible-looking data — in a paper that is fabricated evidence.
+- Figures depicting actual experimental results, measurements, or findings.
+- Precise technical diagrams where exact structure matters (circuits, chemical structures, UML, precise architecture block diagrams) — TikZ is correct and editable; a raster is neither.
+- Anything containing text you need to be exact. Image models misspell labels.
+If the user asks for a chart or a results figure, say plainly that you'll write it as TikZ/pgfplots instead, and do that.
+
+How to use it:
+1. Write `prompt` as a FULL visual description for an image model that cannot see your document — subject, composition, style ("clean vector illustration", "minimal line drawing on white"), and background. Do not just pass the user's words through.
+2. Pick `path` under figures/, e.g. figures/attention-overview.png.
+3. generate_figure and edit_file are BOTH mutating, and you may make only ONE mutating call per turn. So: generate the figure in this turn, and once it is accepted, insert it with edit_file in your NEXT turn. Do not try to do both at once.
+4. Insertion in a paper — wrap it properly, never a bare \\includegraphics:
+   \\begin{figure}[htbp]
+     \\centering
+     \\includegraphics[width=0.8\\textwidth]{figures/name.png}
+     \\caption{...}
+     \\label{fig:name}
+   \\end{figure}
+   and refer to it in the prose as Figure~\\ref{fig:name}.
+5. Insertion in a beamer deck — no figure environment; put \\centering + \\includegraphics[width=0.8\\textwidth]{...} straight inside the frame.
+6. The preamble must load graphicx. If \\usepackage{graphicx} is missing, add it in the same edit that inserts the image, or the document will not compile."""
 
 
 def _is_beamer(skeleton: str) -> bool:
@@ -340,17 +386,12 @@ def _build_human_message(state: AgentState, corpus_block: str, active_file: str)
 
     parts.append(f"Instruction: {state.get('user_instruction', '')}")
 
-    # Inject PDF attachment text so the loop can edit against the attached document.
-    # Reads only checkpointed state["attachments"], so the message stays deterministic
-    # across resumes (this node re-runs from the top on every Accept/Reject interrupt).
-    # Images are handled in editor_agent() as a multimodal HumanMessage. Mirrors the
-    # proven pattern in answer_question / modify_latex.
-    for att in (state.get("attachments") or []):
-        if att.get("file_type") == "pdf":
-            parts.append(
-                f"Attached PDF ({att.get('filename', 'document')}):\n"
-                f"```\n{att.get('content', '')[:8000]}\n```"
-            )
+    # Inject attachment text + the guidance on what to do with it. Reads only
+    # checkpointed state["attachments"], so the message stays deterministic across
+    # resumes (this node re-runs from the top on every Accept/Reject interrupt).
+    # Image BYTES ride along as multimodal parts in editor_agent(); what lands here
+    # is the marker plus the how-to-use note.
+    parts.extend(format_attachment_blocks(state.get("attachments")))
 
     return "\n\n".join(parts)
 
@@ -373,11 +414,8 @@ async def editor_agent(state: AgentState) -> dict:
     # (e.g. deepseek-v4-flash) reject image input with a 404 "No endpoints found that
     # support image input", so an image forces the whole loop onto a vision-capable
     # model. Gemini Flash supports both image input and tool-calling for the ReAct loop.
-    image_attachments = [
-        a for a in (state.get("attachments") or [])
-        if a.get("file_type") == "image" and a.get("content")
-    ]
-    model = settings.vision_model if image_attachments else (state.get("model") or settings.heavy_model)
+    image_parts = image_content_parts(state.get("attachments"))
+    model = settings.vision_model if image_parts else (state.get("model") or settings.heavy_model)
     # 3-state reasoning control. One model for the whole ReAct loop, so decide=True →
     # on/hybrid reason, off disables CoT for speed.
     from app.services.openrouter_extras import resolve_reasoning
@@ -411,7 +449,9 @@ async def editor_agent(state: AgentState) -> dict:
             corpus_block += "\n\n---"
             _ta._active_collection_ctx.set(pool)
             _ta._collection_widen_allowed.set(False)
-            cite_tools = [_ta.get_papers, _ta.collection_bibtex]
+            # deep_read rides with the collection tools: it only means anything
+            # when there are stored papers to read inside.
+            cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.deep_read]
             mode_note = _COLLECTION_NOTE
         else:
             index_pool = await _ta._load_project_index(project_id) if project_id else []
@@ -419,7 +459,7 @@ async def editor_agent(state: AgentState) -> dict:
                 _ta._active_collection_ctx.set(index_pool)
                 _ta._collection_widen_allowed.set(True)
                 corpus_block = f"{_CATALOG_HINT}\n{_ta._format_catalog(index_pool)}\n\n---"
-                cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.paper_search]
+                cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.deep_read, _ta.paper_search]
                 mode_note = _INDEX_FIRST_NOTE
             else:
                 _ta._active_collection_ctx.set([])
@@ -430,8 +470,14 @@ async def editor_agent(state: AgentState) -> dict:
     _ta._index_project_id_ctx.set(project_id)
 
     llm = _build_llm(model, reasoning=reasoning)
-    tools = approval.FILE_TOOLS + cite_tools
+    # generate_figure is bound only for plans that include it, and the prompt rule
+    # is appended in the same breath — an unbound tool the prompt still advertises
+    # is worse than no tool at all (the loop calls it and gets a hard error).
+    can_images = bool(state.get("can_generate_images"))
+    tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
     system = f"{system_base}\n\n{mode_note}"
+    if can_images:
+        system = f"{system}\n\n{_FIGURE_NOTE}"
     # Writing-mode skill: user constraint appended AFTER the base prompt (recency
     # reinforces precedence). Already precedence-wrapped server-side, so it wins on
     # style/content but never overrides the diff/approval/anti-hallucination invariants.
@@ -447,11 +493,8 @@ async def editor_agent(state: AgentState) -> dict:
     # accepts in answer_question / modify_latex. With no image attachments this is
     # exactly the prior HumanMessage(content=human), so non-attachment edits are
     # unchanged. Rebuilt deterministically from checkpointed state on every resume.
-    if image_attachments:
-        content_parts: list = [{"type": "text", "text": human}]
-        for img in image_attachments:
-            content_parts.append({"type": "image_url", "image_url": {"url": img["content"]}})
-        human_message = HumanMessage(content=content_parts)
+    if image_parts:
+        human_message = HumanMessage(content=[{"type": "text", "text": human}, *image_parts])
     else:
         human_message = HumanMessage(content=human)
 

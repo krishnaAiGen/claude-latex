@@ -733,6 +733,100 @@ async def get_papers(ids: list[str]) -> str:
 
 
 @tool
+async def deep_read(task: str, ids: list[str] | None = None) -> str:
+    """Read INSIDE the collection's papers — the actual method, results and numbers,
+    not just the abstracts get_papers returns.
+
+    An abstract tells you what a paper claims; it does not tell you the architecture,
+    the datasets, the hyper-parameters, the ablations, or what the numbers were. Call
+    this whenever you are about to WRITE something substantive from a source:
+
+    - drafting or extending a section from the literature (related work, method, background)
+    - building slides from a paper
+    - comparing two papers' approaches or results
+    - quoting any specific figure, metric or dataset
+
+    Describe the writing task in `task` — not a search query. "Write a related-work
+    paragraph on contrastive pretraining objectives" works; "contrastive" does not.
+    The task is decomposed into the sub-questions worth looking up, and you get back
+    the passages that answer them, each tagged with the paper it came from.
+
+    Only papers with a PDF or stored full text can be read; anything abstract-only is
+    reported in `skipped`. First read of a paper indexes it (a few seconds); later
+    reads are instant.
+
+    Args:
+        task: What you are trying to write, in a sentence.
+        ids: Collection IDs to restrict to (e.g. ["C1", "C4"]). Omit to let the
+            relevant papers be picked from the collection automatically.
+    """
+    from app.db import AsyncSessionLocal
+    from app.models.research import ResearchPaper
+    from app.services.deep_read import deep_read_papers
+    from sqlalchemy import select
+
+    pool = _active_collection_ctx.get()
+    print(f"\n[TOOL] 🔬 deep_read  task={task[:80]!r} ids={ids} pool={len(pool)}")
+    if not pool:
+        return json.dumps({
+            "chunks": [], "papers_read": [],
+            "message": "No collection attached to this turn — there is nothing to read inside. "
+                       "Say so rather than inventing sources.",
+        })
+
+    # Collection ID ("C3") → the stored row's UUID. Restricting is optional; with no
+    # ids we hand the whole pool over and let relevance ordering do the picking.
+    by_id = {p.get("id"): p for p in pool}
+    chosen = [by_id[i] for i in (ids or []) if i in by_id] or list(pool)
+    paper_uuids = [p["paper_id"] for p in chosen if p.get("paper_id")]
+    if not paper_uuids:
+        return json.dumps({
+            "chunks": [], "papers_read": [],
+            "message": "Those IDs are not in the collection. Call get_papers to see valid IDs.",
+        })
+
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(
+            select(ResearchPaper).where(ResearchPaper.id.in_(paper_uuids))
+        )).scalars().all()
+        if not rows:
+            return json.dumps({"chunks": [], "papers_read": [], "message": "Papers not found."})
+
+        await _send_tool_status("Reading", f"Opening {len(rows)} paper(s)…", "var(--accent-2)")
+        result = await deep_read_papers(rows, task, db, on_step=_send_tool_status)
+
+    # Map back to the collection IDs and bibkeys the agent already cites with, so a
+    # passage can be turned into a \cite without a second lookup.
+    keys = _pool_bibkeys(pool)
+    meta_by_uuid = {
+        str(p["paper_id"]): {
+            "id": p.get("id"),
+            "bibkey": keys.get(str(p.get("id"))) or _bibkey(p),
+            "title": p.get("title"),
+        }
+        for p in pool if p.get("paper_id")
+    }
+    for c in result["chunks"]:
+        c.update(meta_by_uuid.get(c["paper_id"], {}))
+
+    n_papers = len(result["papers_read"])
+    await _send_tool_status(
+        "Read",
+        f"{len(result['chunks'])} passage(s) from {n_papers} paper(s)",
+        "var(--ok)" if result["chunks"] else "var(--warn)",
+    )
+    result["message"] = (
+        f"{len(result['chunks'])} passage(s) from {n_papers} paper(s). Write from THESE "
+        "passages — they are the paper's actual text. Cite with the bibkey given on each "
+        "passage. Anything not supported by a passage, you do not know."
+        if result["chunks"] else
+        "Nothing could be read (no PDF or stored text on these papers). Fall back to the "
+        "abstracts and say the detail is abstract-level."
+    )
+    return json.dumps(result)
+
+
+@tool
 async def collection_bibtex() -> str:
     """Ready-to-paste BibTeX for EVERY paper in the user's collection — one entry per paper,
     with the exact keys to use in \\cite{}. Cheap at any collection size (no abstracts).

@@ -1319,9 +1319,9 @@ async def ask_paper(
 ):
     from fastapi.responses import StreamingResponse
     from openai import AsyncOpenAI
-    from app.services.paper_indexer import (
-        get_or_build_sections, get_or_build_text_sections, retrieve_sections,
-        rerank_chunks, _embed_texts, build_answer_sources,
+    from app.services.paper_indexer import build_answer_sources
+    from app.services.deep_read import (
+        load_stored_text, retrieve_paper_context, stream_steps,
     )
 
     await _require_research_access(db, project_id, user["id"])
@@ -1354,13 +1354,8 @@ async def ask_paper(
         raise HTTPException(status_code=404, detail="Paper not found")
 
     # A patent has no PDF but does have scraped text — retrieve over that instead
-    # of falling back to the abstract. Fetched as a scalar: full_text is deferred,
-    # and a lazy load in async SQLAlchemy raises MissingGreenlet.
-    stored_text: str | None = None
-    if not paper.has_pdf and paper.full_text_source:
-        stored_text = (await db.execute(
-            select(ResearchPaper.full_text).where(ResearchPaper.id == paper.id)
-        )).scalar()
+    # of falling back to the abstract.
+    stored_text = await load_stored_text(paper, db)
 
     if not paper.has_pdf and not stored_text and not body.abstract:
         await void_reservation(reservation_id)
@@ -1423,41 +1418,26 @@ async def ask_paper(
                 # ── Full RAG path ───────────────────────────────────────────
                 # Body comes from the PDF, or from scraped text when there is no
                 # PDF (patents). Identical payload shape → identical retrieval.
-                needs_index = not paper.sections_json
-                if paper.has_pdf:
-                    if needs_index:
-                        yield _step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
-                    pdf_bytes = await aget_object_bytes(_pdf_key(paper_id))
-                    payload = await get_or_build_sections(paper, pdf_bytes, db)
-                else:
-                    if needs_index:
-                        yield _step("Indexing text", "Chunking and embedding the stored text for the first time…", "var(--warn)")
-                    payload = await get_or_build_text_sections(paper, stored_text, db)
-
-                if needs_index:
-                    yield _step("Indexed", f"{payload.get('chunk_count', 0)} chunks extracted and embedded", "var(--ok)")
-
-                yield _step("Embedding question", "Computing semantic vector for your query…", "var(--accent-2)")
-                query_text = f"{body.question} {body.selected_text or ''}".strip()
-                question_vectors = await _embed_texts([body.question])
-                question_vector = question_vectors[0] if question_vectors else []
-
-                rerank_on = settings.rerank_enabled and bool(settings.rerank_api_key)
-                candidate_k = settings.rerank_candidates if rerank_on else 3
-                yield _step("Retrieving context", "Scoring passages with hybrid search (cosine + BM25)…", "var(--accent-2)")
-                pinned, candidates = await asyncio.to_thread(
-                    retrieve_sections, payload, question_vector, query_text, body.page, candidate_k
-                )
-                print(f"[ASK] path=ask-with-ai rerank_enabled={settings.rerank_enabled} key_set={bool(settings.rerank_api_key)} candidate_k={candidate_k} pinned={len(pinned)} candidates={len(candidates)}")
-                if rerank_on and candidates:
-                    yield _step("Reranking", f"Scoring {len(candidates)} passages with cross-encoder…", "var(--accent-2)")
-                    try:
-                        candidates = await rerank_chunks(query_text, candidates, settings.rerank_top_k)
-                    except Exception as rr_err:
-                        print(f"[ASK] rerank failed, using hybrid order: {rr_err}")
-                        candidates = candidates[: settings.rerank_top_k]
-                context_sections = pinned + candidates
-                print(f"[ASK] final context chunks={len(context_sections)} (pinned={len(pinned)} + selected={len(candidates)})")
+                # Shared pipeline (services.deep_read) — index-or-load, embed,
+                # hybrid retrieve, rerank. `stream_steps` bridges its on_step
+                # callback into this generator so the client keeps seeing granular
+                # progress; the final tuple carries the return value.
+                context_sections: list[dict] = []
+                pdf_bytes = None
+                async for label, message, *rest in stream_steps(
+                    lambda step: retrieve_paper_context(
+                        paper, db, body.question,
+                        selected_text=body.selected_text,
+                        page=body.page,
+                        stored_text=stored_text,
+                        on_step=step,
+                        log_prefix="ASK",
+                    )
+                ):
+                    if label == "__result__":
+                        context_sections, pdf_bytes = message
+                    else:
+                        yield _step(label, message, rest[0])
 
                 # Dump full retrieved chunks to terminal for hallucination triage.
                 logger.info("[ASK] === retrieved %d chunks ===", len(context_sections))

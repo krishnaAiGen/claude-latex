@@ -311,6 +311,8 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "edit_mode": body.edit_mode or "manual",
         "reasoning": body.reasoning or "hybrid",
         "attachments": context.get("attachments") or None,
+        # Plan gate for generate_figure, resolved here (the node has no DB).
+        "can_generate_images": entitlements.has_feature(caller_plan, "image_generation"),
         "tool_shortcut": tool_shortcut,
         "collection_refs": collection_refs,
         "classification": None,

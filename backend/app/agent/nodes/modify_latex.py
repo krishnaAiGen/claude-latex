@@ -1,6 +1,7 @@
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
+from app.agent.attachments import format_attachment_blocks, image_content_parts
 from app.agent.state import AgentState
 from app.config import settings
 from app.services.diff import compute_diff
@@ -206,16 +207,8 @@ async def modify_latex(state: AgentState) -> dict:
         user_msg += f"\n(Lines {r.get('start_line', '?')}-{r.get('end_line', '?')})"
 
     attachments = state.get("attachments") or []
-    for att in attachments:
-        if att.get("file_type") == "pdf":
-            user_msg += (
-                f"\n\nAttached PDF ({att.get('filename', 'document')}):\n"
-                f"```\n{att.get('content', '')[:8000]}\n```"
-            )
-        elif att.get("file_type") == "image":
-            user_msg += (
-                f"\n\nAttached image: {att.get('filename', 'image')} (see image content below)"
-            )
+    for block in format_attachment_blocks(attachments):
+        user_msg += f"\n\n{block}"
     if attachments:
         print(f"[MODIFY] {len(attachments)} attachment(s) injected into prompt")
 
@@ -237,18 +230,11 @@ async def modify_latex(state: AgentState) -> dict:
     _sys = f"{SYSTEM_PROMPT}\n\n{_skill}" if _skill else SYSTEM_PROMPT
 
     # Build multimodal message if images attached
-    image_attachments = [
-        a for a in attachments if a.get("file_type") == "image" and a.get("content")
-    ]
-    if image_attachments:
-        content_parts: list = [{"type": "text", "text": user_msg}]
-        for img in image_attachments:
-            content_parts.append(
-                {"type": "image_url", "image_url": {"url": img["content"]}}
-            )
+    image_parts = image_content_parts(attachments)
+    if image_parts:
         msgs = [
             SystemMessage(content=_sys),
-            HumanMessage(content=content_parts),
+            HumanMessage(content=[{"type": "text", "text": user_msg}, *image_parts]),
         ]
     else:
         msgs = [

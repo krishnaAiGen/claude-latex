@@ -143,6 +143,21 @@ _ABSTRACT_LABEL_RE = re.compile(r"^\**\s*abstract\s*:?\s*\**$", re.IGNORECASE)
 _MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _BLANKS_RE = re.compile(r"\n{3,}")
 
+# ─── Markdown → readable prose ───────────────────────────────────────────────
+#
+# Firecrawl's markdown is faithful to the page but full of syntax a reader
+# shouldn't see: patent office numerals arrive bolded (`**314**`), every literal
+# bracket is backslash-escaped (`\[0038\]`, `1\.`), subscripts survive as raw
+# HTML, and each paragraph number sits on its own bullet line above the
+# paragraph it belongs to. We store PLAIN prose instead — which also keeps Read
+# Mode's highlight matching (plain substring search) working.
+_MD_ESCAPE_RE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|>~])")
+_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", re.S)
+_UNDER_BOLD_RE = re.compile(r"__(.+?)__", re.S)
+_INLINE_TAG_RE = re.compile(r"</?(?:sub|sup|span|b|i|em|strong|br)\b[^>]*>", re.I)
+# "[0038]", "- [0038]", "\[0038\]" alone on a line — a paragraph number, not text.
+_PARA_NUM_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?\[(\d{3,5})\]\s*$")
+
 # Sections that mark the END of the abstract on a Google Patents page.
 _STOP_HEADINGS = (
     "description", "claims", "classifications", "info", "images",
@@ -195,10 +210,38 @@ def _looks_like_prose(text: str) -> bool:
 
 
 def _clean(text: str) -> str:
-    """Markdown → plain-ish prose: drop link/image syntax, collapse blank runs."""
-    text = _MD_LINK_RE.sub(r"\1", text)
-    text = _BLANKS_RE.sub("\n\n", text)
-    return text.strip()
+    """Markdown → readable plain prose.
+
+    Order matters: unescape before matching paragraph-number lines, because they
+    arrive as ``\\[0038\\]``. Paragraph numbers are folded onto the front of the
+    paragraph they label ("[0038] An error function…") so a reader — and Read
+    Mode, which renders them in the margin — sees one block per paragraph
+    instead of a number stranded on its own line.
+    """
+    text = _MD_LINK_RE.sub(r"\1", text)          # [label](url) / ![](img) → label
+    text = _INLINE_TAG_RE.sub("", text)          # <sub>i</sub> → i
+    text = _MD_ESCAPE_RE.sub(r"\1", text)        # \[0038\] → [0038], 1\. → 1.
+    text = _BOLD_RE.sub(r"\1", text)             # **314** → 314
+    text = _UNDER_BOLD_RE.sub(r"\1", text)
+
+    out: list[str] = []
+    pending: str | None = None                   # paragraph number awaiting its text
+    for line in text.split("\n"):
+        m = _PARA_NUM_LINE_RE.match(line)
+        if m:
+            pending = m.group(1)
+            continue
+        if pending and line.strip():
+            out.append(f"[{pending}] {line.lstrip()}")
+            pending = None
+        else:
+            out.append(line)
+
+    text = _BLANKS_RE.sub("\n\n", "\n".join(out))
+    # Trailing spaces left by removed markers make paragraphs look ragged in a
+    # <pre>-ish reader; strip per line, then collapse the blank runs again.
+    text = "\n".join(ln.rstrip() for ln in text.split("\n"))
+    return _BLANKS_RE.sub("\n\n", text).strip()
 
 
 def extract_abstract(markdown: str) -> str | None:

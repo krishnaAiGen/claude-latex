@@ -666,6 +666,8 @@ export function useWebSocket() {
             proposed: data.proposed || "",
             isNew: !!data.is_new,
             failedHunks: data.failed_hunks ?? null,
+            previewImage: data.preview_image ?? null,
+            caption: data.caption ?? null,
           });
           store.setAgentProcessing(false);
           break;
@@ -721,6 +723,8 @@ export function useWebSocket() {
             // jump-to-page-and-highlight links in the reader.
             sources: Array.isArray(data.sources) ? data.sources : undefined,
             sourcePaperId: data.source_paper_id || undefined,
+            // Illustrations drawn this run; `content` references them as figure:<path>.
+            images: Array.isArray(data.images) ? data.images : undefined,
             durationMs: startedAt ? Date.now() - startedAt : undefined,
           });
           store.setResearchProcessing(false);
@@ -908,6 +912,8 @@ export function useWebSocket() {
         content,
         model: model || useEditorStore.getState().selectedModel,
         data_source: useEditorStore.getState().researchDataSource,
+        // "medium" | "high" | "max" — only "max" force-binds deep_read.
+        effort: useEditorStore.getState().researchEffort,
       };
       if (editorContent) payload.editor_content = editorContent;
       if (paperId) payload.paper_id = paperId;

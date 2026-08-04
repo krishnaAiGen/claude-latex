@@ -102,7 +102,9 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
   const autoResolveSigRef = useRef("");
   useEffect(() => {
     if (!canFetchPdfs) return; // owner/editor only — skip for roles without collection access.
-    const pending = researchPapers.filter((p) => !p.has_pdf && !p.pdf_url && (p.doi || p.title));
+    // Skip anything already readable — a patent with scraped text has no PDF to
+    // find anywhere, so hunting one for it is a wasted lookup on every load.
+    const pending = researchPapers.filter((p) => !p.has_pdf && !p.pdf_url && !p.has_full_text && (p.doi || p.title));
     if (pending.length === 0) return;
     const sig = `${pending.length}:${pending.slice(0, 3).map((p) => p.id).join(",")}`;
     if (sig === autoResolveSigRef.current) return;
@@ -138,7 +140,8 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
     }
     // Category filter
     if (filter === "pinned") xs = xs.filter((p) => p.pinned);
-    else if (filter === "pdf") xs = xs.filter((p) => p.has_pdf);
+    // "Readable" = has a body to open in Read Mode: a PDF, or scraped patent text.
+    else if (filter === "pdf") xs = xs.filter((p) => p.has_pdf || p.has_full_text);
     else if (filter.startsWith("tag:")) {
       const tag = filter.slice(4);
       xs = xs.filter((p) => (p.tags || []).includes(tag));
@@ -199,7 +202,7 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
   };
 
   const pinnedCount = researchPapers.filter((p) => p.pinned).length;
-  const pdfCount = researchPapers.filter((p) => p.has_pdf).length;
+  const pdfCount = researchPapers.filter((p) => p.has_pdf || p.has_full_text).length;
 
   const FilterPill = ({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) => (
     <button
@@ -476,7 +479,7 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
               onSelect={() => setSelectedId(selectedId === p.id ? null : p.id)}
               onPin={() => handlePin(p)}
               onDelete={() => handleDelete(p.id)}
-              onOpenRead={p.has_pdf && onReadPaper ? () => onReadPaper(p.id) : undefined}
+              onOpenRead={(p.has_pdf || p.has_full_text) && onReadPaper ? () => onReadPaper(p.id) : undefined}
               onFetchPdf={canFetchPdfs ? () => handleFetchPdf(p) : undefined}
               onManualPdf={canFetchPdfs ? () => setAttachPaper(p) : undefined}
               canMutate={canMutate}
@@ -498,7 +501,7 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
 
       {/* Footer */}
       <div style={{ padding: "8px 12px", borderTop: "1px solid var(--rule)", background: "var(--bg-2)", display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>
-        <span>{pinnedCount} pinned · {pdfCount} with PDF</span>
+        <span>{pinnedCount} pinned · {pdfCount} readable</span>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {findResult && <span style={{ color: "var(--ink-4)" }}>{findResult}</span>}
           {canFetchPdfs && (

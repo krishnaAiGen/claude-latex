@@ -263,6 +263,34 @@ class Settings(BaseSettings):
     research_answer_passthrough: int = 5    # ≤ this many → send all, skip the filter (>5 can carry noise)
     research_answer_title_limit: int = 250  # cap titles shown to the filter (cosine-prefilter beyond this)
 
+    # ── deep_read: retrieval INSIDE papers, for agents ───────────────────────
+    # Questions × papers multiplies retrievals, so both are capped. Questions are
+    # embedded in one batch and reranked once over merged candidates, so the cost
+    # that actually scales is the per-paper indexing on first read.
+    deep_read_max_questions: int = 5
+    deep_read_max_papers: int = 5          # papers deep-read in one tool call
+    deep_read_chunks_per_paper: int = 3    # chunks kept per paper after merge
+    deep_read_max_chunks: int = 12         # hard ceiling on chunks returned to the agent
+    deep_read_chunk_chars: int = 1600      # per-chunk truncation in the tool result
+
+    # Chat attachments — how much extracted PDF text reaches the model. Was an
+    # inline 8000 in three nodes, which kept ~9% of a real 88k-char paper and made
+    # "draft from this paper" / "turn this paper into slides" quietly impossible.
+    # ~80k chars ≈ 20k tokens: a whole single paper for most models, and only paid
+    # on turns that actually carry a PDF.
+    attachment_pdf_max_chars: int = 80000
+
+    # Image generation — text→image, the mirror of `vision_model` above (which is
+    # image→text and CANNOT produce pictures). Reached over the normal OpenRouter
+    # chat/completions endpoint with `modalities: ["image", "text"]`; the PNG comes
+    # back as a data URL on `choices[0].message.images[]`, not in `content`.
+    # Billing note: a 1024×1024 render costs ~1290 output tokens ≈ $0.039, so this
+    # is ~40× a normal chat turn — hence the approval gate and the concurrency cap.
+    image_model: str = "google/gemini-2.5-flash-image"
+    image_gen_timeout_seconds: int = 120   # renders routinely take 10-30s
+    image_gen_max_concurrency: int = 2     # cost + rate-limit guard, per process
+    image_gen_max_bytes: int = 12 * 1024 * 1024  # sanity ceiling on a decoded render
+
     # Firecrawl — page scraping. Google Patents results from SerpAPI carry only a
     # truncated snippet, so the full abstract is read off the patent page itself.
     # Unset key → the fetch tool reports "not configured" instead of failing a run.

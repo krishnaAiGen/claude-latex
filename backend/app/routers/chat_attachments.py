@@ -11,6 +11,7 @@ from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.services.s3_store import aput_object_bytes
 from app.services.pdf_extract import extract_text_from_pdf
+from app.services.attachment_ingest import ingest_pdf_attachment
 
 router = APIRouter()
 
@@ -56,7 +57,23 @@ async def upload_chat_attachment(
         # PyMuPDF parsing is CPU-bound — run it off the event loop.
         text_content = await asyncio.to_thread(extract_text_from_pdf, raw_bytes)
         if not text_content.strip():
-            raise HTTPException(status_code=400, detail="Could not extract text from PDF.")
+            # Almost always a scanned/image-only PDF: PyMuPDF finds no text layer
+            # and there is no OCR in this path. Say so, and point at the workaround
+            # that does work today (attach a page as an image — vision reads it).
+            raise HTTPException(
+                status_code=400,
+                detail="No text could be read from this PDF. It looks like a scanned "
+                       "or image-only document. Try attaching the page as an image "
+                       "instead — images are read directly.",
+            )
+
+        # Add it to the project's collection so `deep_read` can retrieve inside it.
+        # Best-effort: on failure the attachment still works as prompt text, it
+        # just isn't deep-readable. Chunking/embedding is deferred to the first
+        # deep_read, so an upload nobody asks about costs only the S3 write.
+        ingested = await ingest_pdf_attachment(
+            project_id, pdf_bytes=raw_bytes, text=text_content, filename=filename, db=db,
+        )
 
         return {
             "attachment_id": attachment_id,
@@ -65,6 +82,10 @@ async def upload_chat_attachment(
             "content": text_content,
             "s3_key": s3_key,
             "size_bytes": len(raw_bytes),
+            # Present when the PDF joined the collection — the agent reads it via
+            # deep_read instead of having the whole document pasted into its prompt.
+            "paper_id": (ingested or {}).get("paper_id"),
+            "paper_title": (ingested or {}).get("title"),
         }
     else:
         # Image — base64 encode for vision model

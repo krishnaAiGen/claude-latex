@@ -48,6 +48,11 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "moonshotai/kimi-k2": (0.75, 3.50),
     "moonshotai/kimi-k2.6": (0.75, 3.50),  # placeholder — confirm at OpenRouter before relying on cost telemetry
     "z-ai/glm-5.2": (0.60, 2.20),  # placeholder — confirm at OpenRouter before relying on cost telemetry
+    # Image generation. Output tokens ARE the picture: a 1024×1024 render bills
+    # 1290 completion tokens ≈ $0.039. Rates derived from an observed response's
+    # cost_details (0.0387/1290 → $30/M out; 3.9e-06/13 → $0.30/M in), so the
+    # token-based path below prices a render correctly with no per-image branch.
+    "google/gemini-2.5-flash-image": (0.30, 30.0),
 }
 
 # Tiered pricing — rate changes at a per-request input-token threshold.

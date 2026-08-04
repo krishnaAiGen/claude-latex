@@ -22,6 +22,7 @@ and the "N files → N sequential approvals" behaviour intact.
 """
 from __future__ import annotations
 
+import base64
 import contextvars
 import hashlib
 import json
@@ -65,13 +66,21 @@ _resolved_edits: dict[str, set[str]] = {}
 # cleared by clear_resolved() when the run completes.
 _paraphrased_udiffs: dict[str, dict[str, str]] = {}
 
+# Rendered images awaiting (or past) their approval, keyed by project_id → edit_id.
+# Same reason as _paraphrased_udiffs above, with sharper teeth: image generation is
+# both non-deterministic AND expensive (~$0.04 a render), so re-running `generate_figure`
+# on an interrupt resume would double-charge the user AND save a different picture than
+# the one shown on the review card. Module-level so it survives resumes; cleared by
+# clear_resolved() when the run completes.
+_rendered_images: dict[str, dict[str, object]] = {}
+
 
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {
     "list_project_files", "read_file", "read_section",
     "paper_search", "collection_search", "get_papers", "collection_bibtex",
 }
-MUTATING_TOOLS = {"edit_file", "create_file"}
+MUTATING_TOOLS = {"edit_file", "create_file", "generate_figure"}
 
 
 def set_run_context(owner_id: str, project_id: str, active_file_path: str | None = None,
@@ -89,6 +98,7 @@ def clear_resolved(project_id: str) -> None:
     next turn starts fresh."""
     _resolved_edits.pop(project_id, None)
     _paraphrased_udiffs.pop(project_id, None)
+    _rendered_images.pop(project_id, None)
 
 
 def stable_edit_id(tool_name: str, args: dict) -> str:
@@ -148,6 +158,22 @@ async def _create_file_live(owner_id: str, project_id: str, path: str, content: 
             await sess.broadcast_update(update_bytes, exclude_ws=None)
         await sess.broadcast_json({"type": "file_created", "path": path})
         sess.schedule_snapshot()
+
+
+async def _create_binary_file_live(owner_id: str, project_id: str, path: str, data: bytes) -> None:
+    """Create a BINARY project file (an image) on Accept.
+
+    Deliberately not `_create_file_live`: that seeds a Y.Text so collaborators can
+    edit the new file, which is meaningless for a PNG — and the frontend refuses to
+    open a binary into the collab doc anyway (EditorPanel guards on
+    isOpenableTextFile). So this writes S3 and announces the file for the tree
+    refresh, and stops there. The compile path picks it up on its own: sync_to_cache
+    copies the whole S3 prefix byte-for-byte, so \\includegraphics resolves.
+    """
+    await file_store.awrite_file_bytes(owner_id, project_id, path, data)
+    sess = get_session(project_id)
+    if sess is not None:
+        await sess.broadcast_json({"type": "file_created", "path": path})
 
 
 # ── The approval gate ─────────────────────────────────────────────────────────
@@ -393,5 +419,155 @@ async def create_file(path: str, content: str = "") -> str:
     return await _gated(review, _apply)
 
 
+# ── Image generation (approval-gated) ─────────────────────────────────────────
+
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+_DEFAULT_FIGURE_DIR = "figures"
+
+
+def _normalize_figure_path(path: str) -> str:
+    """Coerce whatever the model passed into a safe, image-suffixed project path.
+
+    Models are loose here — they pass 'diagram', 'figures/diagram', or a full
+    'figures/diagram.png'. Normalising rather than rejecting keeps a whole retry
+    round-trip (and a wasted render) off the table.
+    """
+    path = (path or "").strip().strip("/").replace("\\", "/")
+    # Drop traversal and no-op segments HERE rather than leaning on file_store's
+    # validation: that only runs on the write, which is after the render is paid
+    # for. Cheaper to sanitize than to refuse post-hoc.
+    path = "/".join(p for p in path.split("/") if p not in ("", ".", ".."))
+    if not path:
+        path = "figure"
+    stem, dot, ext = path.rpartition(".")
+    if not dot or f".{ext.lower()}" not in _IMAGE_EXTS:
+        path = f"{path}.png"
+    if "/" not in path:
+        path = f"{_DEFAULT_FIGURE_DIR}/{path}"
+    return path
+
+
+async def _bill_render(gen) -> None:
+    """Charge a render against the run's billing context.
+
+    The image bills as ordinary tokens — the picture IS the completion tokens
+    (~1290 for 1024×1024) — so the normal MODEL_PRICING path prices it correctly
+    with no per-image special case. Never fatal: a billing miss must not lose the
+    user an image they already paid the provider for.
+    """
+    try:
+        from app.services import usage_tracker as ut
+
+        user_id = ut.usage_user_id_ctx.get()
+        if not user_id:
+            return
+        usage = gen.usage or {}
+        await ut.record_usage(
+            user_id,
+            ut.usage_project_id_ctx.get(),
+            "writing",
+            "generate_figure",
+            gen.model,
+            int(usage.get("prompt_tokens") or 0),
+            int(usage.get("completion_tokens") or 0),
+            billed_user_id=ut.usage_billed_user_id_ctx.get(),
+        )
+    except Exception:
+        logger.warning("failed to record image-generation usage", exc_info=True)
+
+
+@tool
+async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
+    """Generate an IMAGE from a text description, then PAUSE for the user to
+    Accept or Reject it. Nothing is saved until they accept.
+
+    Use for conceptual illustrations, schematic diagrams, and slide artwork. Do
+    NOT use it for plots of data, charts, or anything depicting real results —
+    write those as TikZ/pgfplots instead.
+
+    `prompt` should be a full visual description (subject, style, layout,
+    background) — it goes to an image model, not to you. `path` is where the
+    file will live, e.g. 'figures/architecture.png'. `caption` is the LaTeX
+    caption you intend to use, shown to the user on the approval card.
+
+    On Accept the file is written to the project; you must then insert the
+    \\includegraphics yourself in a LATER turn.
+    """
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+    path = _normalize_figure_path(path)
+    edit_id = stable_edit_id("generate_figure", {"prompt": prompt, "path": path})
+
+    cache = _rendered_images.setdefault(project_id or "", {})
+    resolved = _resolved_edits.get(project_id or "") or set()
+    entry = cache.get(edit_id)
+
+    # ── PURE prefix. Ordering here is the whole correctness story: the node
+    # re-runs from its top on every interrupt resume, so we must reach the cache
+    # (or the resolved short-circuit) BEFORE spending money on another render. ──
+    if entry is None:
+        if edit_id in resolved:
+            # Decided in an earlier segment of this run; _gated would short-circuit
+            # anyway, and there is nothing left to preview.
+            return f"The figure {path} was already handled earlier in this turn."
+
+        # Overwrite guard, before rendering — cheaper to refuse than to pay and
+        # then refuse. (read_file can't be used: it swallows the UTF-8 decode
+        # failure on a PNG and returns "", so an existing image looks absent.)
+        try:
+            existing = await file_store.alist_files(owner_id, project_id)
+            if any(f.get("path") == path for f in existing):
+                return (
+                    f"{path} already exists. Choose a different filename — "
+                    "generate_figure never overwrites an existing image."
+                )
+        except Exception:  # pragma: no cover - listing failure shouldn't block
+            pass
+
+        await _emit_status("Figure", f"Generating {path}", "var(--accent-2)")
+        from app.services import image_gen
+
+        try:
+            gen = await image_gen.generate(prompt)
+        except image_gen.ImageGenUnavailable as e:
+            return f"Could not generate the image: {e}"
+
+        await _bill_render(gen)
+        entry = {"data": gen.data, "mime": gen.mime}
+        cache[edit_id] = entry
+
+    data: bytes = entry["data"]  # type: ignore[assignment]
+    mime: str = entry["mime"]  # type: ignore[assignment]
+    preview = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+
+    review = {
+        "kind": "edit_review",
+        "tool": "generate_figure",
+        "edit_id": edit_id,
+        "file_path": path,
+        "udiff": None,
+        "diff": None,
+        "original": "",
+        "proposed": "",
+        "is_new": True,
+        "failed_hunks": None,
+        "preview_image": preview,
+        "caption": caption or "",
+    }
+
+    async def _apply():
+        await _create_binary_file_live(owner_id, project_id, path, data)
+        return (
+            f"The image was accepted and saved to {path} ({len(data) // 1024}KB). "
+            f"In your NEXT turn, add it to the document with edit_file — "
+            f"\\includegraphics{{{path}}} — and make sure the preamble loads graphicx."
+        )
+
+    return await _gated(review, _apply)
+
+
 # File-editing toolset (citation search tools are added by editor_agent).
 FILE_TOOLS = [list_project_files, read_file, read_section, edit_file, create_file]
+
+# Appended only when the caller's plan includes image generation (see editor_agent).
+IMAGE_TOOLS = [generate_figure]

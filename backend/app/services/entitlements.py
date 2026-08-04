@@ -123,6 +123,12 @@ PAID_FEATURES: frozenset[str] = frozenset({
     "research_filters_advanced",   # Q1/A*/SJR filters
     "research_graph",              # 3D knowledge graph ("Visualize papers") — Plus+
     "voice_dictation",             # mic → speech-to-text in the chat composers — Plus+
+    "image_generation",            # AI-generated figures/illustrations — Plus+.
+                                   # A feature flag rather than a MODEL_MIN_TIER entry:
+                                   # the image model is never user-selectable, and
+                                   # gate_model DOWNGRADES an over-tier request, which
+                                   # would silently swap in a text model that cannot
+                                   # draw. The tool is simply not bound below Plus.
     "fix_all_comments_ai",
     "selection_toolbar_ai",
     "version_history",

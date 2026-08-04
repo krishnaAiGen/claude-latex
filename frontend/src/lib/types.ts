@@ -184,6 +184,11 @@ export interface UnifiedReview {
   proposed: string;
   isNew: boolean;
   failedHunks: number | null;
+  // generate_figure only: the rendered image as a data: URL, plus the caption the
+  // agent intends to use. Present means "approve this picture", not "approve this
+  // diff" — the banner renders the image instead of a diff.
+  previewImage?: string | null;
+  caption?: string | null;
 }
 
 export interface SelectionContext {
@@ -250,12 +255,23 @@ export interface AnswerSource {
   match: "sentence" | "passage-start";
 }
 
+// An AI-generated illustration stored in the project's file prefix. `path` is a
+// project-relative file path (e.g. "generated/ab12.png"), NOT a URL — the answer
+// markdown references it as `figure:<path>` and the renderer resolves it through
+// an authenticated blob fetch, since a bare <img src> can't send the auth header.
+export interface GeneratedFigure {
+  path: string;
+  caption?: string;
+}
+
 export interface ChatMessageData {
   id: string;
   role: "user" | "assistant";
   content: string;
   timestamp: Date;
   context?: SelectionContext;
+  // Research mode: illustrations drawn during this answer.
+  images?: GeneratedFigure[];
   // Research mode: number→paperId map for resolving [n] citations in `content`.
   citations?: CitationRef[];
   // "Ask with AI": passage targets for resolving inline [Sn] markers in `content`.
@@ -519,6 +535,7 @@ export type WSMessage =
       citations?: CitationRef[];
       sources?: AnswerSource[];
       source_paper_id?: string;
+      images?: GeneratedFigure[];
     }
   | { type: "research_stopped"; message: string }
   | { type: "research_paused"; message: string }
@@ -549,6 +566,9 @@ export type WSMessage =
       proposed: string;
       is_new: boolean;
       failed_hunks: number | null;
+      // generate_figure only — the render to approve (data: URL) + its caption.
+      preview_image?: string | null;
+      caption?: string | null;
     }
   | { type: "edit_applied"; edit_id: string; file_path: string; auto?: boolean }
   | { type: "edit_rejected"; edit_id: string; file_path: string }

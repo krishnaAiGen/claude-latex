@@ -1398,6 +1398,9 @@ type SavedChatMessage = {
   timestamp: string;
   citations?: { n: number; id: string }[];
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
+  // Generated illustrations. `content` references them as figure:<path>, so they
+  // MUST round-trip through the saved transcript or a reload leaves dead refs.
+  images?: { path: string; caption?: string }[];
 };
 
 export async function fetchResearchChatHistory(
