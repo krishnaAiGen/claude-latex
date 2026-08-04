@@ -263,6 +263,15 @@ class Settings(BaseSettings):
     research_answer_passthrough: int = 5    # ≤ this many → send all, skip the filter (>5 can carry noise)
     research_answer_title_limit: int = 250  # cap titles shown to the filter (cosine-prefilter beyond this)
 
+    # Firecrawl — page scraping. Google Patents results from SerpAPI carry only a
+    # truncated snippet, so the full abstract is read off the patent page itself.
+    # Unset key → the fetch tool reports "not configured" instead of failing a run.
+    firecrawl_api_key: str = ""
+    firecrawl_base_url: str = "https://api.firecrawl.dev/v2"
+    firecrawl_timeout_ms: int = 30000     # per-page scrape budget sent to Firecrawl
+    firecrawl_max_concurrency: int = 4    # parallel scrapes (credit + rate-limit guard)
+    firecrawl_max_age_ms: int = 604800000  # serve a ≤7-day cached page — patents never change
+
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar
     review_benchmark_speed: int = 25     # Target benchmark papers for speed review (20-30)

@@ -60,6 +60,9 @@ export interface Project {
   name: string;
   description: string | null;
   source?: "writing" | "review" | "research";
+  // What a writing project produces. Absent on projects created before the
+  // ppt feature shipped — treat undefined as "paper".
+  kind?: "paper" | "ppt";
   created_at: string;
   updated_at: string;
   role?: "owner" | "editor" | "commenter" | "viewer";
@@ -303,6 +306,9 @@ export interface ResearchPaperData {
   tags: string[];
   pinned: boolean;
   has_pdf: boolean;
+  // Readable body stored server-side for sources that never have a PDF (patents
+  // scraped from Google Patents). Flag only — Read Mode fetches the text itself.
+  has_full_text?: boolean;
   sections_json: string | null;
   paper_type: string | null;
   core_rank: string | null;

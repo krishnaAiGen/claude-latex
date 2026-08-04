@@ -333,11 +333,11 @@ export async function listProjects(): Promise<{ projects: Project[] }> {
   return res.json();
 }
 
-export async function createProject(name: string, description?: string, source?: string): Promise<{ project: Project }> {
+export async function createProject(name: string, description?: string, source?: string, kind?: string): Promise<{ project: Project }> {
   const res = await fetch(`${API_BASE}/api/projects`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ name, description, source }),
+    body: JSON.stringify({ name, description, source, kind }),
   });
   check401(res);
   if (!res.ok) {
@@ -1365,6 +1365,22 @@ export async function refreshPdfAvailability(
 
 export function getPaperStreamUrl(projectId: string, paperId: string): string {
   return `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`;
+}
+
+// Readable body for a source with no PDF — a patent scraped from Google Patents.
+// Kept out of the papers list (tens of KB per row); Read Mode pulls it for the
+// one paper it is showing.
+export async function fetchPaperFullText(
+  projectId: string,
+  paperId: string,
+): Promise<{ id: string; title: string; full_text: string; source: string | null }> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/full-text`,
+    { headers: authHeaders() },
+  );
+  check401(res);
+  if (!res.ok) throw new Error("No stored text for this paper");
+  return res.json();
 }
 
 // Fetch the paper's PDF with saved highlights baked in as annotations. Uses a

@@ -1339,7 +1339,201 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
     return json.dumps({"removed": len(titles), "titles": titles})
 
 
+@tool
+async def fetch_patent_abstracts(citations: list[int] | None = None, limit: int = 10) -> str:
+    """Read the FULL abstract off a patent's own page.
+
+    Patent search results carry only a 1–2 sentence SNIPPET — enough to judge
+    relevance, never enough to describe the invention. This scrapes the patent
+    page we already have the link to, stores the complete abstract in the
+    collection, and returns it.
+
+    The same scrape also stores the patent's description and claims for the USER
+    to read in Read Mode and ask questions about. You get the abstract back, not
+    the full text — so describe the invention from the abstract, and point the
+    user to Read Mode when they want the claims.
+
+    Use it in patent mode after search_and_index, for the patents you are
+    actually going to write about. Every page is a paid scrape, so pass the
+    specific [n] numbers that matter instead of sweeping the whole collection.
+    Patents whose abstract was already fetched are skipped, so re-calling is safe.
+
+    Args:
+        citations: The [n] citation numbers of the patents to read, e.g. [3, 7].
+            Omit to take the patents in this chat that still only have a snippet.
+        limit: Max pages to scrape in one call (default 10, hard cap 25).
+    """
+    from uuid import UUID
+    from app.services import firecrawl as fc
+
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(_rk(pid)):
+        raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(_rk(pid)):
+        raise _AnswerNowRequested()
+
+    if not fc.is_configured():
+        return json.dumps({
+            "fetched": 0, "patents": [],
+            "message": "Patent page scraping is not configured (FIRECRAWL_API_KEY unset) — "
+                       "answer from the snippets already in the collection, and say the "
+                       "abstracts are truncated.",
+        })
+
+    limit = max(1, min(int(limit or 10), 25))
+
+    # [n] → paper id via the registry that handed out those numbers this run.
+    wanted_ids: set | None = None
+    if citations:
+        reg = _citation_registry.get(_rk(pid), {})
+        by_n = {n: paper_id for paper_id, n in reg.items()}
+        wanted_ids = set()
+        for n in citations:
+            raw = by_n.get(n)
+            if not raw:
+                continue
+            try:
+                wanted_ids.add(UUID(str(raw)))
+            except ValueError:
+                continue
+        if not wanted_ids:
+            return json.dumps({
+                "fetched": 0, "patents": [],
+                "message": "None of those [n] numbers match a patent in this chat. "
+                           "Call with no arguments to fetch every snippet-only patent.",
+            })
+
+    q = select(
+        ResearchPaper.id, ResearchPaper.title, ResearchPaper.link, ResearchPaper.abstract_source,
+    ).where(
+        ResearchPaper.project_id == pid,
+        _conv_filter(),
+        ResearchPaper.source == "patent",
+        ResearchPaper.link.isnot(None),
+        ResearchPaper.link != "",
+    )
+    q = q.where(ResearchPaper.id.in_(wanted_ids)) if wanted_ids else q.where(
+        ResearchPaper.abstract_source != "full"
+    )
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(q)).all()
+
+    already_full = [r for r in rows if r[3] == "full"]
+    todo = [r for r in rows if r[3] != "full"][:limit]
+    if not todo:
+        if already_full:
+            msg = "Those patents already have their full abstract in the collection."
+        elif wanted_ids:
+            msg = ("Those [n] numbers aren't patents with a page link in this chat — "
+                   "only patents indexed from a patent search can be read this way.")
+        else:
+            msg = "No snippet-only patents with a link in this chat — nothing to fetch."
+        return json.dumps({"fetched": 0, "patents": [], "message": msg})
+
+    await _send_status(
+        "Reading", f"Opening {len(todo)} patent page(s) for the full text...", "var(--accent-2)"
+    )
+    _t0 = time.monotonic()
+    try:
+        scraped = await fc.fetch_patent_documents([r[2] for r in todo])
+    except fc.FirecrawlUnavailable as e:
+        # Account-level failure (bad key / no credits) — tell the model plainly so
+        # it falls back to snippets instead of retrying the same wall.
+        await _send_status("Reading", str(e), "var(--err)")
+        return json.dumps({"fetched": 0, "patents": [], "message": f"{e}. Use the snippets instead."})
+
+    fetched, failed = [], []
+    for paper_id, title, link, _src in todo:
+        doc = scraped.get(link) or {}
+        abstract = doc.get("abstract")
+        if abstract:
+            fetched.append({
+                "id": paper_id, "title": title, "abstract": abstract,
+                # The same credit already paid for the whole page — keep the
+                # Description + Claims for Read Mode and Ask with AI.
+                "full_text": doc.get("full_text") or "",
+                "section_names": [s["name"] for s in doc.get("sections", [])],
+            })
+        else:
+            failed.append(title)
+
+    if fetched:
+        async def _do_update():
+            async with AsyncSessionLocal() as db:
+                await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+                for f in fetched:
+                    values = {
+                        "abstract": f["abstract"],
+                        "abstract_source": "full",
+                        # The cached vector was built from the snippet — drop it
+                        # so the re-embed below rebuilds it from the real text.
+                        "abstract_embedding": None,
+                    }
+                    if f["full_text"]:
+                        values["full_text"] = f["full_text"]
+                        values["full_text_source"] = "firecrawl"
+                        # Chunks cached from a previous (snippet-era) index would
+                        # shadow the new text; drop them so Ask with AI re-indexes.
+                        values["sections_json"] = None
+                    await db.execute(
+                        update(ResearchPaper).where(ResearchPaper.id == f["id"]).values(**values)
+                    )
+                await db.commit()
+
+        await with_deadlock_retry(_do_update)
+        _spawn_embed(pid, [str(f["id"]) for f in fetched])
+        try:
+            from app.routers.ws import broadcast_to_project
+            await broadcast_to_project(pid, {
+                "type": "research_papers_updated",
+                "conversation_id": _current_conversation_id_ctx.get() or None,
+            })
+        except Exception as e:  # pragma: no cover — broadcast is best-effort
+            logger.debug("papers_updated broadcast failed (project=%s): %s", pid[:8], e)
+
+    with_text = sum(1 for f in fetched if f["full_text"])
+    await _send_status(
+        "Read",
+        f"Full abstract for {len(fetched)} of {len(todo)} patent(s)"
+        + (f" · {with_text} readable in full" if with_text else "")
+        + (f" · {len(failed)} unavailable" if failed else ""),
+        "var(--ok)" if fetched else "var(--warn)",
+    )
+    if (rlog := _rlog_ctx.get()):
+        rlog.log_phase(
+            "fetch_patent_abstracts", "firecrawl",
+            details=f"requested={len(todo)} fetched={len(fetched)} full_text={with_text} "
+                    f"failed={len(failed)} secs={time.monotonic() - _t0:.1f}",
+        )
+
+    return json.dumps({
+        "fetched": len(fetched),
+        "patents": [
+            {"n": _cite_num(pid, f["id"]), "cite_as": f"[{_cite_num(pid, f['id'])}]",
+             "title": f["title"], "abstract": f["abstract"],
+             # Only the section INVENTORY — the description alone can be 20k+ chars
+             # and belongs in Read Mode, not in the loop's context window.
+             "stored_sections": f["section_names"]}
+            for f in fetched
+        ],
+        "failed_titles": failed,
+        "message": (
+            f"Full abstracts stored for {len(fetched)} patent(s); cite them as usual by [n]."
+            + (f" The full text (description + claims) of {with_text} is now stored — the user "
+               f"can read it in Read Mode and ask questions about it; you do not receive it here."
+               if with_text else "")
+            + (f" {len(failed)} page(s) could not be read — their snippet still stands."
+               if failed else "")
+        ),
+    })
+
+
 TOOLS = [search_and_index, search_collection, get_collection_summary, remove_paper_from_collection, remove_papers_from_collection]
+
+# Bound ON TOP of TOOLS only when the run's data source is "patent" — in paper
+# mode the tool has nothing to act on, so keeping it out of the schema saves
+# tokens and removes a way for the model to waste a turn.
+PATENT_TOOLS = [fetch_patent_abstracts]
 
 
 # ─── System Prompt ───────────────────────────────────────────────────────────
@@ -1391,6 +1585,18 @@ Respecting user constraints:
 - PAGINATION: Use offset=50 to fetch the next batch from the same query. Maximum 2 pages per query (offset=0 then offset=50).
 - DEFAULT SIZE: Leave num_results at its default — each search is capped to a small focused batch regardless. Prefer several targeted queries over one broad one.
 - BULK REMOVE: When removing multiple papers, always use remove_papers_from_collection with a list of titles in one call."""
+
+
+# Appended to the loop prompt ONLY when the run's data source is "patent". The
+# patent tool is bound in the same branch, so the two always arrive together.
+PATENT_MODE_PROMPT = """
+
+PATENT MODE — this run searches GOOGLE PATENTS, not academic papers:
+- Everything you index is a PATENT. Call them patents, not papers. "Authors" are inventors and "venue" is the assignee (the company or individual holding the patent). Patents have no citation counts, so never rank or describe them by citations.
+- SNIPPETS ARE TRUNCATED: patent search returns a 1–2 sentence snippet, which is enough to judge relevance but NOT enough to describe an invention. Before you write anything substantive about a patent — how it works, what it claims, how it compares to another — call fetch_patent_abstracts with that patent's [n] to read the full abstract off the patent page.
+- Pass the specific [n] numbers of the patents you will actually write about (e.g. fetch_patent_abstracts(citations=[2, 5, 9])). Each page is a paid scrape, so don't sweep the whole collection; a handful of the most relevant ones is right.
+- Already-fetched patents are skipped automatically, so calling it again after a new search is safe.
+- If the tool reports the fetch is unavailable, or a specific page could not be read, keep the snippet and SAY the description is based on a truncated snippet. Never fill the gap by guessing what the patent claims."""
 
 
 # ─── Tool-less synthesis ─────────────────────────────────────────────────────
@@ -2244,7 +2450,11 @@ async def run_research_agent(
         print(f"[RESEARCH-AGENT] hybrid mode: loop={LOOP_MODEL} synth={SYNTH_MODEL}")
 
     loop_prompt = LOOP_SYSTEM_PROMPT if is_hybrid else SYSTEM_PROMPT
-    react_agent = create_react_agent(llm, tools=TOOLS, prompt=SystemMessage(content=loop_prompt))
+    loop_tools = TOOLS
+    if data_source == "patent":
+        loop_prompt += PATENT_MODE_PROMPT
+        loop_tools = TOOLS + PATENT_TOOLS
+    react_agent = create_react_agent(llm, tools=loop_tools, prompt=SystemMessage(content=loop_prompt))
     agent_config = {"recursion_limit": (settings.research_react_max_rounds_deep * 2) if is_deep else _REACT_RECURSION_LIMIT}
 
     # Get WebSocket for streaming

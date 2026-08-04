@@ -12,6 +12,7 @@ import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel
 from sqlalchemy import select, func, or_, and_
+from sqlalchemy.orm import undefer
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -259,6 +260,10 @@ async def list_papers(
                 "tags": p.tags or [],
                 "pinned": p.pinned,
                 "has_pdf": p.has_pdf,
+                # Flag only — the text itself is fetched per-paper by Read Mode
+                # (see /papers/{id}/full-text); shipping it in a list of 100 rows
+                # would be megabytes.
+                "has_full_text": bool(p.full_text_source),
                 "sections_json": p.sections_json,
                 "doi": p.doi,
                 "paper_type": p.paper_type,
@@ -721,6 +726,40 @@ async def stream_paper_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{paper_id}.pdf"'},
     )
+
+
+@router.get("/projects/{project_id}/research/papers/{paper_id}/full-text")
+async def get_paper_full_text(
+    project_id: str,
+    paper_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Readable body for a source with no PDF — today, a scraped patent.
+
+    Served on its own instead of in the papers list: it's tens of KB per row and
+    only the one paper open in Read Mode needs it. `full_text` is a deferred
+    column, so it isn't loaded by any other query either.
+    """
+    await _require_research_access(db, project_id, user["id"])
+    # undefer: full_text is a deferred column, and a lazy load inside async
+    # SQLAlchemy raises MissingGreenlet rather than fetching it.
+    paper = (await db.execute(
+        select(ResearchPaper)
+        .options(undefer(ResearchPaper.full_text))
+        .where(ResearchPaper.id == paper_id)
+    )).scalar_one_or_none()
+    if not paper or str(paper.project_id) != project_id:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if not paper.full_text:
+        raise HTTPException(status_code=404, detail="No stored text for this paper")
+
+    return {
+        "id": str(paper.id),
+        "title": paper.title,
+        "full_text": paper.full_text,
+        "source": paper.full_text_source,
+    }
 
 
 # Approximate the frontend HL_COLORS pastels as PDF stroke colors (0..1 floats).
@@ -1281,8 +1320,8 @@ async def ask_paper(
     from fastapi.responses import StreamingResponse
     from openai import AsyncOpenAI
     from app.services.paper_indexer import (
-        get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts,
-        build_answer_sources,
+        get_or_build_sections, get_or_build_text_sections, retrieve_sections,
+        rerank_chunks, _embed_texts, build_answer_sources,
     )
 
     await _require_research_access(db, project_id, user["id"])
@@ -1313,9 +1352,19 @@ async def ask_paper(
     if not paper or str(paper.project_id) != project_id:
         await void_reservation(reservation_id)
         raise HTTPException(status_code=404, detail="Paper not found")
-    if not paper.has_pdf and not body.abstract:
+
+    # A patent has no PDF but does have scraped text — retrieve over that instead
+    # of falling back to the abstract. Fetched as a scalar: full_text is deferred,
+    # and a lazy load in async SQLAlchemy raises MissingGreenlet.
+    stored_text: str | None = None
+    if not paper.has_pdf and paper.full_text_source:
+        stored_text = (await db.execute(
+            select(ResearchPaper.full_text).where(ResearchPaper.id == paper.id)
+        )).scalar()
+
+    if not paper.has_pdf and not stored_text and not body.abstract:
         await void_reservation(reservation_id)
-        raise HTTPException(status_code=400, detail="No PDF and no abstract — cannot answer")
+        raise HTTPException(status_code=400, detail="No PDF, text or abstract — cannot answer")
 
     async def stream_sse():
         # Estimation accumulators for partial billing when the SSE stream is
@@ -1347,7 +1396,7 @@ async def ask_paper(
         logger.info("[ASK] page=%s has_pdf=%s", body.page, paper.has_pdf)
         logger.info("[ASK] model_used=%s (requested=%r)", model_used, requested_model or "—")
         try:
-            if not paper.has_pdf:
+            if not paper.has_pdf and not stored_text:
                 # ── Abstract-only path ──────────────────────────────────────
                 yield _step("Using abstract", "No PDF available — answering from abstract only…", "var(--accent-2)")
                 messages = [
@@ -1372,12 +1421,18 @@ async def ask_paper(
                 ]
             else:
                 # ── Full RAG path ───────────────────────────────────────────
+                # Body comes from the PDF, or from scraped text when there is no
+                # PDF (patents). Identical payload shape → identical retrieval.
                 needs_index = not paper.sections_json
-                if needs_index:
-                    yield _step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
-
-                pdf_bytes = await aget_object_bytes(_pdf_key(paper_id))
-                payload = await get_or_build_sections(paper, pdf_bytes, db)
+                if paper.has_pdf:
+                    if needs_index:
+                        yield _step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
+                    pdf_bytes = await aget_object_bytes(_pdf_key(paper_id))
+                    payload = await get_or_build_sections(paper, pdf_bytes, db)
+                else:
+                    if needs_index:
+                        yield _step("Indexing text", "Chunking and embedding the stored text for the first time…", "var(--warn)")
+                    payload = await get_or_build_text_sections(paper, stored_text, db)
 
                 if needs_index:
                     yield _step("Indexed", f"{payload.get('chunk_count', 0)} chunks extracted and embedded", "var(--ok)")

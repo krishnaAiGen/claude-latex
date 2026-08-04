@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale, FileText, Presentation } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -69,8 +69,12 @@ export default function Toolbar() {
     selectedModel, setSelectedModel, isAgentProcessing,
     myRole, showPushModal, setShowPushModal, showShareModal, setShowShareModal,
     showSkillsModal, setShowSkillsModal,
-    appMode, setAppMode, setReviewPhase,
+    appMode, setAppMode, setReviewPhase, currentProjectKind,
   } = useEditorStore();
+  // A deck and a paper share this whole editor, so the only thing telling them
+  // apart is this chip and the compile-button label. Pre-ppt projects have no
+  // kind — they're papers.
+  const isDeck = currentProjectKind === "ppt";
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelSort, setModelSort] = useState<ModelSort>("optimal");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -203,6 +207,26 @@ export default function Toolbar() {
             Review
           </button>
         </div>}
+
+        {/* Kind chip — the only thing distinguishing a deck from a paper at a
+            glance, since both open into the identical editor. Writing mode only:
+            in review mode the project is being read as a manuscript regardless. */}
+        {appMode === "writing" && currentProjectKind && (
+          <span
+            className="chip"
+            title={isDeck ? "Beamer slide deck" : "LaTeX paper"}
+            style={{
+              display: "inline-flex", alignItems: "center", gap: 4,
+              color: isDeck ? "var(--accent-2)" : "var(--ink-3)",
+              borderColor: isDeck
+                ? "color-mix(in oklab, var(--accent-2) 35%, var(--rule))"
+                : "var(--rule)",
+            }}
+          >
+            {isDeck ? <Presentation size={11} /> : <FileText size={11} />}
+            {isDeck ? "PPT" : "Paper"}
+          </span>
+        )}
 
         {isDirty && appMode !== "review" && (
           <span className="chip" style={{ color: "var(--warn)", borderColor: "color-mix(in oklab, var(--warn) 30%, var(--rule))" }}>
@@ -434,7 +458,7 @@ export default function Toolbar() {
         ) : (
           <button onClick={compile} className="btn accent sm">
             <Play size={13} />
-            Compile
+            {isDeck ? "Build slides" : "Compile"}
           </button>
         ))}
 

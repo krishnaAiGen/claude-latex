@@ -101,6 +101,10 @@ interface EditorStore {
   // Mode the project was created in ("writing" | "review" | "research").
   // Drives the role × mode capability matrix in useEntitlements.
   currentProjectSource: string | null;
+  // What a writing project produces: "paper" (article) or "ppt" (beamer deck).
+  // Drives the editor's kind badge, the compile button label, and the
+  // frame-vs-section outline. Null until project metadata arrives.
+  currentProjectKind: string | null;
   // Plan of the project's OWNER. AI access for invited collaborators is
   // determined by the owner's plan (project-owner-pays-for-AI model), so
   // useEntitlements reads this — not user.plan — when computing canUseAI
@@ -118,6 +122,7 @@ interface EditorStore {
     source: string | null,
     ownerPlan: string | null,
     ownerHasCredits: boolean,
+    kind?: string | null,
   ) => void;
 
   // Document
@@ -459,14 +464,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   currentProjectId: null,
   currentProjectName: null,
   currentProjectSource: null,
+  currentProjectKind: null,
   currentProjectOwnerPlan: null,
   currentProjectOwnerHasCredits: false,
   setCurrentProjectId: (id) => set({
     currentProjectId: id,
     // Reset project-scoped state. The caller should follow up with
-    // setCurrentProjectMeta(source, owner_plan, owner_has_credits) once
+    // setCurrentProjectMeta(source, owner_plan, owner_has_credits, kind) once
     // project metadata arrives so useEntitlements has correct values.
     currentProjectSource: null,
+    currentProjectKind: null,
     currentProjectOwnerPlan: null,
     currentProjectOwnerHasCredits: false,
     messages: [], latexContent: "", fileTree: [],
@@ -510,11 +517,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     activeReviewFinding: null,
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
-  setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>
+  setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits, kind = null) =>
     set({
       currentProjectSource: source,
       currentProjectOwnerPlan: ownerPlan,
       currentProjectOwnerHasCredits: ownerHasCredits,
+      currentProjectKind: kind,
     }),
 
   // Document

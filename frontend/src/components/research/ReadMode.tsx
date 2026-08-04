@@ -6,7 +6,7 @@ import { Panel, Group, Separator } from "react-resizable-panels";
 import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare, Trash2, X } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl, downloadHighlightedPdf } from "@/lib/api";
+import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl, downloadHighlightedPdf, fetchPaperFullText } from "@/lib/api";
 import type { ResearchHighlight } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
 import PaperPdfViewer from "./PaperPdfViewer";
@@ -20,6 +20,26 @@ const HL_COLORS = [
   { id: "hl-g", color: "oklch(91% 0.10 145)", label: "Green" },
 ];
 const HL_COLOR_MAP: Record<string, string> = Object.fromEntries(HL_COLORS.map((c) => [c.id, c.color]));
+
+// Stored full_text arrives as markdown-ish sections ("## Abstract", "## Claims")
+// written by the backend scraper. Split it back into headed blocks of paragraphs.
+// Text before the first heading (rare) becomes an untitled leading section.
+function splitTextSections(text: string): { name: string; paragraphs: string[] }[] {
+  const out: { name: string; paragraphs: string[] }[] = [];
+  let name = "";
+  let buf: string[] = [];
+  const flush = () => {
+    const body = buf.join("\n").trim();
+    if (body) out.push({ name: name || "Text", paragraphs: body.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean) });
+    buf = [];
+  };
+  for (const line of text.split("\n")) {
+    const m = /^\s{0,3}#{1,6}\s*(.+?)\s*#*$/.exec(line);
+    if (m) { flush(); name = m[1]; } else buf.push(line);
+  }
+  flush();
+  return out;
+}
 
 // Render plain text with any saved highlight spans wrapped in colored <mark>s.
 // Matches are found by substring; overlapping matches keep the earliest one.
@@ -144,6 +164,23 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
 
   // Stream URL computed directly — no fetch needed
   const pdfStreamUrl = paper?.has_pdf ? getPaperStreamUrl(projectId, paper.id) : null;
+
+  // Stored text body — patents have no PDF, but the Firecrawl scrape kept their
+  // description + claims. Fetched per paper (it's tens of KB, so it is NOT in the
+  // papers list) and only when there's no PDF to show instead.
+  const [fullText, setFullText] = useState<string | null>(null);
+  const [fullTextLoading, setFullTextLoading] = useState(false);
+  const wantsFullText = !!paper && !paper.has_pdf && !!paper.has_full_text;
+  useEffect(() => {
+    if (!wantsFullText || !paper) { setFullText(null); return; }
+    let cancelled = false;
+    setFullTextLoading(true);
+    fetchPaperFullText(projectId, paper.id)
+      .then((r) => { if (!cancelled) setFullText(r.full_text); })
+      .catch(() => { if (!cancelled) setFullText(null); })
+      .finally(() => { if (!cancelled) setFullTextLoading(false); });
+    return () => { cancelled = true; };
+  }, [projectId, paper?.id, wantsFullText]);
 
   const handleUploadClick = useCallback(() => {
     fileInputRef.current?.click();
@@ -603,9 +640,15 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             ))}
             <span style={{ flex: 1 }} />
             {!paper.has_pdf && !uploading && (
-              <span style={{ fontSize: 10.5, color: "var(--warn)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <AlertTriangle size={11} /> No PDF
-              </span>
+              fullText ? (
+                <span style={{ fontSize: 10.5, color: "var(--ok)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <FileText size={11} /> Full text
+                </span>
+              ) : (
+                <span style={{ fontSize: 10.5, color: "var(--warn)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <AlertTriangle size={11} /> No PDF
+                </span>
+              )
             )}
             {uploadError && (
               <span style={{ fontSize: 10.5, color: "var(--err)", fontFamily: "var(--font-mono)" }}>{uploadError}</span>
@@ -690,7 +733,42 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               </div>
             )}
 
-            {pdfStreamUrl ? (
+            {!pdfStreamUrl && fullText ? (
+              /* Scraped body (patents). Same page-0 convention as the abstract
+                 block above, so highlights and Ask with AI need no new plumbing. */
+              <div
+                onMouseUp={handleAbstractMouseUp}
+                onContextMenu={handleAbstractContextMenu}
+                style={{ userSelect: "text", cursor: "text" }}
+              >
+                {splitTextSections(fullText).map((sec) => (
+                  <section key={sec.name} style={{ marginBottom: 26 }}>
+                    <h2 style={{
+                      fontFamily: "var(--font-ui)", fontSize: 11, color: "var(--ink-3)", fontWeight: 600,
+                      letterSpacing: ".06em", textTransform: "uppercase", margin: "0 0 8px",
+                      paddingBottom: 5, borderBottom: "1px solid var(--rule)",
+                    }}>
+                      {sec.name}
+                    </h2>
+                    {sec.paragraphs.map((para, i) => (
+                      <p key={i} style={{ margin: "0 0 12px", fontSize: 14.5, lineHeight: 1.7 }}>
+                        {renderHighlightedText(
+                          para,
+                          highlights.filter((h) => h.paper_id === paper.id && h.page === 0),
+                          canEditText
+                            ? (id, e) => {
+                                if ((window.getSelection()?.toString().trim().length ?? 0) > 0) return;
+                                e.stopPropagation();
+                                setHlRemovePopup({ x: e.clientX, y: e.clientY, id });
+                              }
+                            : undefined,
+                        )}
+                      </p>
+                    ))}
+                  </section>
+                ))}
+              </div>
+            ) : pdfStreamUrl ? (
               <PaperPdfViewer
                 url={pdfStreamUrl}
                 token={token ?? ""}
@@ -712,8 +790,12 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             ) : (
               <div style={{ fontSize: 13, color: "var(--ink-4)", fontStyle: "italic", textAlign: "center", padding: "40px 0", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
                 <Upload size={28} style={{ opacity: 0.25 }} />
-                {paper.has_pdf ? "Loading PDF…" : "Upload a PDF to read the full paper here."}
-                {!paper.has_pdf && (
+                {paper.has_pdf
+                  ? "Loading PDF…"
+                  : fullTextLoading
+                    ? "Loading text…"
+                    : "Upload a PDF to read the full paper here."}
+                {!paper.has_pdf && !fullTextLoading && (
                   <button className="btn sm" onClick={handleUploadClick} disabled={uploading}>
                     <Upload size={12} /> {uploading ? "Uploading…" : "Upload PDF"}
                   </button>

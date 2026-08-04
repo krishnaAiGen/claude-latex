@@ -146,6 +146,30 @@ _AUTONOMOUS_NOTE_NOSEARCH = (
     "edit_file/create_file calls as possible (one batched diff per file)."
 )
 
+# Injected into the human message when the document is a beamer deck. Without it
+# the loop writes paper prose into slides — the system prompts are all
+# section-and-manuscript shaped.
+_BEAMER_NOTE = """This document is a BEAMER SLIDE DECK, not a paper. Write for slides:
+- The unit is a FRAME, not a section. The outline lists frames; read_section(path, "<frame title>") reads ONE frame.
+- A new slide is a complete \\begin{frame}{Title} … \\end{frame} block, placed inside the relevant \\section.
+- Bullets are phrases, not sentences. Aim for at most ~6 short bullets on a slide, one idea per slide. If the content doesn't fit, add a SECOND frame rather than crowding one.
+- Never write paragraphs of prose into a frame.
+- Reveal progressively with \\pause or \\item<2->; emphasise with \\alert{}; box content with block / alertblock / examples; put side-by-side content in a columns environment.
+- A frame containing verbatim, lstlisting or minted MUST be declared \\begin{frame}[fragile]{Title} or the compile fails.
+- Titles come from \\frame{\\titlepage}, not \\maketitle. Don't use \\subsubsection in a deck."""
+
+
+def _is_beamer(skeleton: str) -> bool:
+    """Whether the outline describes a beamer document.
+
+    Read off the skeleton's own "Document class:" line rather than the project's
+    `kind` column: this needs nothing threaded through ws.py into AgentState, and
+    it stays correct for an imported deck or a paper project the user converted
+    to slides by hand.
+    """
+    first = skeleton.strip().splitlines()[0] if skeleton.strip() else ""
+    return first.lower().startswith("document class:") and "beamer" in first.lower()
+
 
 def _format_corpus(papers: list[dict]) -> str:
     """Render the SELECTED papers into the corpus_block that _build_human_message injects.
@@ -299,6 +323,8 @@ def _build_human_message(state: AgentState, corpus_block: str, active_file: str)
             "Outline of main.tex (call read_section(path, title) to read one "
             f"section, read_file(path) for the whole file):\n{skeleton}"
         )
+        if _is_beamer(skeleton):
+            parts.append(_BEAMER_NOTE)
 
     sel = (state.get("selected_text") or "").strip()
     if sel:

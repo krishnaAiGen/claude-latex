@@ -1663,8 +1663,8 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
     these calls unbilled — which is why the caller now passes them.
     """
     from app.services.paper_indexer import (
-        get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts,
-        build_answer_sources,
+        get_or_build_sections, get_or_build_text_sections, retrieve_sections,
+        rerank_chunks, _embed_texts, build_answer_sources,
     )
     from app.models.research import ResearchPaper
     from app.services.s3_store import get_s3
@@ -1745,8 +1745,17 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
         # produces them (the abstract-only path has no passages to point at).
         sources: list[dict] = []
 
-        if not paper.has_pdf:
-            # ── No PDF: answer from abstract ─────────────────────────────────
+        # A source with no PDF can still have a readable body — a patent scraped
+        # into full_text. Fetch it as a scalar (the column is deferred, and a lazy
+        # load in async SQLAlchemy raises MissingGreenlet) only when it applies.
+        stored_text: str | None = None
+        if not paper.has_pdf and paper.full_text_source:
+            stored_text = (await db.execute(
+                select(ResearchPaper.full_text).where(ResearchPaper.id == paper.id)
+            )).scalar()
+
+        if not paper.has_pdf and not stored_text:
+            # ── Nothing to retrieve over: answer from abstract ────────────────
             await step("Abstract only", "No PDF — answering from abstract", "var(--warn)")
             context = f"[ABSTRACT]\n{paper.abstract}" if paper.abstract else "No abstract available for this paper."
             messages = [
@@ -1761,16 +1770,24 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             full = await stream_answer(messages)
 
         else:
-            # ── PDF available: RAG ────────────────────────────────────────────
+            # ── Full body available: RAG ──────────────────────────────────────
+            # Two sources, one retrieval path: a PDF parsed by PyMuPDF, or text
+            # scraped into full_text (patents, which never have a PDF). Both
+            # produce the same chunk payload, so everything below is shared.
             needs_index = not paper.sections_json
-            if needs_index:
-                await step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
-
-            s3 = get_s3()
-            pdf_bytes = s3.get_object(
-                Bucket=settings.s3_bucket, Key=f"research/pdfs/{paper_id}.pdf"
-            )["Body"].read()
-            payload = await get_or_build_sections(paper, pdf_bytes, db)
+            pdf_bytes: bytes | None = None   # stays None for text-backed sources
+            if paper.has_pdf:
+                if needs_index:
+                    await step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
+                s3 = get_s3()
+                pdf_bytes = s3.get_object(
+                    Bucket=settings.s3_bucket, Key=f"research/pdfs/{paper_id}.pdf"
+                )["Body"].read()
+                payload = await get_or_build_sections(paper, pdf_bytes, db)
+            else:
+                if needs_index:
+                    await step("Indexing text", "Chunking and embedding the stored text for the first time…", "var(--warn)")
+                payload = await get_or_build_text_sections(paper, stored_text, db)
 
             if needs_index:
                 await step("Indexed", f"{payload.get('chunk_count', 0)} sections extracted", "var(--ok)")
@@ -1823,11 +1840,13 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             full = await stream_answer(messages)
 
             # Resolve the markers the answer actually used into {page, quote} targets.
-            # Never fatal: on failure the markers just stay plain text.
+            # PDF-only: the anchors are page rectangles, which scraped text has no
+            # equivalent of, so a text-backed source just keeps plain [Sn] markers.
+            # Never fatal: on failure the markers stay plain text.
             try:
                 sources = await asyncio.to_thread(
                     build_answer_sources, pdf_bytes, chunks_by_n, full
-                )
+                ) if pdf_bytes else []
             except Exception as anchor_err:
                 print(f"[paper-chat] anchor resolution failed: {anchor_err!r}")
                 sources = []
