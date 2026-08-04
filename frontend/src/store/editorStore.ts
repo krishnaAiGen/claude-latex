@@ -101,6 +101,10 @@ interface EditorStore {
   // Mode the project was created in ("writing" | "review" | "research").
   // Drives the role × mode capability matrix in useEntitlements.
   currentProjectSource: string | null;
+  // What a writing project produces: "paper" (article) or "ppt" (beamer deck).
+  // Drives the editor's kind badge, the compile button label, and the
+  // frame-vs-section outline. Null until project metadata arrives.
+  currentProjectKind: string | null;
   // Plan of the project's OWNER. AI access for invited collaborators is
   // determined by the owner's plan (project-owner-pays-for-AI model), so
   // useEntitlements reads this — not user.plan — when computing canUseAI
@@ -118,6 +122,7 @@ interface EditorStore {
     source: string | null,
     ownerPlan: string | null,
     ownerHasCredits: boolean,
+    kind?: string | null,
   ) => void;
 
   // Document
@@ -211,6 +216,7 @@ interface EditorStore {
   setComments: (comments: Comment[]) => void;
   addComment: (comment: Comment) => void;
   updateCommentResolved: (commentId: string, resolved: boolean) => void;
+  updateCommentContent: (commentId: string, content: string, updatedAt?: string | null) => void;
   setShowShareModal: (show: boolean) => void;
   setShowPushModal: (show: boolean) => void;
 
@@ -297,6 +303,16 @@ interface EditorStore {
   renameResearchConversation: (id: string, title: string) => void;
   removeResearchConversation: (id: string) => void;
   setRunningResearchConversationIds: (ids: string[]) => void;
+  // Bumped when the chat panel's ⊕ is pressed. ResearchModeWrapper owns the New-chat
+  // dialog but the button lives in ResearchChat, which is mounted from two different
+  // places (the split pane and ReadMode) — a signal avoids threading a callback
+  // through both. A counter, not a boolean, so pressing ⊕ twice re-opens it.
+  newChatRequests: number;
+  requestNewChat: () => void;
+  // Bumped when a chat's transcript changes underneath the UI (a copied conversation),
+  // forcing ResearchChat to re-read history for the chat it is already showing.
+  researchHistoryVersion: number;
+  bumpResearchHistoryVersion: () => void;
   researchChatMode: "plan" | "edit";
   researchChatMessages: ChatMessageData[];
   researchStreaming: string;
@@ -326,7 +342,13 @@ interface EditorStore {
 
   // Research data source — "papers" (SS/OpenAlex/Google Scholar) or "patent" (Google Patents)
   researchDataSource: "papers" | "patent";
+  // Effort tier. Medium/High pick the search STRATEGY (ReAct vs LLMCompiler);
+  // Max additionally force-binds deep_read, which retrieves inside paper PDFs.
+  // Lower tiers still get deep_read once the chat has an indexed paper — see
+  // run_research_agent — so this only controls the first, indexing read.
+  researchEffort: "medium" | "high" | "max";
   setResearchDataSource: (src: "papers" | "patent") => void;
+  setResearchEffort: (v: "medium" | "high" | "max") => void;
 
   // ── AI Paraphraser (editor setting) ──────────────────────────────────────
   // Toggle arms BOTH modes: Mode 1 (on-demand selection paraphrase) shows its
@@ -448,14 +470,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   currentProjectId: null,
   currentProjectName: null,
   currentProjectSource: null,
+  currentProjectKind: null,
   currentProjectOwnerPlan: null,
   currentProjectOwnerHasCredits: false,
   setCurrentProjectId: (id) => set({
     currentProjectId: id,
     // Reset project-scoped state. The caller should follow up with
-    // setCurrentProjectMeta(source, owner_plan, owner_has_credits) once
+    // setCurrentProjectMeta(source, owner_plan, owner_has_credits, kind) once
     // project metadata arrives so useEntitlements has correct values.
     currentProjectSource: null,
+    currentProjectKind: null,
     currentProjectOwnerPlan: null,
     currentProjectOwnerHasCredits: false,
     messages: [], latexContent: "", fileTree: [],
@@ -499,11 +523,12 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     activeReviewFinding: null,
   }),
   setCurrentProjectName: (name) => set({ currentProjectName: name }),
-  setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits) =>
+  setCurrentProjectMeta: (source, ownerPlan, ownerHasCredits, kind = null) =>
     set({
       currentProjectSource: source,
       currentProjectOwnerPlan: ownerPlan,
       currentProjectOwnerHasCredits: ownerHasCredits,
+      currentProjectKind: kind,
     }),
 
   // Document
@@ -687,6 +712,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     researchConversations: s.researchConversations.filter((c) => c.id !== id),
   })),
   setRunningResearchConversationIds: (ids) => set({ runningResearchConversationIds: ids }),
+  newChatRequests: 0,
+  requestNewChat: () => set((s) => ({ newChatRequests: s.newChatRequests + 1 })),
+  researchHistoryVersion: 0,
+  bumpResearchHistoryVersion: () => set((s) => ({ researchHistoryVersion: s.researchHistoryVersion + 1 })),
   researchChatMode: "plan",
   researchChatMessages: [],
   researchStreaming: "",
@@ -765,6 +794,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       ),
     })),
 
+  // Edits can land on a thread root or on any reply, so walk both levels.
+  updateCommentContent: (commentId, content, updatedAt) =>
+    set((state) => ({
+      comments: state.comments.map((c) =>
+        c.id === commentId
+          ? { ...c, content, updatedAt: updatedAt ?? c.updatedAt }
+          : {
+              ...c,
+              replies: c.replies.map((r) =>
+                r.id === commentId ? { ...r, content, updatedAt: updatedAt ?? r.updatedAt } : r
+              ),
+            }
+      ),
+    })),
+
   setShowShareModal: (show) => set({ showShareModal: show }),
 
   showSkillsModal: false,
@@ -816,6 +860,8 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   researchDataSource: "papers",
   setResearchDataSource: (src) => set({ researchDataSource: src }),
+  researchEffort: "medium",
+  setResearchEffort: (v) => set({ researchEffort: v }),
 
   // AI Paraphraser — default OFF so out-of-the-box behavior is unchanged.
   paraphraserEnabled:

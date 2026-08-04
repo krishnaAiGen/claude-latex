@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Panel, Group, Separator } from "react-resizable-panels";
 import { Sparkles, BookOpen, FileText, Download, Search } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
@@ -11,8 +11,9 @@ import ReadMode from "./ReadMode";
 import PaperSearchPanel from "./PaperSearchPanel";
 import PaperGraph from "./PaperGraph";
 import ConversationTabs from "./ConversationTabs";
-import ConversationImportModal from "./ConversationImportModal";
+import ConversationSeedModal from "./ConversationSeedModal";
 import { useResearchConversations } from "@/hooks/useResearchConversations";
+import { importIntoResearchConversation, type ConversationSeed } from "@/lib/api";
 import { useEntitlements } from "@/hooks/useEntitlements";
 
 interface Props {
@@ -30,35 +31,63 @@ export default function ResearchModeWrapper({ projectId }: Props) {
   const { conversations, activeId, select, create, rename, remove } =
     useResearchConversations(projectId);
   const { canUseCollections } = useEntitlements();
-  const [importTarget, setImportTarget] = useState<string | null>(null);
+  // The seed dialog. `create` = New chat (nothing exists yet — cancelling leaves
+  // nothing behind); `import` = bring things into an existing chat.
+  const [seedDialog, setSeedDialog] = useState<{ mode: "create" | "import"; targetId?: string } | null>(null);
+  const [seedBusy, setSeedBusy] = useState(false);
+  const [seedError, setSeedError] = useState<string | null>(null);
+  // The chat panel's ⊕ lives in ResearchChat (mounted from here AND from ReadMode),
+  // so it signals through the store instead of a threaded callback.
+  const newChatRequests = useEditorStore((s) => s.newChatRequests);
+  const bumpResearchPapersVersion = useEditorStore((s) => s.bumpResearchPapersVersion);
+  const reloadActiveConversation = useEditorStore((s) => s.bumpResearchHistoryVersion);
 
   // `researchPapers` is now the ACTIVE CHAT's collection, so this count follows the tab.
   const paperCount = researchPapers.length;
 
-  const handleNew = useCallback(async () => {
-    try {
-      const conv = await create();
-      // Offer to seed the empty collection straight away — that's the whole point of
-      // "start clean, then bring papers in".
-      if (conv) setImportTarget(conv.id);
-    } catch {
-      /* create failed — the tab strip is unchanged */
-    }
-  }, [create]);
+  // Opens INSTANTLY — no network on the click. The chat is created when the dialog is
+  // confirmed, which is also what makes Cancel leave nothing behind.
+  const handleNew = useCallback(() => {
+    setSeedError(null);
+    setSeedDialog({ mode: "create" });
+  }, []);
 
+  // ⊕ pressed in the chat panel header.
+  useEffect(() => {
+    if (newChatRequests > 0) handleNew();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newChatRequests]);
+
+  const handleSeedConfirm = useCallback(async (seed: ConversationSeed) => {
+    setSeedBusy(true);
+    setSeedError(null);
+    try {
+      if (seedDialog?.mode === "create") {
+        await create({ seed: Object.keys(seed).length ? seed : undefined });
+      } else if (seedDialog?.targetId) {
+        await importIntoResearchConversation(projectId, seedDialog.targetId, seed);
+        bumpResearchPapersVersion();
+        // A copied transcript only shows after a reload of that chat's history.
+        if (seed.messages_from) reloadActiveConversation();
+      }
+      setSeedDialog(null);
+    } catch (e) {
+      setSeedError(e instanceof Error ? e.message : "Something went wrong");
+    } finally {
+      setSeedBusy(false);
+    }
+  }, [seedDialog, create, projectId, bumpResearchPapersVersion, reloadActiveConversation]);
+
+  // Confirmation happens INLINE in the tab menu (ConversationTabs), so by the time
+  // this runs the user has already agreed — no window.confirm here, which used to
+  // block the page and show the chat panel's empty state behind it.
   const handleDelete = useCallback(async (id: string) => {
-    const conv = conversations.find((c) => c.id === id);
-    const count = conv?.paper_count ?? 0;
-    const warning = count
-      ? `Delete "${conv?.title}"?\n\nPapers used only by this chat are removed (${count} in this chat). Pinned papers, notes and attached PDFs are kept and moved to your first chat.`
-      : `Delete "${conv?.title}"?`;
-    if (!window.confirm(warning)) return;
     try {
       await remove(id);
     } catch {
       /* leave the tab in place if the delete failed */
     }
-  }, [conversations, remove]);
+  }, [remove]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", overflow: "hidden" }}>
@@ -84,10 +113,9 @@ export default function ResearchModeWrapper({ projectId }: Props) {
           runningIds={runningIds}
           canEdit={canUseCollections}
           onSelect={select}
-          onNew={handleNew}
           onRename={rename}
           onDelete={handleDelete}
-          onImport={(id) => setImportTarget(id)}
+          onImport={(id) => { setSeedError(null); setSeedDialog({ mode: "import", targetId: id }); }}
         />
 
         <div style={{ flex: 1 }} />
@@ -217,12 +245,16 @@ export default function ResearchModeWrapper({ projectId }: Props) {
         </div>
       )}
 
-      {importTarget && (
-        <ConversationImportModal
+      {seedDialog && (
+        <ConversationSeedModal
           projectId={projectId}
-          targetConversationId={importTarget}
+          mode={seedDialog.mode}
+          targetConversationId={seedDialog.targetId}
           conversations={conversations}
-          onClose={() => setImportTarget(null)}
+          busy={seedBusy}
+          error={seedError}
+          onCancel={() => { setSeedDialog(null); setSeedError(null); }}
+          onConfirm={handleSeedConfirm}
         />
       )}
     </div>

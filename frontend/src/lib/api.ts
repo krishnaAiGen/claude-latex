@@ -333,11 +333,11 @@ export async function listProjects(): Promise<{ projects: Project[] }> {
   return res.json();
 }
 
-export async function createProject(name: string, description?: string, source?: string): Promise<{ project: Project }> {
+export async function createProject(name: string, description?: string, source?: string, kind?: string): Promise<{ project: Project }> {
   const res = await fetch(`${API_BASE}/api/projects`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ name, description, source }),
+    body: JSON.stringify({ name, description, source, kind }),
   });
   check401(res);
   if (!res.ok) {
@@ -783,6 +783,22 @@ export async function resolveComment(projectId: string, commentId: string, resol
     body: JSON.stringify({ resolved }),
   });
   invalidateComments(projectId);
+}
+
+export async function editComment(
+  projectId: string,
+  commentId: string,
+  content: string,
+): Promise<{ id: string; content: string; resolved: boolean; updatedAt: string | null }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/comments/${commentId}`, {
+    method: "PATCH",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify({ content }),
+  });
+  check401(res); if (!res.ok) throw new Error("Failed to edit comment");
+  const data = await res.json();
+  invalidateComments(projectId);
+  return data;
 }
 
 export async function deleteComment(projectId: string, commentId: string): Promise<void> {
@@ -1351,6 +1367,22 @@ export function getPaperStreamUrl(projectId: string, paperId: string): string {
   return `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/pdf`;
 }
 
+// Readable body for a source with no PDF — a patent scraped from Google Patents.
+// Kept out of the papers list (tens of KB per row); Read Mode pulls it for the
+// one paper it is showing.
+export async function fetchPaperFullText(
+  projectId: string,
+  paperId: string,
+): Promise<{ id: string; title: string; full_text: string; source: string | null }> {
+  const res = await fetch(
+    `${API_BASE}/api/projects/${projectId}/research/papers/${paperId}/full-text`,
+    { headers: authHeaders() },
+  );
+  check401(res);
+  if (!res.ok) throw new Error("No stored text for this paper");
+  return res.json();
+}
+
 // Fetch the paper's PDF with saved highlights baked in as annotations. Uses a
 // fetch (not a plain <a download>) so the Bearer token is sent.
 export async function downloadHighlightedPdf(projectId: string, paperId: string): Promise<Blob> {
@@ -1366,6 +1398,9 @@ type SavedChatMessage = {
   timestamp: string;
   citations?: { n: number; id: string }[];
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
+  // Generated illustrations. `content` references them as figure:<path>, so they
+  // MUST round-trip through the saved transcript or a reload leaves dead refs.
+  images?: { path: string; caption?: string }[];
 };
 
 export async function fetchResearchChatHistory(
@@ -1403,18 +1438,28 @@ export async function fetchResearchConversations(
   return res.json();
 }
 
+// What to bring into a chat. The two are INDEPENDENT: papers, messages, or both.
+// Papers are LINKED (shared rows); messages are COPIED as a point-in-time snapshot,
+// so the two chats diverge from that moment.
+export interface ConversationSeed {
+  papers_source?: "project" | "conversation" | null;
+  papers_conversation_id?: string | null;
+  messages_from?: string | null;
+}
+
+export interface SeedResult {
+  papers_linked: number;
+  messages_copied: number;
+}
+
 export async function createResearchConversation(
   projectId: string,
-  opts?: { title?: string; importSource?: "project" | "conversation"; importConversationId?: string },
-): Promise<{ conversation: ResearchConversationData; imported: number }> {
+  opts?: { title?: string; seed?: ConversationSeed },
+): Promise<{ conversation: ResearchConversationData } & SeedResult> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/conversations`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({
-      title: opts?.title ?? null,
-      import_source: opts?.importSource ?? null,
-      import_conversation_id: opts?.importConversationId ?? null,
-    }),
+    body: JSON.stringify({ title: opts?.title ?? null, seed: opts?.seed ?? null }),
   });
   check401(res); if (!res.ok) throw new Error("Failed to create chat");
   return res.json();
@@ -1448,18 +1493,13 @@ export async function deleteResearchConversation(
 export async function importIntoResearchConversation(
   projectId: string,
   conversationId: string,
-  source: "project" | "conversation",
-  sourceConversationId?: string,
-): Promise<{ status: string; linked: number; skipped: number }> {
+  seed: ConversationSeed,
+): Promise<{ status: string } & SeedResult> {
   const res = await fetch(
     `${API_BASE}/api/projects/${projectId}/research/conversations/${conversationId}/import`,
-    {
-      method: "POST",
-      headers: jsonAuthHeaders(),
-      body: JSON.stringify({ source, source_conversation_id: sourceConversationId ?? null }),
-    },
+    { method: "POST", headers: jsonAuthHeaders(), body: JSON.stringify(seed) },
   );
-  check401(res); if (!res.ok) throw new Error("Failed to import papers");
+  check401(res); if (!res.ok) throw new Error("Failed to import");
   return res.json();
 }
 

@@ -13,6 +13,7 @@
  * setters that change identity.
  */
 import { useCallback, useEffect, useRef } from "react";
+import type { ConversationSeed } from "@/lib/api";
 import {
   fetchResearchConversations,
   createResearchConversation,
@@ -109,11 +110,7 @@ export function useResearchConversations(projectId: string | null) {
   );
 
   const create = useCallback(
-    async (opts?: {
-      title?: string;
-      importSource?: "project" | "conversation";
-      importConversationId?: string;
-    }) => {
+    async (opts?: { title?: string; seed?: ConversationSeed }) => {
       if (!projectId) return null;
       const { conversation } = await createResearchConversation(projectId, opts);
       addConversation(conversation);

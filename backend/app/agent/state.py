@@ -40,6 +40,13 @@ class AgentState(TypedDict):
     # Attachments (PDF text or image base64)
     attachments: list[dict] | None  # [{id, filename, file_type, content}]
 
+    # Whether the CALLER's plan includes AI image generation (entitlements
+    # "image_generation", Plus+). Resolved at the transport, not in the node, so
+    # the node stays free of DB access — and checkpointed, so an Accept/Reject
+    # resume re-binds the same toolset it started with. None/False → generate_figure
+    # is simply not bound, and the prompt never mentions it.
+    can_generate_images: bool | None
+
     # Tool agent fields
     search_papers: list[dict] | None     # Papers found by citation search
     search_queries: list[str] | None     # Queries used for search

@@ -174,6 +174,8 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
         proposed: (data.proposed as string) || "",
         isNew: !!data.is_new,
         failedHunks: (data.failed_hunks as number) ?? null,
+        previewImage: (data.preview_image as string) ?? null,
+        caption: (data.caption as string) ?? null,
       });
       store.setAgentProcessing(false);
       break;
@@ -414,6 +416,8 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
         // jump-to-page-and-highlight links in the reader.
         sources: Array.isArray(data.sources) ? (data.sources as never) : undefined,
         sourcePaperId: (data.source_paper_id as string) || undefined,
+        // Illustrations drawn this run; `content` references them as figure:<path>.
+        images: Array.isArray(data.images) ? (data.images as never) : undefined,
         durationMs: startedAt ? Date.now() - startedAt : undefined,
       });
       store.setResearchProcessing(false);

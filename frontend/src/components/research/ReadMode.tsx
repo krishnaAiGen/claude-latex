@@ -3,10 +3,10 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Panel, Group, Separator } from "react-resizable-panels";
-import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare, Trash2, X } from "lucide-react";
+import { ArrowLeft, Highlighter, ExternalLink, Upload, AlertTriangle, Download, Filter, Search, Star, FileText, BookOpen, SlidersHorizontal, ChevronDown, StickyNote, Sparkles, MessageSquare, Trash2, X } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
-import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl, downloadHighlightedPdf } from "@/lib/api";
+import { fetchAllResearchPapers, fetchResearchNotes, saveResearchNotes, uploadPaperPdf, getPaperStreamUrl, downloadHighlightedPdf, fetchPaperFullText } from "@/lib/api";
 import type { ResearchHighlight } from "@/lib/api";
 import ResearchChat from "./ResearchChat";
 import PaperPdfViewer from "./PaperPdfViewer";
@@ -20,6 +20,44 @@ const HL_COLORS = [
   { id: "hl-g", color: "oklch(91% 0.10 145)", label: "Green" },
 ];
 const HL_COLOR_MAP: Record<string, string> = Object.fromEntries(HL_COLORS.map((c) => [c.id, c.color]));
+
+// Stored full_text arrives as headed sections ("## Abstract", "## Claims") of
+// plain prose, each paragraph optionally prefixed with its patent paragraph
+// number ("[0038] An error function…") — see services/firecrawl.py::_clean.
+// Split it back into sections → paragraphs, lifting the number out so the reader
+// can set it in the margin rather than inline with the sentence.
+type TextParagraph = { num: string | null; text: string; isTable: boolean };
+
+function splitTextSections(text: string): { name: string; paragraphs: TextParagraph[] }[] {
+  const out: { name: string; paragraphs: TextParagraph[] }[] = [];
+  let name = "";
+  let buf: string[] = [];
+  const flush = () => {
+    const body = buf.join("\n").trim();
+    if (body) {
+      const paragraphs = body
+        .split(/\n{2,}/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p): TextParagraph => {
+          const m = /^\[(\d{3,5})\]\s+([\s\S]+)$/.exec(p);
+          const text = m ? m[2] : p;
+          // Patent tables survive the scrape as pipe rows. Prose typography makes
+          // them unreadable, so they render monospace in their own scroll box.
+          const isTable = (text.match(/\|/g)?.length ?? 0) >= 4;
+          return { num: m ? m[1] : null, text, isTable };
+        });
+      out.push({ name: name || "Text", paragraphs });
+    }
+    buf = [];
+  };
+  for (const line of text.split("\n")) {
+    const m = /^\s{0,3}#{1,6}\s*(.+?)\s*#*$/.exec(line);
+    if (m) { flush(); name = m[1]; } else buf.push(line);
+  }
+  flush();
+  return out;
+}
 
 // Render plain text with any saved highlight spans wrapped in colored <mark>s.
 // Matches are found by substring; overlapping matches keep the earliest one.
@@ -144,6 +182,23 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
 
   // Stream URL computed directly — no fetch needed
   const pdfStreamUrl = paper?.has_pdf ? getPaperStreamUrl(projectId, paper.id) : null;
+
+  // Stored text body — patents have no PDF, but the Firecrawl scrape kept their
+  // description + claims. Fetched per paper (it's tens of KB, so it is NOT in the
+  // papers list) and only when there's no PDF to show instead.
+  const [fullText, setFullText] = useState<string | null>(null);
+  const [fullTextLoading, setFullTextLoading] = useState(false);
+  const wantsFullText = !!paper && !paper.has_pdf && !!paper.has_full_text;
+  useEffect(() => {
+    if (!wantsFullText || !paper) { setFullText(null); return; }
+    let cancelled = false;
+    setFullTextLoading(true);
+    fetchPaperFullText(projectId, paper.id)
+      .then((r) => { if (!cancelled) setFullText(r.full_text); })
+      .catch(() => { if (!cancelled) setFullText(null); })
+      .finally(() => { if (!cancelled) setFullTextLoading(false); });
+    return () => { cancelled = true; };
+  }, [projectId, paper?.id, wantsFullText]);
 
   const handleUploadClick = useCallback(() => {
     fileInputRef.current?.click();
@@ -477,7 +532,7 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             let visible = queue.filter((p) => {
               if (q && !p.title.toLowerCase().includes(q) && !p.authors.toLowerCase().includes(q)) return false;
               if (queueFilter === "pinned" && !p.pinned) return false;
-              if (queueFilter === "pdf" && !p.has_pdf) return false;
+              if (queueFilter === "pdf" && !p.has_pdf && !p.has_full_text) return false;
               if (advQuartile) {
                 if (advQuartile === "Unranked" && p.sjr_quartile) return false;
                 if (advQuartile !== "Unranked" && p.sjr_quartile !== advQuartile) return false;
@@ -532,7 +587,11 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
                     </span>
                   )}
                   <span style={{ flex: 1 }} />
-                  {p.has_pdf && <FileText size={9} style={{ color: "var(--ok)", flexShrink: 0 }} />}
+                  {p.has_pdf
+                    ? <FileText size={9} style={{ color: "var(--ok)", flexShrink: 0 }} />
+                    : p.has_full_text
+                      ? <BookOpen size={9} style={{ color: "var(--ok)", flexShrink: 0 }} />
+                      : null}
                   {p.pinned && <Star size={9} style={{ color: "var(--warn)", flexShrink: 0 }} />}
                 </div>
               </button>
@@ -603,26 +662,37 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             ))}
             <span style={{ flex: 1 }} />
             {!paper.has_pdf && !uploading && (
-              <span style={{ fontSize: 10.5, color: "var(--warn)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <AlertTriangle size={11} /> No PDF
-              </span>
+              fullText ? (
+                <span style={{ fontSize: 10.5, color: "var(--ok)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <FileText size={11} /> Full text
+                </span>
+              ) : (
+                <span style={{ fontSize: 10.5, color: "var(--warn)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <AlertTriangle size={11} /> No PDF
+                </span>
+              )
             )}
             {uploadError && (
               <span style={{ fontSize: 10.5, color: "var(--err)", fontFamily: "var(--font-mono)" }}>{uploadError}</span>
             )}
-            {paper.has_pdf && (
+            {/* Chat lock works off the retrieval index, which a scraped patent
+                now has just like a PDF — so offer it for both. */}
+            {(paper.has_pdf || fullText) && (
               <button
                 className="btn ghost sm"
                 onClick={onToggleLock}
-                title={isLocked ? "Stop chatting with this PDF" : "Lock chat to this PDF"}
+                title={isLocked ? "Stop chatting with this document" : "Lock chat to this document"}
                 style={isLocked ? { background: "color-mix(in oklab, var(--accent) 12%, transparent)", color: "var(--accent)" } : undefined}
               >
-                <MessageSquare size={11} /> {isLocked ? "Chatting with PDF" : "Chat with PDF"}
+                <MessageSquare size={11} /> {isLocked ? "Chatting with this" : "Chat with this"}
               </button>
             )}
-            <button className="btn ghost sm" onClick={handleUploadClick} disabled={uploading}>
-              <Upload size={11} /> {uploading ? "Uploading…" : paper.has_pdf ? "Replace PDF" : "Upload PDF"}
-            </button>
+            {/* A patent has no PDF to upload — the scrape is its body. */}
+            {!fullText && (
+              <button className="btn ghost sm" onClick={handleUploadClick} disabled={uploading}>
+                <Upload size={11} /> {uploading ? "Uploading…" : paper.has_pdf ? "Replace PDF" : "Upload PDF"}
+              </button>
+            )}
             {paper.link && (
               <a href={paper.link} target="_blank" rel="noopener noreferrer" className="btn ghost sm">
                 <ExternalLink size={11} />
@@ -690,7 +760,66 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
               </div>
             )}
 
-            {pdfStreamUrl ? (
+            {!pdfStreamUrl && fullText ? (
+              /* Scraped body (patents). Same page-0 convention as the abstract
+                 block above, so highlights and Ask with AI need no new plumbing. */
+              <div
+                onMouseUp={handleAbstractMouseUp}
+                onContextMenu={handleAbstractContextMenu}
+                style={{ userSelect: "text", cursor: "text" }}
+              >
+                {splitTextSections(fullText).map((sec) => (
+                  <section key={sec.name} style={{ marginBottom: 26 }}>
+                    <h2 style={{
+                      fontFamily: "var(--font-ui)", fontSize: 11, color: "var(--ink-3)", fontWeight: 600,
+                      letterSpacing: ".06em", textTransform: "uppercase", margin: "0 0 8px",
+                      paddingBottom: 5, borderBottom: "1px solid var(--rule)",
+                    }}>
+                      {sec.name}
+                    </h2>
+                    {sec.paragraphs.map((para, i) => {
+                      const body = renderHighlightedText(
+                        para.text,
+                        highlights.filter((h) => h.paper_id === paper.id && h.page === 0),
+                        canEditText
+                          ? (id, e) => {
+                              if ((window.getSelection()?.toString().trim().length ?? 0) > 0) return;
+                              e.stopPropagation();
+                              setHlRemovePopup({ x: e.clientX, y: e.clientY, id });
+                            }
+                          : undefined,
+                      );
+                      return (
+                        <div key={i} style={{ display: "flex", gap: 12, margin: "0 0 12px" }}>
+                          {/* Paragraph number in the margin — present on patent
+                              descriptions, absent on abstracts and claims. */}
+                          <span style={{
+                            flex: "0 0 44px", textAlign: "right", fontFamily: "var(--font-mono)",
+                            fontSize: 10.5, color: "var(--ink-4)", paddingTop: 4, userSelect: "none",
+                          }}>
+                            {para.num ?? ""}
+                          </span>
+                          {para.isTable ? (
+                            <pre style={{
+                              flex: 1, minWidth: 0, overflowX: "auto", margin: 0, padding: "8px 10px",
+                              background: "color-mix(in oklab, var(--ink) 4%, transparent)",
+                              borderRadius: 6, fontFamily: "var(--font-mono)", fontSize: 11.5,
+                              lineHeight: 1.5, whiteSpace: "pre",
+                            }}>
+                              {body}
+                            </pre>
+                          ) : (
+                            <p style={{ flex: 1, minWidth: 0, margin: 0, fontSize: 14.5, lineHeight: 1.7 }}>
+                              {body}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </section>
+                ))}
+              </div>
+            ) : pdfStreamUrl ? (
               <PaperPdfViewer
                 url={pdfStreamUrl}
                 token={token ?? ""}
@@ -712,8 +841,12 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
             ) : (
               <div style={{ fontSize: 13, color: "var(--ink-4)", fontStyle: "italic", textAlign: "center", padding: "40px 0", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
                 <Upload size={28} style={{ opacity: 0.25 }} />
-                {paper.has_pdf ? "Loading PDF…" : "Upload a PDF to read the full paper here."}
-                {!paper.has_pdf && (
+                {paper.has_pdf
+                  ? "Loading PDF…"
+                  : fullTextLoading
+                    ? "Loading text…"
+                    : "Upload a PDF to read the full paper here."}
+                {!paper.has_pdf && !fullTextLoading && (
                   <button className="btn sm" onClick={handleUploadClick} disabled={uploading}>
                     <Upload size={12} /> {uploading ? "Uploading…" : "Upload PDF"}
                   </button>

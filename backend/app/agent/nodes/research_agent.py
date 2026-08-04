@@ -80,6 +80,15 @@ _rlog_ctx: ContextVar[ResearchLogger | None] = ContextVar("research_rlog", defau
 # to route the search. A ContextVar so concurrent users' runs stay isolated.
 _data_source_ctx: ContextVar[str] = ContextVar("research_data_source", default="papers")
 
+
+def _noun(n: int = 2) -> str:
+    """User-facing noun for what this run collects — "patent(s)" in patent mode,
+    "paper(s)" otherwise. Streaming status text only; DB columns, tool schemas and
+    model-facing wording stay "paper" everywhere."""
+    base = "patent" if _data_source_ctx.get() == "patent" else "paper"
+    return base if n == 1 else base + "s"
+
+
 import asyncio as _asyncio
 
 
@@ -194,8 +203,28 @@ _session_indexed_ids: dict[str, list[str]] = {}
 _citation_registry: dict[str, dict[str, int]] = {}
 
 
+# Illustrations generated this run: run_key -> [{path, caption}]. The tool result
+# already hands the model a markdown tag to place in its prose, but the CLIENT also
+# needs the list — it has to resolve each `figure:` path through an authenticated
+# blob fetch, and it must persist them or they vanish on reload. Same per-run,
+# module-level shape as _citation_registry above, for the same reason: a LangChain
+# tool returns a string and has no other channel back to the final payload.
+_illustration_registry: dict[str, list[dict]] = {}
+
+
 def _reset_citation_registry(project_id: str) -> None:
     _citation_registry[_rk(project_id)] = {}
+    _illustration_registry[_rk(project_id)] = []
+    # Same turn boundary for deep_read's retrieval budget — called once at the top
+    # of run_research_agent, which is exactly one research turn.
+    from app.services.deep_read import reset_turn_budget
+
+    reset_turn_budget(_rk(project_id))
+
+
+def _illustration_map(project_id: str) -> list[dict]:
+    """[{path, caption}] for every illustration drawn this run — shipped to the client."""
+    return list(_illustration_registry.get(_rk(project_id), []))
 
 
 def _cite_num(project_id: str, paper_id) -> int:
@@ -748,7 +777,7 @@ async def _run_search_task(
         papers = _merge_dedup_papers(ss_papers, oa_papers)
     _search_secs = time.monotonic() - _t_search
     if not papers:
-        await _send_status("Search", "No papers found", "var(--err)")
+        await _send_status("Search", f"No {_noun()} found", "var(--err)")
         return {"indexed": 0, "total_found": 0, "papers": [],
                 "message": "No papers found. Try different keywords."}
 
@@ -779,12 +808,12 @@ async def _run_search_task(
     already_have = len(papers) - len(new_papers)
 
     if not new_papers:
-        await _send_status("Indexed", f"All {len(papers)} papers already in collection", "var(--ok)")
+        await _send_status("Indexed", f"All {len(papers)} {_noun(len(papers))} already in collection", "var(--ok)")
         return {"indexed": 0, "total_found": len(papers), "already_indexed": already_have,
                 "message": "All found papers are already in your collection.", "papers": [],
                 "budget_hit": _session_indexed_count.get(_rk(pid), 0) >= settings.research_paper_budget}
 
-    await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
+    await _send_status("Found", f"Found {len(papers)} {_noun(len(papers))} ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
 
     # Build RAW rows — venue metrics (sjr/h_index/sjr_quartile/publisher/
     # paper_type/core_rank) are left None and backfilled asynchronously AFTER
@@ -861,7 +890,7 @@ async def _run_search_task(
         # detached lifecycle as venue enrichment, off the answer critical path.
         _spawn_embed(pid, [str(r["id"]) for r in raw_rows])
 
-    await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
+    await _send_status("Indexed", f"Added {indexed} new {_noun(indexed)} to collection", "var(--ok)")
     if (rlog := _rlog_ctx.get()):
         rlog.log_search(query, len(papers))
         rlog.log_index(indexed, len(papers) - indexed)
@@ -1188,7 +1217,7 @@ async def search_collection(query: str, top_k: int = 5) -> str:
     if matches:
         await _send_status(
             "Collection",
-            f"{len(matches)} relevant paper(s) in collection (coverage: {coverage})",
+            f"{len(matches)} relevant {_noun(1)}(s) in collection (coverage: {coverage})",
             "var(--accent-2)",
         )
     return json.dumps({"query": query, "coverage": coverage,
@@ -1310,7 +1339,7 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
                 matched.append((row[0], row[1]))
 
     if not matched:
-        await _send_status("Removed", "Removed 0 papers", "var(--ok)")
+        await _send_status("Removed", f"Removed 0 {_noun()}", "var(--ok)")
         return json.dumps({"removed": 0, "titles": []})
 
     # Stage 2 — sort by id (stringified UUID) so concurrent callers acquire
@@ -1326,11 +1355,437 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
             await db.commit()
 
     await with_deadlock_retry(_do_delete)
-    await _send_status("Removed", f"Removed {len(titles)} papers", "var(--ok)")
+    await _send_status("Removed", f"Removed {len(titles)} {_noun(len(titles))}", "var(--ok)")
     return json.dumps({"removed": len(titles), "titles": titles})
 
 
+@tool
+async def fetch_patent_abstracts(citations: list[int] | None = None, limit: int = 10) -> str:
+    """Read the FULL abstract off a patent's own page.
+
+    Patent search results carry only a 1–2 sentence SNIPPET — enough to judge
+    relevance, never enough to describe the invention. This scrapes the patent
+    page we already have the link to, stores the complete abstract in the
+    collection, and returns it.
+
+    The same scrape also stores the patent's description and claims for the USER
+    to read in Read Mode and ask questions about. You get the abstract back, not
+    the full text — so describe the invention from the abstract, and point the
+    user to Read Mode when they want the claims.
+
+    Use it in patent mode after search_and_index, for the patents you are
+    actually going to write about. Every page is a paid scrape, so pass the
+    specific [n] numbers that matter instead of sweeping the whole collection.
+    Patents whose abstract was already fetched are skipped, so re-calling is safe.
+
+    Args:
+        citations: The [n] citation numbers of the patents to read, e.g. [3, 7].
+            Omit to take the patents in this chat that still only have a snippet.
+        limit: Max pages to scrape in one call (default 10, hard cap 25).
+    """
+    from uuid import UUID
+    from app.services import firecrawl as fc
+
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(_rk(pid)):
+        raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(_rk(pid)):
+        raise _AnswerNowRequested()
+
+    if not fc.is_configured():
+        return json.dumps({
+            "fetched": 0, "patents": [],
+            "message": "Patent page scraping is not configured (FIRECRAWL_API_KEY unset) — "
+                       "answer from the snippets already in the collection, and say the "
+                       "abstracts are truncated.",
+        })
+
+    limit = max(1, min(int(limit or 10), 25))
+
+    # [n] → paper id via the registry that handed out those numbers this run.
+    wanted_ids: set | None = None
+    if citations:
+        reg = _citation_registry.get(_rk(pid), {})
+        by_n = {n: paper_id for paper_id, n in reg.items()}
+        wanted_ids = set()
+        for n in citations:
+            raw = by_n.get(n)
+            if not raw:
+                continue
+            try:
+                wanted_ids.add(UUID(str(raw)))
+            except ValueError:
+                continue
+        if not wanted_ids:
+            return json.dumps({
+                "fetched": 0, "patents": [],
+                "message": "None of those [n] numbers match a patent in this chat. "
+                           "Call with no arguments to fetch every snippet-only patent.",
+            })
+
+    q = select(
+        ResearchPaper.id, ResearchPaper.title, ResearchPaper.link, ResearchPaper.abstract_source,
+    ).where(
+        ResearchPaper.project_id == pid,
+        _conv_filter(),
+        ResearchPaper.source == "patent",
+        ResearchPaper.link.isnot(None),
+        ResearchPaper.link != "",
+    )
+    q = q.where(ResearchPaper.id.in_(wanted_ids)) if wanted_ids else q.where(
+        ResearchPaper.abstract_source != "full"
+    )
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(q)).all()
+
+    already_full = [r for r in rows if r[3] == "full"]
+    todo = [r for r in rows if r[3] != "full"][:limit]
+    if not todo:
+        if already_full:
+            msg = "Those patents already have their full abstract in the collection."
+        elif wanted_ids:
+            msg = ("Those [n] numbers aren't patents with a page link in this chat — "
+                   "only patents indexed from a patent search can be read this way.")
+        else:
+            msg = "No snippet-only patents with a link in this chat — nothing to fetch."
+        return json.dumps({"fetched": 0, "patents": [], "message": msg})
+
+    await _send_status(
+        "Reading", f"Opening {len(todo)} patent page(s) for the full text...", "var(--accent-2)"
+    )
+    _t0 = time.monotonic()
+    try:
+        scraped = await fc.fetch_patent_documents([r[2] for r in todo])
+    except fc.FirecrawlUnavailable as e:
+        # Account-level failure (bad key / no credits) — tell the model plainly so
+        # it falls back to snippets instead of retrying the same wall.
+        await _send_status("Reading", str(e), "var(--err)")
+        return json.dumps({"fetched": 0, "patents": [], "message": f"{e}. Use the snippets instead."})
+
+    fetched, failed = [], []
+    for paper_id, title, link, _src in todo:
+        doc = scraped.get(link) or {}
+        abstract = doc.get("abstract")
+        if abstract:
+            fetched.append({
+                "id": paper_id, "title": title, "abstract": abstract,
+                # The same credit already paid for the whole page — keep the
+                # Description + Claims for Read Mode and Ask with AI.
+                "full_text": doc.get("full_text") or "",
+                "section_names": [s["name"] for s in doc.get("sections", [])],
+            })
+        else:
+            failed.append(title)
+
+    if fetched:
+        async def _do_update():
+            async with AsyncSessionLocal() as db:
+                await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+                for f in fetched:
+                    values = {
+                        "abstract": f["abstract"],
+                        "abstract_source": "full",
+                        # The cached vector was built from the snippet — drop it
+                        # so the re-embed below rebuilds it from the real text.
+                        "abstract_embedding": None,
+                    }
+                    if f["full_text"]:
+                        values["full_text"] = f["full_text"]
+                        values["full_text_source"] = "firecrawl"
+                        # Chunks cached from a previous (snippet-era) index would
+                        # shadow the new text; drop them so Ask with AI re-indexes.
+                        values["sections_json"] = None
+                    await db.execute(
+                        update(ResearchPaper).where(ResearchPaper.id == f["id"]).values(**values)
+                    )
+                await db.commit()
+
+        await with_deadlock_retry(_do_update)
+        _spawn_embed(pid, [str(f["id"]) for f in fetched])
+        try:
+            from app.routers.ws import broadcast_to_project
+            await broadcast_to_project(pid, {
+                "type": "research_papers_updated",
+                "conversation_id": _current_conversation_id_ctx.get() or None,
+            })
+        except Exception as e:  # pragma: no cover — broadcast is best-effort
+            logger.debug("papers_updated broadcast failed (project=%s): %s", pid[:8], e)
+
+    with_text = sum(1 for f in fetched if f["full_text"])
+    await _send_status(
+        "Read",
+        f"Full abstract for {len(fetched)} of {len(todo)} patent(s)"
+        + (f" · {with_text} readable in full" if with_text else "")
+        + (f" · {len(failed)} unavailable" if failed else ""),
+        "var(--ok)" if fetched else "var(--warn)",
+    )
+    if (rlog := _rlog_ctx.get()):
+        rlog.log_phase(
+            "fetch_patent_abstracts", "firecrawl",
+            details=f"requested={len(todo)} fetched={len(fetched)} full_text={with_text} "
+                    f"failed={len(failed)} secs={time.monotonic() - _t0:.1f}",
+        )
+
+    return json.dumps({
+        "fetched": len(fetched),
+        "patents": [
+            {"n": _cite_num(pid, f["id"]), "cite_as": f"[{_cite_num(pid, f['id'])}]",
+             "title": f["title"], "abstract": f["abstract"],
+             # Only the section INVENTORY — the description alone can be 20k+ chars
+             # and belongs in Read Mode, not in the loop's context window.
+             "stored_sections": f["section_names"]}
+            for f in fetched
+        ],
+        "failed_titles": failed,
+        "message": (
+            f"Full abstracts stored for {len(fetched)} patent(s); cite them as usual by [n]."
+            + (f" The full text (description + claims) of {with_text} is now stored — the user "
+               f"can read it in Read Mode and ask questions about it; you do not receive it here."
+               if with_text else "")
+            + (f" {len(failed)} page(s) could not be read — their snippet still stands."
+               if failed else "")
+        ),
+    })
+
+
+@tool
+async def deep_read(task: str, citations: list[int] | None = None) -> str:
+    """Read INSIDE the collection's papers — method, results, numbers — not abstracts.
+
+    search_collection matches on ABSTRACTS. An abstract says what a paper claims; it
+    does not give you the architecture, the datasets, the ablations or the actual
+    numbers. Use this whenever the answer needs detail an abstract cannot carry:
+
+    - writing a literature review that compares how papers actually did something
+    - any specific metric, dataset, sample size or experimental setting
+    - "how does X's method differ from Y's"
+    - the user asks something the abstracts visibly do not answer
+
+    Describe what you are trying to establish in `task`, in a sentence — it is
+    decomposed into the sub-questions worth looking up, and you get back the
+    passages that answer them, each tagged with its [n].
+
+    Only papers with a PDF or stored full text can be read; abstract-only papers are
+    listed in `skipped`. First read of a paper indexes it (seconds); later reads are
+    instant. Costs a little, so pass the specific [n] numbers that matter.
+
+    Args:
+        task: What you are trying to establish, in a sentence.
+        citations: The [n] numbers to read (e.g. [2, 5]). Omit to let the most
+            relevant readable papers in this chat be chosen.
+    """
+    from uuid import UUID
+    from app.services import deep_read as _dr
+    from app.services.deep_read import deep_read_papers
+
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(_rk(pid)):
+        raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(_rk(pid)):
+        raise _AnswerNowRequested()
+
+    # [n] → paper id via the registry that handed out those numbers this run.
+    wanted: set | None = None
+    if citations:
+        by_n = {n: paper_id for paper_id, n in _citation_registry.get(_rk(pid), {}).items()}
+        wanted = set()
+        for n in citations:
+            raw = by_n.get(n)
+            if raw:
+                try:
+                    wanted.add(UUID(str(raw)))
+                except ValueError:
+                    continue
+        if not wanted:
+            return json.dumps({
+                "chunks": [], "papers_read": [],
+                "message": "None of those [n] numbers match a paper in this chat.",
+            })
+
+    q = select(ResearchPaper).where(ResearchPaper.project_id == pid, _conv_filter())
+    ranked: list[str] = []
+    if wanted:
+        q = q.where(ResearchPaper.id.in_(wanted))
+    else:
+        # No explicit picks, so WE choose which papers get the budget — and the
+        # budget is small enough that the choice decides the answer's quality.
+        # Rank by relevance to the task (the same abstract-level semantic pass
+        # search_collection runs) instead of by pinned/citations: popularity is a
+        # property of the paper, relevance is a property of the question, and only
+        # the second predicts whether reading it will help.
+        try:
+            hits = await retrieve_from_collection(pid, task, settings.deep_read_max_papers)
+            ranked = [str(p["_db_id"]) for p in hits.get("papers", []) if p.get("_db_id")]
+        except (_asyncio.CancelledError, _AnswerNowRequested):
+            raise
+        except Exception:
+            logger.warning("deep_read relevance ranking failed; falling back to pinned/cited",
+                           exc_info=True)
+        q = q.where(
+            (ResearchPaper.has_pdf.is_(True)) | (ResearchPaper.full_text_source.isnot(None))
+        ).order_by(ResearchPaper.pinned.desc(), ResearchPaper.citations.desc())
+
+    async with AsyncSessionLocal() as db:
+        rows = list((await db.execute(q)).scalars().all())
+        if ranked:
+            # Relevance order first, then the pinned/cited tail — so a collection
+            # whose abstracts don't match still gets read rather than skipped.
+            order = {pid_: i for i, pid_ in enumerate(ranked)}
+            rows.sort(key=lambda r: order.get(str(r.id), len(order)))
+        if not rows:
+            return json.dumps({
+                "chunks": [], "papers_read": [],
+                "message": "No paper in this chat has a PDF or stored text to read. Answer from "
+                           "the abstracts and say the detail is abstract-level.",
+            })
+        result = await deep_read_papers(rows, task, db, on_step=_send_status,
+                                        budget_key=_rk(pid))
+
+    # Tag every passage with the [n] the rest of the answer cites by.
+    for c in result["chunks"]:
+        n = _cite_num(pid, c["paper_id"])
+        c["n"] = n
+        c["cite_as"] = f"[{n}]" if n else None
+
+    if result["chunks"]:
+        result["message"] = (
+            f"{len(result['chunks'])} passage(s) from {len(result['papers_read'])} paper(s). These "
+            "are the papers' actual text — write from them and cite with the [n] on each passage. "
+            "Anything not supported by a passage, you do not know."
+        )
+    elif result.get("budget_exhausted"):
+        # Distinct from "nothing found": the papers may well answer the question,
+        # there is simply no budget left to read them. Saying so is what stops the
+        # model retrying, or worse, answering from memory.
+        result["message"] = (
+            "No passages returned — this turn's reading budget is spent, not because the "
+            "papers lack the answer."
+        )
+    else:
+        result["message"] = (
+            "Nothing could be read. Fall back to the abstracts and say the detail is abstract-level."
+        )
+    result["message"] += _dr.budget_note(_rk(pid))
+    if (rlog := _rlog_ctx.get()):
+        rlog.log_phase(
+            "deep_read", "retrieval",
+            details=f"papers={len(result['papers_read'])} questions={len(result['questions'])} "
+                    f"chunks={len(result['chunks'])} skipped={len(result['skipped'])}",
+        )
+    return json.dumps(result)
+
+
+@tool
+async def generate_illustration(description: str, caption: str = "") -> str:
+    """Draw an illustration to include in your answer.
+
+    Use it when a picture genuinely explains something faster than a paragraph —
+    a mechanism, an architecture at a glance, a conceptual contrast, a process.
+
+    NEVER use it to depict data, findings, or anything from a paper: an image
+    model invents plausible-looking numbers, axes and labels, and presenting
+    those next to real citations is fabrication. No charts, no plots, no
+    "results" figures, no reproductions of a paper's own figure.
+
+    `description` is a full visual brief for an image model that cannot see this
+    conversation — say what to draw, the composition, and the style (e.g. "clean
+    minimal vector diagram, white background, labelled boxes and arrows").
+    `caption` is the one-line caption shown under it.
+
+    Returns a markdown image tag. Put that tag on its own line in your answer,
+    where the illustration belongs.
+    """
+    pid = _current_project_id_ctx.get()
+    if not pid:
+        return "No project context — cannot generate an illustration."
+
+    from app.services import image_gen
+
+    await _send_status("Illustration", "Drawing an illustration", "var(--accent-2)")
+    try:
+        gen = await image_gen.generate(description)
+    except image_gen.ImageGenUnavailable as e:
+        # Never fatal to a research run: the answer is still worth writing.
+        return f"The illustration could not be generated ({e}). Write the answer without it."
+
+    # Store under the research project's OWN file prefix. Research has no file UI,
+    # but the project row and the authenticated /files byte route already exist —
+    # so this needs no new endpoint and no new auth path (see files.py).
+    from app.models.user import Project
+    from app.services import file_store
+
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(select(Project).where(Project.id == pid))).scalar_one_or_none()
+        owner_id = str(row.user_id) if row else None
+    if not owner_id:
+        return "Could not resolve the project owner — the illustration was not saved."
+
+    path = f"generated/{uuid4().hex}{gen.ext}"
+    try:
+        await file_store.awrite_file_bytes(owner_id, pid, path, gen.data)
+    except Exception:
+        logger.warning("failed to store generated illustration", exc_info=True)
+        return "The illustration could not be saved. Write the answer without it."
+
+    # Bill it. Output tokens ARE the picture, so the ordinary token path prices it.
+    try:
+        from app.services import usage_tracker as ut
+
+        if (uid := ut.usage_user_id_ctx.get()):
+            usage = gen.usage or {}
+            await ut.record_usage(
+                uid, pid, "research", "generate_illustration", gen.model,
+                int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),
+                billed_user_id=ut.usage_billed_user_id_ctx.get(),
+            )
+    except Exception:
+        logger.warning("failed to record illustration usage", exc_info=True)
+
+    caption = (caption or "").strip()
+    _illustration_registry.setdefault(_rk(pid), []).append({"path": path, "caption": caption})
+    # The `figure:` scheme is resolved client-side into an authenticated blob fetch
+    # (a bare /api/... src can't carry the Authorization header).
+    return (
+        f"Illustration ready. Place this markdown on its own line, where it belongs "
+        f"in your answer:\n\n![{caption or 'Illustration'}](figure:{path})"
+    )
+
+
 TOOLS = [search_and_index, search_collection, get_collection_summary, remove_paper_from_collection, remove_papers_from_collection]
+
+# Bound on top of TOOLS when the caller's plan includes image generation.
+IMAGE_TOOLS = [generate_illustration]
+
+# Appended to the loop prompt in the branch that binds the tool, so the rule and
+# the tool always arrive together.
+IMAGE_PROMPT = """
+
+ILLUSTRATIONS — you have generate_illustration this run:
+- Reach for it when a picture explains a mechanism, structure or contrast faster than prose would. One good illustration beats three paragraphs of description.
+- It is for CONCEPTUAL visuals only. Never generate anything that shows data, results, measurements, or a figure from a paper — the model invents convincing numbers and labels, and next to real citations that is fabrication.
+- Most answers need no illustration at all. Don't decorate; use it when it does explanatory work.
+- After calling it, paste the returned markdown on its own line at the point in your answer where the image belongs."""
+
+# Bound on top of TOOLS when the effort tier is "max" — see run_research_agent.
+DEEP_READ_TOOLS = [deep_read]
+
+# Appended to the loop prompt in the same branch that binds the tool, so the two
+# always arrive together.
+DEEP_READ_PROMPT = """
+
+READING INSIDE PAPERS — you have deep_read this run:
+- search_collection matches ABSTRACTS. An abstract states what a paper claims; it does not contain the architecture, the datasets, the hyper-parameters, the ablations, or the numbers. Do not describe any of those from an abstract.
+- Before you write anything COMPARATIVE or SPECIFIC — how a method works, how two papers differ, what score was reported, what data was used — call deep_read with a one-sentence description of what you are establishing. It returns the papers' real passages, each tagged with its [n].
+- Triage cheaply first: search_collection to find WHICH papers matter, then deep_read on those [n] numbers. Don't deep_read the whole collection.
+- A literature review written only from abstracts is a list of claims. One written from deep_read passages can say how the work actually differs. Prefer the second.
+- If deep_read reports a paper was skipped, or returns nothing, say the detail is abstract-level. Never fill the gap by guessing what a paper contains.
+- Reading is BUDGETED per turn, and each result tells you how much is left. Few well-aimed reads beat many broad ones: name the specific [n] numbers and describe one thing you are establishing. When a result says the budget is spent, stop reading and write — do not retry, and do not substitute memory for the passages you did not get."""
+
+# Bound ON TOP of TOOLS only when the run's data source is "patent" — in paper
+# mode the tool has nothing to act on, so keeping it out of the schema saves
+# tokens and removes a way for the model to waste a turn.
+PATENT_TOOLS = [fetch_patent_abstracts]
 
 
 # ─── System Prompt ───────────────────────────────────────────────────────────
@@ -1382,6 +1837,18 @@ Respecting user constraints:
 - PAGINATION: Use offset=50 to fetch the next batch from the same query. Maximum 2 pages per query (offset=0 then offset=50).
 - DEFAULT SIZE: Leave num_results at its default — each search is capped to a small focused batch regardless. Prefer several targeted queries over one broad one.
 - BULK REMOVE: When removing multiple papers, always use remove_papers_from_collection with a list of titles in one call."""
+
+
+# Appended to the loop prompt ONLY when the run's data source is "patent". The
+# patent tool is bound in the same branch, so the two always arrive together.
+PATENT_MODE_PROMPT = """
+
+PATENT MODE — this run searches GOOGLE PATENTS, not academic papers:
+- Everything you index is a PATENT. Call them patents, not papers. "Authors" are inventors and "venue" is the assignee (the company or individual holding the patent). Patents have no citation counts, so never rank or describe them by citations.
+- SNIPPETS ARE TRUNCATED: patent search returns a 1–2 sentence snippet, which is enough to judge relevance but NOT enough to describe an invention. Before you write anything substantive about a patent — how it works, what it claims, how it compares to another — call fetch_patent_abstracts with that patent's [n] to read the full abstract off the patent page.
+- Pass the specific [n] numbers of the patents you will actually write about (e.g. fetch_patent_abstracts(citations=[2, 5, 9])). Each page is a paid scrape, so don't sweep the whole collection; a handful of the most relevant ones is right.
+- Already-fetched patents are skipped automatically, so calling it again after a new search is safe.
+- If the tool reports the fetch is unavailable, or a specific page could not be read, keep the snippet and SAY the description is based on a truncated snippet. Never fill the gap by guessing what the patent claims."""
 
 
 # ─── Tool-less synthesis ─────────────────────────────────────────────────────
@@ -1629,6 +2096,7 @@ async def synthesize_from_collection(
     return {
         "response_message": final_text or "(no answer produced)",
         "citations": _citation_map(project_id),
+        "images": _illustration_map(project_id),
         "prune": True,   # tool-less answer produced → prune this session's uncited adds
     }
 
@@ -1860,14 +2328,14 @@ async def _compiler_pause_card(
         )
     )
     pause_msg = (
-        f"⏸ **Paused — reached {settings.research_paper_budget}-paper budget. "
-        f"Collected {total} papers.**\n\n"
+        f"⏸ **Paused — reached {settings.research_paper_budget}-{_noun(1)} budget. "
+        f"Collected {total} {_noun(total)}.**\n\n"
         f"**Venues:** {top_venues}\n\n"
         f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
-        f"**Top papers:**\n{paper_lines}\n\n"
+        f"**Top {_noun()}:**\n{paper_lines}\n\n"
         f"Would you like me to:\n"
         f"**A)** Write the analysis / insights from what I have now\n"
-        f"**B)** Continue searching for more papers"
+        f"**B)** Continue searching for more {_noun()}"
     )
     try:
         from app.routers.ws import ws_ctx
@@ -2044,7 +2512,7 @@ async def _run_research_compiler(
             await _send_status(
                 "Joining",
                 f"Evaluating coverage of {len(per_task)} searches "
-                f"({_session_indexed_count.get(_rk(project_id), 0)} papers so far)...",
+                f"({_session_indexed_count.get(_rk(project_id), 0)} {_noun()} so far)...",
                 "var(--accent-2)",
             )
             decision = await _join_decision(spec, per_task, cos_by_n, all_summaries, planner_model)
@@ -2073,7 +2541,7 @@ async def _run_research_compiler(
     rlog.log_phase("select", planner_model, details=f"selected={len(selected)}/{len(all_summaries)}")
     await _send_status(
         "Selecting",
-        f"Selected {len(selected)} of {len(all_summaries)} papers for the answer...",
+        f"Selected {len(selected)} of {len(all_summaries)} {_noun(len(all_summaries))} for the answer...",
         "var(--accent-2)",
     )
 
@@ -2099,7 +2567,7 @@ async def _run_research_compiler(
     # silent gap while the write happens.
     await _send_status(
         "Synthesis",
-        f"Writing the analysis from {len(selected)} papers...",
+        f"Writing the analysis from {len(selected)} {_noun(len(selected))}...",
         "var(--accent-2)",
     )
     if is_hybrid:
@@ -2115,6 +2583,7 @@ async def _run_research_compiler(
         "response_message": final_content,
         "messages": [AIMessage(content=final_content)],
         "citations": _citation_map(project_id),
+        "images": _illustration_map(project_id),
         "prune": True,
     }
 
@@ -2130,6 +2599,8 @@ async def run_research_agent(
     deep_research: bool | None = None,
     data_source: str | None = None,
     conversation_id: str | None = None,
+    effort: str | None = None,
+    can_generate_images: bool = False,
 ) -> dict:
     """Run the unified research agent and return response.
 
@@ -2140,6 +2611,18 @@ async def run_research_agent(
 
     ``data_source``: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
     (Google Patents). Works in BOTH modes — normal (compiler) and deep (ReAct).
+
+    ``can_generate_images``: whether the caller's plan includes AI illustrations
+    (entitlements "image_generation"). Resolved at the transport, since this
+    function has no user row. False → the tool is never bound and the prompt
+    never mentions it.
+
+    ``effort``: "medium" | "high" | "max". Controls whether `deep_read` — retrieval
+    INSIDE paper PDFs — is available. "max" always binds it. Lower tiers bind it
+    only when some paper in the chat is ALREADY indexed, because reading an indexed
+    paper costs a local cosine pass and one rerank call, while first-time indexing
+    is the part worth gating. That way a collection quietly gets deeper as it is
+    used, instead of a tier being permanently capped at abstract depth.
     """
     # Set the conversation FIRST: _rk() and _conv_filter() both read it, so every
     # flag clear, counter reset and collection read below must see it already bound.
@@ -2235,7 +2718,39 @@ async def run_research_agent(
         print(f"[RESEARCH-AGENT] hybrid mode: loop={LOOP_MODEL} synth={SYNTH_MODEL}")
 
     loop_prompt = LOOP_SYSTEM_PROMPT if is_hybrid else SYSTEM_PROMPT
-    react_agent = create_react_agent(llm, tools=TOOLS, prompt=SystemMessage(content=loop_prompt))
+    loop_tools = TOOLS
+    if data_source == "patent":
+        loop_prompt += PATENT_MODE_PROMPT
+        loop_tools = TOOLS + PATENT_TOOLS
+
+    # deep_read binding. Max always gets it; lower tiers get it only when a paper in
+    # this chat is already indexed, so no tier pays a first-index latency it didn't
+    # ask for while an already-indexed collection stays fully readable everywhere.
+    effort = (effort or "").lower()
+    if effort == "max":
+        deep_ok, why = True, "max effort"
+    else:
+        async with AsyncSessionLocal() as _db:
+            deep_ok = bool((await _db.execute(
+                select(ResearchPaper.id).where(
+                    ResearchPaper.project_id == project_id,
+                    _conv_filter(),
+                    ResearchPaper.sections_json.isnot(None),
+                ).limit(1)
+            )).scalar())
+        why = "indexed papers present" if deep_ok else "no indexed papers yet"
+    if deep_ok:
+        loop_tools = loop_tools + DEEP_READ_TOOLS
+        loop_prompt += DEEP_READ_PROMPT
+    print(f"[RESEARCH-AGENT] deep_read={'on' if deep_ok else 'off'} ({why}, effort={effort or 'default'})")
+
+    # Illustrations, gated on the caller's plan (resolved at the transport). Tool
+    # and prompt rule bind together — advertising an unbound tool just earns a
+    # wasted round-trip when the loop tries to call it.
+    if can_generate_images:
+        loop_tools = loop_tools + IMAGE_TOOLS
+        loop_prompt += IMAGE_PROMPT
+    react_agent = create_react_agent(llm, tools=loop_tools, prompt=SystemMessage(content=loop_prompt))
     agent_config = {"recursion_limit": (settings.research_react_max_rounds_deep * 2) if is_deep else _REACT_RECURSION_LIMIT}
 
     # Get WebSocket for streaming
@@ -2515,20 +3030,20 @@ async def run_research_agent(
 
             if is_budget_exceeded:
                 header = (
-                    f"⏸ **Paused — reached {settings.research_paper_budget}-paper budget. "
-                    f"Collected {total} papers.**"
+                    f"⏸ **Paused — reached {settings.research_paper_budget}-{_noun(1)} budget. "
+                    f"Collected {total} {_noun(total)}.**"
                 )
             else:
-                header = f"⏸ **Paused — collected {total} papers so far.**"
+                header = f"⏸ **Paused — collected {total} {_noun(total)} so far.**"
 
             pause_msg = (
                 f"{header}\n\n"
                 f"**Venues:** {top_venues}\n\n"
                 f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
-                f"**Top papers:**\n{paper_lines}\n\n"
+                f"**Top {_noun()}:**\n{paper_lines}\n\n"
                 f"Would you like me to:\n"
                 f"**A)** Write the analysis / insights from what I have now\n"
-                f"**B)** Continue searching for more papers"
+                f"**B)** Continue searching for more {_noun()}"
             )
             if ws:
                 try:
@@ -2653,5 +3168,6 @@ async def run_research_agent(
         # number→paper_id map for every paper the model could cite this turn;
         # the client resolves [n] citations against it (see ResearchChat).
         "citations": _citation_map(project_id),
+        "images": _illustration_map(project_id),
         "prune": True,   # answer produced → prune this run's uncited adds (post-response)
     }

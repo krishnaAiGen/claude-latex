@@ -22,6 +22,11 @@ interface AttachmentData {
   file_type: "pdf" | "image";
   content: string;
   size_bytes: number;
+  // Set when an attached PDF joined the project's collection. The agent then
+  // reads it with deep_read instead of receiving the whole document inline, so
+  // this doubles as the "readable in depth" flag for the chip.
+  paper_id?: string | null;
+  paper_title?: string | null;
 }
 
 export interface CollectionRef {
@@ -926,7 +931,19 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
               }}
             >
               {a.file_type === "pdf" ? <FileText size={11} style={{ color: "var(--accent)" }} /> : <ImageIcon size={11} style={{ color: "var(--accent-2)" }} />}
-              <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.filename}</span>
+              <span
+                style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                title={a.paper_id ? `In your collection as "${a.paper_title}" — the assistant can read inside it` : a.filename}
+              >
+                {a.filename}
+              </span>
+              {/* An ingested PDF is readable in depth rather than skimmed, which
+                  is worth telling the user before they send. */}
+              {a.paper_id && (
+                <span style={{ fontSize: 9.5, color: "var(--ok)", fontFamily: "var(--font-mono)", letterSpacing: ".02em" }}>
+                  in library
+                </span>
+              )}
               <button onClick={() => removeAttachment(a.attachment_id)} className="hover:opacity-80">
                 <X size={10} style={{ color: "var(--ink-3)" }} />
               </button>

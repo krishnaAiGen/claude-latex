@@ -263,6 +263,65 @@ class Settings(BaseSettings):
     research_answer_passthrough: int = 5    # ≤ this many → send all, skip the filter (>5 can carry noise)
     research_answer_title_limit: int = 250  # cap titles shown to the filter (cosine-prefilter beyond this)
 
+    # ── deep_read: retrieval INSIDE papers, for agents ───────────────────────
+    # Questions × papers multiplies retrievals, so the budget is a three-tier
+    # cascade that mirrors the retrieval loop itself:
+    #
+    #   per (paper × question)  → how deep one retrieval goes
+    #   per paper               → so one paper can't eat a whole multi-paper read
+    #   per call                → scales with paper count, not a flat constant
+    #   per turn                → total across EVERY deep_read call in one turn
+    #
+    # The per-turn tier is the structural one. A ReAct loop re-sends the whole
+    # message list on every LLM call, and nothing trims history, so N reads cost
+    # N(N+1)/2 × payload in cumulative input tokens. Bounding total retrieved
+    # content per turn turns that back into N × budget — linear, not quadratic.
+    # (Measured: 10 reads at the old caps ≈ 410k input tokens; 40 reads ≈ 5.3M.)
+    deep_read_max_questions: int = 5
+    deep_read_max_papers: int = 5          # papers deep-read in one tool call
+    deep_read_chunks_per_query: int = 3    # retrieval depth per (paper × question)
+    deep_read_chunks_per_paper: int = 8    # cap per paper, summed across its questions
+    deep_read_max_chunks: int = 24         # hard ceiling; effective = per_paper × papers
+    deep_read_chunk_chars: int = 2400      # per-chunk truncation (~375 words)
+    # Measured with tiktoken: one chunk serializes to ~2710 chars ≈ 531 tokens, so
+    # this is ~50k tokens ≈ 11-12 papers read end to end — a real literature review,
+    # where 60k chars allowed only 3 papers and a single 5-paper call consumed 96%
+    # of the turn. Charged against the SERIALIZED chunk, not just its text, so the
+    # number means what it says (metadata is ~11% of a chunk and used to ride free).
+    deep_read_turn_char_budget: int = 250000
+    # No single call may take more than this share of what's LEFT, so an early
+    # broad read cannot starve the follow-ups. Decays naturally (40% of the
+    # remainder each time) and is floored at one paper, so a late call is never
+    # too small to be worth making.
+    deep_read_call_budget_fraction: float = 0.4
+
+    # Chat attachments — how much extracted PDF text reaches the model. Was an
+    # inline 8000 in three nodes, which kept ~9% of a real 88k-char paper and made
+    # "draft from this paper" / "turn this paper into slides" quietly impossible.
+    # ~80k chars ≈ 20k tokens: a whole single paper for most models, and only paid
+    # on turns that actually carry a PDF.
+    attachment_pdf_max_chars: int = 80000
+
+    # Image generation — text→image, the mirror of `vision_model` above (which is
+    # image→text and CANNOT produce pictures). Reached over the normal OpenRouter
+    # chat/completions endpoint with `modalities: ["image", "text"]`; the PNG comes
+    # back as a data URL on `choices[0].message.images[]`, not in `content`.
+    # Billing note: a 1024×1024 render costs ~1290 output tokens ≈ $0.039, so this
+    # is ~40× a normal chat turn — hence the approval gate and the concurrency cap.
+    image_model: str = "google/gemini-2.5-flash-image"
+    image_gen_timeout_seconds: int = 120   # renders routinely take 10-30s
+    image_gen_max_concurrency: int = 2     # cost + rate-limit guard, per process
+    image_gen_max_bytes: int = 12 * 1024 * 1024  # sanity ceiling on a decoded render
+
+    # Firecrawl — page scraping. Google Patents results from SerpAPI carry only a
+    # truncated snippet, so the full abstract is read off the patent page itself.
+    # Unset key → the fetch tool reports "not configured" instead of failing a run.
+    firecrawl_api_key: str = ""
+    firecrawl_base_url: str = "https://api.firecrawl.dev/v2"
+    firecrawl_timeout_ms: int = 30000     # per-page scrape budget sent to Firecrawl
+    firecrawl_max_concurrency: int = 4    # parallel scrapes (credit + rate-limit guard)
+    firecrawl_max_age_ms: int = 604800000  # serve a ≤7-day cached page — patents never change
+
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar
     review_benchmark_speed: int = 25     # Target benchmark papers for speed review (20-30)

@@ -55,7 +55,9 @@ from app.routers.ws import (
     broadcast_to_project,
     ws_ctx,
 )
+from app.agent.attachments import prepare_attachments
 from app.services import entitlements
+from app.services.deep_read import reset_turn_budget
 from app.services.collaboration import get_member_role
 from app.services.document_store import aread_primary_document
 from app.services.entitlements import capabilities
@@ -294,6 +296,17 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
 
     # Same initial_state shape as the WS handler (ws.py). Persistent memory fields
     # are omitted so LangGraph hydrates them from the checkpoint via thread_id.
+    # Turn start — the one boundary every turn crosses, whatever it routes to.
+    # See ws.py for why clear_resolved() alone isn't sufficient.
+    reset_turn_budget(project_id)
+
+    # One retrieval per turn inside any ingested PDF attachment, against the user's
+    # actual request — see ws.py for the reasoning; both transports must do this
+    # identically or the SSE path silently falls back to raw text.
+    prepared_attachments = await prepare_attachments(
+        context.get("attachments"), content, budget_key=project_id,
+    )
+
     initial_state: dict = {
         "messages": [HumanMessage(content=content)],
         "latex_content": latex_content,
@@ -310,7 +323,9 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "model": model,
         "edit_mode": body.edit_mode or "manual",
         "reasoning": body.reasoning or "hybrid",
-        "attachments": context.get("attachments") or None,
+        "attachments": prepared_attachments,
+        # Plan gate for generate_figure, resolved here (the node has no DB).
+        "can_generate_images": entitlements.has_feature(caller_plan, "image_generation"),
         "tool_shortcut": tool_shortcut,
         "collection_refs": collection_refs,
         "classification": None,

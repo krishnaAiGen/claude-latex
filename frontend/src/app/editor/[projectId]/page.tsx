@@ -42,11 +42,12 @@ async function fetchProjectMeta(projectId: string): Promise<{
   role: "owner" | "editor" | "commenter" | "viewer";
   name: string;
   source: string | null;
+  kind: string | null;
   ownerPlan: string | null;
   ownerHasCredits: boolean;
 }> {
   const token = typeof window !== "undefined" ? localStorage.getItem("academic_os_token") : null;
-  const fallback = { role: "viewer" as const, name: "", source: null, ownerPlan: null, ownerHasCredits: false };
+  const fallback = { role: "viewer" as const, name: "", source: null, kind: null, ownerPlan: null, ownerHasCredits: false };
   if (!token) return fallback;
   const res = await fetch(
     `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/projects/${projectId}`,
@@ -58,6 +59,8 @@ async function fetchProjectMeta(projectId: string): Promise<{
     role: data.project?.role || "owner",
     name: data.project?.name || data.project?.title || "",
     source: data.project?.source ?? null,
+    // Projects created before the ppt feature have no kind — they're papers.
+    kind: data.project?.kind ?? "paper",
     ownerPlan: data.project?.owner_plan ?? null,
     ownerHasCredits: Boolean(data.project?.owner_has_credits),
   };
@@ -125,10 +128,10 @@ export default function EditorPage() {
     // project" — avoids both a first-paint flash and a stale prior-project role
     // leaking across SPA navigation (role-gated UI keys off this).
     setMyRole(null);
-    fetchProjectMeta(projectId).then(({ role, name, source, ownerPlan, ownerHasCredits }) => {
+    fetchProjectMeta(projectId).then(({ role, name, source, kind, ownerPlan, ownerHasCredits }) => {
       setMyRole(role);
       if (name) setCurrentProjectName(name);
-      setCurrentProjectMeta(source, ownerPlan, ownerHasCredits);
+      setCurrentProjectMeta(source, ownerPlan, ownerHasCredits, kind);
     });
   }, [projectId, setMyRole, setCurrentProjectName, setCurrentProjectMeta]);
 

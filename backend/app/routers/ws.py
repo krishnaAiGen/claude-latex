@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 
 import app.agent.graph as agent_module
+from app.agent.attachments import prepare_attachments
 from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
@@ -29,6 +30,7 @@ from app.services.collab_session import (
     COLLAB_KINDS,
 )
 from app.services.collaboration import get_member_role
+from app.services.deep_read import reset_turn_budget
 from app.services.diff import compute_diff
 from app.utils.slug import slugify
 from app.config import settings
@@ -86,9 +88,13 @@ _NODE_STATUS_NAMES = {
     "answer_question", "tool_agent", "editor_agent",
 }
 # Keys forwarded from an interrupt() payload to the frontend edit_review card.
+# Whitelist, not a passthrough — a key missing here is silently dropped.
+# preview_image/caption carry a generate_figure render (a data: URL) so the user
+# approves the actual picture rather than a filename.
 _REVIEW_FIELDS = (
     "edit_id", "tool", "file_path", "udiff", "diff",
     "original", "proposed", "is_new", "failed_hunks",
+    "preview_image", "caption",
 )
 
 
@@ -1090,6 +1096,22 @@ async def websocket_endpoint(
             # thread_id below. Setting them to None would overwrite the checkpoint
             # because only `messages` has a reducer in AgentState — every other
             # field uses the default LastValue reducer.
+            # Turn start is the only boundary EVERY turn crosses. approval's
+            # clear_resolved() also resets this, but it only runs when the turn
+            # reached editor_agent — a turn routed to answer_question/modify_latex
+            # would otherwise leak its spend forward and drain the project's budget.
+            # Resumes don't come through here (they use the edit_decision handler),
+            # so this stays once-per-turn rather than once-per-approval.
+            reset_turn_budget(project_id)
+
+            # Retrieve inside any ingested PDF attachment ONCE, here, against what
+            # the user actually asked. Every node then reads passages out of
+            # checkpointed state, so the single-shot nodes benefit without needing
+            # deep_read bound, and interrupt resumes replay identical prompts.
+            prepared_attachments = await prepare_attachments(
+                context.get("attachments"), content, budget_key=project_id,
+            )
+
             initial_state: dict = {
                 # Per-turn inputs (must update each turn)
                 "messages": [HumanMessage(content=content)],
@@ -1110,7 +1132,9 @@ async def websocket_endpoint(
                 # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
                 "edit_mode": data.get("edit_mode") or "manual",
                 "reasoning": data.get("reasoning") or "hybrid",
-                "attachments": context.get("attachments") or None,
+                "attachments": prepared_attachments,
+                # Plan gate for generate_figure, resolved here (the node has no DB).
+                "can_generate_images": entitlements.has_feature(caller_plan, "image_generation"),
                 "tool_shortcut": tool_shortcut,
                 "collection_refs": collection_refs,
                 # Per-turn ephemerals — legitimately reset each turn (pipeline outputs)
@@ -1662,12 +1686,11 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
     billed (to the project owner). They were absent in the original — leaving
     these calls unbilled — which is why the caller now passes them.
     """
-    from app.services.paper_indexer import (
-        get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts,
-        build_answer_sources,
+    from app.services.paper_indexer import build_answer_sources
+    from app.services.deep_read import (
+        format_context, load_stored_text, retrieve_paper_context,
     )
     from app.models.research import ResearchPaper
-    from app.services.s3_store import get_s3
     from app.config import settings
     from openai import AsyncOpenAI
 
@@ -1745,8 +1768,12 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
         # produces them (the abstract-only path has no passages to point at).
         sources: list[dict] = []
 
-        if not paper.has_pdf:
-            # ── No PDF: answer from abstract ─────────────────────────────────
+        # A source with no PDF can still have a readable body — a patent scraped
+        # into full_text.
+        stored_text = await load_stored_text(paper, db)
+
+        if not paper.has_pdf and not stored_text:
+            # ── Nothing to retrieve over: answer from abstract ────────────────
             await step("Abstract only", "No PDF — answering from abstract", "var(--warn)")
             context = f"[ABSTRACT]\n{paper.abstract}" if paper.abstract else "No abstract available for this paper."
             messages = [
@@ -1761,50 +1788,19 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             full = await stream_answer(messages)
 
         else:
-            # ── PDF available: RAG ────────────────────────────────────────────
-            needs_index = not paper.sections_json
-            if needs_index:
-                await step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
-
-            s3 = get_s3()
-            pdf_bytes = s3.get_object(
-                Bucket=settings.s3_bucket, Key=f"research/pdfs/{paper_id}.pdf"
-            )["Body"].read()
-            payload = await get_or_build_sections(paper, pdf_bytes, db)
-
-            if needs_index:
-                await step("Indexed", f"{payload.get('chunk_count', 0)} sections extracted", "var(--ok)")
-
-            await step("Embedding question", "Computing semantic vector…", "var(--accent-2)")
-            q_vec = (await _embed_texts([question]))[0]
-
-            rerank_on = settings.rerank_enabled and bool(settings.rerank_api_key)
-            candidate_k = settings.rerank_candidates if rerank_on else 3
-            await step("Retrieving context", "Hybrid cosine + BM25 search…", "var(--accent-2)")
-            pinned, candidates = await asyncio.to_thread(
-                retrieve_sections, payload, q_vec, question, None, candidate_k
+            # ── Full body available: RAG ──────────────────────────────────────
+            # Two sources, one retrieval path: a PDF parsed by PyMuPDF, or text
+            # scraped into full_text (patents, which never have a PDF). Both
+            # produce the same chunk payload, so everything below is shared.
+            sections, pdf_bytes = await retrieve_paper_context(
+                paper, db, question,
+                stored_text=stored_text, on_step=step, log_prefix="paper-chat",
             )
-            print(f"[paper-chat] path=chat rerank_enabled={settings.rerank_enabled} key_set={bool(settings.rerank_api_key)} candidate_k={candidate_k} pinned={len(pinned)} candidates={len(candidates)}")
-            if rerank_on and candidates:
-                await step("Reranking", f"Scoring {len(candidates)} passages with cross-encoder…", "var(--accent-2)")
-                try:
-                    candidates = await rerank_chunks(question, candidates, settings.rerank_top_k)
-                except Exception as rr_err:
-                    print(f"[paper-chat] rerank failed, using hybrid order: {rr_err}")
-                    candidates = candidates[: settings.rerank_top_k]
-            sections = pinned + candidates
-            print(f"[paper-chat] final context chunks={len(sections)} (pinned={len(pinned)} + selected={len(candidates)})")
-            names = ", ".join(s["name"] for s in sections) or "none"
-            await step("Context ready", f"Using: {names}", "var(--ok)")
-
             # Number the passages so the answer can cite them as [S1], [S2], … and the
             # client can turn each marker into a jump-to-page-and-highlight click.
-            # Mirrors the /ask endpoint (research.ask_paper) — both paths reach the same
-            # retrieval, so both must label passages the same way.
-            chunks_by_n = {i: s for i, s in enumerate(sections, 1)}
-            context = "\n\n---\n\n".join(
-                f"[S{i} · {s['name'].upper()}]\n{s['text']}" for i, s in chunks_by_n.items()
-            )
+            # Shared with the /ask endpoint (research.ask_paper) — both paths reach the
+            # same retrieval, so both must label passages the same way.
+            context, chunks_by_n = format_context(sections)
             messages = [
                 {"role": "system", "content": (
                     "You are a research assistant. Answer using ONLY the provided paper context. "
@@ -1823,11 +1819,13 @@ async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_i
             full = await stream_answer(messages)
 
             # Resolve the markers the answer actually used into {page, quote} targets.
-            # Never fatal: on failure the markers just stay plain text.
+            # PDF-only: the anchors are page rectangles, which scraped text has no
+            # equivalent of, so a text-backed source just keeps plain [Sn] markers.
+            # Never fatal: on failure the markers stay plain text.
             try:
                 sources = await asyncio.to_thread(
                     build_answer_sources, pdf_bytes, chunks_by_n, full
-                )
+                ) if pdf_bytes else []
             except Exception as anchor_err:
                 print(f"[paper-chat] anchor resolution failed: {anchor_err!r}")
                 sources = []
@@ -1904,6 +1902,12 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             # Data source: "papers" (default) or "patent" (Google Patents).
             data_source=data.get("data_source"),
             conversation_id=conversation_id,
+            # Effort tier: "medium" | "high" | "max". Only "max" force-binds
+            # deep_read; lower tiers get it when the chat already has an indexed
+            # paper (see run_research_agent).
+            effort=data.get("effort"),
+            # Plan gate for generate_illustration — the agent has no user row.
+            can_generate_images=entitlements.has_feature(caller_plan, "image_generation"),
         ),
         log_label=f"Query: {content[:100]}",
         conversation_id=conversation_id,
@@ -2228,6 +2232,10 @@ async def _spawn_research_task(
                 # number→paper_id map so the client resolves [n] citations to the
                 # exact paper instead of fuzzy-matching author+year.
                 "citations": result.get("citations", []),
+                # [{path, caption}] for illustrations drawn this run. The answer's
+                # markdown references them as `figure:<path>`; the client resolves
+                # each through an authenticated blob fetch.
+                "images": result.get("images", []),
             }))
             print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
             # Background prune AFTER the answer is sent — zero added latency. Drops

@@ -415,6 +415,7 @@ async def get_comments(db: AsyncSession, project_id: str) -> list[dict]:
                 "resolved": r.resolved,
                 "replies": [],
                 "createdAt": r.created_at.isoformat(),
+                "updatedAt": r.updated_at.isoformat() if r.updated_at else None,
             }
             for r, ru in replies_result.all()
         ]
@@ -432,6 +433,7 @@ async def get_comments(db: AsyncSession, project_id: str) -> list[dict]:
             "resolved": comment.resolved,
             "replies": replies,
             "createdAt": comment.created_at.isoformat(),
+            "updatedAt": comment.updated_at.isoformat() if comment.updated_at else None,
         })
     return top_level
 
@@ -461,6 +463,29 @@ async def create_comment(
         content=content,
     )
     db.add(comment)
+    await db.commit()
+    await db.refresh(comment)
+    return comment
+
+
+async def edit_comment(
+    db: AsyncSession, comment_id: str, user_id: str, content: str
+) -> Comment:
+    """Rewrite a comment's text.
+
+    Only the author may edit — role alone isn't enough, otherwise any commenter
+    on the project could put words in someone else's mouth.
+    """
+    result = await db.execute(
+        select(Comment).where(Comment.id == comment_id)
+    )
+    comment = result.scalar_one_or_none()
+    if not comment:
+        raise ValueError("Comment not found")
+    if str(comment.user_id) != str(user_id):
+        raise PermissionError("Only the author can edit this comment")
+    comment.content = content
+    comment.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(comment)
     return comment

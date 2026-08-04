@@ -4,7 +4,7 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset, Pencil,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset, Pencil, Presentation,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
@@ -18,9 +18,12 @@ import SupportModal from "@/components/SupportModal";
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 type DashMode = "writing" | "research" | "review";
+// What a writing project produces. A deck is still a writing project — same
+// editor, same compile — so this is orthogonal to DashMode.
+type ProjectKind = "paper" | "ppt";
 
 const MODE_META = {
-  writing: { label: "Writing", noun: "paper", accent: "var(--accent)", blurb: "LaTeX drafts, preprints, and working manuscripts." },
+  writing: { label: "Writing", noun: "project", accent: "var(--accent)", blurb: "LaTeX drafts, preprints, slide decks, and working manuscripts." },
   research: { label: "Research", noun: "collection", accent: "var(--accent-2)", blurb: "Reading lists, literature reviews, and annotated libraries." },
   review: { label: "Review", noun: "venue", accent: "var(--accent-3)", blurb: "Assigned conferences, journals, and rebuttal rounds." },
 } as const;
@@ -42,6 +45,28 @@ const CREATE_PLACEHOLDER: Record<DashMode, string> = {
   research: "Name your collection\u2026",
   review: "Venue or assignment\u2026",
 };
+
+// Writing mode's placeholder depends on which kind the user picked from the
+// New project menu; the other two modes have no kind.
+const KIND_PLACEHOLDER: Record<ProjectKind, string> = {
+  paper: "Title of your paper\u2026",
+  ppt: "Title of your presentation\u2026",
+};
+
+const KIND_META: Record<ProjectKind, { label: string; Icon: React.ElementType; blurb: string }> = {
+  paper: { label: "Paper", Icon: FileText, blurb: "An article-class LaTeX manuscript" },
+  ppt: { label: "PPT", Icon: Presentation, blurb: "A beamer slide deck, written in LaTeX" },
+};
+
+// Eyebrow label on a project card/row. Writing projects show what they PRODUCE
+// (Paper vs PPT) rather than the tab they live in \u2014 the tab is already visible
+// above the list, the kind isn't. Projects created before the ppt feature have
+// no `kind` and are papers.
+function projectLabel(p: Project): string {
+  if (p.source === "research") return "Research";
+  if (p.source === "review") return "Review";
+  return p.kind === "ppt" ? "PPT" : "Paper";
+}
 
 // Keep long titles inside their card: clamp to two lines with an ellipsis and
 // break otherwise-unbreakable strings so a long name never escapes the box.
@@ -168,7 +193,7 @@ function WritingCard({
           me") was mis-labeled. Pick the label from project.source so the same
           card body adapts across tabs. */}
       <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>
-        {project.source === "research" ? "Research" : project.source === "review" ? "Review" : "Writing"}
+        {projectLabel(project)}
       </div>
       {onRename && renaming ? (
         <div style={{ margin: "6px 0 4px" }}>
@@ -297,7 +322,7 @@ function WritingRow({
       onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
     >
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>Writing</div>
+        <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>{projectLabel(project)}</div>
         {onRename && renaming ? (
           <RenameField
             initial={project.name}
@@ -424,6 +449,10 @@ export default function DashboardPage() {
     fetchDashboardStats().then(setDashStats).catch(() => {});
   }, []);
   const [newName, setNewName] = useState("");
+  // Which kind the New project menu selected. Only read in writing mode.
+  const [newKind, setNewKind] = useState<ProjectKind>("paper");
+  const [kindMenuOpen, setKindMenuOpen] = useState(false);
+  const kindMenuRef = useRef<HTMLDivElement>(null);
   const { data: projData, isLoading: projLoading } = useProjects();
   const { data: revProjData, isLoading: revProjLoading } = useReviewProjects();
   const projects: Project[] = projData?.projects ?? [];
@@ -448,6 +477,15 @@ export default function DashboardPage() {
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
+  // Close the New project kind menu on outside click
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (kindMenuRef.current && !kindMenuRef.current.contains(e.target as Node)) setKindMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
   const [creatingLoading, setCreatingLoading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -467,16 +505,23 @@ export default function DashboardPage() {
     if (!name) return;
     setCreatingLoading(true);
     try {
-      await createProject(name, undefined, activeMode === "research" ? "research" : "writing");
+      // `kind` is only meaningful for writing projects — the backend ignores it
+      // otherwise and stores "paper".
+      await createProject(
+        name,
+        undefined,
+        activeMode === "research" ? "research" : "writing",
+        activeMode === "writing" ? newKind : undefined,
+      );
       setNewName(""); setCreating(false);
-      showToast(`"${name}" created`);
+      showToast(`${newKind === "ppt" && activeMode === "writing" ? "Deck" : "Project"} "${name}" created`);
     } catch (e) {
       const err = e as Error & { status?: number };
       // 403 = project cap hit (Free: 4, Plus: 10). Surface the backend message.
       showToast(err.status === 403 ? "You've hit your max projects — upgrade to add more." : "Failed to create");
     }
     finally { setCreatingLoading(false); }
-  }, [newName, activeMode]);
+  }, [newName, activeMode, newKind]);
 
   const handleDelete = useCallback(async (id: string, name: string) => {
     setDeletingId(id);
@@ -885,23 +930,88 @@ export default function DashboardPage() {
                       You&apos;ve hit your max projects ({projectCap}) — upgrade to add more.
                     </span>
                   )}
-                  <button
-                    className="btn sm"
-                    data-tour-id="new-project-cta"
-                    disabled={atCap}
-                    title={tooltip}
-                    onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
-                    style={{
-                      background: meta.accent,
-                      borderColor: meta.accent,
-                      color: "white",
-                      gap: 5,
-                      opacity: atCap ? 0.5 : 1,
-                      cursor: atCap ? "not-allowed" : "pointer",
-                    }}
-                  >
-                    <Plus size={13} /> New {meta.noun}
-                  </button>
+                  {/* Writing mode creates two kinds of project, so its CTA is a
+                      menu: picking an item both sets the kind and opens the
+                      inline name field. Research and review have exactly one
+                      kind each and keep the plain button. */}
+                  {activeMode === "writing" ? (
+                    <div ref={kindMenuRef} style={{ position: "relative" }}>
+                      <button
+                        className="btn sm"
+                        data-tour-id="new-project-cta"
+                        disabled={atCap}
+                        title={tooltip}
+                        aria-haspopup="menu"
+                        aria-expanded={kindMenuOpen}
+                        onClick={() => setKindMenuOpen(o => !o)}
+                        style={{
+                          background: meta.accent,
+                          borderColor: meta.accent,
+                          color: "white",
+                          gap: 5,
+                          opacity: atCap ? 0.5 : 1,
+                          cursor: atCap ? "not-allowed" : "pointer",
+                        }}
+                      >
+                        <Plus size={13} /> New {meta.noun}
+                        <ChevronDown size={13} style={{ transform: kindMenuOpen ? "rotate(180deg)" : "none", transition: "transform .15s" }} />
+                      </button>
+                      {kindMenuOpen && (
+                        <div
+                          role="menu"
+                          className="card"
+                          style={{
+                            position: "absolute", top: "calc(100% + 6px)", right: 0, zIndex: 30,
+                            width: 250, padding: 5, boxShadow: "var(--shadow-2)",
+                          }}
+                        >
+                          {(["paper", "ppt"] as const).map(k => {
+                            const km = KIND_META[k];
+                            return (
+                              <button
+                                key={k}
+                                role="menuitem"
+                                className="btn ghost sm"
+                                onClick={() => {
+                                  setNewKind(k);
+                                  setKindMenuOpen(false);
+                                  setCreating(true);
+                                }}
+                                style={{
+                                  width: "100%", justifyContent: "flex-start", alignItems: "flex-start",
+                                  gap: 9, padding: "8px 9px", textAlign: "left",
+                                }}
+                              >
+                                <km.Icon size={15} style={{ color: meta.accent, flexShrink: 0, marginTop: 1 }} />
+                                <span style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
+                                  <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>New {km.label}</span>
+                                  <span style={{ fontSize: 11, color: "var(--ink-4)", whiteSpace: "normal", lineHeight: 1.3 }}>{km.blurb}</span>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      className="btn sm"
+                      data-tour-id="new-project-cta"
+                      disabled={atCap}
+                      title={tooltip}
+                      onClick={() => { setCreating(true); if (activeMode === "review" && projects.length > 0) setPickerProjectId(projects[0].id); }}
+                      style={{
+                        background: meta.accent,
+                        borderColor: meta.accent,
+                        color: "white",
+                        gap: 5,
+                        opacity: atCap ? 0.5 : 1,
+                        cursor: atCap ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      <Plus size={13} /> New {meta.noun}
+                    </button>
+                  )}
                 </div>
               );
             })()}
@@ -913,13 +1023,14 @@ export default function DashboardPage() {
           <section style={{ padding: "8px 28px", maxWidth: 1240, margin: "0 auto", width: "100%" }}>
             <div className="card rise" style={{ display: "flex", alignItems: "center", gap: 10, padding: 14, borderColor: meta.accent }}>
               {activeMode === "research" ? <BookOpen size={16} style={{ color: meta.accent, flexShrink: 0 }} />
+                : activeMode === "writing" && newKind === "ppt" ? <Presentation size={16} style={{ color: meta.accent, flexShrink: 0 }} />
                 : <PenLine size={16} style={{ color: meta.accent, flexShrink: 0 }} />}
               <input
                 autoFocus
                 className="input"
                 value={newName}
                 onChange={e => setNewName(e.target.value)}
-                placeholder={CREATE_PLACEHOLDER[activeMode]}
+                placeholder={activeMode === "writing" ? KIND_PLACEHOLDER[newKind] : CREATE_PLACEHOLDER[activeMode]}
                 style={{ flex: 1, height: 36, fontSize: 13 }}
                 onKeyDown={e => {
                   if (e.key === "Enter") handleCreate();
@@ -1100,7 +1211,7 @@ export default function DashboardPage() {
           {/* Writing: no filter results */}
           {!writingLoading && activeMode === "writing" && projects.length > 0 && visible.length === 0 && filter && (
             <div className="card" style={{ padding: "60px 20px", textAlign: "center" }}>
-              <div style={{ fontFamily: "var(--font-serif)", fontSize: 28 }}>No papers match &ldquo;{filter}&rdquo;.</div>
+              <div style={{ fontFamily: "var(--font-serif)", fontSize: 28 }}>No projects match &ldquo;{filter}&rdquo;.</div>
               <div style={{ color: "var(--ink-3)", marginTop: 6 }}>Try another name, or start a new one.</div>
             </div>
           )}
