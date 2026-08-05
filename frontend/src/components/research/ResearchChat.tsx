@@ -20,6 +20,7 @@ import {
 } from "@/hooks/useChatStream";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
+import FigureLightbox from "@/components/research/FigureLightbox";
 import FeedbackButtons from "@/components/FeedbackButtons";
 import { fetchResearchChatHistory, saveResearchChatHistory, getSkills, readFileAsBlobUrl } from "@/lib/api";
 import { formatDuration } from "@/lib/formatDuration";
@@ -297,6 +298,7 @@ function GeneratedFigureImage({
   // cascades renders. A stale stamp simply renders as "loading" until the new
   // fetch resolves, so no reset is needed.
   const [loaded, setLoaded] = useState<{ path: string; url: string | null; failed: boolean } | null>(null);
+  const [zoomed, setZoomed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -332,15 +334,27 @@ function GeneratedFigureImage({
   }
   return (
     <span style={{ display: "block", margin: "10px 0", textAlign: "center" }}>
+      {/* Fills the column's full width; height follows the aspect ratio, however
+          tall that makes it. Inline is a thumbnail — the labels in a 1024×1024
+          architecture diagram are only legible in the lightbox, so it's clickable. */}
       {/* eslint-disable-next-line @next/next/no-img-element -- blob: URL from an
           authenticated fetch; next/image can't carry the auth header. */}
-      {/* 60% of the column, not 100%: these render 1024×1024, so at full width a
-          single figure dominated the answer it was meant to support. */}
       <img
         src={url}
         alt={alt || "Illustration"}
-        style={{ maxWidth: "60%", borderRadius: 8, border: "1px solid var(--rule)" }}
+        onClick={() => setZoomed(true)}
+        style={{
+          display: "block",
+          width: "100%",
+          height: "auto",
+          borderRadius: 8,
+          border: "1px solid var(--rule)",
+          cursor: "zoom-in",
+        }}
       />
+      {zoomed ? (
+        <FigureLightbox url={url} caption={alt} onClose={() => setZoomed(false)} />
+      ) : null}
       {alt ? (
         <span style={{ display: "block", marginTop: 4, fontSize: 11, color: "var(--ink-3)" }}>
           {alt}
