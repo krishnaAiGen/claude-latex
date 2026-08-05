@@ -840,6 +840,8 @@ export function useWebSocket() {
         model: selectedModel,
         reasoning: useEditorStore.getState().reasoningMode,
         edit_mode: useEditorStore.getState().editMode,
+        // Reading depth: "medium" (abstracts) | "max" (deep_read bound).
+        effort: useEditorStore.getState().writingEffort,
       };
       if (collection_refs && collection_refs.length > 0) {
         // Server only needs {project_id, paper_id?}; token is for client display.

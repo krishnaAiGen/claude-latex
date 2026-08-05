@@ -27,6 +27,7 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import app.agent.nodes.research_agent as ra  # noqa: E402
+import app.services.deep_read as dr  # noqa: E402
 
 
 # autouse fixture, NOT setup_function: setup_function is skipped for methods inside
@@ -378,3 +379,265 @@ class TestPlannerSkippedOnSelection:
 def inspect_source_of_run() -> str:
     import inspect
     return inspect.getsource(ra.run_research_agent)
+
+
+class TestEnsureReadable:
+    """A selected paper with no stored PDF should get one fetch attempt.
+
+    Papers added from a Scholar/OpenAlex search carry an abstract and no PDF, so
+    deep_read skipped them and the answer came back abstract-level — precisely the
+    wrong outcome when the user pointed AT that paper.
+    """
+
+    def _paper(self, *, has_pdf=False, full_text=None, title="A Paper"):
+        p = mock.Mock()
+        p.has_pdf = has_pdf
+        p.full_text_source = full_text
+        p.title = title
+        p.doi = "10.1/x"
+        p.id = "pid-1"
+        p.project_id = "proj-1"
+        return p
+
+    async def test_readable_papers_are_left_alone(self):
+        db = mock.AsyncMock()
+        with mock.patch("app.services.openalex_pdf.resolve_pdf_url") as r:
+            assert await dr.ensure_readable([self._paper(has_pdf=True)], db) == []
+        r.assert_not_called()
+
+    async def test_fetches_and_marks_the_paper_readable(self):
+        db = mock.AsyncMock()
+        paper = self._paper()
+
+        with mock.patch("app.services.pdf_quota.pdf_slot_available",
+                        mock.AsyncMock(return_value=(True, "plus", 50))), \
+             mock.patch("app.services.openalex_pdf.resolve_pdf_url",
+                        mock.AsyncMock(return_value="https://oa/x.pdf")), \
+             mock.patch("app.services.openalex_pdf.is_openalex_content_url", lambda u: True), \
+             mock.patch("app.services.openalex_pdf.download_pdf",
+                        mock.AsyncMock(return_value=b"%PDF-1.7 body")), \
+             mock.patch("app.services.s3_store.aput_object_bytes", mock.AsyncMock()) as put:
+            still = await dr.ensure_readable([paper], db)
+
+        assert still == []
+        assert paper.has_pdf is True
+        put.assert_awaited_once()
+        assert put.await_args[0][0] == "research/pdfs/pid-1.pdf"
+
+    async def test_quota_exhaustion_stops_fetching(self):
+        """Auto-fetch must not mint free quota — it goes through the same gate as
+        the upload/fetch endpoints."""
+        db = mock.AsyncMock()
+        paper = self._paper()
+
+        with mock.patch("app.services.pdf_quota.pdf_slot_available",
+                        mock.AsyncMock(return_value=(False, "free", 10))), \
+             mock.patch("app.services.openalex_pdf.resolve_pdf_url") as resolve:
+            still = await dr.ensure_readable([paper], db)
+
+        resolve.assert_not_called()
+        assert still == ["A Paper"]
+        assert paper.has_pdf is False
+
+    async def test_no_pdf_found_degrades_quietly(self):
+        db = mock.AsyncMock()
+        paper = self._paper()
+
+        with mock.patch("app.services.pdf_quota.pdf_slot_available",
+                        mock.AsyncMock(return_value=(True, "plus", 50))), \
+             mock.patch("app.services.openalex_pdf.resolve_pdf_url",
+                        mock.AsyncMock(return_value=None)), \
+             mock.patch("app.services.arxiv_pdf.resolve_arxiv_pdf",
+                        mock.AsyncMock(return_value=None)):
+            still = await dr.ensure_readable([paper], db)
+
+        assert still == ["A Paper"]
+        assert paper.has_pdf is False
+
+    async def test_non_pdf_response_is_rejected(self):
+        """A 200 that returns an HTML paywall page must not be stored as a PDF."""
+        db = mock.AsyncMock()
+        paper = self._paper()
+
+        with mock.patch("app.services.pdf_quota.pdf_slot_available",
+                        mock.AsyncMock(return_value=(True, "plus", 50))), \
+             mock.patch("app.services.openalex_pdf.resolve_pdf_url",
+                        mock.AsyncMock(return_value="https://oa/x")), \
+             mock.patch("app.services.openalex_pdf.is_openalex_content_url", lambda u: True), \
+             mock.patch("app.services.openalex_pdf.download_pdf",
+                        mock.AsyncMock(return_value=b"<html>paywall</html>")), \
+             mock.patch("app.services.s3_store.aput_object_bytes", mock.AsyncMock()) as put:
+            still = await dr.ensure_readable([paper], db)
+
+        put.assert_not_called()
+        assert still == ["A Paper"]
+        assert paper.has_pdf is False
+
+    async def test_fetch_failure_is_not_fatal(self):
+        db = mock.AsyncMock()
+        paper = self._paper()
+
+        with mock.patch("app.services.pdf_quota.pdf_slot_available",
+                        mock.AsyncMock(return_value=(True, "plus", 50))), \
+             mock.patch("app.services.openalex_pdf.resolve_pdf_url",
+                        mock.AsyncMock(side_effect=RuntimeError("network"))):
+            still = await dr.ensure_readable([paper], db)
+
+        assert still == ["A Paper"]
+
+
+class TestSilentToolsNowStream:
+    def test_every_research_tool_emits_status(self):
+        """A tool that runs invisibly looks like a hang. Audited by AST because a
+        grep over the module body can't tell which function a call belongs to."""
+        import ast
+        import inspect
+        import textwrap
+
+        delegating = {"search_and_index", "deep_read"}  # emit via helpers/on_step
+        missing = []
+        for t in ra.TOOLS + ra.DEEP_READ_TOOLS + ra.IMAGE_TOOLS + ra.SELECTION_TOOLS:
+            fn = getattr(t, "func", None) or getattr(t, "coroutine", None)
+            if fn is None or fn.__name__ in delegating:
+                continue
+            tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+            emits = any(
+                isinstance(n, ast.Call)
+                and ((isinstance(n.func, ast.Name) and n.func.id == "_send_status")
+                     or (isinstance(n.func, ast.Attribute) and n.func.attr == "_send_status"))
+                for n in ast.walk(tree)
+            )
+            if not emits:
+                missing.append(fn.__name__)
+        assert not missing, f"tools run with no visible step: {missing}"
+
+
+class TestDeepReadFetchesOnDemand:
+    """The fetch lives in deep_read_papers, so EVERY caller gets it.
+
+    This is the Max-mode gap: `deep_read` on a paper with no stored PDF used to
+    report "abstract only" and stop. A PDF that exists but was never indexed always
+    worked — load_payload indexes lazily on first read — so only the missing-PDF
+    case needed fixing.
+    """
+
+    async def test_deep_read_papers_tries_to_make_papers_readable_first(self):
+        called = {}
+
+        async def spy(papers, db, *, on_step=None):
+            called["n"] = len(papers)
+            return []
+
+        paper = mock.Mock()
+        paper.has_pdf = False
+        paper.full_text_source = None
+        paper.title = "Abstract Only"
+
+        with mock.patch.object(dr, "ensure_readable", spy):
+            out = await dr.deep_read_papers([paper], "task", mock.AsyncMock())
+
+        assert called["n"] == 1, "deep_read_papers must attempt a fetch before skipping"
+        # Still unreadable after the (stubbed) attempt → reported, not silently dropped.
+        assert out["chunks"] == []
+        assert out["skipped"] and "abstract only" in out["skipped"][0]["reason"]
+
+    async def test_a_paper_made_readable_is_no_longer_skipped(self):
+        paper = mock.Mock()
+        paper.has_pdf = False
+        paper.full_text_source = None
+        paper.title = "Fetchable"
+
+        async def fetches(papers, db, *, on_step=None):
+            papers[0].has_pdf = True          # what a successful fetch does
+            return []
+
+        with mock.patch.object(dr, "ensure_readable", fetches), \
+             mock.patch.object(dr, "turn_budget_remaining", lambda k: 0):
+            out = await dr.deep_read_papers([paper], "task", mock.AsyncMock())
+
+        # It got past the readability gate — it is no longer in `skipped`.
+        assert out["skipped"] == []
+
+
+class TestDepthIsChosenNotInferred:
+    """Depth follows the effort tier ALONE, in both modes.
+
+    Earlier versions force-bound deep_read whenever papers were selected, and
+    otherwise auto-enabled it if the chat happened to contain an indexed paper — so
+    the same question could be fast or slow depending on history the user couldn't
+    see. Every deep read costs seconds (embedding, rerank, first-touch index), so
+    it is now a choice.
+    """
+
+    def test_research_binds_deep_read_only_at_max(self):
+        import inspect
+        src = inspect.getsource(ra.run_research_agent)
+        assert 'deep_ok = effort == "max"' in src
+        # The two removed heuristics must not creep back.
+        assert "papers explicitly selected" not in src
+        assert "indexed papers present" not in src
+
+    def test_research_seed_depth_follows_the_tier(self):
+        import inspect
+        src = inspect.getsource(ra.run_research_agent)
+        assert "_seed_selected_papers(user_instruction) if deep_ok" in src
+        assert "_seed_selected_abstracts()" in src
+
+    def test_writing_binds_deep_read_only_at_max(self):
+        import inspect
+        from app.agent.nodes import editor_agent as ea
+        src = inspect.getsource(ea.editor_agent)
+        assert 'deep = (state.get("effort") or "").lower() == "max"' in src
+        # deep_read must never be in an unconditional tool list any more.
+        for line in src.splitlines():
+            if "cite_tools = [" in line:
+                assert "deep_read" not in line, f"deep_read bound unconditionally: {line.strip()}"
+
+    def test_writing_medium_declares_its_depth(self):
+        from app.agent.nodes import editor_agent as ea
+        note = ea._MEDIUM_DEPTH_NOTE.lower()
+        assert "abstracts only" in note
+        assert "max" in note   # tells the user how to get more
+
+
+class TestAbstractSeed:
+    async def test_returns_nothing_without_a_selection(self):
+        assert await ra._seed_selected_abstracts() == ""
+
+    async def test_lists_abstracts_and_states_the_limit(self):
+        pid = uuid4()
+        ra._selected_paper_ids_ctx.set([pid])
+        paper = mock.Mock()
+        paper.id = pid
+        paper.title = "A Paper"
+        paper.abstract = "We propose a thing."
+
+        with mock.patch.object(ra, "AsyncSessionLocal", _fake_session([paper])):
+            out = await ra._seed_selected_abstracts()
+
+        assert "A Paper" in out and "We propose a thing." in out
+        assert "reading abstracts, not the papers" in out
+        assert "Max effort" in out          # the way out is named
+        assert "[1]" in out                 # citation number assigned
+
+    async def test_missing_abstract_is_declared_not_blank(self):
+        pid = uuid4()
+        ra._selected_paper_ids_ctx.set([pid])
+        paper = mock.Mock()
+        paper.id = pid
+        paper.title = "No Abstract"
+        paper.abstract = None
+
+        with mock.patch.object(ra, "AsyncSessionLocal", _fake_session([paper])):
+            out = await ra._seed_selected_abstracts()
+
+        assert "(no abstract stored)" in out
+
+    async def test_db_failure_degrades_to_empty(self):
+        ra._selected_paper_ids_ctx.set([uuid4()])
+
+        def boom():
+            raise RuntimeError("db down")
+
+        with mock.patch.object(ra, "AsyncSessionLocal", boom):
+            assert await ra._seed_selected_abstracts() == ""

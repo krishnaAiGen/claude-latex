@@ -1131,6 +1131,8 @@ async def websocket_endpoint(
                 "model": model,
                 # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
                 "edit_mode": data.get("edit_mode") or "manual",
+                # Reading depth: "medium" (abstracts) | "max" (deep_read bound).
+                "effort": data.get("effort") or "medium",
                 "reasoning": data.get("reasoning") or "hybrid",
                 "attachments": prepared_attachments,
                 # Plan gate for generate_figure, resolved here (the node has no DB).

@@ -87,6 +87,14 @@ Reading inside papers (when deep_read is bound this turn):
 - Reading is BUDGETED per turn, and every result tells you what remains. Spend it on few, well-aimed reads. When a result says the budget is spent, write from what you have — do not retry it, and do not fill the gap from memory.
 - An ATTACHED PDF arrives as passages already retrieved for this request, at the end of this message. Those are the paper's real text; write from them directly. Only deep_read the attachment if you need something the passages plainly don't cover."""
 
+_MEDIUM_DEPTH_NOTE = (
+    "Reading depth: ABSTRACTS ONLY this turn. deep_read is not bound, so you cannot "
+    "read inside the papers. An abstract states what a paper claims; it does not "
+    "contain the architecture, datasets, hyper-parameters, ablations or numbers — do "
+    "not write any of those as if you had them. When the request needs that detail, "
+    "say so and tell the user to switch the chat to Max depth, which reads the PDFs."
+)
+
 _COLLECTION_NOTE = (
     "Citation corpus: the user referenced specific collection(s) via /research/.... The "
     "COLLECTION CATALOG (title + ID) is shown below the instruction — it is the ONLY corpus "
@@ -430,6 +438,10 @@ async def editor_agent(state: AgentState) -> dict:
     reasoning = resolve_reasoning(state.get("reasoning"), decide=True)
 
     autonomous = state.get("edit_mode") == "autonomous"
+    # Reading depth, same two tiers as research mode: Max binds deep_read (retrieval
+    # INSIDE paper PDFs, fetching and indexing on first touch); Medium works from
+    # abstracts. Depth is a user choice because every deep read costs seconds.
+    deep = (state.get("effort") or "").lower() == "max"
     cite_tools: list = []
     if autonomous:
         # Papers were already gathered ONCE by the `autonomous_gather` node and checkpointed
@@ -457,9 +469,13 @@ async def editor_agent(state: AgentState) -> dict:
             corpus_block += "\n\n---"
             _ta._active_collection_ctx.set(pool)
             _ta._collection_widen_allowed.set(False)
-            # deep_read rides with the collection tools: it only means anything
-            # when there are stored papers to read inside.
-            cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.deep_read]
+            # deep_read rides with the collection tools, but only at Max depth:
+            # reading inside a PDF costs a first-touch index plus embedding and
+            # rerank on every call, so it is chosen (see `deep` below), not implied
+            # by the presence of a collection. Mirrors research mode's tiers.
+            cite_tools = [_ta.get_papers, _ta.collection_bibtex]
+            if deep:
+                cite_tools.append(_ta.deep_read)
             mode_note = _COLLECTION_NOTE
         else:
             index_pool = await _ta._load_project_index(project_id) if project_id else []
@@ -467,7 +483,9 @@ async def editor_agent(state: AgentState) -> dict:
                 _ta._active_collection_ctx.set(index_pool)
                 _ta._collection_widen_allowed.set(True)
                 corpus_block = f"{_CATALOG_HINT}\n{_ta._format_catalog(index_pool)}\n\n---"
-                cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.deep_read, _ta.paper_search]
+                cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.paper_search]
+                if deep:
+                    cite_tools.insert(2, _ta.deep_read)
                 mode_note = _INDEX_FIRST_NOTE
             else:
                 _ta._active_collection_ctx.set([])
@@ -484,6 +502,10 @@ async def editor_agent(state: AgentState) -> dict:
     can_images = bool(state.get("can_generate_images"))
     tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
     system = f"{system_base}\n\n{mode_note}"
+    # Say what depth this turn actually has, so the model reports the limit rather
+    # than writing method detail it never read.
+    if not deep and cite_tools:
+        system = f"{system}\n\n{_MEDIUM_DEPTH_NOTE}"
     if can_images:
         system = f"{system}\n\n{_FIGURE_NOTE}"
     # Writing-mode skill: user constraint appended AFTER the base prompt (recency

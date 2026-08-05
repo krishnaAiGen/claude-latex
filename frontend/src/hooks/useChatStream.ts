@@ -280,7 +280,7 @@ export async function sendChatMessageSSE(
   store.clearStreamingContent();
   seedTurnBaseline();
   try {
-    await postChatRun(projectId, content, context, model, collectionRefs, store.reasoningMode, store.editMode);
+    await postChatRun(projectId, content, context, model, collectionRefs, store.reasoningMode, store.editMode, store.writingEffort);
   } catch (e) {
     // 402 redirects inside postChatRun; other failures surface as an error bubble.
     store.setAgentProcessing(false);

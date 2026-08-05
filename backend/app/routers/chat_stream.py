@@ -174,6 +174,7 @@ class ChatRunBody(BaseModel):
     collection_refs: list[dict] | None = None
     edit_mode: str | None = None   # "manual" | "autonomous"
     reasoning: str | None = None   # "on" | "off" | "hybrid"
+    effort: str | None = None      # "medium" (abstracts) | "max" (deep_read bound)
 
 
 class ChatDecisionBody(BaseModel):
@@ -322,6 +323,7 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "project_id": project_id,
         "model": model,
         "edit_mode": body.edit_mode or "manual",
+        "effort": body.effort or "medium",
         "reasoning": body.reasoning or "hybrid",
         "attachments": prepared_attachments,
         # Plan gate for generate_figure, resolved here (the node has no DB).

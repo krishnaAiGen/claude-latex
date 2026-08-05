@@ -1391,6 +1391,8 @@ async def get_collection_summary() -> str:
     if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
 
+    await _send_status("Collection", "Reviewing the collection", "var(--accent-3)")
+
     async with AsyncSessionLocal() as db:
         result = await db.execute(
             select(ResearchPaper)
@@ -1433,6 +1435,8 @@ async def remove_paper_from_collection(paper_title: str) -> str:
         raise _asyncio.CancelledError("Stopped by user")
     if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
+
+    await _send_status("Collection", f"Removing “{paper_title[:60]}”", "var(--accent-3)")
 
     # Stage 1 — resolve pattern → concrete (id, title). SELECT-only, no
     # deadlock surface against concurrent inserts.
@@ -1835,6 +1839,46 @@ async def deep_read(task: str, citations: list[int] | None = None) -> str:
     return json.dumps(result)
 
 
+async def _seed_selected_abstracts() -> str:
+    """Medium-tier seed: the selected papers' ABSTRACTS, nothing more.
+
+    The cheap half of the tier split. One indexed SELECT — no embedding, no rerank,
+    no PDF fetch, no first-touch indexing — so a selected-paper question at Medium
+    costs what a normal chat turn costs. The model is told plainly that this is
+    abstract depth so it reports the limit instead of guessing past it.
+    """
+    selected = _selected_paper_ids_ctx.get()
+    if not selected:
+        return ""
+    pid = _current_project_id_ctx.get()
+    try:
+        async with AsyncSessionLocal() as db:
+            rows = list((await db.execute(
+                select(ResearchPaper).where(ResearchPaper.id.in_(selected))
+            )).scalars().all())
+    except Exception:
+        logger.warning("abstract seed failed", exc_info=True)
+        return ""
+    if not rows:
+        return ""
+
+    blocks = []
+    for p in rows:
+        n = _cite_num(pid, p.id)
+        abstract = (p.abstract or "").strip() or "(no abstract stored)"
+        blocks.append(f"\n[{n}] {p.title}\n{abstract}")
+    return (
+        "ABSTRACTS OF THE SELECTED PAPERS — this is ALL you have of them this turn:"
+        + "".join(blocks)
+        + "\n\nYou are reading abstracts, not the papers. An abstract states what a "
+        "paper claims; it does not contain the architecture, the datasets, the "
+        "hyper-parameters, the ablations or any numbers. Answer what the abstracts "
+        "support, and when the question needs more, say so plainly and tell the user "
+        "to switch to Max effort, which reads inside the PDFs. Never fill the gap "
+        "from memory."
+    )
+
+
 async def _seed_selected_papers(task: str) -> str:
     """Pre-fetch passages from the papers the user selected, for the opening message.
 
@@ -2031,7 +2075,7 @@ SELECTION_TOOLS = [search_collection, get_collection_summary]
 SELECTION_PROMPT = """
 
 SELECTED PAPERS — the user picked the papers for this question:
-- Answer from THOSE papers only. Their passages are already in your context; read further with deep_read if you need more from them.
+- Answer from THOSE papers only. What you have of them is already in your context above — passages if this run reads inside PDFs, abstracts otherwise. Work from that.
 - You have NO search tools this turn. That is deliberate: do not look for other papers, and do not add anything to the collection.
 - If the selected papers cannot answer the question, say exactly that and stop. Naming what is missing is a useful answer; quietly answering from something else is not.
 - Never answer from memory about these papers. If a passage does not support it, you do not know it."""
@@ -2913,6 +2957,12 @@ async def run_research_agent(
     _current_project_id_ctx.set(project_id)
     data_source = "patent" if data_source == "patent" else "papers"
     _data_source_ctx.set(data_source)
+    # Normalized once, here, because BOTH the passage seed and the deep_read tool
+    # binding key off it and they run at opposite ends of this function.
+    effort = (effort or "").lower()
+    if effort == "high":   # retired tier from an older client
+        effort = "medium"
+    deep_ok = effort == "max"
     rlog = ResearchLogger(project_id, user_instruction)
     _rlog_ctx.set(rlog)
 
@@ -2999,7 +3049,13 @@ async def run_research_agent(
                 "from them, and say so if they cannot answer it rather than reaching "
                 "for anything else:\n" + "\n".join(picked)
             )
-        seed_block = await _seed_selected_papers(user_instruction)
+        # Depth follows the tier, not the selection. Max reads inside the PDFs
+        # (fetching and indexing on first touch); Medium hands over the abstracts,
+        # which is one SELECT and keeps a selected-paper turn as fast as a chat turn.
+        seed_block = (
+            await _seed_selected_papers(user_instruction) if deep_ok
+            else await _seed_selected_abstracts()
+        )
         if seed_block:
             user_content += "\n\n---\n" + seed_block
 
@@ -3035,37 +3091,27 @@ async def run_research_agent(
             loop_prompt += PATENT_MODE_PROMPT
             loop_tools = TOOLS + PATENT_TOOLS
 
-    # Effort tiers — TWO of them, and BOTH run the sequential ReAct loop:
-    #   medium — ReAct. deep_read only if this chat already has an indexed paper.
-    #   max    — ReAct + deep_read force-bound (pays the first-index cost).
+    # Effort tiers — TWO of them, both on the sequential ReAct loop. The ONLY
+    # difference is reading depth, and it is decided by the tier alone:
+    #   medium — abstracts. No deep_read, no PDF fetch, no indexing. Fast.
+    #   max    — deep_read bound: retrieval INSIDE the PDFs, fetching and indexing
+    #            them on first touch.
+    #
+    # Deliberately unconditional. Earlier versions force-bound deep_read whenever
+    # papers were explicitly selected, and otherwise auto-enabled it if the chat
+    # happened to contain an indexed paper — so the same question could be fast or
+    # slow depending on history the user couldn't see. Depth is now something you
+    # choose, not something that happens to you: every deep read costs seconds
+    # (embedding, rerank, and a first-touch index), and Max is one click away.
+    #
     # "high" (LLMCompiler) is retired: deep_read and generate_illustration are TOOLS,
     # and the compiler has no tool loop at all — so a compiler run silently dropped
     # both, making the tier strictly weaker than the one below it. An older client
     # still sending "high" is treated as medium rather than erroring.
-    effort = (effort or "").lower()
-    if effort == "high":
-        effort = "medium"
-    if _selected_paper_ids_ctx.get():
-        # Pointing at papers IS the request to read them. Gating that behind an
-        # effort tier would mean "explain these three" quietly answered from
-        # abstracts on the default tier.
-        deep_ok, why = True, "papers explicitly selected"
-    elif effort == "max":
-        deep_ok, why = True, "max effort"
-    else:
-        async with AsyncSessionLocal() as _db:
-            deep_ok = bool((await _db.execute(
-                select(ResearchPaper.id).where(
-                    ResearchPaper.project_id == project_id,
-                    _conv_filter(),
-                    ResearchPaper.sections_json.isnot(None),
-                ).limit(1)
-            )).scalar())
-        why = "indexed papers present" if deep_ok else "no indexed papers yet"
     if deep_ok:
         loop_tools = loop_tools + DEEP_READ_TOOLS
         loop_prompt += DEEP_READ_PROMPT
-    print(f"[RESEARCH-AGENT] deep_read={'on' if deep_ok else 'off'} ({why}, effort={effort or 'default'})")
+    print(f"[RESEARCH-AGENT] deep_read={'on' if deep_ok else 'off'} (effort={effort or 'medium'})")
 
     # Illustrations, gated on the caller's plan (resolved at the transport). Tool
     # and prompt rule bind together — advertising an unbound tool just earns a

@@ -115,25 +115,10 @@ async def _require_pdf_quota(db: AsyncSession, project_id: str) -> None:
     Call only on a genuinely new attach (paper.has_pdf is False) so overwriting or
     re-fetching an existing PDF neither consumes a slot nor is blocked at the cap.
     """
-    project = await db.get(Project, project_id)
-    owner = await db.get(User, project.user_id) if project else None
-    owner_plan = owner.plan if owner else "free"
-    limit = entitlements.limits_for(owner_plan).pdf_limit
-    if limit is None:
-        return  # unlimited (pro / unlimited)
-    owner_project_ids = select(Project.id).where(Project.user_id == project.user_id)
-    count = int(
-        (
-            await db.execute(
-                select(func.count())
-                .select_from(ResearchPaper)
-                .where(ResearchPaper.project_id.in_(owner_project_ids))
-                .where(ResearchPaper.has_pdf.is_(True))
-            )
-        ).scalar()
-        or 0
-    )
-    if count >= limit:
+    from app.services.pdf_quota import pdf_slot_available
+
+    ok, owner_plan, limit = await pdf_slot_available(db, project_id)
+    if not ok:
         raise HTTPException(
             status_code=403,
             detail=(

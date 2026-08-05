@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback, useMemo, memo, type ComponentProps } from "react";
 import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal, Database } from "lucide-react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -91,6 +91,21 @@ interface Props {
 // cite passages from several papers, and the click has to know which PDF to open.
 // It is omitted (empty segment) for transcripts saved before multi-paper answers,
 // which the parser reads back as "whichever paper is already open" — the old behaviour.
+/**
+ * URL policy for answer markdown.
+ *
+ * react-markdown's default transform allows only http/https/mailto/xmpp/irc and
+ * rewrites everything else to "" — which silently ate every generated figure:
+ * `figure:generated/x.png` parses as an unknown protocol, so `src` reached the
+ * renderer as an empty string and the image never appeared. `figure:` is our own
+ * scheme, resolved client-side into an authenticated blob fetch, so it is allowed
+ * through; everything else keeps the default sanitization.
+ */
+function markdownUrlTransform(url: string): string {
+  if (url.startsWith("figure:")) return url;
+  return defaultUrlTransform(url);
+}
+
 function sourceHref(s: AnswerSource): string {
   const q = encodeURIComponent(s.quote).replace(/\(/g, "%28").replace(/\)/g, "%29");
   return `#src-${s.paper_id ?? ""}-${s.page}-${s.page_exact ? 1 : 0}-${q}`;
@@ -197,6 +212,7 @@ const ResearchMarkdown = memo(function ResearchMarkdown({
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
+      urlTransform={markdownUrlTransform}
       components={components}
     >
       {linkCitations(content, papers, citations, sources)}
@@ -220,6 +236,7 @@ const StreamingMarkdown = memo(function StreamingMarkdown({
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
+      urlTransform={markdownUrlTransform}
       components={components}
     >
       {content}

@@ -370,6 +370,12 @@ interface EditorStore {
   // edits, fewer/larger Accept cards). Sent with each chat_message. Default "manual".
   editMode: "manual" | "autonomous";
   setEditMode: (m: "manual" | "autonomous") => void;
+  // Writing-mode reading depth, mirroring research: "medium" reads abstracts;
+  // "max" binds deep_read, which retrieves INSIDE paper PDFs (fetching and indexing
+  // on first touch). Every deep read costs seconds, so it's a choice, not a default.
+  // Sent with each chat_message. Persisted to localStorage.
+  writingEffort: "medium" | "max";
+  setWritingEffort: (m: "medium" | "max") => void;
   // Transient in-flight Mode 1 paraphrase, surfaced by ParaphraseReviewBanner.
   paraphrase: ParaphraseState | null;
   setParaphrase: (p: ParaphraseState | null) => void;
@@ -896,6 +902,15 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setEditMode: (m) => {
     if (typeof window !== "undefined") localStorage.setItem("editMode", m);
     set({ editMode: m });
+  },
+  // Reading depth — default "medium" (abstracts): the fast path.
+  writingEffort:
+    (typeof window !== "undefined"
+      ? (localStorage.getItem("writingEffort") as "medium" | "max" | null)
+      : null) || "medium",
+  setWritingEffort: (m) => {
+    if (typeof window !== "undefined") localStorage.setItem("writingEffort", m);
+    set({ writingEffort: m });
   },
   paraphrase: null,
   setParaphrase: (p) => set({ paraphrase: p }),
