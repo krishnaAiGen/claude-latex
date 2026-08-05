@@ -3241,6 +3241,23 @@ async def run_research_agent(
             # token tracking; we just stop duplicating it into the rlog.
             if kind == "on_chat_model_start":
                 rlog.log_iter_llm_start(loop_model)
+                # Drop whatever the PREVIOUS model call streamed.
+                #
+                # The loop streams every AI message, but the answer the user keeps is
+                # only the LAST one (see final_content below). So narration emitted
+                # before a tool call — "Let me read the paper first" — was streamed,
+                # then silently replaced when research_chat_response arrived, and the
+                # final message read as a different, shorter answer. Resetting here
+                # means the buffer always holds exactly the current model call, so
+                # what streams IS what is kept.
+                #
+                # Hybrid suppresses loop streaming entirely (Phase B writes the
+                # answer), so there is nothing to reset there.
+                if ws and not is_hybrid:
+                    try:
+                        await ws.send_text(json.dumps({"type": "agent_message_reset"}))
+                    except Exception:
+                        pass
             elif kind == "on_chat_model_stream":
                 # In hybrid mode the loop is just for tool routing — its text
                 # output is routing noise that confuses the user. The visible

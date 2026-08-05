@@ -244,14 +244,44 @@ const StreamingMarkdown = memo(function StreamingMarkdown({
   );
 });
 
+// Blob URLs for generated figures, keyed `${projectId}:${path}`.
+//
+// MODULE-LEVEL on purpose. The component below used to fetch on mount and revoke
+// on unmount, which meant every re-parse of the markdown — a new message arriving,
+// switching chats and back, a memo miss — refetched the same immutable PNG and
+// flashed "Loading illustration…" again. A generated figure never changes once
+// written, so it is fetched once per session and reused.
+//
+// Deliberately never revoked: the URL must outlive any single mount, and the set is
+// bounded by how many figures one session generates (a handful). The cap below is a
+// backstop against a pathological transcript, not an expected path.
+const _figureBlobs = new Map<string, Promise<string>>();
+const _FIGURE_CACHE_MAX = 60;
+
+function loadFigureBlob(projectId: string, path: string): Promise<string> {
+  const key = `${projectId}:${path}`;
+  const hit = _figureBlobs.get(key);
+  if (hit) return hit;
+  const pending = readFileAsBlobUrl(projectId, path).then((r) => r.url);
+  // A failed fetch must not be cached, or one network blip poisons the figure for
+  // the rest of the session with no way to retry.
+  pending.catch(() => _figureBlobs.delete(key));
+  if (_figureBlobs.size >= _FIGURE_CACHE_MAX) {
+    const oldest = _figureBlobs.keys().next().value;
+    if (oldest) _figureBlobs.delete(oldest);
+  }
+  _figureBlobs.set(key, pending);
+  return pending;
+}
+
 /**
  * An AI-generated illustration referenced from answer markdown as
  * `![caption](figure:generated/xyz.png)`.
  *
  * It can't be a plain <img src="/api/...">: the API authenticates on the
- * Authorization header only, and an <img> can't send one. So we do what the PDF
- * viewer does — fetch the bytes with the auth header and render the object URL,
- * revoking it on unmount so the blob doesn't leak.
+ * Authorization header only, and an <img> can't send one. So we fetch the bytes
+ * with the auth header and render the object URL — once, through the cache above,
+ * so re-renders are instant instead of re-showing a loading placeholder.
  */
 function GeneratedFigureImage({
   projectId,
@@ -270,22 +300,17 @@ function GeneratedFigureImage({
 
   useEffect(() => {
     let cancelled = false;
-    let objectUrl: string | null = null;
-    readFileAsBlobUrl(projectId, path)
-      .then((r) => {
-        if (cancelled) {
-          URL.revokeObjectURL(r.url);  // unmounted mid-flight — don't leak
-          return;
-        }
-        objectUrl = r.url;
-        setLoaded({ path, url: r.url, failed: false });
+    loadFigureBlob(projectId, path)
+      .then((url) => {
+        // No revoke on unmount — the URL is shared through the cache and must
+        // outlive this mount, which is the whole point.
+        if (!cancelled) setLoaded({ path, url, failed: false });
       })
       .catch(() => {
         if (!cancelled) setLoaded({ path, url: null, failed: true });
       });
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [projectId, path]);
 

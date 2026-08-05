@@ -95,6 +95,16 @@ function makeDeltaBatcher(apply: (chunk: string) => void) {
         apply(chunk);
       }
     },
+    // DISCARD the backlog instead of applying it. Used when a new model call starts
+    // and the previous one's tokens are no longer part of the answer — flushing them
+    // first would paint text we are about to clear.
+    reset() {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      backlog = "";
+    },
   };
 }
 
@@ -376,7 +386,9 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
   const alwaysApply = type === "research_conversation_titled" || type === "research_status";
   if (!alwaysApply && eventConv && activeConv && eventConv !== activeConv) return;
 
-  if (type !== "agent_message_delta") researchBatcher.flush();
+  // agent_message_reset is excluded too: flushing would paint the previous call's
+  // tokens one frame before the reset wipes them — a visible flicker.
+  if (type !== "agent_message_delta" && type !== "agent_message_reset") researchBatcher.flush();
   const store = useEditorStore.getState();
   switch (type) {
     case "research_conversation_titled":
@@ -387,6 +399,14 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
     case "agent_thinking":
       store.setResearchProcessing(true);
       store.clearResearchToolSteps();
+      break;
+    case "agent_message_reset":
+      // See the WS handler. Drop the batcher's pending chunks too, or they would
+      // land after the clear and resurrect the previous call's narration.
+      if (store.isResearchProcessing) {
+        researchBatcher.reset();
+        store.clearResearchStreaming();
+      }
       break;
     case "agent_message_delta":
       if (store.isResearchProcessing) researchBatcher.push((data.content as string) || "");

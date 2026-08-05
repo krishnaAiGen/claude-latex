@@ -641,3 +641,40 @@ class TestAbstractSeed:
 
         with mock.patch.object(ra, "AsyncSessionLocal", boom):
             assert await ra._seed_selected_abstracts() == ""
+
+
+class TestStreamMatchesFinalAnswer:
+    """What streams must be what gets kept.
+
+    The loop streams EVERY AI message, but only the LAST one becomes the answer
+    (`final_content`). So narration emitted before a tool call — "Let me read the
+    paper first" — was streamed, then replaced when research_chat_response landed,
+    and the finished message read as a different, shorter answer.
+    """
+
+    def test_a_new_model_call_resets_the_stream_buffer(self):
+        import inspect
+        src = inspect.getsource(ra.run_research_agent)
+        start_idx = src.index('if kind == "on_chat_model_start"')
+        stream_idx = src.index('elif kind == "on_chat_model_stream"')
+        branch = src[start_idx:stream_idx]
+        assert "agent_message_reset" in branch, (
+            "the reset must fire when a NEW model call starts, not later"
+        )
+
+    def test_reset_is_suppressed_in_hybrid(self):
+        """Hybrid never streams the loop — Phase B writes the answer — so a reset
+        there would clear text the loop did not produce."""
+        import inspect
+        src = inspect.getsource(ra.run_research_agent)
+        start_idx = src.index('if kind == "on_chat_model_start"')
+        stream_idx = src.index('elif kind == "on_chat_model_stream"')
+        branch = src[start_idx:stream_idx]
+        assert "not is_hybrid" in branch
+
+    def test_final_content_is_still_the_last_ai_message(self):
+        """The reset makes the STREAM match this; it must not change which message
+        is kept."""
+        import inspect
+        src = inspect.getsource(ra.run_research_agent)
+        assert "for m in reversed(messages):" in src
