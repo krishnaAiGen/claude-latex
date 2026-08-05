@@ -247,6 +247,12 @@ export interface AnswerSource {
   page: number;
   quote: string;
   section: string;
+  // Which paper this passage lives in. An answer can span several papers, so the
+  // click target is per-source — the message-level `sourcePaperId` only ever
+  // worked because the old path was single-paper by construction. Optional so
+  // transcripts saved before multi-paper answers still parse.
+  paper_id?: string;
+  paper_title?: string;
   // false → `page` is the indexer's interpolated estimate, not a located match, so
   // the highlight may not land. Drives the "couldn't locate exactly" hint.
   page_exact: boolean;

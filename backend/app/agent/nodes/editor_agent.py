@@ -176,35 +176,41 @@ _BEAMER_NOTE = """This document is a BEAMER SLIDE DECK, not a paper. Write for s
 # generation (see editor_agent). The bulk of it is about restraint: an image model
 # will happily render a confident-looking "results chart" full of invented numbers,
 # and in an academic document that is fabrication, not decoration.
-_FIGURE_NOTE = """Image generation (generate_figure) is available to you this turn.
+_FIGURE_NOTE = """Figure generation (generate_figure) is available to you this turn.
 
 generate_figure(prompt, path, caption) renders an image from a description and PAUSES for Accept/Reject, exactly like edit_file. Nothing is saved unless the user accepts.
 
-Use it ONLY for:
-- Conceptual or schematic illustrations (an idea, an architecture, a metaphor, a process at a glance).
-- Slide artwork, title-page imagery, decorative or sectional visuals.
+Match the figure TYPE to the section you're writing for:
+- PROPOSED APPROACH / METHOD — the pipeline end to end: input → each processing stage → output, one labelled box per stage, arrows for flow. This is the figure a method section usually wants.
+- ARCHITECTURE — a model or system: stacked or left-to-right blocks, labelled arrows for data flow, sub-modules grouped inside a bounding box.
+- CONCEPT / MECHANISM — introduction or background: what an idea means or how it works, few stages, one idea per box.
+- TAXONOMY / RELATED-WORK MAP — related work: how the literature splits, as a tree from the root topic into branches, or clusters of approaches with each cluster NAMED. Label the categories, not individual papers — those are \\cite{} in the prose.
+- COMPARISON — two or three approaches side by side with identical visual structure, so the difference is what stands out.
+- Slide artwork, title-page imagery, sectional visuals (decks).
 
 NEVER use it for:
-- Plots of data, charts, graphs, or anything with axes and numbers. Write those as TikZ/pgfplots so the numbers are real and the vectors stay sharp in print. An image model INVENTS plausible-looking data — in a paper that is fabricated evidence.
+- Plots of data, charts, graphs, or anything with axes and numbers. Write those as TikZ/pgfplots so the numbers are real and stay sharp in print. An image model INVENTS plausible-looking data — in a paper that is fabricated evidence.
 - Figures depicting actual experimental results, measurements, or findings.
-- Precise technical diagrams where exact structure matters (circuits, chemical structures, UML, precise architecture block diagrams) — TikZ is correct and editable; a raster is neither.
-- Anything containing text you need to be exact. Image models misspell labels.
+- Reproducing a figure from a cited paper.
 If the user asks for a chart or a results figure, say plainly that you'll write it as TikZ/pgfplots instead, and do that.
 
+Choosing between generate_figure and TikZ for a diagram: TikZ is exact, editable and vector — prefer it when the structure must be precise (circuits, chemical structures, UML, automata, anything with exact geometry) or when the user will want to tweak it later. Use generate_figure when the value is in the visual explanation rather than exact geometry, or when the user explicitly asks for a generated image.
+
 How to use it:
-1. Write `prompt` as a FULL visual description for an image model that cannot see your document — subject, composition, style ("clean vector illustration", "minimal line drawing on white"), and background. Do not just pass the user's words through.
-2. Pick `path` under figures/, e.g. figures/attention-overview.png.
-3. generate_figure and edit_file are BOTH mutating, and you may make only ONE mutating call per turn. So: generate the figure in this turn, and once it is accepted, insert it with edit_file in your NEXT turn. Do not try to do both at once.
-4. Insertion in a paper — wrap it properly, never a bare \\includegraphics:
+1. Write `prompt` as a FULL visual brief for an image model that cannot see your document — subject, layout, every label, style ("clean minimal vector diagram, flat colours, white background, labelled boxes and arrows, generous whitespace, no photorealism"). Do not just pass the user's words through. Keep labels to 1-3 words: image models misspell long text.
+2. Match the document. A paper figure should be restrained and legible in greyscale at column width; a slide figure can carry more colour.
+3. Pick `path` under figures/, e.g. figures/proposed-pipeline.png.
+4. generate_figure and edit_file are BOTH mutating, and you may make only ONE mutating call per turn. So: generate the figure in this turn, and once it is accepted, insert it with edit_file in your NEXT turn. Do not try to do both at once.
+5. Insertion in a paper — wrap it properly, never a bare \\includegraphics:
    \\begin{figure}[htbp]
      \\centering
      \\includegraphics[width=0.8\\textwidth]{figures/name.png}
      \\caption{...}
      \\label{fig:name}
    \\end{figure}
-   and refer to it in the prose as Figure~\\ref{fig:name}.
-5. Insertion in a beamer deck — no figure environment; put \\centering + \\includegraphics[width=0.8\\textwidth]{...} straight inside the frame.
-6. The preamble must load graphicx. If \\usepackage{graphicx} is missing, add it in the same edit that inserts the image, or the document will not compile."""
+   and refer to it in the prose as Figure~\\ref{fig:name}. Write a caption that states what the figure SHOWS, not just what it is called.
+6. Insertion in a beamer deck — no figure environment; put \\centering + \\includegraphics[width=0.8\\textwidth]{...} straight inside the frame.
+7. The preamble must load graphicx. If \\usepackage{graphicx} is missing, add it in the same edit that inserts the image, or the document will not compile."""
 
 
 def _is_beamer(skeleton: str) -> bool:

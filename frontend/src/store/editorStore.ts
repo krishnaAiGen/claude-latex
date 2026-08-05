@@ -342,13 +342,15 @@ interface EditorStore {
 
   // Research data source — "papers" (SS/OpenAlex/Google Scholar) or "patent" (Google Patents)
   researchDataSource: "papers" | "patent";
-  // Effort tier. Medium/High pick the search STRATEGY (ReAct vs LLMCompiler);
-  // Max additionally force-binds deep_read, which retrieves inside paper PDFs.
-  // Lower tiers still get deep_read once the chat has an indexed paper — see
-  // run_research_agent — so this only controls the first, indexing read.
-  researchEffort: "medium" | "high" | "max";
+  // Effort tier. BOTH run the same sequential ReAct loop — the tier only controls
+  // deep_read, which retrieves inside paper PDFs instead of matching abstracts.
+  // Max force-binds it; Medium gets it once the chat has an indexed paper, so the
+  // tier really only gates the first, indexing read. (A "high" tier that ran the
+  // LLMCompiler was removed: that path has no tool loop, so it silently dropped
+  // deep_read and figure generation — see run_research_agent.)
+  researchEffort: "medium" | "max";
   setResearchDataSource: (src: "papers" | "patent") => void;
-  setResearchEffort: (v: "medium" | "high" | "max") => void;
+  setResearchEffort: (v: "medium" | "max") => void;
 
   // ── AI Paraphraser (editor setting) ──────────────────────────────────────
   // Toggle arms BOTH modes: Mode 1 (on-demand selection paraphrase) shows its

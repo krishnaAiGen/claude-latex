@@ -1679,162 +1679,14 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
 
 # ── Research Chat Handler ────────────────────────────────────────────────────
 
-async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str, caller_plan: str = "free", user_id: str | None = None, billed_uid: str | None = None) -> None:
-    """Answer a question about a specific paper using abstract or RAG.
-
-    `user_id`/`billed_uid` are supplied by the gated caller so the LLM call is
-    billed (to the project owner). They were absent in the original — leaving
-    these calls unbilled — which is why the caller now passes them.
-    """
-    from app.services.paper_indexer import build_answer_sources
-    from app.services.deep_read import (
-        format_context, load_stored_text, retrieve_paper_context,
-    )
-    from app.models.research import ResearchPaper
-    from app.config import settings
-    from openai import AsyncOpenAI
-
-    question = data.get("content", "").strip()
-    # Gate the user-selected model to the caller's plan; fall back to the
-    # internal default (meta_model) when no/disallowed model was requested.
-    model = entitlements.gate_model(caller_plan, data.get("model")) or settings.meta_model
-
-    async with AsyncSessionLocal() as db:
-        paper = await db.get(ResearchPaper, paper_id)
-        if not paper or str(paper.project_id) != project_id:
-            await ws.send_text(json.dumps({"type": "error", "message": "Paper not found"}))
-            return
-
-        async def step(label: str, message: str, color: str = "var(--accent-2)") -> None:
-            await ws.send_text(json.dumps({"type": "tool_status", "step": label, "message": message, "color": color}))
-
-        async def stream_answer(messages: list) -> str:
-            from app.services.openrouter_extras import openrouter_extra_body
-            from app.services.usage_tracker import record_usage
-            client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
-            full = ""
-            # Track sizes for the estimation fallback if the provider never sends
-            # a final usage event (e.g. client disconnects mid-stream).
-            prompt_chars = sum(
-                len(m.get("content", "")) for m in messages
-                if isinstance(m, dict) and isinstance(m.get("content"), str)
-            )
-            output_chars = 0
-            usage_obj = None
-            extras = openrouter_extra_body(model)
-            create_kwargs: dict = {
-                "model": model,
-                "messages": messages,
-                "stream": True,
-                "max_tokens": settings.research_max_tokens,
-                "stream_options": {"include_usage": True},
-            }
-            if extras:
-                create_kwargs["extra_body"] = extras
-            try:
-                stream = await client.chat.completions.create(**create_kwargs)
-                async for chunk in stream:
-                    # OpenRouter emits a final chunk with choices=[] carrying usage.
-                    if getattr(chunk, "usage", None) is not None:
-                        usage_obj = chunk.usage
-                    delta = chunk.choices[0].delta.content if chunk.choices else None
-                    if delta:
-                        full += delta
-                        output_chars += len(delta)
-                        await ws.send_text(json.dumps({"type": "agent_message_delta", "content": delta}))
-            finally:
-                # Always bill the call so an exhausted user can't keep chatting for
-                # free. Prefer the provider's exact usage; fall back to a chars/4
-                # estimate when it's missing.
-                if usage_obj is not None:
-                    input_tokens = getattr(usage_obj, "prompt_tokens", 0) or 0
-                    output_tokens = getattr(usage_obj, "completion_tokens", 0) or 0
-                else:
-                    input_tokens = max(1, prompt_chars // 4)
-                    output_tokens = (output_chars // 4) if output_chars else 0
-                try:
-                    await record_usage(
-                        user_id, project_id, "research", "paper_chat",
-                        model, input_tokens, output_tokens, billed_user_id=billed_uid,
-                    )
-                except Exception as bill_err:
-                    sentry_sdk.capture_exception(bill_err)
-                    print(f"[paper-chat] usage bill failed: {bill_err}")
-            return full
-
-        await step("Paper context", f"Loading: {paper.title[:60]}", "var(--accent-2)")
-
-        # Citation anchors for the answer's [Sn] markers — only the RAG branch below
-        # produces them (the abstract-only path has no passages to point at).
-        sources: list[dict] = []
-
-        # A source with no PDF can still have a readable body — a patent scraped
-        # into full_text.
-        stored_text = await load_stored_text(paper, db)
-
-        if not paper.has_pdf and not stored_text:
-            # ── Nothing to retrieve over: answer from abstract ────────────────
-            await step("Abstract only", "No PDF — answering from abstract", "var(--warn)")
-            context = f"[ABSTRACT]\n{paper.abstract}" if paper.abstract else "No abstract available for this paper."
-            messages = [
-                {"role": "system", "content": (
-                    "You are a research assistant. Answer using the provided paper abstract. "
-                    "If the abstract lacks enough detail, say so clearly. "
-                    "For math, use $...$ for inline and $$...$$ for display equations — never "
-                    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
-                )},
-                {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
-            ]
-            full = await stream_answer(messages)
-
-        else:
-            # ── Full body available: RAG ──────────────────────────────────────
-            # Two sources, one retrieval path: a PDF parsed by PyMuPDF, or text
-            # scraped into full_text (patents, which never have a PDF). Both
-            # produce the same chunk payload, so everything below is shared.
-            sections, pdf_bytes = await retrieve_paper_context(
-                paper, db, question,
-                stored_text=stored_text, on_step=step, log_prefix="paper-chat",
-            )
-            # Number the passages so the answer can cite them as [S1], [S2], … and the
-            # client can turn each marker into a jump-to-page-and-highlight click.
-            # Shared with the /ask endpoint (research.ask_paper) — both paths reach the
-            # same retrieval, so both must label passages the same way.
-            context, chunks_by_n = format_context(sections)
-            messages = [
-                {"role": "system", "content": (
-                    "You are a research assistant. Answer using ONLY the provided paper context. "
-                    "Each context passage is labelled [S1], [S2], … — cite the passage you drew "
-                    "from by putting its marker inline right after the claim it supports, e.g. "
-                    "\"the model was trained on 8 GPUs [S2].\" Cite every substantive claim, use "
-                    "the marker EXACTLY as given (square brackets, no spaces), and place several "
-                    "together as [S1][S3] when a sentence draws on more than one. Never invent a "
-                    "marker number that isn't in the context. "
-                    "If the answer isn't in the context, say so. "
-                    "For math, use $...$ for inline and $$...$$ for display equations — never "
-                    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
-                )},
-                {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
-            ]
-            full = await stream_answer(messages)
-
-            # Resolve the markers the answer actually used into {page, quote} targets.
-            # PDF-only: the anchors are page rectangles, which scraped text has no
-            # equivalent of, so a text-backed source just keeps plain [Sn] markers.
-            # Never fatal: on failure the markers stay plain text.
-            try:
-                sources = await asyncio.to_thread(
-                    build_answer_sources, pdf_bytes, chunks_by_n, full
-                ) if pdf_bytes else []
-            except Exception as anchor_err:
-                print(f"[paper-chat] anchor resolution failed: {anchor_err!r}")
-                sources = []
-
-        payload_out: dict = {"type": "research_chat_response", "message": full}
-        if sources:
-            payload_out["sources"] = sources
-            payload_out["source_paper_id"] = paper_id
-        await ws.send_text(json.dumps(payload_out))
+# NOTE: `_handle_paper_chat` lived here until selections became SCOPE rather than
+# ROUTE. It answered questions about exactly one paper with a single streamed
+# completion and no tools — which is why a figure could never be drawn there, and
+# why asking across several papers was impossible. `run_research_agent` now covers
+# that case: the selection scopes the collection and its passages are pre-fetched
+# into the opening message, so one paper costs roughly what the old path cost.
+# Its [Sn] jump-to-page anchors are NOT yet reproduced in the loop (see
+# build_answer_sources, still used by the Ask-with-AI endpoint in research.py).
 
 
 async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str, caller_plan: str = "free") -> None:
@@ -1858,30 +1710,21 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     except json.JSONDecodeError:
         chat_history = None
 
-    # Route to paper-specific handler if paper_id is present. This path used to
-    # return BEFORE the quota check below, so an exhausted user could chat with
-    # papers for free (and the calls weren't even billed). Gate it with its own
-    # reservation here, bill the project owner, and release in the finally.
-    paper_id = data.get("paper_id")
-    if paper_id:
-        allowed, _, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
-        if not allowed:
-            if reason == "owner_not_paid":
-                code, msg = "owner_no_credits", "Project owner is out of credits — they need to top up. Research AI is paused."
-            elif reason == "no_coupon":
-                code, msg = "out_of_credits", "You're out of credits. Redeem a coupon or pick a plan to keep using research."
-            else:
-                code, msg = "out_of_credits", "You've used all your credits. Top up or enter a new coupon code to continue."
-            await ws.send_text(json.dumps({"type": "error", "code": code, "reason": reason, "message": msg}))
-            return
-        usage_user_id_ctx.set(user_id)
-        usage_project_id_ctx.set(project_id)
-        usage_billed_user_id_ctx.set(billed_uid)
-        try:
-            await _handle_paper_chat(ws, data, project_id, paper_id, caller_plan, user_id, billed_uid)
-        finally:
-            await void_reservation(reservation_id)
-        return
+    # Papers the user picked with /papers/ this turn. `paper_ids` is the current
+    # field; `paper_id` is the single-paper form older clients send.
+    #
+    # These used to ROUTE: one paper went to a separate tool-less handler, which is
+    # why "explain this paper with a figure" could never draw one and why asking
+    # across several papers was impossible. Now they SCOPE instead — every selection
+    # runs the normal loop, restricted to the chosen papers, with their passages
+    # pre-fetched into the opening message so one paper costs what it used to.
+    raw_ids = data.get("paper_ids")
+    if not isinstance(raw_ids, list):
+        raw_ids = []
+    single = data.get("paper_id")
+    if single and single not in raw_ids:
+        raw_ids = [*raw_ids, single]
+    paper_ids = [str(p) for p in raw_ids if p]
 
     if not content:
         return
@@ -1908,6 +1751,8 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             effort=data.get("effort"),
             # Plan gate for generate_illustration — the agent has no user row.
             can_generate_images=entitlements.has_feature(caller_plan, "image_generation"),
+            # /papers/ selection — scopes the run and seeds the opening message.
+            paper_ids=paper_ids,
         ),
         log_label=f"Query: {content[:100]}",
         conversation_id=conversation_id,
@@ -2236,6 +2081,9 @@ async def _spawn_research_task(
                 # markdown references them as `figure:<path>`; the client resolves
                 # each through an authenticated blob fetch.
                 "images": result.get("images", []),
+                # [Sn] passage anchors, each with its own paper_id so a click opens
+                # the right PDF at the right page.
+                "sources": result.get("sources", []),
             }))
             print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
             # Background prune AFTER the answer is sent — zero added latency. Drops

@@ -5,7 +5,7 @@ rerank. This module is the *pipeline* built from them: given a paper and a
 question, hand back the passages that answer it.
 
 It existed twice before this, copy-pasted between `research.ask_paper` (SSE) and
-`ws._handle_paper_chat` (socket), identical down to the fallback branch on a
+`research.py`'s Ask-with-AI endpoint, identical down to the fallback branch on a
 rerank failure and differing only in log prefix, whether a selected passage joins
 the query text, and whether a PDF page is pinned. The `deep_read` agent tool would
 have made three. Now there is one, and a fix to retrieval reaches every caller.

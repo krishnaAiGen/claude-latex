@@ -79,7 +79,7 @@ interface Props {
   onCitationClick?: (paperId: string) => void;
   // Set by ReadMode: clicking an [Sn] marker scrolls the open PDF to that passage
   // and highlights it. Absent in the split-pane layout, where no reader is mounted.
-  onSourceClick?: (t: { page: number; quote: string; exact: boolean }) => void;
+  onSourceClick?: (t: { paperId: string | null; page: number; quote: string; exact: boolean }) => void;
 }
 
 // A [Sn] marker becomes a self-contained anchor carrying its whole target, because
@@ -87,19 +87,29 @@ interface Props {
 // renderer has no way to look up which message it came from. Parens must be escaped
 // on top of encodeURIComponent (which leaves them alone): a raw ")" inside a markdown
 // link destination closes it early and mangles the rest of the line.
+// `#src-<paperId>-<page>-<exact>-<quote>`. The paper id leads because an answer can
+// cite passages from several papers, and the click has to know which PDF to open.
+// It is omitted (empty segment) for transcripts saved before multi-paper answers,
+// which the parser reads back as "whichever paper is already open" — the old behaviour.
 function sourceHref(s: AnswerSource): string {
   const q = encodeURIComponent(s.quote).replace(/\(/g, "%28").replace(/\)/g, "%29");
-  return `#src-${s.page}-${s.page_exact ? 1 : 0}-${q}`;
+  return `#src-${s.paper_id ?? ""}-${s.page}-${s.page_exact ? 1 : 0}-${q}`;
 }
 
 export function parseSourceHref(
   href: string,
-): { page: number; quote: string; exact: boolean } | null {
+): { paperId: string | null; page: number; quote: string; exact: boolean } | null {
   if (!href.startsWith("#src-")) return null;
-  const m = href.slice(5).match(/^(\d+)-([01])-(.*)$/);
+  // paperId is [0-9a-f-]* so it can't swallow the page digits that follow.
+  const m = href.slice(5).match(/^([0-9a-fA-F-]*)-(\d+)-([01])-(.*)$/);
   if (!m) return null;
   try {
-    return { page: parseInt(m[1], 10), exact: m[2] === "1", quote: decodeURIComponent(m[3]) };
+    return {
+      paperId: m[1] || null,
+      page: parseInt(m[2], 10),
+      exact: m[3] === "1",
+      quote: decodeURIComponent(m[4]),
+    };
   } catch {
     return null;
   }
@@ -299,7 +309,7 @@ function GeneratedFigureImage({
 function makeMdComponents(
   projectId: string,
   onCitationClick?: (id: string) => void,
-  onSourceClick?: (t: { page: number; quote: string; exact: boolean }) => void,
+  onSourceClick?: (t: { paperId: string | null; page: number; quote: string; exact: boolean }) => void,
 ) {
   return {
     // `figure:<project-relative path>` is our own scheme for a generated
@@ -402,19 +412,22 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const { canUseAI, aiTooltip, canUseCollections } = useEntitlements();
 
   // Effort tiers pick the research STRATEGY (the backend routes on the model id):
-  // Medium = ReAct sequential loop (Flash, default), High = LLMCompiler parallel
-  // plan → search → synthesize (Pro). Max = High plus deep_read force-bound, so
-  // the loop retrieves INSIDE paper PDFs rather than matching on abstracts.
-  //
-  // The tier is now sent explicitly (sendResearchMessage → `effort`) instead of
-  // being re-derived from the model id, because Max and High share a model and so
-  // can't be told apart that way. Lower tiers still get deep_read once the chat
-  // has an indexed paper — the tier only gates the first, indexing read.
+  // Two tiers, both on the sequential ReAct loop so the loop's TOOLS (deep_read,
+  // generate_illustration) are always reachable:
+  //   Medium (Flash, default) — search over abstracts; deep_read available once
+  //                             the chat has an indexed paper.
+  //   Max    (Pro)            — deep_read force-bound, so the loop reads INSIDE
+  //                             paper PDFs from the first turn.
+  // The tier is sent explicitly (sendResearchMessage → `effort`) rather than being
+  // re-derived from the model id.
   const effort = researchEffort;
   const setEffort = useCallback((v: string) => {
-    const tier = v === "high" || v === "max" ? v : "medium";
-    setResearchEffort(tier as "medium" | "high" | "max");
-    // Max runs the same parallel strategy as High, so it takes the same model.
+    // "high" (LLMCompiler) is retired — it had no tool loop, so it silently lost
+    // deep_read and figure generation. Anything that isn't "max" is Medium.
+    const tier = v === "max" ? "max" : "medium";
+    setResearchEffort(tier);
+    // Max runs the same ReAct loop as Medium, just with deep_read bound, and the
+    // deeper reading is worth the stronger model.
     setSelectedModel(tier === "medium" ? "deepseek/deepseek-v4-flash" : "deepseek/deepseek-v4-pro");
   }, [setSelectedModel, setResearchEffort]);
   // Any non-default setting active → surface a dot on the collapsed Config button
@@ -448,12 +461,12 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   useResearchChatStream(CHAT_SSE);
 
   const sendResearchMessage = useCallback(
-    (content: string, model?: string, editorContent?: string, paperId?: string) => {
+    (content: string, model?: string, editorContent?: string, paperIds?: string[]) => {
       if (CHAT_SSE) {
         const p = useEditorStore.getState().currentProjectId;
-        if (p) sendResearchMessageSSE(p, content, paperId, activeConversationId);
+        if (p) sendResearchMessageSSE(p, content, paperIds, activeConversationId);
       } else {
-        ws.sendResearchMessage(content, model, editorContent, paperId, activeConversationId);
+        ws.sendResearchMessage(content, model, editorContent, paperIds, activeConversationId);
       }
     },
     [ws, activeConversationId],
@@ -554,7 +567,11 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const [input, setInput] = useState("");
   const [slashPicker, setSlashPicker] = useState<SlashPicker | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
-  const [activePaper, setActivePaper] = useState<ResearchPaperData | null>(null);
+  // Papers mentioned with /papers/ for THIS turn. A list, not one slot: selecting
+  // several scopes the question to exactly those papers and the agent decides which
+  // of them to read. `lockedPaper` (the sticky "chatting with" from the reader) is
+  // the fallback when nothing is mentioned inline.
+  const [activePapers, setActivePapers] = useState<ResearchPaperData[]>([]);
   const [skillList, setSkillList] = useState<Skill[]>([]);
   const [skillNotice, setSkillNotice] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
@@ -628,7 +645,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const insertPaperMention = useCallback((paper: ResearchPaperData) => {
     // Strip the trailing /papers/<query> token and drop in the paper mention.
     setInput((prev) => prev.replace(/(?:^|\s)\/papers\/[^\s]*$/i, (m) => (m[0] === " " || m[0] === "\n" ? m[0] : "") + `📄 ${paper.title} — `));
-    setActivePaper(paper);
+    setActivePapers((prev) => (prev.some((p) => p.id === paper.id) ? prev : [...prev, paper]));
     setSlashPicker(null);
     setSlashIdx(0);
     setTimeout(() => inputRef.current?.focus(), 0);
@@ -686,11 +703,13 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     if (rootM) { setSlashPicker({ kind: "root", query: rootM[1] }); setSlashIdx(0); return; }
 
     setSlashPicker(null);
-    // clear activePaper if user edits away the paper mention
-    if (activePaper && !val.includes(`📄 ${activePaper.title}`)) {
-      setActivePaper(null);
-    }
-  }, [activePaper, ensureSkillsLoaded]);
+    // Drop any paper whose mention the user deleted from the text — the chips and
+    // the textarea must agree, or you'd silently ask about a paper you can't see.
+    setActivePapers((prev) => {
+      const kept = prev.filter((p) => val.includes(`📄 ${p.title}`));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }, [ensureSkillsLoaded]);
 
   // Load history whenever the project OR the active chat changes. Keyed on the pair
   // because a project holds many chats and each has its own transcript blob.
@@ -713,6 +732,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
           citations: m.citations,   // restore [n]→paperId map so old citations still resolve
           toolSteps: m.toolSteps,   // restore frozen timeline from stopped/paused messages
           images: m.images,         // generated illustrations (the figure: refs in content)
+          sources: m.sources,       // [Sn] anchors — without these the markers go inert
         })));
       }
     }).catch(() => { });
@@ -732,6 +752,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
       ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
       ...(m.images && m.images.length > 0 ? { images: m.images } : {}),
+      ...(m.sources && m.sources.length > 0 ? { sources: m.sources } : {}),
     }));
     // Stash what a flush would need to send, so switching chats mid-debounce still
     // persists the transcript we're leaving.
@@ -764,9 +785,10 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     const trimmed = input.trim();
     if (!trimmed || isResearchProcessing) return;
 
-    // Extract the actual question if a paper mention prefix is present
-    const question = activePaper
-      ? trimmed.replace(/^📄 .+? — /, "").trim() || trimmed
+    // Strip EVERY leading paper-mention prefix, not just the first — with several
+    // papers selected the text reads "📄 A — 📄 B — question".
+    const question = activePapers.length
+      ? trimmed.replace(/^(?:📄 .+? — )+/, "").trim() || trimmed
       : trimmed;
 
     const userMsg: ChatMessageData = {
@@ -780,11 +802,18 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     setPendingResponseStartedAt(Date.now());
     clearResearchStreaming();
 
-    sendResearchMessage(question, undefined, undefined, activePaper?.id ?? lockedPaper?.id);
+    // Inline mentions win; the reader's sticky "chatting with" paper is the fallback.
+    const paperIds = activePapers.length
+      ? activePapers.map((p) => p.id)
+      : lockedPaper?.id
+      ? [lockedPaper.id]
+      : [];
+
+    sendResearchMessage(question, undefined, undefined, paperIds);
     setInput("");
-    setActivePaper(null);
+    setActivePapers([]);
     setSlashPicker(null);
-  }, [input, activePaper, lockedPaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, setPendingResponseStartedAt, clearResearchStreaming, sendResearchMessage]);
+  }, [input, activePapers, lockedPaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, setPendingResponseStartedAt, clearResearchStreaming, sendResearchMessage]);
 
   const userInitial = (user?.name || user?.email || "U")[0].toUpperCase();
 
@@ -1125,21 +1154,28 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
             </div>
           )}
 
-          {/* Active paper pill */}
-          {activePaper && (
-            <div style={{ padding: "4px 8px 0" }}>
-              <span style={{
-                display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 8px",
-                borderRadius: 6, background: "color-mix(in oklab, var(--accent) 10%, transparent)",
-                border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))",
-                fontSize: 11, color: "var(--accent)", fontWeight: 600,
-              }}>
-                📄 {activePaper.title.length > 40 ? activePaper.title.slice(0, 40) + "…" : activePaper.title}
-                <button
-                  onClick={() => { setActivePaper(null); setInput((v) => v.replace(/^📄 .+? — /, "")); }}
-                  style={{ appearance: "none", border: "none", background: "transparent", cursor: "pointer", color: "var(--accent)", fontSize: 13, lineHeight: 1, padding: 0 }}
-                >×</button>
-              </span>
+          {/* Selected-paper pills. Several means "answer from these", and the agent
+              decides which of them to read. */}
+          {activePapers.length > 0 && (
+            <div style={{ padding: "4px 8px 0", display: "flex", flexWrap: "wrap", gap: 4 }}>
+              {activePapers.map((p) => (
+                <span key={p.id} style={{
+                  display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 8px",
+                  borderRadius: 6, background: "color-mix(in oklab, var(--accent) 10%, transparent)",
+                  border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))",
+                  fontSize: 11, color: "var(--accent)", fontWeight: 600,
+                }}>
+                  📄 {p.title.length > 40 ? p.title.slice(0, 40) + "…" : p.title}
+                  <button
+                    onClick={() => {
+                      setActivePapers((prev) => prev.filter((x) => x.id !== p.id));
+                      // Literal (not regex) replace — titles contain regex metacharacters.
+                      setInput((v) => v.replace(`📄 ${p.title} — `, ""));
+                    }}
+                    style={{ appearance: "none", border: "none", background: "transparent", cursor: "pointer", color: "var(--accent)", fontSize: 13, lineHeight: 1, padding: 0 }}
+                  >×</button>
+                </span>
+              ))}
             </div>
           )}
 
@@ -1211,7 +1247,9 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
               placeholder={
                 !canUseAI
                   ? aiTooltip
-                  : activePaper
+                  : activePapers.length > 1
+                    ? `Ask across these ${activePapers.length} papers…`
+                    : activePapers.length === 1
                     ? "Ask a question about this paper…"
                     : lockedPaper
                       ? "Ask anything about this paper…"
@@ -1283,7 +1321,6 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                             onChange={setEffort}
                             options={[
                               { v: "medium", label: "Medium" },
-                              { v: "high", label: "High" },
                               { v: "max", label: "Max" },
                             ]}
                           />
@@ -1292,9 +1329,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                           <Telescope size={11} style={{ color: "var(--accent)", flexShrink: 0 }} />
                           {effort === "max"
                             ? "Reads inside the papers — method, results and numbers, not just abstracts. Slower on first read of each paper."
-                            : effort === "high"
-                            ? "LLMCompiler — parallel plan & search."
-                            : "ReAct — sequential search (default)."}
+                            : "Sequential search over abstracts (default). Reads inside a paper once it's already been indexed."}
                         </div>
                       </ConfigSection>
                     </div>

@@ -1,0 +1,312 @@
+"""Multi-paper selection: scoping and seeding.
+
+Selecting papers with /papers/ used to ROUTE — one paper went to a separate
+tool-less handler, so a figure could never be drawn there and asking across
+several papers was impossible. Selection now SCOPES instead: every turn runs the
+normal ReAct loop, restricted to the chosen papers.
+
+The two properties worth pinning:
+
+1. `_conv_filter()` narrows by selection AND conversation. Losing the selection
+   clause is the silent failure — "explain these three" would answer from the
+   other 200 papers in the collection and still look correct.
+2. The seed calls `deep_read_papers` with `questions=[task]`, which is what skips
+   the question-generation LLM call. Lose that and every selected-paper turn pays
+   an extra round-trip — the exact regression this design exists to avoid.
+
+Run:
+    pytest backend/tests/test_paper_selection.py
+"""
+import os
+import sys
+from unittest import mock
+from uuid import UUID, uuid4
+
+import pytest
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import app.agent.nodes.research_agent as ra  # noqa: E402
+
+
+# autouse fixture, NOT setup_function: setup_function is skipped for methods inside
+# a class, which left _current_project_id_ctx empty and made the seed bail at its
+# own guard — two of the tests below then passed for the wrong reason.
+@pytest.fixture(autouse=True)
+def _run_context():
+    ra._current_project_id_ctx.set("p1")
+    ra._current_conversation_id_ctx.set("")
+    ra._selected_paper_ids_ctx.set([])
+    # The registries are module-level and keyed by run, so they leak across tests —
+    # [Sn] numbering would continue from whatever the previous test registered.
+    ra._reset_citation_registry("p1")
+
+
+class TestCoercePaperIds:
+    def test_valid_ids_become_uuids(self):
+        a, b = str(uuid4()), str(uuid4())
+        got = ra._coerce_paper_ids([a, b])
+        assert got == [UUID(a), UUID(b)]
+
+    def test_malformed_ids_are_dropped_not_raised(self):
+        """A bad id from the wire must become 'not selected', not a 500."""
+        good = str(uuid4())
+        assert ra._coerce_paper_ids([good, "not-a-uuid", "", None]) == [UUID(good)]
+
+    def test_none_and_empty(self):
+        assert ra._coerce_paper_ids(None) == []
+        assert ra._coerce_paper_ids([]) == []
+
+
+class TestConvFilter:
+    def _sql(self, clause) -> str:
+        return str(clause.compile(compile_kwargs={"literal_binds": False}))
+
+    def test_no_scope_is_permissive(self):
+        """No conversation and no selection → unchanged whole-project behaviour."""
+        assert self._sql(ra._conv_filter()) == "true"
+
+    def test_selection_alone_narrows(self):
+        pid = uuid4()
+        ra._selected_paper_ids_ctx.set([pid])
+        sql = self._sql(ra._conv_filter())
+        assert "research_papers.id IN" in sql
+        assert "research_conversation_papers" not in sql
+
+    def test_conversation_alone_narrows(self):
+        ra._current_conversation_id_ctx.set("c1")
+        sql = self._sql(ra._conv_filter())
+        assert "research_conversation_papers" in sql
+
+    def test_selection_and_conversation_are_anded(self):
+        """Both clauses must survive — a selection must not widen past the chat,
+        and a chat must not widen past the selection."""
+        ra._current_conversation_id_ctx.set("c1")
+        ra._selected_paper_ids_ctx.set([uuid4()])
+        sql = self._sql(ra._conv_filter())
+        assert " AND " in sql
+        assert "research_conversation_papers" in sql
+        assert sql.count("research_papers.id IN") >= 1
+
+
+class TestSeedSelectedPapers:
+    async def test_no_selection_does_no_work(self):
+        with mock.patch("app.services.deep_read.deep_read_papers") as dr:
+            assert await ra._seed_selected_papers("anything") == ""
+        dr.assert_not_called()
+
+    async def test_seed_skips_question_generation(self):
+        """`questions=[task]` is the whole latency argument — assert it explicitly."""
+        pid = uuid4()
+        ra._selected_paper_ids_ctx.set([pid])
+
+        captured = {}
+
+        async def fake_deep_read(rows, task, db, **kwargs):
+            captured.update(kwargs)
+            captured["task"] = task
+            return {"chunks": [{
+                "paper_id": str(pid), "paper_title": "A Paper",
+                "section": "Method", "pages": [4, 5], "text": "We fine-tune…",
+            }], "skipped": []}
+
+        paper = mock.Mock()
+        with mock.patch.object(ra, "AsyncSessionLocal", _fake_session([paper])), \
+             mock.patch("app.services.deep_read.deep_read_papers", fake_deep_read):
+            out = await ra._seed_selected_papers("how does it train?")
+
+        assert captured["questions"] == ["how does it train?"]
+        assert captured["task"] == "how does it train?"
+        assert captured["max_papers"] == 1     # the user named them; read them all
+        assert "We fine-tune" in out
+        assert "Method" in out and "p.4" in out
+        assert "do NOT call deep_read again" in out
+
+    async def test_unreadable_papers_are_declared(self):
+        pid = uuid4()
+        ra._selected_paper_ids_ctx.set([pid])
+
+        async def fake_deep_read(rows, task, db, **kwargs):
+            return {
+                "chunks": [{"paper_id": str(pid), "paper_title": "A", "section": "",
+                            "pages": [], "text": "text"}],
+                "skipped": [{"title": "Abstract Only Paper", "reason": "no PDF"}],
+            }
+
+        with mock.patch.object(ra, "AsyncSessionLocal", _fake_session([mock.Mock()])), \
+             mock.patch("app.services.deep_read.deep_read_papers", fake_deep_read):
+            out = await ra._seed_selected_papers("q")
+
+        assert "Abstract Only Paper" in out
+        assert "rather than inventing" in out
+
+    async def test_retrieval_failure_degrades_to_empty(self):
+        """Seeding is an optimisation — it must never be what breaks a run."""
+        ra._selected_paper_ids_ctx.set([uuid4()])
+
+        async def boom(*a, **k):
+            raise RuntimeError("embedding provider down")
+
+        with mock.patch.object(ra, "AsyncSessionLocal", _fake_session([mock.Mock()])), \
+             mock.patch("app.services.deep_read.deep_read_papers", boom):
+            assert await ra._seed_selected_papers("q") == ""
+
+    async def test_no_chunks_returns_empty_block(self):
+        ra._selected_paper_ids_ctx.set([uuid4()])
+
+        async def empty(*a, **k):
+            return {"chunks": [], "skipped": []}
+
+        with mock.patch.object(ra, "AsyncSessionLocal", _fake_session([mock.Mock()])), \
+             mock.patch("app.services.deep_read.deep_read_papers", empty):
+            assert await ra._seed_selected_papers("q") == ""
+
+
+def _fake_session(rows):
+    """Minimal AsyncSessionLocal stand-in whose execute() yields `rows`."""
+    class _Result:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return rows
+
+    class _Session:
+        async def execute(self, *a, **k):
+            return _Result()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    return lambda: _Session()
+
+
+class TestSourceRegistry:
+    def test_numbering_is_continuous_across_calls(self):
+        """The seed and every deep_read share one [Sn] space, so a single map
+        resolves the whole answer."""
+        first = ra._register_sources("p1", [
+            {"paper_id": "a", "paper_title": "A", "section": "M", "pages": [3, 4], "text": "x"},
+            {"paper_id": "a", "paper_title": "A", "section": "R", "pages": [7, 7], "text": "y"},
+        ])
+        second = ra._register_sources("p1", [
+            {"paper_id": "b", "paper_title": "B", "section": "I", "pages": [1, 1], "text": "z"},
+        ])
+        assert [n for n, _ in first] == [1, 2]
+        assert [n for n, _ in second] == [3]
+
+    def test_translates_deep_read_vocabulary_to_anchor_vocabulary(self):
+        """deep_read says section/pages; build_answer_sources wants name/page_start."""
+        [(n, entry)] = ra._register_sources("p1", [
+            {"paper_id": "a", "paper_title": "A Paper", "section": "Method",
+             "pages": [4, 5], "text": "body"},
+        ])
+        assert n == 1
+        assert entry == {
+            "paper_id": "a", "paper_title": "A Paper",
+            "name": "Method", "text": "body", "page_start": 4,
+        }
+
+    def test_missing_pages_becomes_none(self):
+        [(_, entry)] = ra._register_sources("p1", [
+            {"paper_id": "a", "paper_title": "A", "section": "", "pages": [], "text": "t"},
+        ])
+        assert entry["page_start"] is None
+
+    def test_reset_clears_the_registry(self):
+        ra._register_sources("p1", [{"paper_id": "a", "paper_title": "A",
+                                     "section": "", "pages": [], "text": "t"}])
+        ra._reset_citation_registry("p1")
+        assert ra._source_registry[ra._rk("p1")] == {}
+
+
+class TestResolveAnswerSources:
+    async def test_no_markers_resolves_nothing(self):
+        ra._register_sources("p1", [{"paper_id": "a", "paper_title": "A",
+                                     "section": "", "pages": [1], "text": "t"}])
+        assert await ra._resolve_answer_sources("p1", "An answer with no markers.") == []
+
+    async def test_groups_by_paper_and_stamps_paper_id(self):
+        """Each PDF is opened once, and every source carries the paper to open."""
+        ra._register_sources("p1", [
+            {"paper_id": "aaa", "paper_title": "A", "section": "M", "pages": [2], "text": "t1"},
+            {"paper_id": "bbb", "paper_title": "B", "section": "R", "pages": [9], "text": "t2"},
+        ])
+        fetched = []
+
+        async def fake_get(key):
+            fetched.append(key)
+            return b"%PDF-fake"
+
+        def fake_build(pdf_bytes, chunks_by_n, answer_text):
+            return [{"n": n, "marker": f"[S{n}]", "page": 1, "page_exact": True,
+                     "quote": "q", "section": "", "match": "sentence"}
+                    for n in chunks_by_n]
+
+        with mock.patch("app.services.s3_store.aget_object_bytes", fake_get), \
+             mock.patch("app.services.paper_indexer.build_answer_sources", fake_build):
+            out = await ra._resolve_answer_sources("p1", "claim [S1] and claim [S2]")
+
+        assert sorted(fetched) == ["research/pdfs/aaa.pdf", "research/pdfs/bbb.pdf"]
+        assert [(s["n"], s["paper_id"]) for s in out] == [(1, "aaa"), (2, "bbb")]
+        assert {s["paper_title"] for s in out} == {"A", "B"}
+
+    async def test_unused_markers_are_not_resolved(self):
+        ra._register_sources("p1", [
+            {"paper_id": "aaa", "paper_title": "A", "section": "", "pages": [1], "text": "t"},
+            {"paper_id": "bbb", "paper_title": "B", "section": "", "pages": [1], "text": "t"},
+        ])
+        seen = {}
+
+        async def fake_get(key):
+            return b"%PDF"
+
+        def fake_build(pdf_bytes, chunks_by_n, answer_text):
+            seen.update(chunks_by_n)
+            return []
+
+        with mock.patch("app.services.s3_store.aget_object_bytes", fake_get), \
+             mock.patch("app.services.paper_indexer.build_answer_sources", fake_build):
+            await ra._resolve_answer_sources("p1", "only cites [S2]")
+
+        assert list(seen) == [2]
+
+    async def test_paper_without_pdf_is_skipped_not_fatal(self):
+        """A full-text-only paper has no page to jump to; its [n] still works."""
+        ra._register_sources("p1", [
+            {"paper_id": "aaa", "paper_title": "A", "section": "", "pages": [1], "text": "t"},
+        ])
+
+        async def missing(key):
+            raise FileNotFoundError(key)
+
+        with mock.patch("app.services.s3_store.aget_object_bytes", missing):
+            assert await ra._resolve_answer_sources("p1", "cites [S1]") == []
+
+    async def test_resolution_failure_is_swallowed(self):
+        ra._register_sources("p1", [
+            {"paper_id": "aaa", "paper_title": "A", "section": "", "pages": [1], "text": "t"},
+        ])
+
+        async def fake_get(key):
+            return b"%PDF"
+
+        def boom(*a, **k):
+            raise RuntimeError("corrupt pdf")
+
+        with mock.patch("app.services.s3_store.aget_object_bytes", fake_get), \
+             mock.patch("app.services.paper_indexer.build_answer_sources", boom):
+            assert await ra._resolve_answer_sources("p1", "cites [S1]") == []
+
+    async def test_hallucinated_marker_is_ignored(self):
+        """The model inventing [S99] must not resolve to someone else's passage."""
+        ra._register_sources("p1", [
+            {"paper_id": "aaa", "paper_title": "A", "section": "", "pages": [1], "text": "t"},
+        ])
+        g = mock.AsyncMock()
+        with mock.patch("app.services.s3_store.aget_object_bytes", g):
+            assert await ra._resolve_answer_sources("p1", "cites [S99]") == []
+        g.assert_not_called()

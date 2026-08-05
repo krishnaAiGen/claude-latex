@@ -51,7 +51,7 @@ from app.agent.nodes.research_planner import (
     render_objective_for_loop,
     render_spec_for_synthesis,
 )
-from sqlalchemy import select, func, delete, text, update, bindparam, true as sa_true
+from sqlalchemy import select, func, delete, text, update, bindparam, and_, true as sa_true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import undefer
 from app.agent.utils import extract_chunk_text
@@ -74,6 +74,11 @@ _current_project_id_ctx: ContextVar[str] = ContextVar("research_project_id", def
 # `run_key`. Empty string means "pre-conversations caller", which degrades to the old
 # project-only key rather than crashing.
 _current_conversation_id_ctx: ContextVar[str] = ContextVar("research_conversation_id", default="")
+# Papers the user EXPLICITLY selected this turn via /papers/ (UUIDs). Empty list =
+# no selection = the whole chat collection, which is the normal case. When set, it
+# narrows `_conv_filter()` — see there for why scoping and "let the model decide"
+# are complementary rather than alternatives.
+_selected_paper_ids_ctx: ContextVar[list] = ContextVar("research_selected_papers", default=[])
 _rlog_ctx: ContextVar[ResearchLogger | None] = ContextVar("research_rlog", default=None)
 # Data source for the run: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
 # (Google Patents). Set once per run in run_research_agent; read in _run_search_task
@@ -110,9 +115,19 @@ def run_key(project_id: str | None, conversation_id: str | None) -> str:
 
 
 def _conv_filter():
-    """SQL predicate restricting a ResearchPaper query to the ACTIVE chat's papers.
+    """SQL predicate restricting a ResearchPaper query to what THIS turn may see.
 
-    Returns `true()` when the run has no conversation (a pre-conversations caller), so
+    Two independent narrowings, ANDed:
+
+    * the ACTIVE chat's papers (a project holds many conversations), and
+    * the papers the user EXPLICITLY selected this turn via /papers/, if any.
+
+    The selection narrowing is what makes "explain these three papers" honest. The
+    model still decides which of the selected papers to read and how deeply — but it
+    cannot reach past them and answer out of the other 200 papers in the collection,
+    which would look like an answer about the user's selection and not be one.
+
+    Returns `true()` when neither narrowing applies (a pre-conversations caller), so
     the query keeps its old whole-project behaviour instead of erroring or silently
     returning nothing.
 
@@ -120,14 +135,37 @@ def _conv_filter():
     embedding warm-up (both target explicit ids), and the title→id resolution in
     search_and_index (it runs BEFORE linking, so scoping it would resolve nothing).
     """
+    clauses = []
+    selected = _selected_paper_ids_ctx.get()
+    if selected:
+        clauses.append(ResearchPaper.id.in_(selected))
     cid = _current_conversation_id_ctx.get()
-    if not cid:
+    if cid:
+        clauses.append(ResearchPaper.id.in_(
+            select(ResearchConversationPaper.paper_id).where(
+                ResearchConversationPaper.conversation_id == cid
+            )
+        ))
+    if not clauses:
         return sa_true()
-    return ResearchPaper.id.in_(
-        select(ResearchConversationPaper.paper_id).where(
-            ResearchConversationPaper.conversation_id == cid
-        )
-    )
+    return and_(*clauses)
+
+
+def _coerce_paper_ids(raw: list[str] | None) -> list:
+    """Wire ids → UUIDs, dropping anything malformed.
+
+    Done once at the boundary so `_conv_filter()` can be a pure predicate builder;
+    a bad id becomes "not selected" rather than an exception three layers down.
+    """
+    from uuid import UUID
+
+    out = []
+    for value in raw or []:
+        try:
+            out.append(UUID(str(value)))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return out
 
 
 def _rk(project_id: str | None = None) -> str:
@@ -212,9 +250,100 @@ _citation_registry: dict[str, dict[str, int]] = {}
 _illustration_registry: dict[str, list[dict]] = {}
 
 
+# Passages handed to the model this turn, keyed by their [Sn] number.
+#
+# [n] and [Sn] answer different questions and both are needed: [n] says WHICH PAPER
+# a claim came from (drives the citation map and uncited-paper pruning), [Sn] says
+# WHICH PASSAGE, so a click can open that paper at that page with the sentence
+# highlighted. Numbering is turn-global and continuous across the seed and every
+# deep_read call, so one map resolves the whole answer.
+_source_registry: dict[str, dict[int, dict]] = {}
+
+# [S12] — the marker the model writes to attribute a specific passage.
+_SOURCE_RE = re.compile(r"\[S(\d{1,3})\]")
+
+
 def _reset_citation_registry(project_id: str) -> None:
     _citation_registry[_rk(project_id)] = {}
     _illustration_registry[_rk(project_id)] = []
+    _source_registry[_rk(project_id)] = {}
+
+
+def _register_sources(project_id: str, chunks: list[dict]) -> list[tuple[int, dict]]:
+    """Give deep_read chunks their turn-global [Sn] numbers.
+
+    Also translates vocabularies: deep_read speaks `section`/`pages`, while
+    `build_answer_sources` (shared with the Ask-with-AI path) speaks `name`/
+    `page_start`. Doing it here means the resolver later can be the same function
+    both paths already use.
+    """
+    reg = _source_registry.setdefault(_rk(project_id), {})
+    out: list[tuple[int, dict]] = []
+    for c in chunks:
+        pages = c.get("pages") or []
+        entry = {
+            "paper_id": str(c.get("paper_id") or ""),
+            "paper_title": c.get("paper_title") or "",
+            "name": c.get("section") or "",
+            "text": c.get("text") or "",
+            "page_start": pages[0] if pages else None,
+        }
+        n = len(reg) + 1
+        reg[n] = entry
+        out.append((n, entry))
+    return out
+
+
+async def _resolve_answer_sources(project_id: str, answer_text: str) -> list[dict]:
+    """Turn the [Sn] markers the answer actually used into jump-and-highlight targets.
+
+    Runs AFTER the answer exists, because picking the sentence to highlight needs the
+    surrounding answer text (see build_answer_sources). Grouped per paper so each
+    PDF is opened exactly once, and each returned source carries its own `paper_id` —
+    an answer spanning five papers needs five different documents to jump into, which
+    is why the old single-paper `sourcePaperId` on the message no longer suffices.
+
+    Never fatal: a paper with no PDF, or a failed resolution, simply contributes no
+    anchor and its [n] citation still works.
+    """
+    reg = _source_registry.get(_rk(project_id), {})
+    if not reg or not answer_text:
+        return []
+    used = {int(m) for m in _SOURCE_RE.findall(answer_text)} & set(reg)
+    if not used:
+        return []
+
+    by_paper: dict[str, dict[int, dict]] = {}
+    for n in sorted(used):
+        entry = reg[n]
+        if entry.get("paper_id"):
+            by_paper.setdefault(entry["paper_id"], {})[n] = entry
+
+    from app.services import s3_store
+    from app.services.paper_indexer import build_answer_sources
+
+    resolved: list[dict] = []
+    for paper_id, chunks_by_n in by_paper.items():
+        try:
+            pdf_bytes = await s3_store.aget_object_bytes(f"research/pdfs/{paper_id}.pdf")
+        except Exception:
+            continue  # full-text-only paper: no page to jump to
+        try:
+            # PyMuPDF is CPU-bound — keep it off the event loop.
+            sources = await _asyncio.to_thread(
+                build_answer_sources, pdf_bytes, chunks_by_n, answer_text
+            )
+        except Exception:
+            logger.warning("anchor resolution failed for paper %s", paper_id, exc_info=True)
+            continue
+        title = next(iter(chunks_by_n.values())).get("paper_title", "")
+        for s in sources:
+            s["paper_id"] = paper_id
+            s["paper_title"] = title
+            resolved.append(s)
+
+    resolved.sort(key=lambda s: s.get("n", 0))
+    return resolved
     # Same turn boundary for deep_read's retrieval budget — called once at the top
     # of run_research_agent, which is exactly one research turn.
     from app.services.deep_read import reset_turn_budget
@@ -225,6 +354,33 @@ def _reset_citation_registry(project_id: str) -> None:
 def _illustration_map(project_id: str) -> list[dict]:
     """[{path, caption}] for every illustration drawn this run — shipped to the client."""
     return list(_illustration_registry.get(_rk(project_id), []))
+
+
+def _append_unreferenced_illustrations(project_id: str, text: str) -> str:
+    """Guarantee every illustration drawn this run appears in the answer.
+
+    The tool hands the model a markdown tag to place inline, which is the good case
+    — the figure lands where it belongs in the prose. But two paths lose it:
+
+      * HYBRID mode: Phase A (Gemini) drives the tools, then a SECOND model writes
+        the user-facing answer from a synthesis prompt built out of papers and
+        queries. It never sees tool results, so the tag cannot survive.
+      * A single-model loop occasionally just forgets to paste it.
+
+    Either way the user was charged for an image that would silently vanish. Anything
+    unreferenced gets appended at the end — worse placement than inline, but visible.
+    """
+    figs = _illustration_registry.get(_rk(project_id), [])
+    if not figs:
+        return text
+    body = text or ""
+    missing = [f for f in figs if f"figure:{f['path']}" not in body]
+    if not missing:
+        return body
+    tags = "\n\n".join(
+        f"![{f.get('caption') or 'Illustration'}](figure:{f['path']})" for f in missing
+    )
+    return f"{body.rstrip()}\n\n{tags}"
 
 
 def _cite_num(project_id: str, paper_id) -> int:
@@ -1641,17 +1797,21 @@ async def deep_read(task: str, citations: list[int] | None = None) -> str:
         result = await deep_read_papers(rows, task, db, on_step=_send_status,
                                         budget_key=_rk(pid))
 
-    # Tag every passage with the [n] the rest of the answer cites by.
-    for c in result["chunks"]:
+    # Tag every passage with BOTH handles: [n] says which paper, [Sn] says which
+    # passage (so a click can open that paper at that page, highlighted).
+    for (s_num, _entry), c in zip(_register_sources(pid, result["chunks"]), result["chunks"]):
         n = _cite_num(pid, c["paper_id"])
         c["n"] = n
+        c["source_n"] = s_num
         c["cite_as"] = f"[{n}]" if n else None
+        c["quote_as"] = f"[S{s_num}]"
 
     if result["chunks"]:
         result["message"] = (
             f"{len(result['chunks'])} passage(s) from {len(result['papers_read'])} paper(s). These "
             "are the papers' actual text — write from them and cite with the [n] on each passage. "
-            "Anything not supported by a passage, you do not know."
+            "When a sentence rests on ONE specific passage, add its [Sn] too so the reader can "
+            "jump to it in the PDF. Anything not supported by a passage, you do not know."
         )
     elif result.get("budget_exhausted"):
         # Distinct from "nothing found": the papers may well answer the question,
@@ -1675,25 +1835,113 @@ async def deep_read(task: str, citations: list[int] | None = None) -> str:
     return json.dumps(result)
 
 
+async def _seed_selected_papers(task: str) -> str:
+    """Pre-fetch passages from the papers the user selected, for the opening message.
+
+    Why this exists: a ReAct loop normally has to DISCOVER what to read — one LLM
+    call to decide, deep_read's own decomposition call, then a third call to answer.
+    But when the user has pointed at specific papers there is nothing to discover, so
+    paying three round-trips to rediscover it is pure latency.
+
+    `questions=[task]` is the important bit: deep_read_papers only calls the question
+    generator when `questions is None` (see deep_read.py), so seeding costs ONE
+    batched embedding + local hybrid retrieval + ONE rerank — no LLM call at all.
+    That is the same retrieval the old single-paper chat path paid, which is what
+    makes routing every selection through the loop latency-neutral rather than a
+    regression.
+
+    Returns a prompt block, or "" when nothing could be read (abstract-only papers,
+    exhausted budget, or any failure — seeding is an optimisation and must never be
+    what breaks a run).
+    """
+    selected = _selected_paper_ids_ctx.get()
+    pid = _current_project_id_ctx.get()
+    if not selected or not pid:
+        return ""
+
+    from app.services.deep_read import deep_read_papers
+
+    try:
+        async with AsyncSessionLocal() as db:
+            rows = list((await db.execute(
+                select(ResearchPaper).where(ResearchPaper.id.in_(selected))
+            )).scalars().all())
+            if not rows:
+                return ""
+            result = await deep_read_papers(
+                rows, task, db,
+                questions=[task],          # ← skips the decomposition LLM call
+                max_papers=len(rows),      # the user named them; read them all
+                on_step=_send_status,
+                budget_key=_rk(pid),
+            )
+    except (_asyncio.CancelledError, _AnswerNowRequested):
+        raise
+    except Exception:
+        logger.warning("seed retrieval failed; loop will read on its own", exc_info=True)
+        return ""
+
+    chunks = result.get("chunks") or []
+    if not chunks:
+        return ""
+
+    lines = [
+        "PASSAGES FROM THE SELECTED PAPERS (already retrieved for you — do NOT call "
+        "deep_read again unless these genuinely fail to answer the question):",
+    ]
+    for (s_num, _entry), c in zip(_register_sources(pid, chunks), chunks):
+        n = _cite_num(pid, c["paper_id"])
+        pages = c.get("pages") or []
+        where = f" p.{pages[0]}" if pages and pages[0] else ""
+        lines.append(
+            f"\n[S{s_num}] [{n}] {c.get('paper_title', '?')} · "
+            f"{c.get('section') or 'passage'}{where}\n{c.get('text', '')}"
+        )
+    if result.get("skipped"):
+        names = ", ".join(s["title"][:60] for s in result["skipped"][:5])
+        lines.append(
+            f"\nNot readable (abstract only): {names}. Say so rather than inventing "
+            "their contents."
+        )
+    return "\n".join(lines)
+
+
 @tool
 async def generate_illustration(description: str, caption: str = "") -> str:
-    """Draw an illustration to include in your answer.
+    """Draw an academic figure to include in your answer.
 
-    Use it when a picture genuinely explains something faster than a paragraph —
-    a mechanism, an architecture at a glance, a conceptual contrast, a process.
+    Call this whenever the user asks to be shown or explained something visually
+    ("explain this with a figure", "draw the architecture", "show how these papers
+    relate"), or when a diagram would genuinely carry an explanation better than
+    another paragraph.
 
-    NEVER use it to depict data, findings, or anything from a paper: an image
-    model invents plausible-looking numbers, axes and labels, and presenting
-    those next to real citations is fabrication. No charts, no plots, no
-    "results" figures, no reproductions of a paper's own figure.
+    Match the figure TYPE to what was asked:
+    - CONCEPT / MECHANISM — how something works, or what a term means. Left-to-right
+      flow, few labelled stages, one idea per box.
+    - ARCHITECTURE — a model or system. Stacked or left-to-right blocks with labelled
+      arrows for data flow; group sub-modules inside a bounding box.
+    - PROPOSED APPROACH / PIPELINE — the stages of a method end to end: input →
+      processing stages → output, each stage a labelled box.
+    - TAXONOMY / RELATED-WORK MAP — how a literature splits. A tree from one root
+      topic into branches, or clusters of related approaches with the cluster named.
+      Name the CATEGORIES, not individual papers (you cite those in the text).
+    - COMPARISON — two or three approaches side by side, same visual structure each,
+      so the difference is what stands out.
+
+    NEVER use it to depict data, results, or measurements. An image model invents
+    plausible-looking numbers, axes and tick labels, and putting those next to real
+    citations is fabrication. No charts, no plots, no "results" figures, and never a
+    reproduction of a paper's own figure.
 
     `description` is a full visual brief for an image model that cannot see this
-    conversation — say what to draw, the composition, and the style (e.g. "clean
-    minimal vector diagram, white background, labelled boxes and arrows").
+    conversation or the papers. Say what to draw, the layout, every label, and the
+    style. Prefer "clean minimal vector diagram, flat colours, white background,
+    labelled boxes and arrows, plenty of whitespace, no photorealism". Keep labels
+    SHORT (1-3 words) — image models misspell long text.
     `caption` is the one-line caption shown under it.
 
-    Returns a markdown image tag. Put that tag on its own line in your answer,
-    where the illustration belongs.
+    Returns a markdown image tag. Put that tag on its own line in your answer, at
+    the point where the illustration belongs.
     """
     pid = _current_project_id_ctx.get()
     if not pid:
@@ -1761,11 +2009,13 @@ IMAGE_TOOLS = [generate_illustration]
 # the tool always arrive together.
 IMAGE_PROMPT = """
 
-ILLUSTRATIONS — you have generate_illustration this run:
-- Reach for it when a picture explains a mechanism, structure or contrast faster than prose would. One good illustration beats three paragraphs of description.
-- It is for CONCEPTUAL visuals only. Never generate anything that shows data, results, measurements, or a figure from a paper — the model invents convincing numbers and labels, and next to real citations that is fabrication.
-- Most answers need no illustration at all. Don't decorate; use it when it does explanatory work.
-- After calling it, paste the returned markdown on its own line at the point in your answer where the image belongs."""
+FIGURES — you have generate_illustration this run:
+- If the user asks to be SHOWN something — "explain this with a figure", "draw the architecture", "show how these papers relate", "give me a diagram" — call generate_illustration. Do not answer such a request with prose alone.
+- Also reach for it unprompted when a diagram would carry an explanation better than another paragraph would. But most answers need no figure: use it when it does explanatory work, never to decorate.
+- Pick the figure type from the question: concept/mechanism, architecture, proposed approach or pipeline, taxonomy / related-work map (cluster the literature by approach and name the CATEGORIES, not individual papers), or a side-by-side comparison.
+- Write `description` as a complete visual brief — layout, every label, and the style — for a model that cannot see this conversation or the papers. Keep labels to 1-3 words; image models misspell long text.
+- HARD LIMIT: never generate anything showing data, results, measurements, or a paper's own figure. The model will invent convincing numbers and axis labels, and next to real citations that is fabrication. Describe those in text or a markdown table instead.
+- After the tool returns, paste its markdown on its own line at the point in your answer where the figure belongs, and refer to it in the prose."""
 
 # Bound on top of TOOLS when the effort tier is "max" — see run_research_agent.
 DEEP_READ_TOOLS = [deep_read]
@@ -1780,7 +2030,8 @@ READING INSIDE PAPERS — you have deep_read this run:
 - Triage cheaply first: search_collection to find WHICH papers matter, then deep_read on those [n] numbers. Don't deep_read the whole collection.
 - A literature review written only from abstracts is a list of claims. One written from deep_read passages can say how the work actually differs. Prefer the second.
 - If deep_read reports a paper was skipped, or returns nothing, say the detail is abstract-level. Never fill the gap by guessing what a paper contains.
-- Reading is BUDGETED per turn, and each result tells you how much is left. Few well-aimed reads beat many broad ones: name the specific [n] numbers and describe one thing you are establishing. When a result says the budget is spent, stop reading and write — do not retry, and do not substitute memory for the passages you did not get."""
+- Reading is BUDGETED per turn, and each result tells you how much is left. Few well-aimed reads beat many broad ones: name the specific [n] numbers and describe one thing you are establishing. When a result says the budget is spent, stop reading and write — do not retry, and do not substitute memory for the passages you did not get.
+- Every passage carries TWO markers. [n] is the PAPER — always cite it. [Sn] is that exact PASSAGE — add it when a sentence rests on one specific passage (a number, a quoted claim, a definition), because it becomes a click that opens the PDF at that page with the sentence highlighted. Write them together: "…trained for 300 epochs [3][S7]." Never invent an [Sn]; use only numbers a tool actually handed you."""
 
 # Bound ON TOP of TOOLS only when the run's data source is "patent" — in paper
 # mode the tool has nothing to act on, so keeping it out of the schema saves
@@ -2601,6 +2852,7 @@ async def run_research_agent(
     conversation_id: str | None = None,
     effort: str | None = None,
     can_generate_images: bool = False,
+    paper_ids: list[str] | None = None,
 ) -> dict:
     """Run the unified research agent and return response.
 
@@ -2612,21 +2864,31 @@ async def run_research_agent(
     ``data_source``: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
     (Google Patents). Works in BOTH modes — normal (compiler) and deep (ReAct).
 
+    ``paper_ids``: papers the user picked with /papers/ this turn. They SCOPE the
+    run — search and retrieval see only these — and their passages are pre-fetched
+    into the opening message so the loop can usually answer in one LLM call instead
+    of round-tripping through a tool to discover what it was already told.
+
     ``can_generate_images``: whether the caller's plan includes AI illustrations
     (entitlements "image_generation"). Resolved at the transport, since this
     function has no user row. False → the tool is never bound and the prompt
     never mentions it.
 
-    ``effort``: "medium" | "high" | "max". Controls whether `deep_read` — retrieval
-    INSIDE paper PDFs — is available. "max" always binds it. Lower tiers bind it
-    only when some paper in the chat is ALREADY indexed, because reading an indexed
-    paper costs a local cosine pass and one rerank call, while first-time indexing
-    is the part worth gating. That way a collection quietly gets deeper as it is
-    used, instead of a tier being permanently capped at abstract depth.
+    ``effort``: "medium" | "max". BOTH run the sequential ReAct loop; the tier only
+    controls `deep_read` — retrieval INSIDE paper PDFs. "max" always binds it.
+    "medium" binds it only when some paper in the chat is ALREADY indexed, because
+    reading an indexed paper costs a local cosine pass and one rerank call, while
+    first-time indexing is the part worth gating. That way a collection quietly gets
+    deeper as it is used, instead of a tier being permanently capped at abstract
+    depth. A legacy "high" from an older client is treated as "medium".
     """
     # Set the conversation FIRST: _rk() and _conv_filter() both read it, so every
     # flag clear, counter reset and collection read below must see it already bound.
     _current_conversation_id_ctx.set(str(conversation_id or ""))
+    # Selection scope, bound before anything reads the collection. Coerced to UUIDs
+    # here so a malformed id from the wire is dropped once, at the boundary, rather
+    # than blowing up inside a query later.
+    _selected_paper_ids_ctx.set(_coerce_paper_ids(paper_ids))
     clear_cancel_flag(_rk(project_id))
     clear_answer_now_flag(_rk(project_id))
     _session_indexed_count[_rk(project_id)] = 0
@@ -2698,6 +2960,25 @@ async def run_research_agent(
     else:
         user_content = f"Instruction: {user_instruction}"
 
+    # Explicit /papers/ selection: name the papers, then hand over their passages
+    # up front. Without the seed the loop spends 2-3 extra LLM calls rediscovering
+    # what the user already told it by selecting.
+    if _selected_paper_ids_ctx.get():
+        picked = [
+            f"[{_cite_num(project_id, r[0])}] {r[1]}"
+            for r in existing_papers
+            if str(r[0]) in {str(x) for x in _selected_paper_ids_ctx.get()}
+        ]
+        if picked:
+            user_content += (
+                "\n\n---\nThe user SELECTED these papers for this question — answer "
+                "from them, and say so if they cannot answer it rather than reaching "
+                "for anything else:\n" + "\n".join(picked)
+            )
+        seed_block = await _seed_selected_papers(user_instruction)
+        if seed_block:
+            user_content += "\n\n---\n" + seed_block
+
     if editor_content:
         user_content += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
 
@@ -2723,11 +3004,22 @@ async def run_research_agent(
         loop_prompt += PATENT_MODE_PROMPT
         loop_tools = TOOLS + PATENT_TOOLS
 
-    # deep_read binding. Max always gets it; lower tiers get it only when a paper in
-    # this chat is already indexed, so no tier pays a first-index latency it didn't
-    # ask for while an already-indexed collection stays fully readable everywhere.
+    # Effort tiers — TWO of them, and BOTH run the sequential ReAct loop:
+    #   medium — ReAct. deep_read only if this chat already has an indexed paper.
+    #   max    — ReAct + deep_read force-bound (pays the first-index cost).
+    # "high" (LLMCompiler) is retired: deep_read and generate_illustration are TOOLS,
+    # and the compiler has no tool loop at all — so a compiler run silently dropped
+    # both, making the tier strictly weaker than the one below it. An older client
+    # still sending "high" is treated as medium rather than erroring.
     effort = (effort or "").lower()
-    if effort == "max":
+    if effort == "high":
+        effort = "medium"
+    if _selected_paper_ids_ctx.get():
+        # Pointing at papers IS the request to read them. Gating that behind an
+        # effort tier would mean "explain these three" quietly answered from
+        # abstracts on the default tier.
+        deep_ok, why = True, "papers explicitly selected"
+    elif effort == "max":
         deep_ok, why = True, "max effort"
     else:
         async with AsyncSessionLocal() as _db:
@@ -2816,14 +3108,21 @@ async def run_research_agent(
             # must ride along here (hybrid injects it into synthesis instead).
             user_content += "\n\n" + render_spec_for_synthesis(spec)
 
-    # ─── LLMCompiler branch ──────────────────────────────────────────────
-    # Effort tiers pick the strategy: High effort (is_deep) runs the LLMCompiler —
-    # skip the sequential ReAct loop and instead plan → execute the searches in
-    # parallel (no LLM between them) → optionally join/replan → synthesize once.
-    # Medium effort runs the ReAct loop below. `research_compiler_enabled` remains a
-    # global override that forces the compiler on for any tier (dev A/B). A missing
-    # search_plan falls through to the ReAct loop (zero regression).
-    if (is_deep or settings.research_compiler_enabled) and spec and spec.get("search_plan"):
+    # ─── LLMCompiler branch (OPT-IN ONLY) ────────────────────────────────
+    # Plan → execute the searches in parallel (no LLM between them) → optionally
+    # join/replan → synthesize once. Faster and wider than ReAct, but it has NO
+    # tool loop, so it cannot use deep_read or generate_illustration.
+    #
+    # No longer reachable from the effort selector: both live tiers (medium, max)
+    # run the ReAct loop below, because the capabilities users actually ask for are
+    # tools. `research_compiler_enabled` is now a genuine opt-in override for dev
+    # A/B — it used to be OR'd with `is_deep`, which meant picking DeepSeek V4 Pro
+    # silently routed around every tool in the loop.
+    #
+    # `is_deep` deliberately no longer appears here (it only raises the ReAct
+    # recursion ceiling above) — matching the stated intent at the is_deep
+    # definition: "Deep Research → always the sequential ReAct loop".
+    if settings.research_compiler_enabled and spec and spec.get("search_plan"):
         if existing_papers:
             existing_block = (
                 f"Already indexed in this collection ({len(existing_papers)} papers). "
@@ -3159,12 +3458,22 @@ async def run_research_agent(
             f"what to focus on next."
         )
 
+    # Hybrid writes the answer in a second call that never saw the tool results, so
+    # any figure tag would be lost here. Re-attach before the answer leaves.
+    final_content = _append_unreferenced_illustrations(project_id, final_content)
+
+    # [Sn] → jump-and-highlight targets. Needs the finished answer, so it runs last.
+    answer_sources = await _resolve_answer_sources(project_id, final_content)
+
     rlog.log_final(len(final_content), len(messages), tool_call_count, llm_call_count)
     rlog.close()
 
     return {
         "response_message": final_content,
         "messages": [AIMessage(content=final_content)],
+        # Passage anchors, each carrying its own paper_id — an answer spanning
+        # several papers needs several documents to jump into.
+        "sources": answer_sources,
         # number→paper_id map for every paper the model could cite this turn;
         # the client resolves [n] citations against it (see ResearchChat).
         "citations": _citation_map(project_id),

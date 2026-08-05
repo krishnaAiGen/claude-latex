@@ -576,7 +576,7 @@ export function useReviewChatStream(enabled: boolean): void {
 export async function sendResearchMessageSSE(
   projectId: string,
   content: string,
-  paperId?: string | null,
+  paperIds?: string[] | null,
   conversationId?: string | null,
 ): Promise<void> {
   const store = useEditorStore.getState();
@@ -587,8 +587,11 @@ export async function sendResearchMessageSSE(
     await postResearchRun(projectId, {
       content,
       model: store.selectedModel,
-      paper_id: paperId,
+      paper_ids: paperIds?.length ? paperIds : undefined,
       data_source: store.researchDataSource,
+      // The WS path has always sent this; SSE didn't, so every SSE research turn
+      // silently ran at the default tier regardless of the selector.
+      effort: store.researchEffort,
       chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
       conversation_id: conversationId ?? null,
     });

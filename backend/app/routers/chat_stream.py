@@ -514,9 +514,13 @@ class ResearchRunBody(BaseModel):
     content: str = ""
     model: str | None = None
     editor_content: str | None = None
-    paper_id: str | None = None
+    paper_id: str | None = None            # legacy single-paper form
+    paper_ids: list[str] | None = None     # /papers/ selection — scopes the run
     chat_history: str | None = None  # JSON string, matching the WS payload
     data_source: str | None = None   # "papers" (default) or "patent" (Google Patents)
+    # Effort tier ("medium" | "max"). The WS path has always sent this; SSE did not,
+    # so every SSE research turn silently ran at the default tier.
+    effort: str | None = None
     # Which chat in the project this turn belongs to. Omitted → the project's default
     # conversation, so a pre-conversations client keeps working.
     conversation_id: str | None = None
@@ -537,8 +541,10 @@ async def research_chat_run(project_id: str, body: ResearchRunBody, user: dict =
         "model": body.model,
         "editor_content": body.editor_content,
         "paper_id": body.paper_id,
+        "paper_ids": body.paper_ids or [],
         "chat_history": body.chat_history,
         "data_source": body.data_source,
+        "effort": body.effort,
         "conversation_id": body.conversation_id,
     }
     # _handle_research_chat spawns its own task and returns promptly; the shim
