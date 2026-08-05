@@ -8,7 +8,7 @@ scores both answers (relevance / grounding / coverage) and picks a winner.
 Creates a DISPOSABLE project (own rows only) and deletes it at the end, so no real
 project is touched. Writes an incremental report so progress is watchable.
 
-    cd backend && python -m scripts.bench_ab_full --model deepseek/deepseek-v4-flash
+    cd backend && python -m scripts.bench_ab_full --model deepseek/deepseek-v4-flash-0731
 """
 import argparse
 import asyncio
@@ -184,8 +184,8 @@ def _write_report(rows, model, project_id, out):
 
 async def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="deepseek/deepseek-v4-flash")
-    ap.add_argument("--judge-model", default="deepseek/deepseek-v4-flash")
+    ap.add_argument("--model", default="deepseek/deepseek-v4-flash-0731")
+    ap.add_argument("--judge-model", default="deepseek/deepseek-v4-flash-0731")
     ap.add_argument("--queries", nargs="*", default=QUERIES)
     ap.add_argument("--out", default="bench_ab_full.md")
     args = ap.parse_args()

@@ -427,7 +427,7 @@ async def editor_agent(state: AgentState) -> dict:
     approval.set_run_context(owner_id, project_id, active_file, paraphrase=_pp)
 
     # Detect image attachments BEFORE picking the model: the cheap editor models
-    # (e.g. deepseek-v4-flash) reject image input with a 404 "No endpoints found that
+    # (e.g. deepseek-v4-flash-0731) reject image input with a 404 "No endpoints found that
     # support image input", so an image forces the whole loop onto a vision-capable
     # model. Gemini Flash supports both image input and tool-calling for the ReAct loop.
     image_parts = image_content_parts(state.get("attachments"))

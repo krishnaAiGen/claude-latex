@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo, memo, type ComponentProps } from "react";
-import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal, Database } from "lucide-react";
+import { Send, Square, Sparkles, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal, Database } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -467,15 +467,16 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   // when locked; the backend role gate on `research_chat_message` already
   // rejects WS frames from viewers, but the UX is much better when the
   // chat input itself is greyed out.
-  const { canUseAI, aiTooltip, canUseCollections } = useEntitlements();
+  const { canUseAI, aiTooltip } = useEntitlements();
 
   // Effort tiers pick the research STRATEGY (the backend routes on the model id):
   // Two tiers, both on the sequential ReAct loop so the loop's TOOLS (deep_read,
   // generate_illustration) are always reachable:
-  //   Medium (Flash, default) — search over abstracts; deep_read available once
-  //                             the chat has an indexed paper.
-  //   Max    (Pro)            — deep_read force-bound, so the loop reads INSIDE
-  //                             paper PDFs from the first turn.
+  //   Medium (default) — search over abstracts; deep_read available once
+  //                      the chat has an indexed paper.
+  //   Max              — deep_read force-bound, so the loop reads INSIDE
+  //                      paper PDFs from the first turn.
+  // Both tiers run on the same model (V4 Flash 0731); only the strategy differs.
   // The tier is sent explicitly (sendResearchMessage → `effort`) rather than being
   // re-derived from the model id.
   const effort = researchEffort;
@@ -484,9 +485,8 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     // deep_read and figure generation. Anything that isn't "max" is Medium.
     const tier = v === "max" ? "max" : "medium";
     setResearchEffort(tier);
-    // Max runs the same ReAct loop as Medium, just with deep_read bound, and the
-    // deeper reading is worth the stronger model.
-    setSelectedModel(tier === "medium" ? "deepseek/deepseek-v4-flash" : "deepseek/deepseek-v4-pro");
+    // Max runs the same ReAct loop as Medium, just with deep_read bound.
+    setSelectedModel("deepseek/deepseek-v4-flash-0731");
   }, [setSelectedModel, setResearchEffort]);
   // Any non-default setting active → surface a dot on the collapsed Config button
   // so hidden state (High effort / Patent source) stays discoverable.
@@ -511,7 +511,6 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const researchHistoryVersion = useEditorStore((s) => s.researchHistoryVersion);
   // ⊕ opens the New-chat dialog owned by ResearchModeWrapper — signalled through the
   // store because this component is mounted from two places.
-  const requestNewChat = useEditorStore((s) => s.requestNewChat);
 
   const ws = useWebSocketContext();
   // Hold the research SSE stream open when CHAT_SSE is on (no-op otherwise); the
@@ -903,15 +902,9 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
             <Sparkles size={13} style={{ color: "var(--accent)" }} />
             Research assistant
           </div>
+          {/* New chat moved to the header's chat strip (ConversationTabs), next to
+              "All chats" — one place for chat management instead of two corners. */}
           <div style={{ display: "flex", gap: 4 }}>
-            <button
-              className="btn ghost icon sm"
-              title="New chat — starts empty; you choose what to bring over"
-              onClick={requestNewChat}
-              disabled={!canUseCollections}
-            >
-              <Plus size={12} />
-            </button>
             <button className="btn ghost icon sm" title="More"><MoreHorizontal size={12} /></button>
           </div>
         </div>

@@ -555,7 +555,8 @@ class TokenTracker:
     # Per-million-token pricing (OpenRouter)
     MODEL_PRICING: dict[str, tuple[float, float]] = {
         "deepseek/deepseek-v3.2": (0.25, 0.38),
-        "deepseek/deepseek-v4-flash": (0.20, 0.80),
+        "deepseek/deepseek-v4-flash-0731": (0.20, 0.80),
+        "deepseek/deepseek-v4-flash": (0.20, 0.80),  # retired id, kept for old runs
         "anthropic/claude-sonnet-5": (2.0, 10.0),
         "google/gemini-3-flash-preview": (0.50, 3.00),
     }

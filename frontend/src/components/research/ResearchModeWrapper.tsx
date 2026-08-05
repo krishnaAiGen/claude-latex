@@ -105,8 +105,13 @@ export default function ResearchModeWrapper({ projectId }: Props) {
           </span>
         </div>
 
+        <div style={{ flex: 1 }} />
+
+
         {/* Chat tabs — present in every submode, so switching chats also re-scopes the
-            reader queue, the library and the graph. */}
+            reader queue, the library and the graph. Right-aligned with its own New and
+            All-chats controls, rather than split between the header's left edge and the
+            chat sidebar. */}
         <ConversationTabs
           conversations={conversations}
           activeId={activeId}
@@ -116,9 +121,8 @@ export default function ResearchModeWrapper({ projectId }: Props) {
           onRename={rename}
           onDelete={handleDelete}
           onImport={(id) => { setSeedError(null); setSeedDialog({ mode: "import", targetId: id }); }}
+          onNew={() => { setSeedError(null); setSeedDialog({ mode: "create" }); }}
         />
-
-        <div style={{ flex: 1 }} />
 
         {/* Research | Read toggle */}
         <div style={{

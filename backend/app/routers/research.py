@@ -1281,8 +1281,7 @@ class AskPaperRequest(BaseModel):
 # Anything else falls back to settings.meta_model.
 ALLOWED_ASK_MODELS: set[str] = {
     "anthropic/claude-sonnet-5",
-    "deepseek/deepseek-v4-pro",
-    "deepseek/deepseek-v4-flash",
+    "deepseek/deepseek-v4-flash-0731",
     "openai/gpt-4.1-nano",
     "moonshotai/kimi-k2.6",
     "z-ai/glm-5.2",

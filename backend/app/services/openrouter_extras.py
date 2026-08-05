@@ -10,7 +10,7 @@ Returns an empty dict when no extras are needed so callers can conditionally
 spread the value.
 """
 
-# Routing preference for deepseek-v4-flash, as chosen by the user. Order is
+# Routing preference for deepseek-v4-flash-0731, as chosen by the user. Order is
 # tried top-to-bottom; allow_fallbacks=True lets OpenRouter fall back to
 # providers outside this list rather than failing the request if all four are
 # unavailable. (OpenRouter rejects `strict` — it's not part of their schema.)
@@ -51,7 +51,7 @@ def openrouter_extra_body(model: str, reasoning: bool | None = None) -> dict:
             body["reasoning"] = {"enabled": True}
     elif capable:
         body["reasoning"] = {"enabled": bool(reasoning)}
-    if model == "deepseek/deepseek-v4-flash":
+    if model == "deepseek/deepseek-v4-flash-0731":
         body["provider"] = {
             "order": list(_DEEPSEEK_V4_FLASH_PROVIDERS),
             "allow_fallbacks": True,

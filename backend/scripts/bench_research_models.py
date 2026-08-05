@@ -7,7 +7,7 @@ against the rubric in the plan file.
 Usage:
     python -m scripts.bench_research_models \
         --user-email aiatpolka@gmail.com \
-        --models deepseek/deepseek-v4-pro,anthropic/claude-sonnet-5
+        --models deepseek/deepseek-v4-flash-0731,anthropic/claude-sonnet-5
 """
 
 from pathlib import Path
@@ -295,7 +295,7 @@ def main():
     parser.add_argument("--user-email", required=True,
                         help="Email of an existing user account to own the test projects")
     parser.add_argument("--models", required=True,
-                        help="Comma-separated model slugs, e.g. deepseek/deepseek-v4-pro,anthropic/claude-sonnet-5")
+                        help="Comma-separated model slugs, e.g. deepseek/deepseek-v4-flash-0731,anthropic/claude-sonnet-5")
     args = parser.parse_args()
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     asyncio.run(main_async(args.user_email, models))

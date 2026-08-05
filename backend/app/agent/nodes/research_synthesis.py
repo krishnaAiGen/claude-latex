@@ -37,7 +37,7 @@ logger = logging.getLogger("agent.research.synthesis")
 HYBRID_MODEL_ID = "hybrid/gemini-deepseek-v4-flash"
 # Real model ids the two phases bill against.
 LOOP_MODEL = "google/gemini-3-flash-preview"
-SYNTH_MODEL = "deepseek/deepseek-v4-flash"
+SYNTH_MODEL = "deepseek/deepseek-v4-flash-0731"
 
 
 # Phase A prompt — same operational guidance as the unified prompt, with an
@@ -154,7 +154,7 @@ def build_synthesis_user_content(
 async def synthesize_with_v4_flash(user_content: str, ws, rlog=None) -> str:
     """One streaming completion against DeepSeek V4 Flash. Streams tokens to ws.
 
-    Bills against the real `deepseek/deepseek-v4-flash` id with
+    Bills against the real `deepseek/deepseek-v4-flash-0731` id with
     source="research_synthesis". On Stop / CancelledError mid-stream the
     partial output is still billed via the same chars/4 estimator used by
     research.py::ask_paper, so the provider charge isn't absorbed silently.

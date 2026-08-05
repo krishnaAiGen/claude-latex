@@ -637,7 +637,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   appMode: "writing",
   setAppMode: (mode) => set((state) => ({
     appMode: mode,
-    selectedModel: "deepseek/deepseek-v4-flash",
+    selectedModel: "deepseek/deepseek-v4-flash-0731",
     // Switch to appropriate sidebar tab when entering review mode
     leftTab: mode === "review" ? "review-agents" : state.leftTab === "review-agents" || state.leftTab === "review-findings" || state.leftTab === "review-benchmarks" ? "files" : state.leftTab,
     reviewPhase: mode === "review" ? state.reviewPhase : "history",
@@ -863,7 +863,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
   setShowPushModal: (show) => set({ showPushModal: show }),
 
-  selectedModel: "deepseek/deepseek-v4-flash",
+  selectedModel: "deepseek/deepseek-v4-flash-0731",
   setSelectedModel: (model) => set({ selectedModel: model }),
 
   researchDataSource: "papers",

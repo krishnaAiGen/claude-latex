@@ -196,10 +196,15 @@ _SOFT_LIMIT_MSG = "Sorry, need more steps to process this request."
 
 # Deep Research is a MODE (not a model): it runs the sequential ReAct loop —
 # thorough, higher step ceiling — using WHATEVER model the user selected, while
-# normal mode may use the parallel LLMCompiler (fast). The client signals the mode
-# with an explicit `deep_research` flag. For older clients that don't send it yet,
-# we fall back to the V4-Pro model id, since today's UI toggle sets the model to
-# v4-pro for deep (see frontend ResearchChat.tsx `isDeepResearch`).
+# normal mode may use the parallel LLMCompiler (fast).
+#
+# LEGACY PATH ONLY. The live depth signal is the effort tier (`effort == "max"` →
+# `deep_ok`), which binds deep_read AND raises the recursion ceiling. No current
+# client sends `deep_research`, and the v4-pro id it falls back to is retired, so
+# `is_deep` is False for every request today. The set is kept — still holding the
+# retired id — purely so an old client that DOES send v4-pro is read as deep.
+# Do NOT add v4-flash-0731 here: both tiers now use it, so every normal-mode
+# request would be misclassified as deep research.
 DEEP_RESEARCH_FALLBACK_MODELS = {"deepseek/deepseek-v4-pro"}
 # ReAct graph recursion ceilings — the PRIMARY stop for deep mode now (the raw
 # 50-paper pause is gone; each search is capped instead). One ReAct cycle = 2 graph
@@ -2916,10 +2921,10 @@ async def run_research_agent(
 ) -> dict:
     """Run the unified research agent and return response.
 
-    ``deep_research``: explicit mode flag from the client. True → force the
-    sequential ReAct loop (thorough, higher step ceiling) with the SELECTED model,
-    regardless of which model it is. None (older clients) → fall back to detecting
-    deep mode from the V4-Pro model id.
+    ``deep_research``: legacy explicit mode flag. True → force the higher step
+    ceiling. No current client sends it, and its None-fallback (the retired V4-Pro
+    id) can no longer match, so today the ceiling is driven by ``effort == "max"``
+    instead — see `deep_ceiling` below.
 
     ``data_source``: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
     (Google Patents). Works in BOTH modes — normal (compiler) and deep (ReAct).
@@ -3120,7 +3125,13 @@ async def run_research_agent(
         loop_tools = loop_tools + IMAGE_TOOLS
         loop_prompt += IMAGE_PROMPT
     react_agent = create_react_agent(llm, tools=loop_tools, prompt=SystemMessage(content=loop_prompt))
-    agent_config = {"recursion_limit": (settings.research_react_max_rounds_deep * 2) if is_deep else _REACT_RECURSION_LIMIT}
+    # Max effort is the LIVE depth signal: `deep_ok` binds deep_read, and a run that
+    # reads inside PDFs burns ReAct rounds far faster than an abstract-only one, so it
+    # needs the deep ceiling or it dies on "need more steps". `is_deep` is kept OR'd in
+    # for old clients that still send the explicit flag, but it is False for every
+    # current request (nothing sends `deep_research`, and the v4-pro id is retired).
+    deep_ceiling = deep_ok or is_deep
+    agent_config = {"recursion_limit": (settings.research_react_max_rounds_deep * 2) if deep_ceiling else _REACT_RECURSION_LIMIT}
 
     # Get WebSocket for streaming
     ws = None
