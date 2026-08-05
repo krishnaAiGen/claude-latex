@@ -334,10 +334,12 @@ function GeneratedFigureImage({
     <span style={{ display: "block", margin: "10px 0", textAlign: "center" }}>
       {/* eslint-disable-next-line @next/next/no-img-element -- blob: URL from an
           authenticated fetch; next/image can't carry the auth header. */}
+      {/* 60% of the column, not 100%: these render 1024×1024, so at full width a
+          single figure dominated the answer it was meant to support. */}
       <img
         src={url}
         alt={alt || "Illustration"}
-        style={{ maxWidth: "100%", borderRadius: 8, border: "1px solid var(--rule)" }}
+        style={{ maxWidth: "60%", borderRadius: 8, border: "1px solid var(--rule)" }}
       />
       {alt ? (
         <span style={{ display: "block", marginTop: 4, fontSize: 11, color: "var(--ink-3)" }}>
