@@ -2020,6 +2020,22 @@ FIGURES — you have generate_illustration this run:
 # Bound on top of TOOLS when the effort tier is "max" — see run_research_agent.
 DEEP_READ_TOOLS = [deep_read]
 
+# The toolset when the user SELECTED papers with /papers/. Replaces TOOLS rather
+# than extending it: `search_and_index` ACQUIRES from Scholar/OpenAlex, and scoping
+# reads (via _conv_filter) does nothing to stop that — "explain this paper" was
+# observed fetching and indexing 60 new papers before answering. There is nothing
+# to search for when the user has already said which papers they mean, so the
+# acquisition tools are simply absent.
+SELECTION_TOOLS = [search_collection, get_collection_summary]
+
+SELECTION_PROMPT = """
+
+SELECTED PAPERS — the user picked the papers for this question:
+- Answer from THOSE papers only. Their passages are already in your context; read further with deep_read if you need more from them.
+- You have NO search tools this turn. That is deliberate: do not look for other papers, and do not add anything to the collection.
+- If the selected papers cannot answer the question, say exactly that and stop. Naming what is missing is a useful answer; quietly answering from something else is not.
+- Never answer from memory about these papers. If a passage does not support it, you do not know it."""
+
 # Appended to the loop prompt in the same branch that binds the tool, so the two
 # always arrive together.
 DEEP_READ_PROMPT = """
@@ -2948,6 +2964,14 @@ async def run_research_agent(
             # Do NOT append "Search for papers NOT already in this list" — the agent already
             # knows what was searched and should respond to the user's follow-up intelligently.
             collection_ctx = stored_pause
+        elif _selected_paper_ids_ctx.get():
+            # The user picked specific papers. Telling the loop to "search for papers
+            # NOT already in this list" here is what sent a "explain this paper"
+            # question off to fetch 60 new ones.
+            collection_ctx = (
+                f"Papers in this chat ({len(existing_papers)}). The leading [n] is each "
+                "paper's citation number — cite papers using it:\n" + "\n".join(lines)
+            )
         else:
             collection_ctx = (
                 f"Already indexed in this collection ({len(existing_papers)} papers). "
@@ -2999,10 +3023,17 @@ async def run_research_agent(
         print(f"[RESEARCH-AGENT] hybrid mode: loop={LOOP_MODEL} synth={SYNTH_MODEL}")
 
     loop_prompt = LOOP_SYSTEM_PROMPT if is_hybrid else SYSTEM_PROMPT
-    loop_tools = TOOLS
-    if data_source == "patent":
-        loop_prompt += PATENT_MODE_PROMPT
-        loop_tools = TOOLS + PATENT_TOOLS
+    if _selected_paper_ids_ctx.get():
+        # No acquisition tools at all — see SELECTION_TOOLS. Scoping reads was not
+        # enough: search_and_index pulls from Scholar/OpenAlex, which _conv_filter
+        # cannot reach, so a selected-paper question could still go shopping.
+        loop_tools = SELECTION_TOOLS
+        loop_prompt += SELECTION_PROMPT
+    else:
+        loop_tools = TOOLS
+        if data_source == "patent":
+            loop_prompt += PATENT_MODE_PROMPT
+            loop_tools = TOOLS + PATENT_TOOLS
 
     # Effort tiers — TWO of them, and BOTH run the sequential ReAct loop:
     #   medium — ReAct. deep_read only if this chat already has an indexed paper.
@@ -3058,42 +3089,49 @@ async def run_research_agent(
     # the refined objective steers the search loop; the structure block shapes the
     # written answer (synthesis in hybrid mode, or the loop itself in single-model).
     # Best-effort; spec=None → unchanged static behavior.
+    #
+    # SKIPPED for a /papers/ selection. Its main output is a search_plan, and there
+    # is no searching to plan when the user has named the papers — so it would spend
+    # an LLM call (the one the passage seed exists to save) producing a block that
+    # nudges the loop back toward searching. The request also isn't vague: "explain
+    # this paper" plus the paper is already an unambiguous objective.
     spec = None
-    try:
-        # Feed the planner a titles+years DIGEST of the collection so it can route
-        # each sub-topic: source="collection" (semantic lookup over papers we already
-        # have) vs source="external" (fresh Scholar/OpenAlex search). Mis-routing is
-        # self-healing — a collection task that whiffs returns 0 found, and the joiner
-        # replans an external search for the gap. Gated by the kill-switch; when off we
-        # pass only the count and the planner emits all-external plans as before.
-        if existing_papers and settings.research_collection_tasks_enabled:
-            digest = "\n".join(
-                f"- {(r[1] or '')[:120]} ({r[2] or '?'})" for r in existing_papers[:60]
+    if not _selected_paper_ids_ctx.get():
+        try:
+            # Feed the planner a titles+years DIGEST of the collection so it can route
+            # each sub-topic: source="collection" (semantic lookup over papers we already
+            # have) vs source="external" (fresh Scholar/OpenAlex search). Mis-routing is
+            # self-healing — a collection task that whiffs returns 0 found, and the joiner
+            # replans an external search for the gap. Gated by the kill-switch; when off we
+            # pass only the count and the planner emits all-external plans as before.
+            if existing_papers and settings.research_collection_tasks_enabled:
+                digest = "\n".join(
+                    f"- {(r[1] or '')[:120]} ({r[2] or '?'})" for r in existing_papers[:60]
+                )
+                more = f" (first 60 of {len(existing_papers)})" if len(existing_papers) > 60 else ""
+                collection_hint = (
+                    f"The collection already has {len(existing_papers)} indexed papers"
+                    f"{more}, titles + year:\n{digest}\n\n"
+                    'ROUTING: for any sub-topic likely ALREADY covered by these papers, emit '
+                    'the search_plan task with "source": "collection" (semantic lookup over '
+                    'the indexed papers — no external call). For NEW or explicitly-recent '
+                    'sub-topics, use "source": "external" (the default).'
+                )
+            elif existing_papers:
+                collection_hint = f"The collection already has {len(existing_papers)} papers."
+            else:
+                collection_hint = None
+            # Use the UI-selected model for the planner JSON. In hybrid mode the selected
+            # id is virtual (no pricing, not directly callable), so use its real writer
+            # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.
+            planner_model = SYNTH_MODEL if is_hybrid else model_name
+            spec = await generate_response_spec(
+                user_instruction, chat_history, collection_hint, model=planner_model,
+                data_source=data_source,
             )
-            more = f" (first 60 of {len(existing_papers)})" if len(existing_papers) > 60 else ""
-            collection_hint = (
-                f"The collection already has {len(existing_papers)} indexed papers"
-                f"{more}, titles + year:\n{digest}\n\n"
-                'ROUTING: for any sub-topic likely ALREADY covered by these papers, emit '
-                'the search_plan task with "source": "collection" (semantic lookup over '
-                'the indexed papers — no external call). For NEW or explicitly-recent '
-                'sub-topics, use "source": "external" (the default).'
-            )
-        elif existing_papers:
-            collection_hint = f"The collection already has {len(existing_papers)} papers."
-        else:
-            collection_hint = None
-        # Use the UI-selected model for the planner JSON. In hybrid mode the selected
-        # id is virtual (no pricing, not directly callable), so use its real writer
-        # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.
-        planner_model = SYNTH_MODEL if is_hybrid else model_name
-        spec = await generate_response_spec(
-            user_instruction, chat_history, collection_hint, model=planner_model,
-            data_source=data_source,
-        )
-    except Exception:
-        logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
-        spec = None
+        except Exception:
+            logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
+            spec = None
     if spec:
         # TODO(remove after planner validated): debug-dump the generated spec AND the
         # rendered prompt blocks that actually get injected, so they're visible server-side.

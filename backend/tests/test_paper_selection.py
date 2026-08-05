@@ -310,3 +310,71 @@ class TestResolveAnswerSources:
         with mock.patch("app.services.s3_store.aget_object_bytes", g):
             assert await ra._resolve_answer_sources("p1", "cites [S99]") == []
         g.assert_not_called()
+
+
+class TestSelectionDisablesAcquisition:
+    """A selected-paper question must not go shopping.
+
+    Observed before this: "explain this paper" seeded 3 passages correctly, then ran
+    the planner, then fired five external searches and indexed 60 new papers into the
+    collection. Scoping READS via _conv_filter did nothing about it — search_and_index
+    fetches from Scholar/OpenAlex, which no SQL predicate can reach.
+    """
+
+    def test_selection_toolset_has_no_acquisition_tools(self):
+        names = {t.name for t in ra.SELECTION_TOOLS}
+        assert "search_and_index" not in names, "external acquisition is still bound"
+        assert "remove_paper_from_collection" not in names
+        assert names == {"search_collection", "get_collection_summary"}
+
+    def test_selection_toolset_is_a_replacement_not_an_extension(self):
+        """It must REPLACE TOOLS — extending it would keep search_and_index."""
+        default = {t.name for t in ra.TOOLS}
+        assert "search_and_index" in default          # the default loop still searches
+        assert not {t.name for t in ra.SELECTION_TOOLS} - default   # strict subset
+
+    def test_selection_prompt_forbids_searching(self):
+        p = ra.SELECTION_PROMPT.lower()
+        assert "no search tools" in p
+        assert "do not add anything to the collection" in p
+        # And it must say what to do when the papers fall short, or the model will
+        # improvise its way back to searching.
+        assert "cannot answer" in p
+
+    def test_deep_read_and_images_still_compose_with_the_selection_toolset(self):
+        """The selection drops acquisition, not capability."""
+        combined = {t.name for t in ra.SELECTION_TOOLS + ra.DEEP_READ_TOOLS + ra.IMAGE_TOOLS}
+        assert "deep_read" in combined
+        assert "generate_illustration" in combined
+
+
+class TestPlannerSkippedOnSelection:
+    def test_planner_is_guarded_by_the_selection(self):
+        """The planner's output is a search_plan; with papers named there is nothing
+        to plan, and running it costs the very LLM call the seed exists to save."""
+        import inspect
+
+        src = inspect.getsource(ra.run_research_agent)
+        guard = next(
+            line for line in src.splitlines()
+            if line.strip() == "if not _selected_paper_ids_ctx.get():"
+        )
+        assert guard  # present
+        # generate_response_spec must sit INSIDE that guard (deeper indentation).
+        planner_line = next(
+            line for line in src.splitlines() if "spec = await generate_response_spec(" in line
+        )
+        guard_indent = len(guard) - len(guard.lstrip())
+        assert len(planner_line) - len(planner_line.lstrip()) > guard_indent
+
+    def test_collection_context_does_not_tell_a_selection_to_search(self):
+        src = inspect_source_of_run()
+        # The "search for papers NOT already in this list" nudge must be unreachable
+        # when a selection exists — it lives in the else-branch now.
+        assert "Search for papers NOT already in this list" in src   # still there for normal runs
+        assert "elif _selected_paper_ids_ctx.get():" in src          # ...but bypassed
+
+
+def inspect_source_of_run() -> str:
+    import inspect
+    return inspect.getsource(ra.run_research_agent)
