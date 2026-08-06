@@ -18,15 +18,22 @@ Run:
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import app.agent.nodes.research_agent as ra  # noqa: E402
 
 
-def setup_function():
+# autouse fixture, NOT setup_function: pytest skips setup_function for methods
+# inside a class, and every test below lives in one — so none of this ran and the
+# tests were passing on state left behind by whatever executed before them.
+@pytest.fixture(autouse=True)
+def _run_context():
     ra._current_project_id_ctx.set("p1")
     ra._current_conversation_id_ctx.set("c1")
     ra._illustration_registry.clear()
+    ra._illustration_attempts.clear()
 
 
 def _register(*figs):

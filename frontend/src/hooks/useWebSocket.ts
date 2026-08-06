@@ -289,16 +289,6 @@ export function useWebSocket() {
           }
           break;
 
-        case "agent_message_reset":
-          // A new model call started, so whatever the previous one streamed is not
-          // part of the answer that gets kept. Clearing here is what makes the
-          // streamed text match the final message instead of being replaced by a
-          // different, shorter one when research_chat_response lands.
-          if (store.appMode === "research" && store.isResearchProcessing) {
-            store.clearResearchStreaming();
-          }
-          break;
-
         case "agent_message_delta":
           if (store.appMode === "research") {
             // Drop late deltas that arrive after the user has stopped the research.

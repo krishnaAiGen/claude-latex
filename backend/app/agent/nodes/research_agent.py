@@ -254,6 +254,12 @@ _citation_registry: dict[str, dict[str, int]] = {}
 # tool returns a string and has no other channel back to the final payload.
 _illustration_registry: dict[str, list[dict]] = {}
 
+# Renders ATTEMPTED this run, keyed the same way. Counted separately from the
+# registry above because the registry only records successes, and a run that keeps
+# failing would otherwise retry — and pay — without limit. Incremented at the moment
+# money is committed, so the ceiling bounds spend rather than output.
+_illustration_attempts: dict[str, int] = {}
+
 
 # Passages handed to the model this turn, keyed by their [Sn] number.
 #
@@ -271,6 +277,7 @@ _SOURCE_RE = re.compile(r"\[S(\d{1,3})\]")
 def _reset_citation_registry(project_id: str) -> None:
     _citation_registry[_rk(project_id)] = {}
     _illustration_registry[_rk(project_id)] = []
+    _illustration_attempts[_rk(project_id)] = 0
     _source_registry[_rk(project_id)] = {}
 
 
@@ -1996,9 +2003,21 @@ async def generate_illustration(description: str, caption: str = "") -> str:
     if not pid:
         return "No project context — cannot generate an illustration."
 
+    cap = settings.image_gen_max_per_turn
+    used = _illustration_attempts.get(_rk(pid), 0)
+    if used >= cap:
+        # Phrased as a stop instruction, not an error: the model's next move on a
+        # bare failure is to retry, which is exactly what the cap exists to prevent.
+        return (
+            f"Illustration limit reached for this answer ({cap}). Do not call "
+            "generate_illustration again — write the rest of the answer in text, "
+            "and say plainly if a further figure would have helped."
+        )
+    _illustration_attempts[_rk(pid)] = used + 1
+
     from app.services import image_gen
 
-    await _send_status("Illustration", "Drawing an illustration", "var(--accent-2)")
+    await _send_status("Illustration", f"Drawing an illustration ({used + 1}/{cap})", "var(--accent-2)")
     try:
         gen = await image_gen.generate(description)
     except image_gen.ImageGenUnavailable as e:
@@ -3252,23 +3271,6 @@ async def run_research_agent(
             # token tracking; we just stop duplicating it into the rlog.
             if kind == "on_chat_model_start":
                 rlog.log_iter_llm_start(loop_model)
-                # Drop whatever the PREVIOUS model call streamed.
-                #
-                # The loop streams every AI message, but the answer the user keeps is
-                # only the LAST one (see final_content below). So narration emitted
-                # before a tool call — "Let me read the paper first" — was streamed,
-                # then silently replaced when research_chat_response arrived, and the
-                # final message read as a different, shorter answer. Resetting here
-                # means the buffer always holds exactly the current model call, so
-                # what streams IS what is kept.
-                #
-                # Hybrid suppresses loop streaming entirely (Phase B writes the
-                # answer), so there is nothing to reset there.
-                if ws and not is_hybrid:
-                    try:
-                        await ws.send_text(json.dumps({"type": "agent_message_reset"}))
-                    except Exception:
-                        pass
             elif kind == "on_chat_model_stream":
                 # In hybrid mode the loop is just for tool routing — its text
                 # output is routing noise that confuses the user. The visible
@@ -3550,11 +3552,19 @@ async def run_research_agent(
                 await track_llm_response("research", "research_tool_loop", loop_model, m)
     else:
         # Single-model: the loop's final AI message IS the user's answer.
-        final_content = ""
-        for m in reversed(messages):
-            if hasattr(m, "type") and m.type == "ai" and m.content:
-                final_content = m.content
-                break
+        # Every AI message, in order — NOT just the last one.
+        #
+        # The loop emits a new AI message around each tool call, so a model that
+        # writes a section, generates a figure, then keeps writing produces TWO
+        # content-bearing messages. Taking only the last one silently dropped
+        # everything written before the tool call: the answer appeared to restart
+        # from the middle. This also makes the saved message identical to what was
+        # streamed, since the stream emits these same messages in this same order.
+        final_content = "\n\n".join(
+            m.content.strip()
+            for m in messages
+            if getattr(m, "type", None) == "ai" and isinstance(m.content, str) and m.content.strip()
+        )
 
         for m in messages:
             if hasattr(m, "type") and m.type == "ai":

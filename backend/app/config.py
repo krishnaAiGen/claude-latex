@@ -312,6 +312,11 @@ class Settings(BaseSettings):
     image_gen_timeout_seconds: int = 120   # renders routinely take 10-30s
     image_gen_max_concurrency: int = 2     # cost + rate-limit guard, per process
     image_gen_max_bytes: int = 12 * 1024 * 1024  # sanity ceiling on a decoded render
+    # Renders one TURN may spend, per mode. The concurrency cap above bounds how many
+    # run at once, not how many a turn asks for — a loop that keeps deciding another
+    # figure would help has no other stop. deep_read is bounded by a four-tier budget
+    # cascade for the same reason; this is the equivalent for images.
+    image_gen_max_per_turn: int = 5
 
     # Firecrawl — page scraping. Google Patents results from SerpAPI carry only a
     # truncated snippet, so the full abstract is read off the patent page itself.

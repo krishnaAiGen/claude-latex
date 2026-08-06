@@ -13,6 +13,8 @@ import os
 import sys
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import app.agent.tools.approval as approval  # noqa: E402
@@ -22,10 +24,16 @@ PNG_A = b"\x89PNG\r\n\x1a\nFIRST"
 PNG_B = b"\x89PNG\r\n\x1a\nSECOND"
 
 
-def setup_function():
+# autouse fixture, NOT setup_function: pytest skips setup_function for methods
+# inside a class, so the class-based tests below would inherit whatever module-level
+# state the previous test left — an earlier test's render count pushed a later one
+# past the cap and failed it for the wrong reason.
+@pytest.fixture(autouse=True)
+def _run_state():
     approval._resolved_edits.clear()
     approval._paraphrased_udiffs.clear()
     approval._rendered_images.clear()
+    approval._render_attempts.clear()
     approval.set_run_context("owner1", "projX", "main.tex")
 
 
@@ -267,3 +275,60 @@ def test_generate_figure_is_registered_as_mutating():
     assert approval.generate_figure in approval.IMAGE_TOOLS
     # Must NOT be in the default toolset — it's plan-gated, bound separately.
     assert approval.generate_figure not in approval.FILE_TOOLS
+
+
+class TestPerTurnRenderCap:
+    """A turn may spend at most `image_gen_max_per_turn` renders.
+
+    The one-mutating-call-per-turn invariant bounds how many EDITS land, not how
+    many images are generated: a rejected figure re-proposed with a different
+    prompt derives a different edit_id and renders again, at ~$0.04 each.
+    """
+
+    async def test_renders_stop_at_the_cap(self):
+        gen = _FakeGen(images=[b"\x89PNG" + bytes([i]) for i in range(10)])
+        ps = _patches(gen)
+        for p in ps:
+            p.start()
+        try:
+            with mock.patch.object(approval.settings, "image_gen_max_per_turn", 3), \
+                 mock.patch.object(approval, "interrupt", return_value={"decision": "reject"}):
+                outs = [await _call(prompt=f"figure {i}", path=f"figures/f{i}.png") for i in range(5)]
+        finally:
+            for p in ps:
+                p.stop()
+
+        assert gen.calls == 3, "spend must stop at the cap, not merely the output"
+        assert "limit reached" in outs[3] and "limit reached" in outs[4]
+        # Phrased as a stop instruction — a bare error invites a retry, which is
+        # exactly what the cap exists to prevent.
+        assert "Do not call" in outs[3]
+
+    async def test_a_resume_does_not_consume_budget_twice(self):
+        """The node re-runs on every interrupt resume; only a cache MISS spends."""
+        gen = _FakeGen()
+        ps = _patches(gen)
+        for p in ps:
+            p.start()
+        try:
+            with mock.patch.object(approval.settings, "image_gen_max_per_turn", 1):
+                # Pass 1 suspends at interrupt().
+                with mock.patch.object(approval, "interrupt", side_effect=RuntimeError("suspend")):
+                    try:
+                        await _call()
+                    except RuntimeError:
+                        pass
+                # Pass 2: same args, node re-runs, user accepts.
+                with mock.patch.object(approval, "interrupt", return_value={"decision": "accept"}):
+                    out = await _call()
+        finally:
+            for p in ps:
+                p.stop()
+
+        assert gen.calls == 1
+        assert "limit reached" not in out, "the resume burned the turn's only render"
+
+    def test_clear_resolved_refills_the_budget(self):
+        approval._render_attempts["projX"] = 5
+        approval.clear_resolved("projX")
+        assert "projX" not in approval._render_attempts

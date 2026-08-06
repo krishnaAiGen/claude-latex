@@ -644,37 +644,83 @@ class TestAbstractSeed:
 
 
 class TestStreamMatchesFinalAnswer:
-    """What streams must be what gets kept.
+    """What streams must be what gets kept — and nothing may be dropped.
 
-    The loop streams EVERY AI message, but only the LAST one becomes the answer
-    (`final_content`). So narration emitted before a tool call — "Let me read the
-    paper first" — was streamed, then replaced when research_chat_response landed,
-    and the finished message read as a different, shorter answer.
+    The loop opens a NEW AI message around every tool call. A model that writes a
+    section, generates a figure, then keeps writing therefore produces two
+    content-bearing messages. Keeping only the last one dropped everything written
+    before the tool call: the answer visibly restarted from the middle.
+
+    An earlier attempt fixed the SYMPTOM from the other side — clearing the stream
+    buffer on each new model call so it matched that truncated final. That made the
+    two agree by throwing the same content away twice. Accumulating instead makes
+    them agree by keeping it, and the stream needs no reset at all.
     """
 
-    def test_a_new_model_call_resets_the_stream_buffer(self):
+    def test_final_content_keeps_every_ai_message(self):
         import inspect
         src = inspect.getsource(ra.run_research_agent)
-        start_idx = src.index('if kind == "on_chat_model_start"')
-        stream_idx = src.index('elif kind == "on_chat_model_stream"')
-        branch = src[start_idx:stream_idx]
-        assert "agent_message_reset" in branch, (
-            "the reset must fire when a NEW model call starts, not later"
-        )
+        assert 'final_content = "\\n\\n".join(' in src, "the answer must accumulate, not take the last"
+        # The old last-message-wins extraction must not come back.
+        assert "for m in reversed(messages):" not in src
 
-    def test_reset_is_suppressed_in_hybrid(self):
-        """Hybrid never streams the loop — Phase B writes the answer — so a reset
-        there would clear text the loop did not produce."""
+    def test_no_stream_reset_is_emitted(self):
+        """With accumulation, resetting the buffer would delete real answer text."""
         import inspect
         src = inspect.getsource(ra.run_research_agent)
-        start_idx = src.index('if kind == "on_chat_model_start"')
-        stream_idx = src.index('elif kind == "on_chat_model_stream"')
-        branch = src[start_idx:stream_idx]
-        assert "not is_hybrid" in branch
+        assert "agent_message_reset" not in src
 
-    def test_final_content_is_still_the_last_ai_message(self):
-        """The reset makes the STREAM match this; it must not change which message
-        is kept."""
+    def test_illustrations_are_reattached_after_accumulation(self):
+        """The figure safety net must run on the WHOLE answer, or a tag placed in
+        an early message would look unreferenced and get appended twice."""
         import inspect
         src = inspect.getsource(ra.run_research_agent)
-        assert "for m in reversed(messages):" in src
+        acc = src.index('final_content = "\\n\\n".join(')
+        reattach = src.index("_append_unreferenced_illustrations(project_id, final_content)")
+        assert acc < reattach
+
+
+class TestIllustrationPerTurnCap:
+    """A turn may draw at most `image_gen_max_per_turn` illustrations (~$0.04 each).
+
+    Counted as ATTEMPTS, not successes: the registry only records what was stored,
+    so a run that keeps failing would otherwise retry — and pay — without limit.
+    """
+
+    async def _draw(self):
+        return await ra.generate_illustration.ainvoke({"description": "a diagram", "caption": ""})
+
+    async def test_stops_at_the_cap(self, monkeypatch):
+        monkeypatch.setattr(ra.settings, "image_gen_max_per_turn", 2)
+        calls = {"n": 0}
+
+        async def fake_generate(prompt, **kw):
+            calls["n"] += 1
+            raise RuntimeError("should not be reached past the cap")
+
+        ra._illustration_attempts[ra._rk("p1")] = 2
+        with mock.patch("app.services.image_gen.generate", fake_generate):
+            out = await self._draw()
+
+        assert calls["n"] == 0, "the cap must be checked BEFORE spending"
+        assert "limit reached" in out
+        assert "Do not call generate_illustration again" in out
+
+    async def test_attempts_are_counted_even_when_generation_fails(self, monkeypatch):
+        """A failed render still cost an API call — it must consume budget, or a
+        failing loop retries forever."""
+        monkeypatch.setattr(ra.settings, "image_gen_max_per_turn", 5)
+        from app.services import image_gen as ig
+
+        async def boom(prompt, **kw):
+            raise ig.ImageGenUnavailable("provider down")
+
+        with mock.patch("app.services.image_gen.generate", boom):
+            await self._draw()
+
+        assert ra._illustration_attempts[ra._rk("p1")] == 1
+
+    def test_reset_refills_the_budget(self):
+        ra._illustration_attempts[ra._rk("p1")] = 5
+        ra._reset_citation_registry("p1")
+        assert ra._illustration_attempts[ra._rk("p1")] == 0

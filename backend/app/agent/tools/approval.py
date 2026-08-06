@@ -31,6 +31,7 @@ import logging
 from langchain_core.tools import tool
 from langgraph.types import interrupt
 
+from app.config import settings
 from app.services import file_store
 from app.services.collab_session import get_session
 from app.services.diff import compute_diff
@@ -74,6 +75,13 @@ _paraphrased_udiffs: dict[str, dict[str, str]] = {}
 # clear_resolved() when the run completes.
 _rendered_images: dict[str, dict[str, object]] = {}
 
+# Renders ATTEMPTED this turn, per project. The one-mutating-call-per-turn invariant
+# bounds how many edits land, not how many images are generated: a rejected figure
+# re-proposed with a different prompt derives a different edit_id and renders again.
+# Counted on cache MISS only, so an interrupt resume re-running the tool doesn't
+# consume the budget twice. Cleared by clear_resolved().
+_render_attempts: dict[str, int] = {}
+
 
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {
@@ -99,6 +107,7 @@ def clear_resolved(project_id: str) -> None:
     _resolved_edits.pop(project_id, None)
     _paraphrased_udiffs.pop(project_id, None)
     _rendered_images.pop(project_id, None)
+    _render_attempts.pop(project_id, None)
     # The writing-mode turn boundary for deep_read's retrieval budget too. It has
     # to reset HERE and not in editor_agent: that node re-runs from the top on
     # every Accept/Reject resume, so resetting there would refill the budget on
@@ -538,7 +547,17 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
         except Exception:  # pragma: no cover - listing failure shouldn't block
             pass
 
-        await _emit_status("Figure", f"Generating {path}", "var(--accent-2)")
+        cap = settings.image_gen_max_per_turn
+        used = _render_attempts.get(project_id or "", 0)
+        if used >= cap:
+            return (
+                f"Figure limit reached for this turn ({cap}). Do not call "
+                "generate_figure again — finish the edit with the figures you have, "
+                "or say which further figure you would have made."
+            )
+        _render_attempts[project_id or ""] = used + 1
+
+        await _emit_status("Figure", f"Generating {path} ({used + 1}/{cap})", "var(--accent-2)")
         from app.services import image_gen
 
         try:

@@ -509,9 +509,6 @@ export interface ReviewConfig {
 export type WSMessage =
   | { type: "agent_thinking"; content: string }
   | { type: "agent_message_delta"; content: string }
-  // A new model call began; discard what the previous one streamed. Only the
-  // LAST call's output becomes the saved answer.
-  | { type: "agent_message_reset" }
   | { type: "agent_reasoning_delta"; content: string }
   | { type: "paraphrase_delta"; request_id: string; content: string }
   | { type: "paraphrase_done"; request_id: string; result: string }
