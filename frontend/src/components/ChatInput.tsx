@@ -99,13 +99,19 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const [skillsIdx, setSkillsIdx] = useState(0);
   const [skillList, setSkillList] = useState<Skill[]>([]);
   const skillsLoaded = useRef(false);
-  // Brief confirmation shown after switching/clearing a skill (auto-clears).
+  // Brief confirmation shown after CLEARING a skill (auto-clears). Setting a skill
+  // needs no toast — the persistent chip below the composer is the confirmation.
   const [skillNotice, setSkillNotice] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode, writingEffort, setWritingEffort,
-    activeSkill, applyActiveSkill } =
+    activeSkill, applyActiveSkill, refreshActiveSkill } =
     useEditorStore();
+
+  // The active skill is account-wide and sticky server-side, so hydrate it on mount:
+  // the chip must show a selection made in a previous session/tab, not just this one.
+  // The store dedupes concurrent reads, so this shares the toolbar menu's request.
+  useEffect(() => { refreshActiveSkill(); }, [refreshActiveSkill]);
 
   // Load the skill catalog once, lazily, the first time the user reaches for /skills.
   const ensureSkillsLoaded = useCallback(() => {
@@ -245,10 +251,21 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     const target = skill.id ? { id: skill.id, name: skill.name } : null;
     // Fire-and-forget; the store records skillError and rolls back on rejection.
     applyActiveSkill(target).catch(() => {});
-    setSkillNotice(target ? `Skill set: ${target.name}` : "Skill cleared");
-    setTimeout(() => setSkillNotice(null), 2600);
+    // Only clearing needs a toast — a set skill stays visible as the chip.
+    setSkillNotice(null);
+    if (!target) {
+      setSkillNotice("Skill cleared");
+      setTimeout(() => setSkillNotice(null), 2600);
+    }
     setTimeout(() => textareaRef.current?.focus(), 0);
   }, [input, applyActiveSkill]);
+
+  // Turn the active skill off from the chip's × (same path as picking "Off").
+  const clearActiveSkill = useCallback(() => {
+    applyActiveSkill(null).catch(() => {});
+    setSkillNotice("Skill cleared");
+    setTimeout(() => setSkillNotice(null), 2600);
+  }, [applyActiveSkill]);
 
   // Fetch papers for a project on demand, caching per projectId so re-opening the
   // dropdown for the same project is instant.
@@ -985,7 +1002,35 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
         </div>
       )}
 
-      {/* Skill switch confirmation */}
+      {/* Active skill — persists for as long as the skill is selected. The selection
+          is account-wide and sticky (the backend re-resolves + injects it into the
+          system prompt on every message), so the composer must keep showing it. */}
+      {activeSkill && (
+        <div
+          className="flex items-center justify-between mb-2 p-2 rounded text-xs border"
+          style={{
+            backgroundColor: "color-mix(in oklab, var(--accent) 8%, var(--bg-3))",
+            borderColor: "var(--accent)",
+          }}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Sparkles size={12} style={{ color: "var(--accent)", flexShrink: 0 }} />
+            <span className="truncate" style={{ color: "var(--accent)" }}>
+              Skill: {activeSkill.name}
+            </span>
+          </div>
+          <button
+            onClick={clearActiveSkill}
+            title="Turn off this skill"
+            className="hover:opacity-80"
+            style={{ flexShrink: 0 }}
+          >
+            <X size={12} style={{ color: "var(--ink-3)" }} />
+          </button>
+        </div>
+      )}
+
+      {/* Skill-cleared confirmation (auto-clears) */}
       {skillNotice && (
         <div
           className="flex items-center gap-1.5 mb-2 p-2 rounded text-xs border animate-fadeIn"

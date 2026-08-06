@@ -461,7 +461,12 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     wsConnected,
     activeSkill,
     applyActiveSkill,
+    refreshActiveSkill,
   } = useEditorStore();
+
+  // Hydrate the account-wide active skill on mount so the chip reflects a selection
+  // made earlier (other tab / previous session). The store dedupes concurrent reads.
+  useEffect(() => { refreshActiveSkill(); }, [refreshActiveSkill]);
   // canUseAI is false for viewers in research mode and for owners whose
   // biller is exhausted / unpaid. We disable the textarea + send button
   // when locked; the backend role gate on `research_chat_message` already
@@ -715,9 +720,20 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     setSlashIdx(0);
     const target = skill.id ? { id: skill.id, name: skill.name } : null;
     applyActiveSkill(target).catch(() => {}); // store records skillError + rolls back on rejection
-    setSkillNotice(target ? `Skill set: ${target.name}` : "Skill cleared");
-    setTimeout(() => setSkillNotice(null), 2600);
+    // Only clearing needs a toast — a set skill stays visible as the chip above the composer.
+    setSkillNotice(null);
+    if (!target) {
+      setSkillNotice("Skill cleared");
+      setTimeout(() => setSkillNotice(null), 2600);
+    }
     setTimeout(() => inputRef.current?.focus(), 0);
+  }, [applyActiveSkill]);
+
+  // Turn the active skill off from the chip's × (same path as picking "Off").
+  const clearActiveSkill = useCallback(() => {
+    applyActiveSkill(null).catch(() => {});
+    setSkillNotice("Skill cleared");
+    setTimeout(() => setSkillNotice(null), 2600);
   }, [applyActiveSkill]);
 
   // Root palette selection: rewrite "/…" to "/papers/" or "/skills/" and drill in.
@@ -1230,7 +1246,37 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
             </div>
           )}
 
-          {/* Brief confirmation after switching/clearing a skill (auto-clears) */}
+          {/* Active skill — persists while the skill is selected (account-wide and
+              sticky server-side), so it can't read as "the selection was dropped". */}
+          {activeSkill && (
+            <div style={{ padding: "4px 8px 0" }}>
+              <span style={{
+                display: "inline-flex", alignItems: "center", gap: 5, maxWidth: "100%",
+                padding: "2px 6px 2px 8px", borderRadius: 6,
+                background: "color-mix(in oklab, var(--accent) 10%, transparent)",
+                border: "1px solid color-mix(in oklab, var(--accent) 20%, transparent)",
+                fontSize: 11, color: "var(--accent)", fontWeight: 600,
+              }}>
+                <Sparkles size={11} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  Skill: {activeSkill.name}
+                </span>
+                <button
+                  onClick={clearActiveSkill}
+                  title="Turn off this skill"
+                  style={{
+                    appearance: "none", border: "none", background: "transparent",
+                    cursor: "pointer", color: "var(--accent)", display: "inline-flex",
+                    alignItems: "center", padding: 0, flexShrink: 0,
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            </div>
+          )}
+
+          {/* Skill-cleared confirmation (auto-clears) */}
           {skillNotice && (
             <div style={{ padding: "4px 8px 0" }}>
               <span style={{

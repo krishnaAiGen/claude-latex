@@ -450,6 +450,10 @@ interface EditorStore {
 // refreshActiveSkill() detect that a newer user pick landed while its getSkills()
 // was pending, so a stale server read can't clobber the fresh selection.
 let skillSelectionSeq = 0;
+// Shared in-flight hydration read. Several components mount at once and each wants
+// the active skill (toolbar menu label, chat composer chip) — they share one GET
+// instead of firing duplicates. Cleared when the request settles.
+let activeSkillRefresh: Promise<void> | null = null;
 
 export const useEditorStore = create<EditorStore>((set, get) => ({
   // Auth
@@ -823,20 +827,26 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setShowSkillsModal: (show) => set({ showSkillsModal: show }),
   activeSkill: null,
   refreshActiveSkill: async () => {
+    if (activeSkillRefresh) return activeSkillRefresh;  // join the in-flight read
     // Snapshot the selection counter before the async read. If the user picks a
     // skill while getSkills() is in flight, seqAtStart goes stale and we bail
     // before set(), so this older server value can't overwrite the newer pick.
     const seqAtStart = skillSelectionSeq;
-    try {
-      const { globals, user, active_skill_id } = await getSkills();
-      if (seqAtStart !== skillSelectionSeq) return;  // a newer selection won
-      if (!active_skill_id) { set({ activeSkill: null }); return; }
-      const all = [...globals, ...user];
-      const match = all.find((s) => s.id === active_skill_id);
-      set({ activeSkill: match ? { id: match.id, name: match.name } : null });
-    } catch {
-      /* non-fatal — the label just shows "None" */
-    }
+    activeSkillRefresh = (async () => {
+      try {
+        const { globals, user, active_skill_id } = await getSkills();
+        if (seqAtStart !== skillSelectionSeq) return;  // a newer selection won
+        if (!active_skill_id) { set({ activeSkill: null }); return; }
+        const all = [...globals, ...user];
+        const match = all.find((s) => s.id === active_skill_id);
+        set({ activeSkill: match ? { id: match.id, name: match.name } : null });
+      } catch {
+        /* non-fatal — the label just shows "None" */
+      } finally {
+        activeSkillRefresh = null;
+      }
+    })();
+    return activeSkillRefresh;
   },
   skillError: null,
   setSkillError: (msg) => set({ skillError: msg }),
