@@ -31,6 +31,7 @@ import logging
 from langchain_core.tools import tool
 from langgraph.types import interrupt
 
+from app.config import settings
 from app.services import file_store
 from app.services.collab_session import get_session
 from app.services.diff import compute_diff
@@ -74,6 +75,13 @@ _paraphrased_udiffs: dict[str, dict[str, str]] = {}
 # clear_resolved() when the run completes.
 _rendered_images: dict[str, dict[str, object]] = {}
 
+# Renders ATTEMPTED this turn, per project. The one-mutating-call-per-turn invariant
+# bounds how many edits land, not how many images are generated: a rejected figure
+# re-proposed with a different prompt derives a different edit_id and renders again.
+# Counted on cache MISS only, so an interrupt resume re-running the tool doesn't
+# consume the budget twice. Cleared by clear_resolved().
+_render_attempts: dict[str, int] = {}
+
 
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {
@@ -99,6 +107,7 @@ def clear_resolved(project_id: str) -> None:
     _resolved_edits.pop(project_id, None)
     _paraphrased_udiffs.pop(project_id, None)
     _rendered_images.pop(project_id, None)
+    _render_attempts.pop(project_id, None)
     # The writing-mode turn boundary for deep_read's retrieval budget too. It has
     # to reset HERE and not in editor_agent: that node re-runs from the top on
     # every Accept/Reject resume, so resetting there would refill the budget on
@@ -485,17 +494,24 @@ async def _bill_render(gen) -> None:
 
 @tool
 async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
-    """Generate an IMAGE from a text description, then PAUSE for the user to
-    Accept or Reject it. Nothing is saved until they accept.
+    """Generate an academic FIGURE from a text description, then PAUSE for the
+    user to Accept or Reject it. Nothing is saved until they accept.
 
-    Use for conceptual illustrations, schematic diagrams, and slide artwork. Do
-    NOT use it for plots of data, charts, or anything depicting real results —
-    write those as TikZ/pgfplots instead.
+    Use for the diagram types a paper or deck actually needs: a proposed
+    approach / pipeline, a system or model architecture, a concept or mechanism,
+    a taxonomy or related-work map (clustered by approach, categories labelled),
+    a side-by-side comparison, or slide artwork.
 
-    `prompt` should be a full visual description (subject, style, layout,
-    background) — it goes to an image model, not to you. `path` is where the
-    file will live, e.g. 'figures/architecture.png'. `caption` is the LaTeX
-    caption you intend to use, shown to the user on the approval card.
+    Do NOT use it for plots of data, charts, experimental results, or a figure
+    reproduced from a cited paper — write real data as TikZ/pgfplots. An image
+    model invents convincing numbers and axis labels; in a paper that is
+    fabricated evidence.
+
+    `prompt` is a full visual brief for an image model that cannot see your
+    document: subject, layout, every label, and style. Keep labels to 1-3 words —
+    image models misspell long text. `path` is where the file will live, e.g.
+    'figures/proposed-pipeline.png'. `caption` is the LaTeX caption you intend to
+    use, shown to the user on the approval card.
 
     On Accept the file is written to the project; you must then insert the
     \\includegraphics yourself in a LATER turn.
@@ -531,7 +547,17 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
         except Exception:  # pragma: no cover - listing failure shouldn't block
             pass
 
-        await _emit_status("Figure", f"Generating {path}", "var(--accent-2)")
+        cap = settings.image_gen_max_per_turn
+        used = _render_attempts.get(project_id or "", 0)
+        if used >= cap:
+            return (
+                f"Figure limit reached for this turn ({cap}). Do not call "
+                "generate_figure again — finish the edit with the figures you have, "
+                "or say which further figure you would have made."
+            )
+        _render_attempts[project_id or ""] = used + 1
+
+        await _emit_status("Figure", f"Generating {path} ({used + 1}/{cap})", "var(--accent-2)")
         from app.services import image_gen
 
         try:

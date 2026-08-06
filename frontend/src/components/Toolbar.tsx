@@ -48,7 +48,7 @@ type ModelSort = "optimal" | "intelligence" | "latency";
 // Under the "Optimal" sort this model is pinned to the very top as the
 // recommended balanced pick (it's also the default selectedModel), ahead of
 // what its raw intelligence+speed total would earn it.
-const OPTIMAL_PIN_MODEL_ID = "deepseek/deepseek-v4-flash";
+const OPTIMAL_PIN_MODEL_ID = "deepseek/deepseek-v4-flash-0731";
 // Plan-tier ranking for model gating. A model is locked when the user's tier
 // rank is below the model's `minTier` rank. Mirrors backend entitlements
 // _TIER_RANK / MODEL_MIN_TIER. Models without an explicit minTier default to

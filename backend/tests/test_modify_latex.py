@@ -120,7 +120,7 @@ class TestStrategyTwoFallback(unittest.IsolatedAsyncioTestCase):
 
         # Force the editor_model to a non-Sonnet value so the fallback path triggers.
         with patch("app.agent.nodes.modify_latex.settings") as mock_settings:
-            mock_settings.editor_model = "deepseek/deepseek-v4-flash"
+            mock_settings.editor_model = "deepseek/deepseek-v4-flash-0731"
             mock_settings.editor_fallback_model = "anthropic/claude-sonnet-5"
             mock_settings.heavy_model = "anthropic/claude-sonnet-5"
             mock_settings.fallback_model = "anthropic/claude-sonnet-5"
@@ -142,7 +142,7 @@ class TestStrategyTwoFallback(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(captured_calls), 2)
         primary_model, _ = captured_calls[0]
         fallback_model, fallback_msgs = captured_calls[1]
-        self.assertEqual(primary_model, "deepseek/deepseek-v4-flash")
+        self.assertEqual(primary_model, "deepseek/deepseek-v4-flash-0731")
         self.assertEqual(fallback_model, "anthropic/claude-sonnet-5")
 
         # The Sonnet prompt must carry the post-application doc (the first hunk
@@ -172,7 +172,7 @@ class TestTwoStrikeEscalation(unittest.IsolatedAsyncioTestCase):
             return _make_mock_response(broken_diff)
 
         with patch("app.agent.nodes.modify_latex.settings") as mock_settings:
-            mock_settings.editor_model = "deepseek/deepseek-v4-flash"
+            mock_settings.editor_model = "deepseek/deepseek-v4-flash-0731"
             mock_settings.editor_fallback_model = "anthropic/claude-sonnet-5"
             mock_settings.heavy_model = "anthropic/claude-sonnet-5"
             mock_settings.fallback_model = "anthropic/claude-sonnet-5"

@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 # Per-million-token pricing (OpenRouter) — shared with review TokenTracker
 MODEL_PRICING: dict[str, tuple[float, float]] = {
     "deepseek/deepseek-v3.2": (0.25, 0.38),
-    "deepseek/deepseek-v4-flash": (0.20, 0.80),
+    "deepseek/deepseek-v4-flash-0731": (0.20, 0.80),
+    # Retired ids — kept so historical usage rows still price correctly.
     "deepseek/deepseek-v4-pro": (1.521, 3.042),
     "deepseek/deepseek-v4.0-pro": (1.521, 3.042),  # alias
     "deepseek/deepseek-v4-flash": (0.15, 0.30),

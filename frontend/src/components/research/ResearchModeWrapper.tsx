@@ -105,20 +105,8 @@ export default function ResearchModeWrapper({ projectId }: Props) {
           </span>
         </div>
 
-        {/* Chat tabs — present in every submode, so switching chats also re-scopes the
-            reader queue, the library and the graph. */}
-        <ConversationTabs
-          conversations={conversations}
-          activeId={activeId}
-          runningIds={runningIds}
-          canEdit={canUseCollections}
-          onSelect={select}
-          onRename={rename}
-          onDelete={handleDelete}
-          onImport={(id) => { setSeedError(null); setSeedDialog({ mode: "import", targetId: id }); }}
-        />
-
         <div style={{ flex: 1 }} />
+
 
         {/* Research | Read toggle */}
         <div style={{
@@ -232,14 +220,34 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             />
 
             <Panel defaultSize={25} minSize={18}>
-              <ResearchChat
-                projectId={projectId}
-                onCitationClick={(paperId) => {
-                  setHighlightPaperId(paperId);
-                  // Reset after a tick so clicking the same paper again re-triggers the effect
-                  setTimeout(() => setHighlightPaperId(null), 100);
-                }}
-              />
+              {/* Tabs sit at the TOP OF THE CHAT COLUMN, browser-style — they switch
+                  what this pane shows, so they belong to it rather than to the global
+                  header. `position: relative` anchors the All-chats drawer to the
+                  column. */}
+              <div style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0, position: "relative" }}>
+                <ConversationTabs
+                  projectId={projectId}
+                  conversations={conversations}
+                  activeId={activeId}
+                  runningIds={runningIds}
+                  canEdit={canUseCollections}
+                  onSelect={select}
+                  onRename={rename}
+                  onDelete={handleDelete}
+                  onImport={(id) => { setSeedError(null); setSeedDialog({ mode: "import", targetId: id }); }}
+                  onNew={() => { setSeedError(null); setSeedDialog({ mode: "create" }); }}
+                />
+                <div style={{ flex: 1, minHeight: 0 }}>
+                  <ResearchChat
+                    projectId={projectId}
+                    onCitationClick={(paperId) => {
+                      setHighlightPaperId(paperId);
+                      // Reset after a tick so clicking the same paper again re-triggers the effect
+                      setTimeout(() => setHighlightPaperId(null), 100);
+                    }}
+                  />
+                </div>
+              </div>
             </Panel>
           </Group>
         </div>

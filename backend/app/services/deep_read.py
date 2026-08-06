@@ -5,7 +5,7 @@ rerank. This module is the *pipeline* built from them: given a paper and a
 question, hand back the passages that answer it.
 
 It existed twice before this, copy-pasted between `research.ask_paper` (SSE) and
-`ws._handle_paper_chat` (socket), identical down to the fallback branch on a
+`research.py`'s Ask-with-AI endpoint, identical down to the fallback branch on a
 rerank failure and differing only in log prefix, whether a selected passage joins
 the query text, and whether a PDF page is pinned. The `deep_read` agent tool would
 have made three. Now there is one, and a fix to retrieval reaches every caller.
@@ -84,6 +84,78 @@ def is_indexed(paper: ResearchPaper) -> bool:
     first-time indexing is what the Max tier / explicit triggers gate.
     """
     return bool(paper.sections_json)
+
+
+async def ensure_readable(
+    papers: list[ResearchPaper],
+    db: AsyncSession,
+    *,
+    on_step: StepFn | None = None,
+) -> list[str]:
+    """Give abstract-only papers a body to read, so a deep read isn't wasted.
+
+    A paper added from a Scholar/OpenAlex search carries metadata and an abstract but
+    usually no PDF. Without this it fails `is_readable`, gets skipped, and the answer
+    comes out abstract-level — the wrong outcome when someone explicitly named that
+    paper. One fetch attempt (OpenAlex OA copy, then an arXiv title match) turns most
+    of them into a real read, and it is paid once: the PDF is stored, and the next
+    read only pays indexing.
+
+    Note this does NOT index — `load_payload` still does that lazily on first read,
+    so a PDF that exists but was never indexed already worked and is untouched here.
+
+    Bounded deliberately:
+      * only papers with no body at all — never a re-fetch of a stored PDF;
+      * only while the owner has PDF slots left, through the SAME helper the upload
+        and fetch endpoints use, so this cannot quietly mint free quota;
+      * failure is not an error — the paper stays abstract-only and the caller
+        reports it in `skipped`.
+
+    Returns the titles still unreadable afterwards.
+    """
+    step = on_step or _noop_step
+    missing = [p for p in papers if not is_readable(p)]
+    if not missing:
+        return []
+
+    from app.services.arxiv_pdf import download_arxiv_pdf, resolve_arxiv_pdf
+    from app.services.openalex_pdf import (
+        download_pdf, is_openalex_content_url, resolve_pdf_url,
+    )
+    from app.services.pdf_quota import pdf_slot_available
+    from app.services.s3_store import aput_object_bytes
+
+    still_missing: list[str] = []
+    for paper in missing:
+        allowed, plan, limit = await pdf_slot_available(db, str(paper.project_id))
+        if not allowed:
+            logger.info("[deep-read] pdf quota reached (%s, limit=%s) — not fetching", plan, limit)
+            still_missing.extend(
+                p.title or "?" for p in missing if (p.title or "?") not in still_missing
+            )
+            break
+        title = paper.title or "?"
+        try:
+            await step("Fetching", f"Looking for the full text of “{title[:60]}”", "var(--accent-3)")
+            url = await resolve_pdf_url(paper.doi, paper.title) or await resolve_arxiv_pdf(paper.title)
+            data = None
+            if url:
+                data = await (download_pdf(url) if is_openalex_content_url(url)
+                              else download_arxiv_pdf(url))
+            # A paywall page returns 200 with HTML — the magic bytes are the check.
+            if not data or data[:5] != b"%PDF-":
+                still_missing.append(title)
+                continue
+            await aput_object_bytes(pdf_key(str(paper.id)), data, "application/pdf")
+            paper.has_pdf = True
+            await db.commit()
+            await step("Fetched", f"Full text ready for “{title[:60]}”", "var(--ok)")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("[deep-read] on-demand PDF fetch failed for %s", paper.id, exc_info=True)
+            still_missing.append(title)
+    return still_missing
 
 
 async def load_payload(
@@ -326,6 +398,12 @@ async def deep_read_papers(
     """
     step = on_step or _noop_step
     limit = max(1, min(max_papers or settings.deep_read_max_papers, settings.deep_read_max_papers))
+
+    # Try to give abstract-only papers a body before deciding what's readable. A
+    # paper reaches this function only because someone NAMED it — the caller's own
+    # triage query already filters to readable papers when it is choosing for itself
+    # — so a fetch here is always answering an explicit request, never speculation.
+    await ensure_readable(papers, db, on_step=step)
 
     readable = [p for p in papers if is_readable(p)]
     skipped = [

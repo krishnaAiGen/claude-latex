@@ -18,16 +18,16 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # Model tiers — light (router/keywords) < medium (review, chat) < heavy (LaTeX edits, research_agent fallback)
     heavy_model: str = "anthropic/claude-sonnet-5"       # Chat agent default — Sonnet 5. Editor mode now uses `editor_model` (cheap-first) with Sonnet 5 as the apply-failure fallback; tolerant udiff matcher absorbs the whitespace drift that broke the prior Gemini 3.5 Flash attempt.
-    medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
+    medium_model: str = "deepseek/deepseek-v4-flash-0731"         # Review specialists, chat answer — was DeepSeek V3.2
     synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
     research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
-    vision_model: str = "google/gemini-3-flash-preview"     # Vision-capable override when an image is attached — the cheap editor models (deepseek-v4-flash) reject image input; Gemini Flash supports both image input and tool-calling for the ReAct loop.
+    vision_model: str = "google/gemini-3-flash-preview"     # Vision-capable override when an image is attached — the cheap editor models (deepseek-v4-flash-0731) reject image input; Gemini Flash supports both image input and tool-calling for the ReAct loop.
 
     # Editor mode — udiff format with 4-tier tolerant matcher. Primary model
     # emits unified diffs; on any hunk-apply failure, the partially-applied doc
     # plus the failed hunks are sent to editor_fallback_model for regeneration
     # against the current state (Strategy 2 per-hunk fallback).
-    editor_model: str = "deepseek/deepseek-v4-flash"        # cheap-first editing; falls back to editor_fallback_model (Sonnet) on hunk apply failure
+    editor_model: str = "deepseek/deepseek-v4-flash-0731"        # cheap-first editing; falls back to editor_fallback_model (Sonnet) on hunk apply failure
     editor_fallback_model: str = "anthropic/claude-sonnet-5"  # Sonnet retry when the udiff cascade refuses one or more hunks
 
     # Unified editor agent — single Claude-Code-style ReAct loop where every
@@ -131,15 +131,15 @@ class Settings(BaseSettings):
     trust_proxy_headers: bool = True
 
     # Review pipeline — model assignments per role
-    agent_model: str = "deepseek/deepseek-v4-flash"      # 4 specialist agents (novelty, soundness, rigor, clarity) — V4 Flash (was V4 Pro)
+    agent_model: str = "deepseek/deepseek-v4-flash-0731"      # 4 specialist agents (novelty, soundness, rigor, clarity) — V4 Flash (was V4 Pro)
     dedup_model: str = "anthropic/claude-sonnet-5"      # Deduplication of findings across agents (reliable JSON, ~30-45s)
     meta_model: str = "anthropic/claude-sonnet-5"        # Meta-reviewer synthesis + score calibrator
-    light_model: str = "deepseek/deepseek-v4-flash"        # Benchmark filtering, keywords, digest (cheap calls) — V4 Flash (was Gemini 3 Flash)
+    light_model: str = "deepseek/deepseek-v4-flash-0731"        # Benchmark filtering, keywords, digest (cheap calls) — V4 Flash (was Gemini 3 Flash)
     fallback_model: str = "anthropic/claude-sonnet-5"    # Retry on any model failure
 
     # Review chatbot — model assignments
-    chat_router_model: str = "deepseek/deepseek-v4-flash"      # Query classifier (general vs review) — V4 Flash (was Gemini 3 Flash)
-    chat_answer_model: str = "deepseek/deepseek-v4-flash"      # Chat response generation — V4 Flash (was V4 Pro)
+    chat_router_model: str = "deepseek/deepseek-v4-flash-0731"      # Query classifier (general vs review) — V4 Flash (was Gemini 3 Flash)
+    chat_answer_model: str = "deepseek/deepseek-v4-flash-0731"      # Chat response generation — V4 Flash (was V4 Pro)
     # Single master switch for verbose file logging across ALL agent pipelines
     # (editor, tool-agent, research, review, review-chat). DEBUG_LOG=true writes
     # detailed per-run logs under backend/logs/* — tool calls, prompts sent,
@@ -312,6 +312,11 @@ class Settings(BaseSettings):
     image_gen_timeout_seconds: int = 120   # renders routinely take 10-30s
     image_gen_max_concurrency: int = 2     # cost + rate-limit guard, per process
     image_gen_max_bytes: int = 12 * 1024 * 1024  # sanity ceiling on a decoded render
+    # Renders one TURN may spend, per mode. The concurrency cap above bounds how many
+    # run at once, not how many a turn asks for — a loop that keeps deciding another
+    # figure would help has no other stop. deep_read is bounded by a four-tier budget
+    # cascade for the same reason; this is the equivalent for images.
+    image_gen_max_per_turn: int = 5
 
     # Firecrawl — page scraping. Google Patents results from SerpAPI carry only a
     # truncated snippet, so the full abstract is read off the patent page itself.

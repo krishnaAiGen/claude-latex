@@ -83,11 +83,12 @@ export async function postChatRun(
   collectionRefs?: { project_id: string; paper_id?: string }[],
   reasoning?: string | null,
   editMode?: string | null,
+  effort?: string | null,
 ): Promise<{ thread_id: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/run`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs, reasoning, edit_mode: editMode }),
+    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs, reasoning, edit_mode: editMode, effort }),
   });
   check401(res);
   await check402(res);
@@ -127,7 +128,7 @@ export async function postChatStop(projectId: string): Promise<void> {
 /** Start a research-chat run over HTTP+SSE (events arrive on the open kind=research stream). */
 export async function postResearchRun(
   projectId: string,
-  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; chat_history?: string | null; data_source?: "papers" | "patent"; conversation_id?: string | null },
+  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; paper_ids?: string[]; chat_history?: string | null; data_source?: "papers" | "patent"; effort?: "medium" | "max"; conversation_id?: string | null },
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/run`, {
     method: "POST",
@@ -1401,6 +1402,9 @@ type SavedChatMessage = {
   // Generated illustrations. `content` references them as figure:<path>, so they
   // MUST round-trip through the saved transcript or a reload leaves dead refs.
   images?: { path: string; caption?: string }[];
+  // [Sn] passage anchors. Same rule: linkCitations only linkifies a marker it has
+  // an anchor for, so without these the markers survive a reload as inert text.
+  sources?: AnswerSource[];
 };
 
 export async function fetchResearchChatHistory(

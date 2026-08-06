@@ -272,12 +272,26 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
   // An [Sn] marker in an "Ask with AI" answer was clicked: scroll the PDF to that
   // passage and highlight it. A fresh object each time so clicking the same marker
   // twice re-triggers the viewer's effect.
-  const handleSourceClick = useCallback((t: { page: number; quote: string; exact: boolean }) => {
+  const handleSourceClick = useCallback((t: { paperId: string | null; page: number; quote: string; exact: boolean }) => {
+    // An answer can cite passages from several papers, so a source click may need
+    // to switch the open document first. `highlightTarget` is ReadMode state and
+    // survives the switch; the viewer's jump effect retries until the new PDF's
+    // text layer has rendered, so setting it now is safe.
+    const switching = !!t.paperId && t.paperId !== paper?.id;
+    if (switching) onSelectPaper(t.paperId!);
+
+    const switched = switching
+      ? researchPapers.find((p: ResearchPaperData) => p.id === t.paperId)?.title
+      : null;
     setSourceNotice(
-      t.exact ? null : `Jumped to p.${t.page} — approximate location, exact passage not found in the PDF.`,
+      switched
+        ? `Opened “${switched}” at p.${t.page}.`
+        : t.exact
+        ? null
+        : `Jumped to p.${t.page} — approximate location, exact passage not found in the PDF.`,
     );
     setHighlightTarget({ quote: t.quote, page: t.page });
-  }, []);
+  }, [paper?.id, onSelectPaper, researchPapers]);
 
   const handleHighlightMiss = useCallback((t: { quote: string; page: number }) => {
     setSourceNotice(`Showing p.${t.page} — couldn't highlight the exact passage on this page.`);

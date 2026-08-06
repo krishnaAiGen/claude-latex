@@ -840,6 +840,8 @@ export function useWebSocket() {
         model: selectedModel,
         reasoning: useEditorStore.getState().reasoningMode,
         edit_mode: useEditorStore.getState().editMode,
+        // Reading depth: "medium" (abstracts) | "max" (deep_read bound).
+        effort: useEditorStore.getState().writingEffort,
       };
       if (collection_refs && collection_refs.length > 0) {
         // Server only needs {project_id, paper_id?}; token is for client display.
@@ -905,18 +907,20 @@ export function useWebSocket() {
   }, [connect, currentProjectId]);
 
   const sendResearchMessage = useCallback(
-    (content: string, model?: string, editorContent?: string, paperId?: string, conversationId?: string | null) => {
+    (content: string, model?: string, editorContent?: string, paperIds?: string[], conversationId?: string | null) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-      const payload: Record<string, string> = {
+      const payload: Record<string, unknown> = {
         type: "research_chat_message",
         content,
         model: model || useEditorStore.getState().selectedModel,
         data_source: useEditorStore.getState().researchDataSource,
-        // "medium" | "high" | "max" — only "max" force-binds deep_read.
+        // "medium" | "max" — "max" force-binds deep_read.
         effort: useEditorStore.getState().researchEffort,
       };
       if (editorContent) payload.editor_content = editorContent;
-      if (paperId) payload.paper_id = paperId;
+      // /papers/ selection: scopes the run to these papers and seeds their passages
+      // into the agent's first message.
+      if (paperIds?.length) payload.paper_ids = paperIds;
       // Which chat this turn belongs to. Omitted → the backend uses the project's
       // default chat, so an older client still works.
       if (conversationId) payload.conversation_id = conversationId;

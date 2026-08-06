@@ -103,7 +103,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const [skillNotice, setSkillNotice] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode,
+  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode, writingEffort, setWritingEffort,
     activeSkill, applyActiveSkill } =
     useEditorStore();
 
@@ -1084,6 +1084,18 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
                   value={reasoningMode}
                   onChange={(v) => setReasoningMode(v as "on" | "off" | "hybrid")}
                 />
+              </ConfigSection>
+              <ConfigSection label="Depth">
+                <Segmented
+                  options={[{ v: "medium", label: "Medium" }, { v: "max", label: "Max" }]}
+                  value={writingEffort}
+                  onChange={(v) => setWritingEffort(v as "medium" | "max")}
+                />
+                <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, lineHeight: 1.4 }}>
+                  {writingEffort === "max"
+                    ? "Reads inside your papers' PDFs — real method, results and numbers. Slower on first read of each paper."
+                    : "Cites from abstracts (default). Switch to Max when you need method or results detail."}
+                </div>
               </ConfigSection>
               <ConfigSection label="Insert" last>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>

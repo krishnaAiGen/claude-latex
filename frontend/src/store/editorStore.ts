@@ -342,13 +342,15 @@ interface EditorStore {
 
   // Research data source — "papers" (SS/OpenAlex/Google Scholar) or "patent" (Google Patents)
   researchDataSource: "papers" | "patent";
-  // Effort tier. Medium/High pick the search STRATEGY (ReAct vs LLMCompiler);
-  // Max additionally force-binds deep_read, which retrieves inside paper PDFs.
-  // Lower tiers still get deep_read once the chat has an indexed paper — see
-  // run_research_agent — so this only controls the first, indexing read.
-  researchEffort: "medium" | "high" | "max";
+  // Effort tier. BOTH run the same sequential ReAct loop — the tier only controls
+  // deep_read, which retrieves inside paper PDFs instead of matching abstracts.
+  // Max force-binds it; Medium gets it once the chat has an indexed paper, so the
+  // tier really only gates the first, indexing read. (A "high" tier that ran the
+  // LLMCompiler was removed: that path has no tool loop, so it silently dropped
+  // deep_read and figure generation — see run_research_agent.)
+  researchEffort: "medium" | "max";
   setResearchDataSource: (src: "papers" | "patent") => void;
-  setResearchEffort: (v: "medium" | "high" | "max") => void;
+  setResearchEffort: (v: "medium" | "max") => void;
 
   // ── AI Paraphraser (editor setting) ──────────────────────────────────────
   // Toggle arms BOTH modes: Mode 1 (on-demand selection paraphrase) shows its
@@ -368,6 +370,12 @@ interface EditorStore {
   // edits, fewer/larger Accept cards). Sent with each chat_message. Default "manual".
   editMode: "manual" | "autonomous";
   setEditMode: (m: "manual" | "autonomous") => void;
+  // Writing-mode reading depth, mirroring research: "medium" reads abstracts;
+  // "max" binds deep_read, which retrieves INSIDE paper PDFs (fetching and indexing
+  // on first touch). Every deep read costs seconds, so it's a choice, not a default.
+  // Sent with each chat_message. Persisted to localStorage.
+  writingEffort: "medium" | "max";
+  setWritingEffort: (m: "medium" | "max") => void;
   // Transient in-flight Mode 1 paraphrase, surfaced by ParaphraseReviewBanner.
   paraphrase: ParaphraseState | null;
   setParaphrase: (p: ParaphraseState | null) => void;
@@ -629,7 +637,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   appMode: "writing",
   setAppMode: (mode) => set((state) => ({
     appMode: mode,
-    selectedModel: "deepseek/deepseek-v4-flash",
+    selectedModel: "deepseek/deepseek-v4-flash-0731",
     // Switch to appropriate sidebar tab when entering review mode
     leftTab: mode === "review" ? "review-agents" : state.leftTab === "review-agents" || state.leftTab === "review-findings" || state.leftTab === "review-benchmarks" ? "files" : state.leftTab,
     reviewPhase: mode === "review" ? state.reviewPhase : "history",
@@ -855,7 +863,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   },
   setShowPushModal: (show) => set({ showPushModal: show }),
 
-  selectedModel: "deepseek/deepseek-v4-flash",
+  selectedModel: "deepseek/deepseek-v4-flash-0731",
   setSelectedModel: (model) => set({ selectedModel: model }),
 
   researchDataSource: "papers",
@@ -894,6 +902,15 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setEditMode: (m) => {
     if (typeof window !== "undefined") localStorage.setItem("editMode", m);
     set({ editMode: m });
+  },
+  // Reading depth — default "medium" (abstracts): the fast path.
+  writingEffort:
+    (typeof window !== "undefined"
+      ? (localStorage.getItem("writingEffort") as "medium" | "max" | null)
+      : null) || "medium",
+  setWritingEffort: (m) => {
+    if (typeof window !== "undefined") localStorage.setItem("writingEffort", m);
+    set({ writingEffort: m });
   },
   paraphrase: null,
   setParaphrase: (p) => set({ paraphrase: p }),
