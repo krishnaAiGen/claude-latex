@@ -1,16 +1,17 @@
 "use client";
 
 /**
- * Chat tabs for the research header.
+ * Browser-style chat tabs at the top of the research chat column.
  *
- * Lives in the shared 44px header (ResearchModeWrapper) so it is visible in every
- * submode — read, search, visualize — not just the chat pane. That header is tight, so
- * at most `INLINE_MAX` tabs render inline; the rest are reachable through "All chats".
+ * Ported from the "Chat Tabs" design: a scrollable tab row on the left, and a
+ * fixed control cluster on the right (All chats · New · settings) separated by a
+ * rule. Tabs belong to the pane they switch, so this lives at the top of the chat
+ * column rather than in the global header, where it read as app chrome.
  *
- * The strip is right-aligned in that header and owns its own controls: the tabs, an
- * "All chats" browser (every chat, searchable — not just the ones that didn't fit),
- * and New. It used to sit on the LEFT with New living over in the chat sidebar, which
- * split one concept across two corners of the screen.
+ * Each tab carries a status dot — green pulsing while that chat is streaming,
+ * grey otherwise — so a background chat still shows it is working after you switch
+ * away from it. `INLINE_MAX` caps how many render at once; the rest are reachable
+ * through the All-chats drawer, which searches every chat.
  */
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Pencil, Trash2, Library, Loader2, Plus, List, Search, X } from "lucide-react";
@@ -88,16 +89,38 @@ export default function ConversationTabs({
     }
   };
 
+  // Browser tab: rounded top corners, seam-joined to the pane below (negative
+  // bottom margin over the strip's border), active marked by a green inset rule.
   const tabStyle = (active: boolean): React.CSSProperties => ({
-    display: "flex", alignItems: "center", gap: 5,
-    padding: "3px 8px", borderRadius: 6, maxWidth: 168, flexShrink: 0,
+    flex: "none", display: "flex", alignItems: "center", gap: 7,
+    height: 30, padding: "0 6px 0 9px", maxWidth: 170,
+    borderRadius: "9px 9px 0 0", marginBottom: -1, cursor: "pointer",
     fontFamily: "var(--font-ui)", fontSize: 11.5, fontWeight: active ? 700 : 500,
     color: active ? "var(--ink)" : "var(--ink-3)",
-    background: active ? "var(--paper)" : "transparent",
-    boxShadow: active ? "var(--shadow-1)" : "none",
+    background: active ? "var(--paper)" : "var(--bg-2)",
     border: "1px solid " + (active ? "var(--rule)" : "transparent"),
-    cursor: "pointer", appearance: "none",
+    borderBottom: "none",
+    boxShadow: active ? "inset 0 2px 0 0 var(--accent)" : "none",
+    appearance: "none",
   });
+
+  // Status dot. Green + pulsing while that chat is streaming, so a background chat
+  // visibly keeps working after you switch away from it.
+  const dotStyle = (running: boolean): React.CSSProperties => ({
+    width: 6, height: 6, flex: "none", borderRadius: 99,
+    background: running ? "var(--accent-2)" : "var(--ink-4)",
+    opacity: running ? 1 : 0.55,
+    animation: running ? "pulseDot 1.2s ease-in-out infinite" : "none",
+  });
+
+  // The right-hand control cluster (All chats / New / settings) — not a tab, so it
+  // keeps square corners and sits on the strip baseline.
+  const ctrlBtn: React.CSSProperties = {
+    height: 28, padding: "0 9px", borderRadius: 8, border: "none",
+    display: "flex", alignItems: "center", gap: 6,
+    fontFamily: "var(--font-ui)", fontSize: 11.5, fontWeight: 500,
+    color: "var(--ink-2)", background: "transparent", cursor: "pointer",
+  };
 
   const rowIconBtn: React.CSSProperties = {
     display: "grid", placeItems: "center", width: 22, height: 22, borderRadius: 5,
@@ -113,7 +136,16 @@ export default function ConversationTabs({
   };
 
   return (
-    <div ref={wrapRef} style={{ display: "flex", alignItems: "center", gap: 3, minWidth: 0, position: "relative" }}>
+    <div
+      ref={wrapRef}
+      style={{
+        flex: "none", background: "var(--bg-2)", borderBottom: "1px solid var(--rule)",
+        padding: "8px 10px 0", position: "relative",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "flex-end", gap: 8 }}>
+        {/* Tabs scroll horizontally; the control cluster never does. */}
+        <div className="conv-tabstrip" style={{ flex: 1, minWidth: 0, overflowX: "auto", display: "flex", gap: 6 }}>
       {inline.map((c) => {
         const active = c.id === activeId;
         const running = runningIds.includes(c.id);
@@ -159,12 +191,36 @@ export default function ConversationTabs({
               }}
               onDoubleClick={() => { if (canEdit) { setDraft(c.title); setEditingId(c.id); } }}
             >
-              {running && <Loader2 size={9} style={{ animation: "spin .8s linear infinite", color: "var(--accent-2)", flexShrink: 0 }} />}
+              <span style={dotStyle(running)} />
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</span>
               {active && canEdit && (
                 <ChevronDown size={10} style={{ color: "var(--ink-4)", marginLeft: 1, flexShrink: 0 }} />
               )}
             </button>
+            {/* Close = delete here, because this app has no "closed but saved" state
+                for a chat — so it confirms rather than acting immediately, and it is
+                only offered on the active tab to keep a stray click from arming a
+                delete on a chat you were only passing over. */}
+            {active && canEdit && (
+              <button
+                className="conv-tab-close"
+                title="Delete this chat"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setBrowserOpen(false);
+                  setMenuFor(c.id);
+                  setConfirmDeleteFor(c.id);
+                }}
+                style={{
+                  width: 16, height: 16, flex: "none", marginLeft: -2, marginRight: 2,
+                  borderRadius: 5, border: "none", background: "transparent",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  color: "var(--ink-4)", cursor: "pointer", padding: 0, alignSelf: "center",
+                }}
+              >
+                <X size={11} />
+              </button>
+            )}
             {menuFor === c.id && (
               <div
                 className="card animate-fadeIn"
@@ -220,13 +276,17 @@ export default function ConversationTabs({
           </div>
         );
       })}
+        </div>
 
+        {/* Control cluster — pinned right, ruled off from the scrolling tabs. */}
+        <div style={{ flex: "none", display: "flex", alignItems: "center", gap: 4, padding: "0 0 6px 6px", borderLeft: "1px solid var(--rule)" }}>
       {/* All chats — EVERY chat, searchable. The old control was a "+N" that only
           listed the ones that didn't fit inline, so with four or fewer chats there
           was no way to see the set at all. */}
       <div style={{ position: "relative", flexShrink: 0 }}>
         <button
-          style={{ ...tabStyle(false), gap: 4 }}
+          className="conv-ctrl"
+          style={ctrlBtn}
           title="Browse all chats"
           onClick={() => {
             setQuery("");
@@ -238,7 +298,12 @@ export default function ConversationTabs({
         >
           <List size={11} />
           All chats
-          <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--ink-4)" }}>
+          <span style={{
+            minWidth: 16, height: 16, padding: "0 4px", borderRadius: 99,
+            background: "var(--bg-3)", color: "var(--ink-3)",
+            fontSize: 10.5, fontWeight: 600,
+            display: "flex", alignItems: "center", justifyContent: "center",
+          }}>
             {conversations.length}
           </span>
         </button>
@@ -392,13 +457,21 @@ export default function ConversationTabs({
       </div>
 
       <button
-        style={{ ...tabStyle(false), gap: 4, color: canEdit ? "var(--ink-2)" : "var(--ink-4)", cursor: canEdit ? "pointer" : "not-allowed" }}
+        className="conv-new"
+        style={{
+          ...ctrlBtn, padding: "0 11px", fontWeight: 600,
+          background: canEdit ? "var(--accent)" : "var(--bg-3)",
+          color: canEdit ? "#fff" : "var(--ink-4)",
+          cursor: canEdit ? "pointer" : "not-allowed",
+        }}
         title={canEdit ? "New chat — starts empty; you choose what to bring over" : "Collections are not available on your plan"}
         onClick={() => { if (canEdit) onNew(); }}
         disabled={!canEdit}
       >
-        <Plus size={11} /> New
+        <Plus size={12} /> New
       </button>
+        </div>
+      </div>
 
       <style>{`
         @keyframes spin { to { transform: rotate(360deg); } }
@@ -409,6 +482,12 @@ export default function ConversationTabs({
         .conv-row:focus-within .conv-row-actions { opacity: 1; }
         .conv-row:hover { background: var(--bg-3) !important; }
         .conv-row-actions button:hover { background: var(--bg-2); color: var(--ink); }
+        @keyframes pulseDot { 0%,100% { opacity:.35 } 50% { opacity:1 } }
+        /* Tabs scroll but never show a bar — the strip is only ~30px tall. */
+        .conv-tabstrip::-webkit-scrollbar { height: 0; }
+        .conv-ctrl:hover { background: var(--bg-3); color: var(--ink); }
+        .conv-new:hover { filter: brightness(.92); }
+        .conv-tab-close:hover { background: var(--bg-3); color: var(--ink); }
       `}</style>
     </div>
   );
