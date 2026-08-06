@@ -101,14 +101,26 @@ function renderHighlightedText(
   return out;
 }
 
+/** A passage to jump to, handed in when the user clicked an [Sn] from OUTSIDE
+ *  Read mode (the research-submode chat). Applied once on arrival, then cleared
+ *  by `onSourceConsumed` so re-entering Read mode later doesn't re-jump. */
+export interface IncomingSource {
+  paperId: string | null;
+  page: number;
+  quote: string;
+  exact: boolean;
+}
+
 interface Props {
   paperId: string | null;
   projectId: string;
   onBack: () => void;
   onSelectPaper: (id: string) => void;
+  incomingSource?: IncomingSource | null;
+  onSourceConsumed?: () => void;
 }
 
-export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: Props) {
+export default function ReadMode({ paperId, projectId, onBack, onSelectPaper, incomingSource, onSourceConsumed }: Props) {
   const { researchPapers, setResearchPapers, token, researchLibraryFilters, setResearchLibraryFilters, lockedPaper, setLockedPaper, addResearchChatMessage } = useEditorStore();
   // The reading queue is `researchPapers`, i.e. the active chat's collection.
   const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
@@ -292,6 +304,18 @@ export default function ReadMode({ paperId, projectId, onBack, onSelectPaper }: 
     );
     setHighlightTarget({ quote: t.quote, page: t.page });
   }, [paper?.id, onSelectPaper, researchPapers]);
+
+  // An [Sn] clicked from the research-submode chat: the wrapper switched us here
+  // and set the paper, so all that's left is the jump. Runs after `paper` has
+  // resolved, and clears itself so returning to Read mode later doesn't re-jump.
+  useEffect(() => {
+    if (!incomingSource || !paper) return;
+    handleSourceClick(incomingSource);
+    onSourceConsumed?.();
+    // handleSourceClick is stable enough for this one-shot; re-running on its
+    // identity would re-fire the jump every time the paper list changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingSource, paper?.id]);
 
   const handleHighlightMiss = useCallback((t: { quote: string; page: number }) => {
     setSourceNotice(`Showing p.${t.page} — couldn't highlight the exact passage on this page.`);
