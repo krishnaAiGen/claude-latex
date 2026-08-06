@@ -226,6 +226,7 @@ export default function ResearchModeWrapper({ projectId }: Props) {
                   column. */}
               <div style={{ height: "100%", display: "flex", flexDirection: "column", minHeight: 0, position: "relative" }}>
                 <ConversationTabs
+                  projectId={projectId}
                   conversations={conversations}
                   activeId={activeId}
                   runningIds={runningIds}
