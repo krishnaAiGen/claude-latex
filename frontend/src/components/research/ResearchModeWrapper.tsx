@@ -7,7 +7,7 @@ import { useEditorStore } from "@/store/editorStore";
 import PaperLibrary from "./PaperLibrary";
 import ResearchEditor from "./ResearchEditor";
 import ResearchChat from "./ResearchChat";
-import ReadMode from "./ReadMode";
+import ReadMode, { type IncomingSource } from "./ReadMode";
 import PaperSearchPanel from "./PaperSearchPanel";
 import PaperGraph from "./PaperGraph";
 import ConversationTabs from "./ConversationTabs";
@@ -23,6 +23,9 @@ interface Props {
 export default function ResearchModeWrapper({ projectId }: Props) {
   const [subMode, setSubMode] = useState<"research" | "search" | "read" | "visualize">("research");
   const [readingPaperId, setReadingPaperId] = useState<string | null>(null);
+  // An [Sn] clicked from the research-submode chat. Held here for the hop into Read
+  // mode, which is the only view that can actually show a passage.
+  const [pendingSource, setPendingSource] = useState<IncomingSource | null>(null);
   const [highlightPaperId, setHighlightPaperId] = useState<string | null>(null);
   const { currentProjectName, researchPapers } = useEditorStore();
   const runningIds = useEditorStore((s) => s.runningResearchConversationIds);
@@ -183,6 +186,8 @@ export default function ResearchModeWrapper({ projectId }: Props) {
             projectId={projectId}
             onBack={() => setSubMode("research")}
             onSelectPaper={(id) => setReadingPaperId(id)}
+            incomingSource={pendingSource}
+            onSourceConsumed={() => setPendingSource(null)}
           />
         </div>
       ) : subMode === "search" ? (
@@ -240,7 +245,16 @@ export default function ResearchModeWrapper({ projectId }: Props) {
                 <div style={{ flex: 1, minHeight: 0 }}>
                   <ResearchChat
                     projectId={projectId}
-                    onCitationClick={(paperId) => {
+                    // [Sn] passage anchors were dead in this submode: only ReadMode's
+                  // own ResearchChat received a handler, so a click here did nothing
+                  // and you had to already be in Read mode for it to work. Now it
+                  // takes you there — open the paper, switch view, jump to the page.
+                  onSourceClick={(t) => {
+                    if (t.paperId) setReadingPaperId(t.paperId);
+                    setPendingSource(t);
+                    setSubMode("read");
+                  }}
+                  onCitationClick={(paperId) => {
                       setHighlightPaperId(paperId);
                       // Reset after a tick so clicking the same paper again re-triggers the effect
                       setTimeout(() => setHighlightPaperId(null), 100);
