@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { Code2, MessageSquare, Sparkles, X, CornerDownRight, Wand2 } from "lucide-react";
+import { Code2, MessageSquare, Sparkles, X, CornerDownRight, Wand2, Image as ImageIcon } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { createComment } from "@/lib/api";
 import { editorViewRef } from "@/hooks/useDocument";
 import { startParaphrase } from "@/lib/paraphrase";
+import { FIGURES } from "@/lib/features";
 
 export default function SelectionToolbar() {
   const {
@@ -19,6 +20,8 @@ export default function SelectionToolbar() {
     addComment,
     setLeftTab,
     setSidebarOpen,
+    setShowFigureModal,
+    setFigureSeed,
   } = useEditorStore();
 
   const [showCommentInput, setShowCommentInput] = useState(false);
@@ -45,6 +48,12 @@ export default function SelectionToolbar() {
     setShowCommentInput(false);
     window.dispatchEvent(new CustomEvent("focus-chat", { detail: { text: selectedText } }));
   }, [selectedText]);
+
+  const handleDiagram = useCallback(() => {
+    setShowCommentInput(false);
+    setFigureSeed({ scope: "selection", selectionText: selectedText ?? undefined });
+    setShowFigureModal(true);
+  }, [selectedText, setFigureSeed, setShowFigureModal]);
 
   const handleParaphrase = useCallback(() => {
     if (!selectedText) return;
@@ -120,6 +129,11 @@ export default function SelectionToolbar() {
         <button className="btn sm" style={{ gap: 5 }} onClick={handleAskAI}>
           <Sparkles size={12} /> Ask AI
         </button>
+        {FIGURES && (
+          <button className="btn sm" style={{ gap: 5 }} onClick={handleDiagram} title="Generate a diagram from this selection">
+            <ImageIcon size={12} /> Diagram
+          </button>
+        )}
         {paraphraserEnabled && (
           <button className="btn sm" style={{ gap: 5 }} onClick={handleParaphrase} title="Paraphrase with AI">
             <Wand2 size={12} /> Paraphrase

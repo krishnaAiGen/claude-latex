@@ -33,7 +33,8 @@ from app.services.usage_tracker import (  # noqa: E402
 EXPECTED_CASES: list[tuple[str, int, int, float]] = [
     # 1000 input, 1000 output
     ("deepseek/deepseek-v3.2", 1_000_000, 1_000_000, (0.25 + 0.38) * 1000),
-    ("deepseek/deepseek-v4-pro", 1_000_000, 1_000_000, (2.0 + 8.0) * 1000),
+    # Price updated in MODEL_PRICING to (1.521, 3.042); expectation was stale.
+    ("deepseek/deepseek-v4-pro", 1_000_000, 1_000_000, (1.521 + 3.042) * 1000),
     ("anthropic/claude-sonnet-5", 1_000_000, 1_000_000, (2.0 + 10.0) * 1000),
     ("anthropic/claude-opus-4-6", 1_000_000, 1_000_000, (6.0 + 30.0) * 1000),
     ("google/gemini-3-flash-preview", 1_000_000, 1_000_000, (0.50 + 3.00) * 1000),
@@ -42,6 +43,10 @@ EXPECTED_CASES: list[tuple[str, int, int, float]] = [
     ("anthropic/claude-sonnet-5", 5_000, 1_500, (5_000 * 2.0 + 1_500 * 10.0) / 1e6 * 1000),
     ("deepseek/deepseek-v3.2", 12_000, 4_000, (12_000 * 0.25 + 4_000 * 0.38) / 1e6 * 1000),
     ("moonshotai/kimi-k2", 8_000, 2_400, (8_000 * 0.75 + 2_400 * 3.50) / 1e6 * 1000),
+    # Nano Banana image model — billed per token like everything else.
+    ("google/gemini-2.5-flash-image", 1_000_000, 1_000_000, (0.30 + 30.0) * 1000),
+    # One image ≈ 1290 output tokens → ~38.7 credits (~$0.039).
+    ("google/gemini-2.5-flash-image", 0, 1_290, (1_290 * 30.0) / 1e6 * 1000),
 ]
 
 
@@ -58,6 +63,7 @@ class TestPricingAcceptance(unittest.TestCase):
             "anthropic/claude-opus-4-6",
             "google/gemini-3-flash-preview",
             "moonshotai/kimi-k2",
+            "google/gemini-2.5-flash-image",
         }
         missing = required - set(MODEL_PRICING.keys())
         self.assertFalse(missing, f"Missing pricing for: {missing}")

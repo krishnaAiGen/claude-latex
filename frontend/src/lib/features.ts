@@ -14,3 +14,10 @@ export const SOURCE_CONTROL_ENABLED = false;
 // MUST match the backend `settings.chat_sse` flag. Driven by NEXT_PUBLIC_CHAT_SSE so
 // it can be toggled per-environment without a code change; defaults off (WS = rollback).
 export const CHAT_SSE = process.env.NEXT_PUBLIC_CHAT_SSE === "true";
+
+// FIGURES — Figure Studio (AI diagram/figure generation for writing mode). When
+// true, the Toolbar "Generate Figure" button and the SelectionToolbar "Diagram"
+// trigger render, and the backend /figures/generate endpoint is live. MUST match
+// the backend `settings.figures_enabled` flag. Driven by NEXT_PUBLIC_FIGURES so it
+// can be toggled per-environment; defaults off (ship dark until verified).
+export const FIGURES = process.env.NEXT_PUBLIC_FIGURES === "true";

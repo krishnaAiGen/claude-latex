@@ -600,6 +600,41 @@ export async function uploadFile(projectId: string, file: File, parentPath: stri
   return data.path;
 }
 
+// ── Figure Studio (AI diagram generation) ────────────────────────────────────
+
+export interface FigureGenerateBody {
+  scope: "paper" | "section" | "selection" | "freeform";
+  style: string;
+  prompt?: string;            // author notes (all scopes) / the prompt itself (freeform)
+  selection_text?: string;    // scope="selection"
+  section_name?: string;      // scope="section"
+  prev_image_base64?: string; // refine: previous image to edit
+  instruction?: string;       // refine: what to change
+}
+
+export interface FigureGenerateResult {
+  figure_id: string;
+  image_base64: string;
+  prompt_used: string;
+}
+
+// Generate (or refine) a figure. AI-billed → goes through check402 so an
+// out-of-credits owner is redirected to /billing, matching other AI endpoints.
+export async function generateFigure(
+  projectId: string,
+  body: FigureGenerateBody,
+): Promise<FigureGenerateResult> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/figures/generate`, {
+    method: "POST",
+    headers: jsonAuthHeaders(),
+    body: JSON.stringify(body),
+  });
+  check401(res);
+  await check402(res);
+  if (!res.ok) throw new Error("Figure generation failed");
+  return res.json();
+}
+
 // Collaboration APIs
 
 export async function getDraft(projectId: string): Promise<DocumentDraft> {

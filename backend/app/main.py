@@ -19,7 +19,7 @@ if settings.sentry_dsn:
         send_default_pii=True,
     )
 
-from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream, skills
+from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream, skills, figures
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
@@ -89,6 +89,7 @@ app.include_router(feedback.router, prefix="/api")
 app.include_router(payments.router, prefix="/api")
 app.include_router(support.router, prefix="/api")
 app.include_router(skills.router, prefix="/api")
+app.include_router(figures.router, prefix="/api")  # Figure Studio (gated by settings.figures_enabled)
 app.include_router(ws.router)
 
 

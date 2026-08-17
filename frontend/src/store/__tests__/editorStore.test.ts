@@ -140,6 +140,29 @@ describe("active skill selection race (stale refresh must not clobber a newer pi
   });
 });
 
+describe("Figure Studio modal state", () => {
+  it("defaults to closed with no seed", () => {
+    expect(s().showFigureModal).toBe(false);
+    expect(s().figureSeed).toBeNull();
+  });
+
+  it("setShowFigureModal toggles the modal", () => {
+    s().setShowFigureModal(true);
+    expect(s().showFigureModal).toBe(true);
+    s().setShowFigureModal(false);
+    expect(s().showFigureModal).toBe(false);
+  });
+
+  it("setFigureSeed stores the prefill (paper vs selection)", () => {
+    s().setFigureSeed({ scope: "paper" });
+    expect(s().figureSeed).toEqual({ scope: "paper" });
+    s().setFigureSeed({ scope: "selection", selectionText: "abc" });
+    expect(s().figureSeed).toEqual({ scope: "selection", selectionText: "abc" });
+    s().setFigureSeed(null);
+    expect(s().figureSeed).toBeNull();
+  });
+});
+
 describe("edit-mode + auto-accept flags (Area C)", () => {
   it("toggles editMode and persists it to localStorage", () => {
     // Default is "autonomous" (localStorage-backed); toggling writes through.

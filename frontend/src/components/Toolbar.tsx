@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale, Image as ImageIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -10,13 +10,14 @@ import { fetchPdfBlobUrl } from "@/lib/api";
 // useCompilation now sends compile_request via WS; result arrives via
 // compile_status broadcast handled in useWebSocket.ts.
 import { AVAILABLE_MODELS } from "@/lib/types";
-import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
+import { SOURCE_CONTROL_ENABLED, FIGURES } from "@/lib/features";
 import DraftStatusChip from "@/components/DraftStatusChip";
 import PeerCompileHint from "@/components/PeerCompileHint";
 import PresenceStack from "@/components/PresenceStack";
 import PushModal from "@/components/PushModal";
 import ShareModal from "@/components/ShareModal";
 import SkillsModal from "@/components/SkillsModal";
+import FigureStudioModal from "@/components/FigureStudioModal";
 import TokenUsageDropdown from "@/components/TokenUsageDropdown";
 import EditorSettingsMenu from "@/components/EditorSettingsMenu";
 import MenuBar from "@/components/MenuBar";
@@ -69,6 +70,7 @@ export default function Toolbar() {
     selectedModel, setSelectedModel, isAgentProcessing,
     myRole, showPushModal, setShowPushModal, showShareModal, setShowShareModal,
     showSkillsModal, setShowSkillsModal,
+    showFigureModal, setShowFigureModal, setFigureSeed,
     appMode, setAppMode, setReviewPhase,
   } = useEditorStore();
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
@@ -473,6 +475,21 @@ export default function Toolbar() {
           </button>
         )}
 
+        {/* Figure Studio — AI diagram generation (writing mode, AI-gated, flagged). */}
+        {FIGURES && appMode === "writing" && (
+          <button
+            type="button"
+            className="btn ghost sm"
+            disabled={!canUseAI || !currentProjectId}
+            title={!canUseAI ? aiTooltip : "Generate a figure with AI"}
+            style={{ gap: 5, opacity: canUseAI ? 1 : 0.5, cursor: canUseAI ? "pointer" : "not-allowed" }}
+            onClick={() => { setFigureSeed({ scope: "paper" }); setShowFigureModal(true); }}
+          >
+            <ImageIcon size={13} />
+            Figure
+          </button>
+        )}
+
         {appMode === "review" && (
           <button
             className="btn sm"
@@ -623,6 +640,9 @@ export default function Toolbar() {
     )}
     {showSkillsModal && (
       <SkillsModal onClose={() => setShowSkillsModal(false)} />
+    )}
+    {showFigureModal && (
+      <FigureStudioModal onClose={() => setShowFigureModal(false)} />
     )}
 
     {pdfToast && <div className="toast animate-fadeIn">{pdfToast}</div>}

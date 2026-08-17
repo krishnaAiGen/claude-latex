@@ -23,6 +23,13 @@ class Settings(BaseSettings):
     research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
     vision_model: str = "google/gemini-3-flash-preview"     # Vision-capable override when an image is attached — the cheap editor models (deepseek-v4-flash) reject image input; Gemini Flash supports both image input and tool-calling for the ReAct loop.
 
+    # Figure Studio — AI diagram generation (Paper Banana–style). A cheap text
+    # model turns paper/section text into a precise diagram spec, then the image
+    # model (Nano Banana = Gemini 2.5 Flash Image, via OpenRouter, ~$0.039/image)
+    # renders it. image_planner_model reuses the medium tier for the spec step.
+    image_model: str = "google/gemini-2.5-flash-image"       # Nano Banana — figure/diagram generation
+    image_planner_model: str = "deepseek/deepseek-v4-pro"    # text → diagram spec (medium tier)
+
     # Editor mode — udiff format with 4-tier tolerant matcher. Primary model
     # emits unified diffs; on any hunk-apply failure, the partially-applied doc
     # plus the failed hunks are sent to editor_fallback_model for regeneration
@@ -43,6 +50,11 @@ class Settings(BaseSettings):
     # the WebSocket (the legacy `chat_message` path in ws.py). Off by default so the WS
     # path remains the rollback until SSE is verified. Set CHAT_SSE=true in .env to enable.
     chat_sse: bool = False
+
+    # Figure Studio rollout — when False, the /figures/generate endpoint returns 404
+    # and the frontend hides the Generate-Figure affordances. Ship dark; flip
+    # FIGURES_ENABLED=true (+ NEXT_PUBLIC_FIGURES=true on the frontend) once verified.
+    figures_enabled: bool = False
 
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")

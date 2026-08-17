@@ -88,6 +88,14 @@ interface AuthUser {
   is_pro_tier?: boolean;    // server-computed: plan in {pro, unlimited}
 }
 
+// What the Figure Studio modal should prefill when it opens. "paper" = generate
+// from the whole document; "selection" = seeded from the current editor selection.
+export type FigureSeed = {
+  scope: "paper" | "selection";
+  selectionText?: string;
+  sectionName?: string;
+};
+
 interface EditorStore {
   // Auth
   user: AuthUser | null;
@@ -213,6 +221,13 @@ interface EditorStore {
   updateCommentResolved: (commentId: string, resolved: boolean) => void;
   setShowShareModal: (show: boolean) => void;
   setShowPushModal: (show: boolean) => void;
+
+  // Figure Studio (AI diagram generation). showFigureModal toggles the modal;
+  // figureSeed carries what to prefill (whole-paper vs the current selection).
+  showFigureModal: boolean;
+  setShowFigureModal: (show: boolean) => void;
+  figureSeed: FigureSeed | null;
+  setFigureSeed: (seed: FigureSeed | null) => void;
 
   // Writing-mode Skills. `activeSkill` is a lightweight {id,name} for the settings
   // label; the full catalog is owned by the SkillsModal. Selection is account-wide
@@ -717,6 +732,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   comments: [],
   showShareModal: false,
   showPushModal: false,
+  showFigureModal: false,
+  setShowFigureModal: (show) => set({ showFigureModal: show }),
+  figureSeed: null,
+  setFigureSeed: (seed) => set({ figureSeed: seed }),
 
   // Left sidebar
   leftTab: "files",

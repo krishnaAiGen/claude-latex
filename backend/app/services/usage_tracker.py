@@ -48,6 +48,10 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "moonshotai/kimi-k2": (0.75, 3.50),
     "moonshotai/kimi-k2.6": (0.75, 3.50),  # placeholder — confirm at OpenRouter before relying on cost telemetry
     "z-ai/glm-5.2": (0.60, 2.20),  # placeholder — confirm at OpenRouter before relying on cost telemetry
+    # Nano Banana (image generation). Billed per token like any model; each image
+    # is ~1290 output tokens → 1290 * 30.0 / 1e6 * 1000 ≈ 38.7 credits (~$0.039).
+    # Figure Studio synthesizes output_tokens=1290/image when OpenRouter omits usage.
+    "google/gemini-2.5-flash-image": (0.30, 30.0),
 }
 
 # Tiered pricing — rate changes at a per-request input-token threshold.
