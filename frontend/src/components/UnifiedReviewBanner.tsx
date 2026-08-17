@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Check, X, Sparkles, FileText, Zap } from "lucide-react";
+import { Check, X, Sparkles, FileText, Zap, Image as ImageIcon } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { sendEditDecision } from "@/hooks/useWebSocket";
@@ -21,6 +21,9 @@ export default function UnifiedReviewBanner() {
 
   if (!unifiedReview) return null;
 
+  // A generated figure is approved by LOOKING at it, not by reading a diff.
+  const isFigure = unifiedReview.tool === "generate_figure" && !!unifiedReview.previewImage;
+
   return (
     <div
       className="flex flex-col border-b"
@@ -28,9 +31,15 @@ export default function UnifiedReviewBanner() {
     >
       <div className="flex items-center justify-between px-4 py-2">
         <div className="flex items-center gap-2">
-          <Sparkles size={16} style={{ color: "var(--accent)" }} />
+          {isFigure ? (
+            <ImageIcon size={16} style={{ color: "var(--accent)" }} />
+          ) : (
+            <Sparkles size={16} style={{ color: "var(--accent)" }} />
+          )}
           <span className="text-sm font-medium" style={{ color: "var(--ink)" }}>
-            AI proposes {unifiedReview.isNew ? "a new file" : "an edit"}
+            {isFigure
+              ? "AI generated an image"
+              : `AI proposes ${unifiedReview.isNew ? "a new file" : "an edit"}`}
           </span>
           <span
             className="flex items-center gap-1 text-xs px-2 py-0.5 rounded"
@@ -38,7 +47,7 @@ export default function UnifiedReviewBanner() {
           >
             <FileText size={11} />
             {unifiedReview.filePath}
-            {unifiedReview.isNew && <span className="ml-1 opacity-75">(new)</span>}
+            {unifiedReview.isNew && !isFigure && <span className="ml-1 opacity-75">(new)</span>}
           </span>
           {unifiedReview.failedHunks ? (
             <span className="text-xs px-2 py-0.5 rounded" style={{ backgroundColor: "color-mix(in oklab, #f59e0b 20%, transparent)", color: "#b45309" }}>
@@ -49,13 +58,45 @@ export default function UnifiedReviewBanner() {
         <ReviewActions review={unifiedReview} autoAccept={autoAcceptEdits} onToggleAuto={setAutoAcceptEdits} />
       </div>
 
-      {unifiedReview.diff.length > 0 ? (
+      {isFigure ? (
+        <FigurePreview review={unifiedReview} />
+      ) : unifiedReview.diff.length > 0 ? (
         <DiffView review={unifiedReview} />
       ) : (
         <p className="px-4 pb-2 text-xs" style={{ color: "var(--ink-3)" }}>
           No line-level changes detected.
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * The approval surface for generate_figure. The image is already rendered (and
+ * already billed — it has to exist before it can be judged), so Reject means
+ * "don't save this file", not "don't spend the credits". The note says so, since
+ * a silent charge on a rejected image would read as a bug.
+ */
+function FigurePreview({ review }: { review: UnifiedReview }) {
+  return (
+    <div className="flex flex-col items-center gap-2 px-4 pb-3">
+      {/* eslint-disable-next-line @next/next/no-img-element -- a data: URL, not a
+          remote asset; next/image would need a loader and buys nothing here. */}
+      <img
+        src={review.previewImage || ""}
+        alt={review.caption || "Generated figure"}
+        className="rounded"
+        style={{ maxHeight: 260, maxWidth: "100%", objectFit: "contain", backgroundColor: "var(--bg-2)" }}
+      />
+      {review.caption ? (
+        <p className="text-xs text-center" style={{ color: "var(--ink-2)" }}>
+          {review.caption}
+        </p>
+      ) : null}
+      <p className="text-xs text-center" style={{ color: "var(--ink-3)" }}>
+        Accept to save it to {review.filePath}. The image is already generated, so
+        rejecting it discards the file, not the cost.
+      </p>
     </div>
   );
 }

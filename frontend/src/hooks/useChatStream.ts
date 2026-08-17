@@ -174,6 +174,8 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
         proposed: (data.proposed as string) || "",
         isNew: !!data.is_new,
         failedHunks: (data.failed_hunks as number) ?? null,
+        previewImage: (data.preview_image as string) ?? null,
+        caption: (data.caption as string) ?? null,
       });
       store.setAgentProcessing(false);
       break;
@@ -278,7 +280,7 @@ export async function sendChatMessageSSE(
   store.clearStreamingContent();
   seedTurnBaseline();
   try {
-    await postChatRun(projectId, content, context, model, collectionRefs, store.reasoningMode, store.editMode);
+    await postChatRun(projectId, content, context, model, collectionRefs, store.reasoningMode, store.editMode, store.writingEffort);
   } catch (e) {
     // 402 redirects inside postChatRun; other failures surface as an error bubble.
     store.setAgentProcessing(false);
@@ -414,6 +416,8 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
         // jump-to-page-and-highlight links in the reader.
         sources: Array.isArray(data.sources) ? (data.sources as never) : undefined,
         sourcePaperId: (data.source_paper_id as string) || undefined,
+        // Illustrations drawn this run; `content` references them as figure:<path>.
+        images: Array.isArray(data.images) ? (data.images as never) : undefined,
         durationMs: startedAt ? Date.now() - startedAt : undefined,
       });
       store.setResearchProcessing(false);
@@ -572,7 +576,7 @@ export function useReviewChatStream(enabled: boolean): void {
 export async function sendResearchMessageSSE(
   projectId: string,
   content: string,
-  paperId?: string | null,
+  paperIds?: string[] | null,
   conversationId?: string | null,
 ): Promise<void> {
   const store = useEditorStore.getState();
@@ -583,8 +587,11 @@ export async function sendResearchMessageSSE(
     await postResearchRun(projectId, {
       content,
       model: store.selectedModel,
-      paper_id: paperId,
+      paper_ids: paperIds?.length ? paperIds : undefined,
       data_source: store.researchDataSource,
+      // The WS path has always sent this; SSE didn't, so every SSE research turn
+      // silently ran at the default tier regardless of the selector.
+      effort: store.researchEffort,
       chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
       conversation_id: conversationId ?? null,
     });

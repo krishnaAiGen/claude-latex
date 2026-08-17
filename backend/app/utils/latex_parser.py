@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 @dataclass
 class LatexSection:
-    level: str  # "section", "subsection", "subsubsection"
+    level: str  # "section", "subsection", "subsubsection", "frame"
     title: str
     start_line: int
     end_line: int | None = None
@@ -18,17 +18,71 @@ class LatexStructure:
     document_start: int = 0
     document_end: int = 0
     sections: list[LatexSection] = field(default_factory=list)
+    # Beamer frames, kept SEPARATE from `sections` on purpose: a frame lives
+    # inside a section, so folding them into one list would make each frame
+    # close its enclosing section and corrupt every section's end_line. It
+    # would also feed frames to build_reference_map, which wants prose
+    # sections. Empty for non-beamer documents.
+    frames: list[LatexSection] = field(default_factory=list)
     packages: list[str] = field(default_factory=list)
     document_class: str = ""
+
+
+# \begin{frame}, any number of option groups, then an optional {Title}. The
+# title group is matched greedily to the final closing brace so titles that
+# themselves contain braces (\textbf{...}) survive intact.
+_FRAME_BEGIN_RE = re.compile(r"^\\begin\{frame\}((?:\[[^\]]*\])*)\s*(?:\{(.+)\})?\s*$")
+_FRAMETITLE_RE = re.compile(r"^\\frametitle\{(.+)\}\s*$")
+# One-liner frames: \frame{\titlepage}, \frame{\tableofcontents}, …
+_FRAME_SHORT_RE = re.compile(r"^\\frame\{(.+)\}\s*$")
+_UNTITLED_FRAME = "(untitled frame)"
 
 
 def parse_latex(content: str) -> LatexStructure:
     lines = content.split("\n")
     structure = LatexStructure()
     current_section: LatexSection | None = None
+    current_frame: LatexSection | None = None
 
     for i, line in enumerate(lines, 1):
         stripped = line.strip()
+
+        # ── Beamer frames ────────────────────────────────────────────────────
+        # Handled before the section rules so a \section inside a deck still
+        # closes at the right place: frames close on their own \end{frame} and
+        # never touch current_section.
+        frame_begin = _FRAME_BEGIN_RE.match(stripped)
+        if frame_begin:
+            current_frame = LatexSection(
+                level="frame",
+                title=(frame_begin.group(2) or "").strip() or _UNTITLED_FRAME,
+                start_line=i,
+            )
+            continue
+
+        if stripped == r"\end{frame}" and current_frame:
+            current_frame.end_line = i
+            structure.frames.append(current_frame)
+            current_frame = None
+            continue
+
+        # \frametitle on its own line — the common form when \begin{frame}
+        # carried no title argument.
+        if current_frame and current_frame.title == _UNTITLED_FRAME:
+            ft = _FRAMETITLE_RE.match(stripped)
+            if ft:
+                current_frame.title = ft.group(1).strip()
+                continue
+
+        # Single-line \frame{...}: opens and closes on the same line.
+        short = _FRAME_SHORT_RE.match(stripped)
+        if short and not current_frame:
+            body = short.group(1).strip()
+            title = "Title page" if r"\titlepage" in body else body
+            structure.frames.append(
+                LatexSection(level="frame", title=title, start_line=i, end_line=i)
+            )
+            continue
 
         # Document class
         dc_match = re.match(r"\\documentclass(?:\[.*?\])?\{(.+?)\}", stripped)
@@ -51,6 +105,13 @@ def parse_latex(content: str) -> LatexStructure:
                 current_section.end_line = i - 1
                 structure.sections.append(current_section)
                 current_section = None
+            # A frame left open by a missing \end{frame} (mid-edit, or a broken
+            # deck) still gets recorded rather than silently vanishing from the
+            # outline the agent reads.
+            if current_frame:
+                current_frame.end_line = i - 1
+                structure.frames.append(current_frame)
+                current_frame = None
 
         # Sections
         sec_match = re.match(
@@ -78,10 +139,23 @@ def get_structure_summary(content: str) -> str:
     lines.append(
         f"Document body: lines {structure.document_start}-{structure.document_end}"
     )
-    lines.append("Sections:")
-    for sec in structure.sections:
-        indent = "  " if sec.level == "section" else "    "
+
+    # Sections and frames are parsed into separate lists but read as one
+    # document, so interleave them by position. In a deck the frames are the
+    # unit the agent edits, and a frame sitting under \section{Results} should
+    # look like it does — nested — not like a sibling.
+    outline = sorted(
+        structure.sections + structure.frames, key=lambda s: s.start_line
+    )
+    lines.append("Frames:" if structure.frames and not structure.sections else "Sections:")
+    for item in outline:
+        if item.level == "frame":
+            indent = "    " if structure.sections else "  "
+        elif item.level == "section":
+            indent = "  "
+        else:
+            indent = "    "
         lines.append(
-            f"{indent}{sec.title} ({sec.level}, lines {sec.start_line}-{sec.end_line})"
+            f"{indent}{item.title} ({item.level}, lines {item.start_line}-{item.end_line})"
         )
     return "\n".join(lines)

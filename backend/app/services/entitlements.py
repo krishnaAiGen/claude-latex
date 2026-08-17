@@ -123,6 +123,12 @@ PAID_FEATURES: frozenset[str] = frozenset({
     "research_filters_advanced",   # Q1/A*/SJR filters
     "research_graph",              # 3D knowledge graph ("Visualize papers") — Plus+
     "voice_dictation",             # mic → speech-to-text in the chat composers — Plus+
+    "image_generation",            # AI-generated figures/illustrations — Plus+.
+                                   # A feature flag rather than a MODEL_MIN_TIER entry:
+                                   # the image model is never user-selectable, and
+                                   # gate_model DOWNGRADES an over-tier request, which
+                                   # would silently swap in a text model that cannot
+                                   # draw. The tool is simply not bound below Plus.
     "fix_all_comments_ai",
     "selection_toolbar_ai",
     "version_history",
@@ -165,7 +171,7 @@ def has_feature(plan: str, feature: str) -> bool:
 # all legitimately use Sonnet regardless of the caller's plan). Gating internals
 # would break Free/Plus reviews and editor retries.
 #
-# Tiers (pricing page): DeepSeek V4 Flash = all; mid-tier (V4 Pro, Gemini Flash,
+# Tiers (pricing page): DeepSeek V4 Flash 0731 = all; mid-tier (Gemini Flash,
 # Kimi) = Plus+; Claude Sonnet 5 = Pro-only.
 _TIER_RANK: dict[str, int] = {"free": 0, "plus": 1, "pro": 2, "unlimited": 3}
 
@@ -173,9 +179,8 @@ _TIER_RANK: dict[str, int] = {"free": 0, "plus": 1, "pro": 2, "unlimited": 3}
 # (config.py / OpenRouter); both spellings are mapped so the gate can't be
 # bypassed by spelling.
 MODEL_MIN_TIER: dict[str, str] = {
-    "deepseek/deepseek-v4-flash": "free",
+    "deepseek/deepseek-v4-flash-0731": "free",
     "openai/gpt-4.1-nano": "free",
-    "deepseek/deepseek-v4-pro": "plus",
     "google/gemini-3-flash-preview": "plus",
     "moonshotai/kimi-k2.6": "plus",
     "z-ai/glm-5.2": "plus",
@@ -188,8 +193,8 @@ _DEFAULT_MODEL_MIN_TIER = "plus"
 # Best user-selectable model each tier may use. A disallowed request is
 # downgraded to this rather than hard-erroring mid-chat.
 _BEST_MODEL_BY_TIER: dict[str, str] = {
-    "free": "deepseek/deepseek-v4-flash",
-    "plus": "deepseek/deepseek-v4-pro",
+    "free": "deepseek/deepseek-v4-flash-0731",
+    "plus": "deepseek/deepseek-v4-flash-0731",
     "pro": "anthropic/claude-sonnet-5",
     "unlimited": "anthropic/claude-sonnet-5",
 }

@@ -18,10 +18,10 @@ class Settings(BaseSettings):
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     # Model tiers — light (router/keywords) < medium (review, chat) < heavy (LaTeX edits, research_agent fallback)
     heavy_model: str = "anthropic/claude-sonnet-5"       # Chat agent default — Sonnet 5. Editor mode now uses `editor_model` (cheap-first) with Sonnet 5 as the apply-failure fallback; tolerant udiff matcher absorbs the whitespace drift that broke the prior Gemini 3.5 Flash attempt.
-    medium_model: str = "deepseek/deepseek-v4-pro"         # Review specialists, chat answer — was DeepSeek V3.2
+    medium_model: str = "deepseek/deepseek-v4-flash-0731"         # Review specialists, chat answer — was DeepSeek V3.2
     synth_model: str = "moonshotai/kimi-k2.6"              # Cheap long-form synthesis (Q&A route once router lands)
     research_tool_model: str = "google/gemini-3-flash-preview"  # research_agent ReAct loop default — Gemini Flash for speed (V4 Pro / Sonnet remain one-click swaps in UI)
-    vision_model: str = "google/gemini-3-flash-preview"     # Vision-capable override when an image is attached — the cheap editor models (deepseek-v4-flash) reject image input; Gemini Flash supports both image input and tool-calling for the ReAct loop.
+    vision_model: str = "google/gemini-3-flash-preview"     # Vision-capable override when an image is attached — the cheap editor models (deepseek-v4-flash-0731) reject image input; Gemini Flash supports both image input and tool-calling for the ReAct loop.
 
     # Figure Studio — AI diagram generation (Paper Banana–style). A cheap text
     # model turns paper/section text into a precise diagram spec, then the image
@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     # emits unified diffs; on any hunk-apply failure, the partially-applied doc
     # plus the failed hunks are sent to editor_fallback_model for regeneration
     # against the current state (Strategy 2 per-hunk fallback).
-    editor_model: str = "deepseek/deepseek-v4-flash"        # cheap-first editing; falls back to editor_fallback_model (Sonnet) on hunk apply failure
+    editor_model: str = "deepseek/deepseek-v4-flash-0731"        # cheap-first editing; falls back to editor_fallback_model (Sonnet) on hunk apply failure
     editor_fallback_model: str = "anthropic/claude-sonnet-5"  # Sonnet retry when the udiff cascade refuses one or more hunks
 
     # Unified editor agent — single Claude-Code-style ReAct loop where every
@@ -143,15 +143,15 @@ class Settings(BaseSettings):
     trust_proxy_headers: bool = True
 
     # Review pipeline — model assignments per role
-    agent_model: str = "deepseek/deepseek-v4-flash"      # 4 specialist agents (novelty, soundness, rigor, clarity) — V4 Flash (was V4 Pro)
+    agent_model: str = "deepseek/deepseek-v4-flash-0731"      # 4 specialist agents (novelty, soundness, rigor, clarity) — V4 Flash (was V4 Pro)
     dedup_model: str = "anthropic/claude-sonnet-5"      # Deduplication of findings across agents (reliable JSON, ~30-45s)
     meta_model: str = "anthropic/claude-sonnet-5"        # Meta-reviewer synthesis + score calibrator
-    light_model: str = "deepseek/deepseek-v4-flash"        # Benchmark filtering, keywords, digest (cheap calls) — V4 Flash (was Gemini 3 Flash)
+    light_model: str = "deepseek/deepseek-v4-flash-0731"        # Benchmark filtering, keywords, digest (cheap calls) — V4 Flash (was Gemini 3 Flash)
     fallback_model: str = "anthropic/claude-sonnet-5"    # Retry on any model failure
 
     # Review chatbot — model assignments
-    chat_router_model: str = "deepseek/deepseek-v4-flash"      # Query classifier (general vs review) — V4 Flash (was Gemini 3 Flash)
-    chat_answer_model: str = "deepseek/deepseek-v4-flash"      # Chat response generation — V4 Flash (was V4 Pro)
+    chat_router_model: str = "deepseek/deepseek-v4-flash-0731"      # Query classifier (general vs review) — V4 Flash (was Gemini 3 Flash)
+    chat_answer_model: str = "deepseek/deepseek-v4-flash-0731"      # Chat response generation — V4 Flash (was V4 Pro)
     # Single master switch for verbose file logging across ALL agent pipelines
     # (editor, tool-agent, research, review, review-chat). DEBUG_LOG=true writes
     # detailed per-run logs under backend/logs/* — tool calls, prompts sent,
@@ -274,6 +274,70 @@ class Settings(BaseSettings):
     # is a ceiling on that subset, not a target.
     research_answer_passthrough: int = 5    # ≤ this many → send all, skip the filter (>5 can carry noise)
     research_answer_title_limit: int = 250  # cap titles shown to the filter (cosine-prefilter beyond this)
+
+    # ── deep_read: retrieval INSIDE papers, for agents ───────────────────────
+    # Questions × papers multiplies retrievals, so the budget is a three-tier
+    # cascade that mirrors the retrieval loop itself:
+    #
+    #   per (paper × question)  → how deep one retrieval goes
+    #   per paper               → so one paper can't eat a whole multi-paper read
+    #   per call                → scales with paper count, not a flat constant
+    #   per turn                → total across EVERY deep_read call in one turn
+    #
+    # The per-turn tier is the structural one. A ReAct loop re-sends the whole
+    # message list on every LLM call, and nothing trims history, so N reads cost
+    # N(N+1)/2 × payload in cumulative input tokens. Bounding total retrieved
+    # content per turn turns that back into N × budget — linear, not quadratic.
+    # (Measured: 10 reads at the old caps ≈ 410k input tokens; 40 reads ≈ 5.3M.)
+    deep_read_max_questions: int = 5
+    deep_read_max_papers: int = 5          # papers deep-read in one tool call
+    deep_read_chunks_per_query: int = 3    # retrieval depth per (paper × question)
+    deep_read_chunks_per_paper: int = 8    # cap per paper, summed across its questions
+    deep_read_max_chunks: int = 24         # hard ceiling; effective = per_paper × papers
+    deep_read_chunk_chars: int = 2400      # per-chunk truncation (~375 words)
+    # Measured with tiktoken: one chunk serializes to ~2710 chars ≈ 531 tokens, so
+    # this is ~50k tokens ≈ 11-12 papers read end to end — a real literature review,
+    # where 60k chars allowed only 3 papers and a single 5-paper call consumed 96%
+    # of the turn. Charged against the SERIALIZED chunk, not just its text, so the
+    # number means what it says (metadata is ~11% of a chunk and used to ride free).
+    deep_read_turn_char_budget: int = 250000
+    # No single call may take more than this share of what's LEFT, so an early
+    # broad read cannot starve the follow-ups. Decays naturally (40% of the
+    # remainder each time) and is floored at one paper, so a late call is never
+    # too small to be worth making.
+    deep_read_call_budget_fraction: float = 0.4
+
+    # Chat attachments — how much extracted PDF text reaches the model. Was an
+    # inline 8000 in three nodes, which kept ~9% of a real 88k-char paper and made
+    # "draft from this paper" / "turn this paper into slides" quietly impossible.
+    # ~80k chars ≈ 20k tokens: a whole single paper for most models, and only paid
+    # on turns that actually carry a PDF.
+    attachment_pdf_max_chars: int = 80000
+
+    # Image generation — text→image, the mirror of `vision_model` above (which is
+    # image→text and CANNOT produce pictures). Reached over the normal OpenRouter
+    # chat/completions endpoint with `modalities: ["image", "text"]`; the PNG comes
+    # back as a data URL on `choices[0].message.images[]`, not in `content`.
+    # Billing note: a 1024×1024 render costs ~1290 output tokens ≈ $0.039, so this
+    # is ~40× a normal chat turn — hence the approval gate and the concurrency cap.
+    image_model: str = "google/gemini-2.5-flash-image"
+    image_gen_timeout_seconds: int = 120   # renders routinely take 10-30s
+    image_gen_max_concurrency: int = 2     # cost + rate-limit guard, per process
+    image_gen_max_bytes: int = 12 * 1024 * 1024  # sanity ceiling on a decoded render
+    # Renders one TURN may spend, per mode. The concurrency cap above bounds how many
+    # run at once, not how many a turn asks for — a loop that keeps deciding another
+    # figure would help has no other stop. deep_read is bounded by a four-tier budget
+    # cascade for the same reason; this is the equivalent for images.
+    image_gen_max_per_turn: int = 5
+
+    # Firecrawl — page scraping. Google Patents results from SerpAPI carry only a
+    # truncated snippet, so the full abstract is read off the patent page itself.
+    # Unset key → the fetch tool reports "not configured" instead of failing a run.
+    firecrawl_api_key: str = ""
+    firecrawl_base_url: str = "https://api.firecrawl.dev/v2"
+    firecrawl_timeout_ms: int = 30000     # per-page scrape budget sent to Firecrawl
+    firecrawl_max_concurrency: int = 4    # parallel scrapes (credit + rate-limit guard)
+    firecrawl_max_age_ms: int = 604800000  # serve a ≤7-day cached page — patents never change
 
     # Benchmark retrieval
     scholar_serp_api_key: str = ""       # SerpAPI key for Google Scholar

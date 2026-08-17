@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage
 from sqlalchemy import select
 
 import app.agent.graph as agent_module
+from app.agent.attachments import prepare_attachments
 from app.agent.utils import extract_chunk_text
 from app.db import AsyncSessionLocal
 from app.models.user import Project
@@ -29,6 +30,7 @@ from app.services.collab_session import (
     COLLAB_KINDS,
 )
 from app.services.collaboration import get_member_role
+from app.services.deep_read import reset_turn_budget
 from app.services.diff import compute_diff
 from app.utils.slug import slugify
 from app.config import settings
@@ -86,9 +88,13 @@ _NODE_STATUS_NAMES = {
     "answer_question", "tool_agent", "editor_agent",
 }
 # Keys forwarded from an interrupt() payload to the frontend edit_review card.
+# Whitelist, not a passthrough — a key missing here is silently dropped.
+# preview_image/caption carry a generate_figure render (a data: URL) so the user
+# approves the actual picture rather than a filename.
 _REVIEW_FIELDS = (
     "edit_id", "tool", "file_path", "udiff", "diff",
     "original", "proposed", "is_new", "failed_hunks",
+    "preview_image", "caption",
 )
 
 
@@ -1090,6 +1096,22 @@ async def websocket_endpoint(
             # thread_id below. Setting them to None would overwrite the checkpoint
             # because only `messages` has a reducer in AgentState — every other
             # field uses the default LastValue reducer.
+            # Turn start is the only boundary EVERY turn crosses. approval's
+            # clear_resolved() also resets this, but it only runs when the turn
+            # reached editor_agent — a turn routed to answer_question/modify_latex
+            # would otherwise leak its spend forward and drain the project's budget.
+            # Resumes don't come through here (they use the edit_decision handler),
+            # so this stays once-per-turn rather than once-per-approval.
+            reset_turn_budget(project_id)
+
+            # Retrieve inside any ingested PDF attachment ONCE, here, against what
+            # the user actually asked. Every node then reads passages out of
+            # checkpointed state, so the single-shot nodes benefit without needing
+            # deep_read bound, and interrupt resumes replay identical prompts.
+            prepared_attachments = await prepare_attachments(
+                context.get("attachments"), content, budget_key=project_id,
+            )
+
             initial_state: dict = {
                 # Per-turn inputs (must update each turn)
                 "messages": [HumanMessage(content=content)],
@@ -1109,8 +1131,12 @@ async def websocket_endpoint(
                 "model": model,
                 # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
                 "edit_mode": data.get("edit_mode") or "manual",
+                # Reading depth: "medium" (abstracts) | "max" (deep_read bound).
+                "effort": data.get("effort") or "medium",
                 "reasoning": data.get("reasoning") or "hybrid",
-                "attachments": context.get("attachments") or None,
+                "attachments": prepared_attachments,
+                # Plan gate for generate_figure, resolved here (the node has no DB).
+                "can_generate_images": entitlements.has_feature(caller_plan, "image_generation"),
                 "tool_shortcut": tool_shortcut,
                 "collection_refs": collection_refs,
                 # Per-turn ephemerals — legitimately reset each turn (pipeline outputs)
@@ -1655,188 +1681,14 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
 
 # ── Research Chat Handler ────────────────────────────────────────────────────
 
-async def _handle_paper_chat(ws: WebSocket, data: dict, project_id: str, paper_id: str, caller_plan: str = "free", user_id: str | None = None, billed_uid: str | None = None) -> None:
-    """Answer a question about a specific paper using abstract or RAG.
-
-    `user_id`/`billed_uid` are supplied by the gated caller so the LLM call is
-    billed (to the project owner). They were absent in the original — leaving
-    these calls unbilled — which is why the caller now passes them.
-    """
-    from app.services.paper_indexer import (
-        get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts,
-        build_answer_sources,
-    )
-    from app.models.research import ResearchPaper
-    from app.services.s3_store import get_s3
-    from app.config import settings
-    from openai import AsyncOpenAI
-
-    question = data.get("content", "").strip()
-    # Gate the user-selected model to the caller's plan; fall back to the
-    # internal default (meta_model) when no/disallowed model was requested.
-    model = entitlements.gate_model(caller_plan, data.get("model")) or settings.meta_model
-
-    async with AsyncSessionLocal() as db:
-        paper = await db.get(ResearchPaper, paper_id)
-        if not paper or str(paper.project_id) != project_id:
-            await ws.send_text(json.dumps({"type": "error", "message": "Paper not found"}))
-            return
-
-        async def step(label: str, message: str, color: str = "var(--accent-2)") -> None:
-            await ws.send_text(json.dumps({"type": "tool_status", "step": label, "message": message, "color": color}))
-
-        async def stream_answer(messages: list) -> str:
-            from app.services.openrouter_extras import openrouter_extra_body
-            from app.services.usage_tracker import record_usage
-            client = AsyncOpenAI(api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url)
-            full = ""
-            # Track sizes for the estimation fallback if the provider never sends
-            # a final usage event (e.g. client disconnects mid-stream).
-            prompt_chars = sum(
-                len(m.get("content", "")) for m in messages
-                if isinstance(m, dict) and isinstance(m.get("content"), str)
-            )
-            output_chars = 0
-            usage_obj = None
-            extras = openrouter_extra_body(model)
-            create_kwargs: dict = {
-                "model": model,
-                "messages": messages,
-                "stream": True,
-                "max_tokens": settings.research_max_tokens,
-                "stream_options": {"include_usage": True},
-            }
-            if extras:
-                create_kwargs["extra_body"] = extras
-            try:
-                stream = await client.chat.completions.create(**create_kwargs)
-                async for chunk in stream:
-                    # OpenRouter emits a final chunk with choices=[] carrying usage.
-                    if getattr(chunk, "usage", None) is not None:
-                        usage_obj = chunk.usage
-                    delta = chunk.choices[0].delta.content if chunk.choices else None
-                    if delta:
-                        full += delta
-                        output_chars += len(delta)
-                        await ws.send_text(json.dumps({"type": "agent_message_delta", "content": delta}))
-            finally:
-                # Always bill the call so an exhausted user can't keep chatting for
-                # free. Prefer the provider's exact usage; fall back to a chars/4
-                # estimate when it's missing.
-                if usage_obj is not None:
-                    input_tokens = getattr(usage_obj, "prompt_tokens", 0) or 0
-                    output_tokens = getattr(usage_obj, "completion_tokens", 0) or 0
-                else:
-                    input_tokens = max(1, prompt_chars // 4)
-                    output_tokens = (output_chars // 4) if output_chars else 0
-                try:
-                    await record_usage(
-                        user_id, project_id, "research", "paper_chat",
-                        model, input_tokens, output_tokens, billed_user_id=billed_uid,
-                    )
-                except Exception as bill_err:
-                    sentry_sdk.capture_exception(bill_err)
-                    print(f"[paper-chat] usage bill failed: {bill_err}")
-            return full
-
-        await step("Paper context", f"Loading: {paper.title[:60]}", "var(--accent-2)")
-
-        # Citation anchors for the answer's [Sn] markers — only the RAG branch below
-        # produces them (the abstract-only path has no passages to point at).
-        sources: list[dict] = []
-
-        if not paper.has_pdf:
-            # ── No PDF: answer from abstract ─────────────────────────────────
-            await step("Abstract only", "No PDF — answering from abstract", "var(--warn)")
-            context = f"[ABSTRACT]\n{paper.abstract}" if paper.abstract else "No abstract available for this paper."
-            messages = [
-                {"role": "system", "content": (
-                    "You are a research assistant. Answer using the provided paper abstract. "
-                    "If the abstract lacks enough detail, say so clearly. "
-                    "For math, use $...$ for inline and $$...$$ for display equations — never "
-                    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
-                )},
-                {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
-            ]
-            full = await stream_answer(messages)
-
-        else:
-            # ── PDF available: RAG ────────────────────────────────────────────
-            needs_index = not paper.sections_json
-            if needs_index:
-                await step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
-
-            s3 = get_s3()
-            pdf_bytes = s3.get_object(
-                Bucket=settings.s3_bucket, Key=f"research/pdfs/{paper_id}.pdf"
-            )["Body"].read()
-            payload = await get_or_build_sections(paper, pdf_bytes, db)
-
-            if needs_index:
-                await step("Indexed", f"{payload.get('chunk_count', 0)} sections extracted", "var(--ok)")
-
-            await step("Embedding question", "Computing semantic vector…", "var(--accent-2)")
-            q_vec = (await _embed_texts([question]))[0]
-
-            rerank_on = settings.rerank_enabled and bool(settings.rerank_api_key)
-            candidate_k = settings.rerank_candidates if rerank_on else 3
-            await step("Retrieving context", "Hybrid cosine + BM25 search…", "var(--accent-2)")
-            pinned, candidates = await asyncio.to_thread(
-                retrieve_sections, payload, q_vec, question, None, candidate_k
-            )
-            print(f"[paper-chat] path=chat rerank_enabled={settings.rerank_enabled} key_set={bool(settings.rerank_api_key)} candidate_k={candidate_k} pinned={len(pinned)} candidates={len(candidates)}")
-            if rerank_on and candidates:
-                await step("Reranking", f"Scoring {len(candidates)} passages with cross-encoder…", "var(--accent-2)")
-                try:
-                    candidates = await rerank_chunks(question, candidates, settings.rerank_top_k)
-                except Exception as rr_err:
-                    print(f"[paper-chat] rerank failed, using hybrid order: {rr_err}")
-                    candidates = candidates[: settings.rerank_top_k]
-            sections = pinned + candidates
-            print(f"[paper-chat] final context chunks={len(sections)} (pinned={len(pinned)} + selected={len(candidates)})")
-            names = ", ".join(s["name"] for s in sections) or "none"
-            await step("Context ready", f"Using: {names}", "var(--ok)")
-
-            # Number the passages so the answer can cite them as [S1], [S2], … and the
-            # client can turn each marker into a jump-to-page-and-highlight click.
-            # Mirrors the /ask endpoint (research.ask_paper) — both paths reach the same
-            # retrieval, so both must label passages the same way.
-            chunks_by_n = {i: s for i, s in enumerate(sections, 1)}
-            context = "\n\n---\n\n".join(
-                f"[S{i} · {s['name'].upper()}]\n{s['text']}" for i, s in chunks_by_n.items()
-            )
-            messages = [
-                {"role": "system", "content": (
-                    "You are a research assistant. Answer using ONLY the provided paper context. "
-                    "Each context passage is labelled [S1], [S2], … — cite the passage you drew "
-                    "from by putting its marker inline right after the claim it supports, e.g. "
-                    "\"the model was trained on 8 GPUs [S2].\" Cite every substantive claim, use "
-                    "the marker EXACTLY as given (square brackets, no spaces), and place several "
-                    "together as [S1][S3] when a sentence draws on more than one. Never invent a "
-                    "marker number that isn't in the context. "
-                    "If the answer isn't in the context, say so. "
-                    "For math, use $...$ for inline and $$...$$ for display equations — never "
-                    "use \\(...\\) or \\[...\\] (the chat renderer only parses dollar delimiters)."
-                )},
-                {"role": "user", "content": f"Paper: {paper.title}\n\nContext:\n{context}\n\nQuestion: {question}"},
-            ]
-            full = await stream_answer(messages)
-
-            # Resolve the markers the answer actually used into {page, quote} targets.
-            # Never fatal: on failure the markers just stay plain text.
-            try:
-                sources = await asyncio.to_thread(
-                    build_answer_sources, pdf_bytes, chunks_by_n, full
-                )
-            except Exception as anchor_err:
-                print(f"[paper-chat] anchor resolution failed: {anchor_err!r}")
-                sources = []
-
-        payload_out: dict = {"type": "research_chat_response", "message": full}
-        if sources:
-            payload_out["sources"] = sources
-            payload_out["source_paper_id"] = paper_id
-        await ws.send_text(json.dumps(payload_out))
+# NOTE: `_handle_paper_chat` lived here until selections became SCOPE rather than
+# ROUTE. It answered questions about exactly one paper with a single streamed
+# completion and no tools — which is why a figure could never be drawn there, and
+# why asking across several papers was impossible. `run_research_agent` now covers
+# that case: the selection scopes the collection and its passages are pre-fetched
+# into the opening message, so one paper costs roughly what the old path cost.
+# Its [Sn] jump-to-page anchors are NOT yet reproduced in the loop (see
+# build_answer_sources, still used by the Ask-with-AI endpoint in research.py).
 
 
 async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project_id: str, caller_plan: str = "free") -> None:
@@ -1860,30 +1712,21 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     except json.JSONDecodeError:
         chat_history = None
 
-    # Route to paper-specific handler if paper_id is present. This path used to
-    # return BEFORE the quota check below, so an exhausted user could chat with
-    # papers for free (and the calls weren't even billed). Gate it with its own
-    # reservation here, bill the project owner, and release in the finally.
-    paper_id = data.get("paper_id")
-    if paper_id:
-        allowed, _, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
-        if not allowed:
-            if reason == "owner_not_paid":
-                code, msg = "owner_no_credits", "Project owner is out of credits — they need to top up. Research AI is paused."
-            elif reason == "no_coupon":
-                code, msg = "out_of_credits", "You're out of credits. Redeem a coupon or pick a plan to keep using research."
-            else:
-                code, msg = "out_of_credits", "You've used all your credits. Top up or enter a new coupon code to continue."
-            await ws.send_text(json.dumps({"type": "error", "code": code, "reason": reason, "message": msg}))
-            return
-        usage_user_id_ctx.set(user_id)
-        usage_project_id_ctx.set(project_id)
-        usage_billed_user_id_ctx.set(billed_uid)
-        try:
-            await _handle_paper_chat(ws, data, project_id, paper_id, caller_plan, user_id, billed_uid)
-        finally:
-            await void_reservation(reservation_id)
-        return
+    # Papers the user picked with /papers/ this turn. `paper_ids` is the current
+    # field; `paper_id` is the single-paper form older clients send.
+    #
+    # These used to ROUTE: one paper went to a separate tool-less handler, which is
+    # why "explain this paper with a figure" could never draw one and why asking
+    # across several papers was impossible. Now they SCOPE instead — every selection
+    # runs the normal loop, restricted to the chosen papers, with their passages
+    # pre-fetched into the opening message so one paper costs what it used to.
+    raw_ids = data.get("paper_ids")
+    if not isinstance(raw_ids, list):
+        raw_ids = []
+    single = data.get("paper_id")
+    if single and single not in raw_ids:
+        raw_ids = [*raw_ids, single]
+    paper_ids = [str(p) for p in raw_ids if p]
 
     if not content:
         return
@@ -1904,6 +1747,14 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             # Data source: "papers" (default) or "patent" (Google Patents).
             data_source=data.get("data_source"),
             conversation_id=conversation_id,
+            # Effort tier: "medium" | "high" | "max". Only "max" force-binds
+            # deep_read; lower tiers get it when the chat already has an indexed
+            # paper (see run_research_agent).
+            effort=data.get("effort"),
+            # Plan gate for generate_illustration — the agent has no user row.
+            can_generate_images=entitlements.has_feature(caller_plan, "image_generation"),
+            # /papers/ selection — scopes the run and seeds the opening message.
+            paper_ids=paper_ids,
         ),
         log_label=f"Query: {content[:100]}",
         conversation_id=conversation_id,
@@ -2228,6 +2079,13 @@ async def _spawn_research_task(
                 # number→paper_id map so the client resolves [n] citations to the
                 # exact paper instead of fuzzy-matching author+year.
                 "citations": result.get("citations", []),
+                # [{path, caption}] for illustrations drawn this run. The answer's
+                # markdown references them as `figure:<path>`; the client resolves
+                # each through an authenticated blob fetch.
+                "images": result.get("images", []),
+                # [Sn] passage anchors, each with its own paper_id so a click opens
+                # the right PDF at the right page.
+                "sources": result.get("sources", []),
             }))
             print(f"[research-chat] Response: {len(result.get('response_message', ''))} chars")
             # Background prune AFTER the answer is sent — zero added latency. Drops

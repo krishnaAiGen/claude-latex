@@ -387,6 +387,12 @@ async def get_or_build_sections(paper: ResearchPaper, pdf_bytes: bytes, db: Asyn
     logger.info("Indexing paper %s — extracting sections, chunking and embedding", paper.id)
     # PyMuPDF parsing is CPU-bound — run it off the event loop.
     sections = await asyncio.to_thread(_extract_sections, pdf_bytes)
+    return await _index_sections(paper, sections, db)
+
+
+async def _index_sections(paper: ResearchPaper, sections: list[dict], db: AsyncSession) -> dict:
+    """Chunk → embed → BM25 → persist. The half of indexing that doesn't care
+    where the sections came from (PDF pages or scraped markdown)."""
     chunks = _sections_to_chunks(sections, settings.chunk_max_chars, settings.chunk_overlap_chars)
 
     if chunks:
@@ -411,6 +417,58 @@ async def get_or_build_sections(paper: ResearchPaper, pdf_bytes: bytes, db: Asyn
 
     logger.info("Indexed %d chunks for paper %s", len(chunks), paper.id)
     return payload
+
+
+# Headings in stored full_text ("## Abstract"), written by services.firecrawl.
+_MD_SECTION_RE = re.compile(r"^\s{0,3}#{1,6}\s*(.+?)\s*#*\s*$")
+
+
+def _sections_from_markdown(text: str) -> list[dict]:
+    """Split stored full_text into indexer sections.
+
+    Page numbers are meaningless for a scraped document, so every section is
+    pinned to page 0 — the same "page 0 = not a PDF page" convention Read Mode
+    already uses for abstract highlights.
+    """
+    sections: list[dict] = []
+    name: str | None = None
+    body: list[str] = []
+
+    def _flush():
+        if name and (joined := "\n".join(body).strip()):
+            sections.append({"name": name, "text": joined, "page_start": 0, "page_end": 0})
+
+    for line in text.split("\n"):
+        m = _MD_SECTION_RE.match(line)
+        if m:
+            _flush()
+            name, body = m.group(1).strip(), []
+        else:
+            body.append(line)
+    _flush()
+
+    if not sections and text.strip():
+        # No headings at all — index it as one unnamed block rather than nothing.
+        sections = [{"name": "Text", "text": text.strip(), "page_start": 0, "page_end": 0}]
+    return sections
+
+
+async def get_or_build_text_sections(paper: ResearchPaper, text: str, db: AsyncSession) -> dict:
+    """`get_or_build_sections` for sources with no PDF — patents scraped into
+    ``research_papers.full_text``. Same payload shape, same cache-invalidation
+    rules, so retrieval and reranking are untouched."""
+    if paper.sections_json:
+        cached = json.loads(paper.sections_json)
+        if cached.get("index_version") == INDEX_VERSION and cached.get("embed_model") == settings.embed_model:
+            return cached
+        logger.info(
+            "Re-indexing text paper %s — stale payload (index_version=%s embed_model=%s)",
+            paper.id, cached.get("index_version"), cached.get("embed_model"),
+        )
+
+    logger.info("Indexing paper %s from stored text (%d chars)", paper.id, len(text or ""))
+    sections = _sections_from_markdown(text or "")
+    return await _index_sections(paper, sections, db)
 
 
 def retrieve_sections(

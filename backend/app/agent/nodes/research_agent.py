@@ -51,7 +51,7 @@ from app.agent.nodes.research_planner import (
     render_objective_for_loop,
     render_spec_for_synthesis,
 )
-from sqlalchemy import select, func, delete, text, update, bindparam, true as sa_true
+from sqlalchemy import select, func, delete, text, update, bindparam, and_, true as sa_true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import undefer
 from app.agent.utils import extract_chunk_text
@@ -74,11 +74,25 @@ _current_project_id_ctx: ContextVar[str] = ContextVar("research_project_id", def
 # `run_key`. Empty string means "pre-conversations caller", which degrades to the old
 # project-only key rather than crashing.
 _current_conversation_id_ctx: ContextVar[str] = ContextVar("research_conversation_id", default="")
+# Papers the user EXPLICITLY selected this turn via /papers/ (UUIDs). Empty list =
+# no selection = the whole chat collection, which is the normal case. When set, it
+# narrows `_conv_filter()` — see there for why scoping and "let the model decide"
+# are complementary rather than alternatives.
+_selected_paper_ids_ctx: ContextVar[list] = ContextVar("research_selected_papers", default=[])
 _rlog_ctx: ContextVar[ResearchLogger | None] = ContextVar("research_rlog", default=None)
 # Data source for the run: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
 # (Google Patents). Set once per run in run_research_agent; read in _run_search_task
 # to route the search. A ContextVar so concurrent users' runs stay isolated.
 _data_source_ctx: ContextVar[str] = ContextVar("research_data_source", default="papers")
+
+
+def _noun(n: int = 2) -> str:
+    """User-facing noun for what this run collects — "patent(s)" in patent mode,
+    "paper(s)" otherwise. Streaming status text only; DB columns, tool schemas and
+    model-facing wording stay "paper" everywhere."""
+    base = "patent" if _data_source_ctx.get() == "patent" else "paper"
+    return base if n == 1 else base + "s"
+
 
 import asyncio as _asyncio
 
@@ -101,9 +115,19 @@ def run_key(project_id: str | None, conversation_id: str | None) -> str:
 
 
 def _conv_filter():
-    """SQL predicate restricting a ResearchPaper query to the ACTIVE chat's papers.
+    """SQL predicate restricting a ResearchPaper query to what THIS turn may see.
 
-    Returns `true()` when the run has no conversation (a pre-conversations caller), so
+    Two independent narrowings, ANDed:
+
+    * the ACTIVE chat's papers (a project holds many conversations), and
+    * the papers the user EXPLICITLY selected this turn via /papers/, if any.
+
+    The selection narrowing is what makes "explain these three papers" honest. The
+    model still decides which of the selected papers to read and how deeply — but it
+    cannot reach past them and answer out of the other 200 papers in the collection,
+    which would look like an answer about the user's selection and not be one.
+
+    Returns `true()` when neither narrowing applies (a pre-conversations caller), so
     the query keeps its old whole-project behaviour instead of erroring or silently
     returning nothing.
 
@@ -111,14 +135,37 @@ def _conv_filter():
     embedding warm-up (both target explicit ids), and the title→id resolution in
     search_and_index (it runs BEFORE linking, so scoping it would resolve nothing).
     """
+    clauses = []
+    selected = _selected_paper_ids_ctx.get()
+    if selected:
+        clauses.append(ResearchPaper.id.in_(selected))
     cid = _current_conversation_id_ctx.get()
-    if not cid:
+    if cid:
+        clauses.append(ResearchPaper.id.in_(
+            select(ResearchConversationPaper.paper_id).where(
+                ResearchConversationPaper.conversation_id == cid
+            )
+        ))
+    if not clauses:
         return sa_true()
-    return ResearchPaper.id.in_(
-        select(ResearchConversationPaper.paper_id).where(
-            ResearchConversationPaper.conversation_id == cid
-        )
-    )
+    return and_(*clauses)
+
+
+def _coerce_paper_ids(raw: list[str] | None) -> list:
+    """Wire ids → UUIDs, dropping anything malformed.
+
+    Done once at the boundary so `_conv_filter()` can be a pure predicate builder;
+    a bad id becomes "not selected" rather than an exception three layers down.
+    """
+    from uuid import UUID
+
+    out = []
+    for value in raw or []:
+        try:
+            out.append(UUID(str(value)))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return out
 
 
 def _rk(project_id: str | None = None) -> str:
@@ -149,10 +196,15 @@ _SOFT_LIMIT_MSG = "Sorry, need more steps to process this request."
 
 # Deep Research is a MODE (not a model): it runs the sequential ReAct loop —
 # thorough, higher step ceiling — using WHATEVER model the user selected, while
-# normal mode may use the parallel LLMCompiler (fast). The client signals the mode
-# with an explicit `deep_research` flag. For older clients that don't send it yet,
-# we fall back to the V4-Pro model id, since today's UI toggle sets the model to
-# v4-pro for deep (see frontend ResearchChat.tsx `isDeepResearch`).
+# normal mode may use the parallel LLMCompiler (fast).
+#
+# LEGACY PATH ONLY. The live depth signal is the effort tier (`effort == "max"` →
+# `deep_ok`), which binds deep_read AND raises the recursion ceiling. No current
+# client sends `deep_research`, and the v4-pro id it falls back to is retired, so
+# `is_deep` is False for every request today. The set is kept — still holding the
+# retired id — purely so an old client that DOES send v4-pro is read as deep.
+# Do NOT add v4-flash-0731 here: both tiers now use it, so every normal-mode
+# request would be misclassified as deep research.
 DEEP_RESEARCH_FALLBACK_MODELS = {"deepseek/deepseek-v4-pro"}
 # ReAct graph recursion ceilings — the PRIMARY stop for deep mode now (the raw
 # 50-paper pause is gone; each search is capped instead). One ReAct cycle = 2 graph
@@ -194,8 +246,153 @@ _session_indexed_ids: dict[str, list[str]] = {}
 _citation_registry: dict[str, dict[str, int]] = {}
 
 
+# Illustrations generated this run: run_key -> [{path, caption}]. The tool result
+# already hands the model a markdown tag to place in its prose, but the CLIENT also
+# needs the list — it has to resolve each `figure:` path through an authenticated
+# blob fetch, and it must persist them or they vanish on reload. Same per-run,
+# module-level shape as _citation_registry above, for the same reason: a LangChain
+# tool returns a string and has no other channel back to the final payload.
+_illustration_registry: dict[str, list[dict]] = {}
+
+# Renders ATTEMPTED this run, keyed the same way. Counted separately from the
+# registry above because the registry only records successes, and a run that keeps
+# failing would otherwise retry — and pay — without limit. Incremented at the moment
+# money is committed, so the ceiling bounds spend rather than output.
+_illustration_attempts: dict[str, int] = {}
+
+
+# Passages handed to the model this turn, keyed by their [Sn] number.
+#
+# [n] and [Sn] answer different questions and both are needed: [n] says WHICH PAPER
+# a claim came from (drives the citation map and uncited-paper pruning), [Sn] says
+# WHICH PASSAGE, so a click can open that paper at that page with the sentence
+# highlighted. Numbering is turn-global and continuous across the seed and every
+# deep_read call, so one map resolves the whole answer.
+_source_registry: dict[str, dict[int, dict]] = {}
+
+# [S12] — the marker the model writes to attribute a specific passage.
+_SOURCE_RE = re.compile(r"\[S(\d{1,3})\]")
+
+
 def _reset_citation_registry(project_id: str) -> None:
     _citation_registry[_rk(project_id)] = {}
+    _illustration_registry[_rk(project_id)] = []
+    _illustration_attempts[_rk(project_id)] = 0
+    _source_registry[_rk(project_id)] = {}
+
+
+def _register_sources(project_id: str, chunks: list[dict]) -> list[tuple[int, dict]]:
+    """Give deep_read chunks their turn-global [Sn] numbers.
+
+    Also translates vocabularies: deep_read speaks `section`/`pages`, while
+    `build_answer_sources` (shared with the Ask-with-AI path) speaks `name`/
+    `page_start`. Doing it here means the resolver later can be the same function
+    both paths already use.
+    """
+    reg = _source_registry.setdefault(_rk(project_id), {})
+    out: list[tuple[int, dict]] = []
+    for c in chunks:
+        pages = c.get("pages") or []
+        entry = {
+            "paper_id": str(c.get("paper_id") or ""),
+            "paper_title": c.get("paper_title") or "",
+            "name": c.get("section") or "",
+            "text": c.get("text") or "",
+            "page_start": pages[0] if pages else None,
+        }
+        n = len(reg) + 1
+        reg[n] = entry
+        out.append((n, entry))
+    return out
+
+
+async def _resolve_answer_sources(project_id: str, answer_text: str) -> list[dict]:
+    """Turn the [Sn] markers the answer actually used into jump-and-highlight targets.
+
+    Runs AFTER the answer exists, because picking the sentence to highlight needs the
+    surrounding answer text (see build_answer_sources). Grouped per paper so each
+    PDF is opened exactly once, and each returned source carries its own `paper_id` —
+    an answer spanning five papers needs five different documents to jump into, which
+    is why the old single-paper `sourcePaperId` on the message no longer suffices.
+
+    Never fatal: a paper with no PDF, or a failed resolution, simply contributes no
+    anchor and its [n] citation still works.
+    """
+    reg = _source_registry.get(_rk(project_id), {})
+    if not reg or not answer_text:
+        return []
+    used = {int(m) for m in _SOURCE_RE.findall(answer_text)} & set(reg)
+    if not used:
+        return []
+
+    by_paper: dict[str, dict[int, dict]] = {}
+    for n in sorted(used):
+        entry = reg[n]
+        if entry.get("paper_id"):
+            by_paper.setdefault(entry["paper_id"], {})[n] = entry
+
+    from app.services import s3_store
+    from app.services.paper_indexer import build_answer_sources
+
+    resolved: list[dict] = []
+    for paper_id, chunks_by_n in by_paper.items():
+        try:
+            pdf_bytes = await s3_store.aget_object_bytes(f"research/pdfs/{paper_id}.pdf")
+        except Exception:
+            continue  # full-text-only paper: no page to jump to
+        try:
+            # PyMuPDF is CPU-bound — keep it off the event loop.
+            sources = await _asyncio.to_thread(
+                build_answer_sources, pdf_bytes, chunks_by_n, answer_text
+            )
+        except Exception:
+            logger.warning("anchor resolution failed for paper %s", paper_id, exc_info=True)
+            continue
+        title = next(iter(chunks_by_n.values())).get("paper_title", "")
+        for s in sources:
+            s["paper_id"] = paper_id
+            s["paper_title"] = title
+            resolved.append(s)
+
+    resolved.sort(key=lambda s: s.get("n", 0))
+    return resolved
+    # Same turn boundary for deep_read's retrieval budget — called once at the top
+    # of run_research_agent, which is exactly one research turn.
+    from app.services.deep_read import reset_turn_budget
+
+    reset_turn_budget(_rk(project_id))
+
+
+def _illustration_map(project_id: str) -> list[dict]:
+    """[{path, caption}] for every illustration drawn this run — shipped to the client."""
+    return list(_illustration_registry.get(_rk(project_id), []))
+
+
+def _append_unreferenced_illustrations(project_id: str, text: str) -> str:
+    """Guarantee every illustration drawn this run appears in the answer.
+
+    The tool hands the model a markdown tag to place inline, which is the good case
+    — the figure lands where it belongs in the prose. But two paths lose it:
+
+      * HYBRID mode: Phase A (Gemini) drives the tools, then a SECOND model writes
+        the user-facing answer from a synthesis prompt built out of papers and
+        queries. It never sees tool results, so the tag cannot survive.
+      * A single-model loop occasionally just forgets to paste it.
+
+    Either way the user was charged for an image that would silently vanish. Anything
+    unreferenced gets appended at the end — worse placement than inline, but visible.
+    """
+    figs = _illustration_registry.get(_rk(project_id), [])
+    if not figs:
+        return text
+    body = text or ""
+    missing = [f for f in figs if f"figure:{f['path']}" not in body]
+    if not missing:
+        return body
+    tags = "\n\n".join(
+        f"![{f.get('caption') or 'Illustration'}](figure:{f['path']})" for f in missing
+    )
+    return f"{body.rstrip()}\n\n{tags}"
 
 
 def _cite_num(project_id: str, paper_id) -> int:
@@ -748,7 +945,7 @@ async def _run_search_task(
         papers = _merge_dedup_papers(ss_papers, oa_papers)
     _search_secs = time.monotonic() - _t_search
     if not papers:
-        await _send_status("Search", "No papers found", "var(--err)")
+        await _send_status("Search", f"No {_noun()} found", "var(--err)")
         return {"indexed": 0, "total_found": 0, "papers": [],
                 "message": "No papers found. Try different keywords."}
 
@@ -779,12 +976,12 @@ async def _run_search_task(
     already_have = len(papers) - len(new_papers)
 
     if not new_papers:
-        await _send_status("Indexed", f"All {len(papers)} papers already in collection", "var(--ok)")
+        await _send_status("Indexed", f"All {len(papers)} {_noun(len(papers))} already in collection", "var(--ok)")
         return {"indexed": 0, "total_found": len(papers), "already_indexed": already_have,
                 "message": "All found papers are already in your collection.", "papers": [],
                 "budget_hit": _session_indexed_count.get(_rk(pid), 0) >= settings.research_paper_budget}
 
-    await _send_status("Found", f"Found {len(papers)} papers ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
+    await _send_status("Found", f"Found {len(papers)} {_noun(len(papers))} ({already_have} already indexed, adding {len(new_papers)} new)...", "var(--ok)")
 
     # Build RAW rows — venue metrics (sjr/h_index/sjr_quartile/publisher/
     # paper_type/core_rank) are left None and backfilled asynchronously AFTER
@@ -861,7 +1058,7 @@ async def _run_search_task(
         # detached lifecycle as venue enrichment, off the answer critical path.
         _spawn_embed(pid, [str(r["id"]) for r in raw_rows])
 
-    await _send_status("Indexed", f"Added {indexed} new papers to collection", "var(--ok)")
+    await _send_status("Indexed", f"Added {indexed} new {_noun(indexed)} to collection", "var(--ok)")
     if (rlog := _rlog_ctx.get()):
         rlog.log_search(query, len(papers))
         rlog.log_index(indexed, len(papers) - indexed)
@@ -1188,7 +1385,7 @@ async def search_collection(query: str, top_k: int = 5) -> str:
     if matches:
         await _send_status(
             "Collection",
-            f"{len(matches)} relevant paper(s) in collection (coverage: {coverage})",
+            f"{len(matches)} relevant {_noun(1)}(s) in collection (coverage: {coverage})",
             "var(--accent-2)",
         )
     return json.dumps({"query": query, "coverage": coverage,
@@ -1205,6 +1402,8 @@ async def get_collection_summary() -> str:
         raise _asyncio.CancelledError("Stopped by user")
     if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
+
+    await _send_status("Collection", "Reviewing the collection", "var(--accent-3)")
 
     async with AsyncSessionLocal() as db:
         result = await db.execute(
@@ -1248,6 +1447,8 @@ async def remove_paper_from_collection(paper_title: str) -> str:
         raise _asyncio.CancelledError("Stopped by user")
     if _is_answer_now_requested(_rk(pid)):
         raise _AnswerNowRequested()
+
+    await _send_status("Collection", f"Removing “{paper_title[:60]}”", "var(--accent-3)")
 
     # Stage 1 — resolve pattern → concrete (id, title). SELECT-only, no
     # deadlock surface against concurrent inserts.
@@ -1310,7 +1511,7 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
                 matched.append((row[0], row[1]))
 
     if not matched:
-        await _send_status("Removed", "Removed 0 papers", "var(--ok)")
+        await _send_status("Removed", f"Removed 0 {_noun()}", "var(--ok)")
         return json.dumps({"removed": 0, "titles": []})
 
     # Stage 2 — sort by id (stringified UUID) so concurrent callers acquire
@@ -1326,11 +1527,600 @@ async def remove_papers_from_collection(paper_titles: list[str]) -> str:
             await db.commit()
 
     await with_deadlock_retry(_do_delete)
-    await _send_status("Removed", f"Removed {len(titles)} papers", "var(--ok)")
+    await _send_status("Removed", f"Removed {len(titles)} {_noun(len(titles))}", "var(--ok)")
     return json.dumps({"removed": len(titles), "titles": titles})
 
 
+@tool
+async def fetch_patent_abstracts(citations: list[int] | None = None, limit: int = 10) -> str:
+    """Read the FULL abstract off a patent's own page.
+
+    Patent search results carry only a 1–2 sentence SNIPPET — enough to judge
+    relevance, never enough to describe the invention. This scrapes the patent
+    page we already have the link to, stores the complete abstract in the
+    collection, and returns it.
+
+    The same scrape also stores the patent's description and claims for the USER
+    to read in Read Mode and ask questions about. You get the abstract back, not
+    the full text — so describe the invention from the abstract, and point the
+    user to Read Mode when they want the claims.
+
+    Use it in patent mode after search_and_index, for the patents you are
+    actually going to write about. Every page is a paid scrape, so pass the
+    specific [n] numbers that matter instead of sweeping the whole collection.
+    Patents whose abstract was already fetched are skipped, so re-calling is safe.
+
+    Args:
+        citations: The [n] citation numbers of the patents to read, e.g. [3, 7].
+            Omit to take the patents in this chat that still only have a snippet.
+        limit: Max pages to scrape in one call (default 10, hard cap 25).
+    """
+    from uuid import UUID
+    from app.services import firecrawl as fc
+
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(_rk(pid)):
+        raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(_rk(pid)):
+        raise _AnswerNowRequested()
+
+    if not fc.is_configured():
+        return json.dumps({
+            "fetched": 0, "patents": [],
+            "message": "Patent page scraping is not configured (FIRECRAWL_API_KEY unset) — "
+                       "answer from the snippets already in the collection, and say the "
+                       "abstracts are truncated.",
+        })
+
+    limit = max(1, min(int(limit or 10), 25))
+
+    # [n] → paper id via the registry that handed out those numbers this run.
+    wanted_ids: set | None = None
+    if citations:
+        reg = _citation_registry.get(_rk(pid), {})
+        by_n = {n: paper_id for paper_id, n in reg.items()}
+        wanted_ids = set()
+        for n in citations:
+            raw = by_n.get(n)
+            if not raw:
+                continue
+            try:
+                wanted_ids.add(UUID(str(raw)))
+            except ValueError:
+                continue
+        if not wanted_ids:
+            return json.dumps({
+                "fetched": 0, "patents": [],
+                "message": "None of those [n] numbers match a patent in this chat. "
+                           "Call with no arguments to fetch every snippet-only patent.",
+            })
+
+    q = select(
+        ResearchPaper.id, ResearchPaper.title, ResearchPaper.link, ResearchPaper.abstract_source,
+    ).where(
+        ResearchPaper.project_id == pid,
+        _conv_filter(),
+        ResearchPaper.source == "patent",
+        ResearchPaper.link.isnot(None),
+        ResearchPaper.link != "",
+    )
+    q = q.where(ResearchPaper.id.in_(wanted_ids)) if wanted_ids else q.where(
+        ResearchPaper.abstract_source != "full"
+    )
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(q)).all()
+
+    already_full = [r for r in rows if r[3] == "full"]
+    todo = [r for r in rows if r[3] != "full"][:limit]
+    if not todo:
+        if already_full:
+            msg = "Those patents already have their full abstract in the collection."
+        elif wanted_ids:
+            msg = ("Those [n] numbers aren't patents with a page link in this chat — "
+                   "only patents indexed from a patent search can be read this way.")
+        else:
+            msg = "No snippet-only patents with a link in this chat — nothing to fetch."
+        return json.dumps({"fetched": 0, "patents": [], "message": msg})
+
+    await _send_status(
+        "Reading", f"Opening {len(todo)} patent page(s) for the full text...", "var(--accent-2)"
+    )
+    _t0 = time.monotonic()
+    try:
+        scraped = await fc.fetch_patent_documents([r[2] for r in todo])
+    except fc.FirecrawlUnavailable as e:
+        # Account-level failure (bad key / no credits) — tell the model plainly so
+        # it falls back to snippets instead of retrying the same wall.
+        await _send_status("Reading", str(e), "var(--err)")
+        return json.dumps({"fetched": 0, "patents": [], "message": f"{e}. Use the snippets instead."})
+
+    fetched, failed = [], []
+    for paper_id, title, link, _src in todo:
+        doc = scraped.get(link) or {}
+        abstract = doc.get("abstract")
+        if abstract:
+            fetched.append({
+                "id": paper_id, "title": title, "abstract": abstract,
+                # The same credit already paid for the whole page — keep the
+                # Description + Claims for Read Mode and Ask with AI.
+                "full_text": doc.get("full_text") or "",
+                "section_names": [s["name"] for s in doc.get("sections", [])],
+            })
+        else:
+            failed.append(title)
+
+    if fetched:
+        async def _do_update():
+            async with AsyncSessionLocal() as db:
+                await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+                for f in fetched:
+                    values = {
+                        "abstract": f["abstract"],
+                        "abstract_source": "full",
+                        # The cached vector was built from the snippet — drop it
+                        # so the re-embed below rebuilds it from the real text.
+                        "abstract_embedding": None,
+                    }
+                    if f["full_text"]:
+                        values["full_text"] = f["full_text"]
+                        values["full_text_source"] = "firecrawl"
+                        # Chunks cached from a previous (snippet-era) index would
+                        # shadow the new text; drop them so Ask with AI re-indexes.
+                        values["sections_json"] = None
+                    await db.execute(
+                        update(ResearchPaper).where(ResearchPaper.id == f["id"]).values(**values)
+                    )
+                await db.commit()
+
+        await with_deadlock_retry(_do_update)
+        _spawn_embed(pid, [str(f["id"]) for f in fetched])
+        try:
+            from app.routers.ws import broadcast_to_project
+            await broadcast_to_project(pid, {
+                "type": "research_papers_updated",
+                "conversation_id": _current_conversation_id_ctx.get() or None,
+            })
+        except Exception as e:  # pragma: no cover — broadcast is best-effort
+            logger.debug("papers_updated broadcast failed (project=%s): %s", pid[:8], e)
+
+    with_text = sum(1 for f in fetched if f["full_text"])
+    await _send_status(
+        "Read",
+        f"Full abstract for {len(fetched)} of {len(todo)} patent(s)"
+        + (f" · {with_text} readable in full" if with_text else "")
+        + (f" · {len(failed)} unavailable" if failed else ""),
+        "var(--ok)" if fetched else "var(--warn)",
+    )
+    if (rlog := _rlog_ctx.get()):
+        rlog.log_phase(
+            "fetch_patent_abstracts", "firecrawl",
+            details=f"requested={len(todo)} fetched={len(fetched)} full_text={with_text} "
+                    f"failed={len(failed)} secs={time.monotonic() - _t0:.1f}",
+        )
+
+    return json.dumps({
+        "fetched": len(fetched),
+        "patents": [
+            {"n": _cite_num(pid, f["id"]), "cite_as": f"[{_cite_num(pid, f['id'])}]",
+             "title": f["title"], "abstract": f["abstract"],
+             # Only the section INVENTORY — the description alone can be 20k+ chars
+             # and belongs in Read Mode, not in the loop's context window.
+             "stored_sections": f["section_names"]}
+            for f in fetched
+        ],
+        "failed_titles": failed,
+        "message": (
+            f"Full abstracts stored for {len(fetched)} patent(s); cite them as usual by [n]."
+            + (f" The full text (description + claims) of {with_text} is now stored — the user "
+               f"can read it in Read Mode and ask questions about it; you do not receive it here."
+               if with_text else "")
+            + (f" {len(failed)} page(s) could not be read — their snippet still stands."
+               if failed else "")
+        ),
+    })
+
+
+@tool
+async def deep_read(task: str, citations: list[int] | None = None) -> str:
+    """Read INSIDE the collection's papers — method, results, numbers — not abstracts.
+
+    search_collection matches on ABSTRACTS. An abstract says what a paper claims; it
+    does not give you the architecture, the datasets, the ablations or the actual
+    numbers. Use this whenever the answer needs detail an abstract cannot carry:
+
+    - writing a literature review that compares how papers actually did something
+    - any specific metric, dataset, sample size or experimental setting
+    - "how does X's method differ from Y's"
+    - the user asks something the abstracts visibly do not answer
+
+    Describe what you are trying to establish in `task`, in a sentence — it is
+    decomposed into the sub-questions worth looking up, and you get back the
+    passages that answer them, each tagged with its [n].
+
+    Only papers with a PDF or stored full text can be read; abstract-only papers are
+    listed in `skipped`. First read of a paper indexes it (seconds); later reads are
+    instant. Costs a little, so pass the specific [n] numbers that matter.
+
+    Args:
+        task: What you are trying to establish, in a sentence.
+        citations: The [n] numbers to read (e.g. [2, 5]). Omit to let the most
+            relevant readable papers in this chat be chosen.
+    """
+    from uuid import UUID
+    from app.services import deep_read as _dr
+    from app.services.deep_read import deep_read_papers
+
+    pid = _current_project_id_ctx.get()
+    if _is_cancelled(_rk(pid)):
+        raise _asyncio.CancelledError("Stopped by user")
+    if _is_answer_now_requested(_rk(pid)):
+        raise _AnswerNowRequested()
+
+    # [n] → paper id via the registry that handed out those numbers this run.
+    wanted: set | None = None
+    if citations:
+        by_n = {n: paper_id for paper_id, n in _citation_registry.get(_rk(pid), {}).items()}
+        wanted = set()
+        for n in citations:
+            raw = by_n.get(n)
+            if raw:
+                try:
+                    wanted.add(UUID(str(raw)))
+                except ValueError:
+                    continue
+        if not wanted:
+            return json.dumps({
+                "chunks": [], "papers_read": [],
+                "message": "None of those [n] numbers match a paper in this chat.",
+            })
+
+    q = select(ResearchPaper).where(ResearchPaper.project_id == pid, _conv_filter())
+    ranked: list[str] = []
+    if wanted:
+        q = q.where(ResearchPaper.id.in_(wanted))
+    else:
+        # No explicit picks, so WE choose which papers get the budget — and the
+        # budget is small enough that the choice decides the answer's quality.
+        # Rank by relevance to the task (the same abstract-level semantic pass
+        # search_collection runs) instead of by pinned/citations: popularity is a
+        # property of the paper, relevance is a property of the question, and only
+        # the second predicts whether reading it will help.
+        try:
+            hits = await retrieve_from_collection(pid, task, settings.deep_read_max_papers)
+            ranked = [str(p["_db_id"]) for p in hits.get("papers", []) if p.get("_db_id")]
+        except (_asyncio.CancelledError, _AnswerNowRequested):
+            raise
+        except Exception:
+            logger.warning("deep_read relevance ranking failed; falling back to pinned/cited",
+                           exc_info=True)
+        q = q.where(
+            (ResearchPaper.has_pdf.is_(True)) | (ResearchPaper.full_text_source.isnot(None))
+        ).order_by(ResearchPaper.pinned.desc(), ResearchPaper.citations.desc())
+
+    async with AsyncSessionLocal() as db:
+        rows = list((await db.execute(q)).scalars().all())
+        if ranked:
+            # Relevance order first, then the pinned/cited tail — so a collection
+            # whose abstracts don't match still gets read rather than skipped.
+            order = {pid_: i for i, pid_ in enumerate(ranked)}
+            rows.sort(key=lambda r: order.get(str(r.id), len(order)))
+        if not rows:
+            return json.dumps({
+                "chunks": [], "papers_read": [],
+                "message": "No paper in this chat has a PDF or stored text to read. Answer from "
+                           "the abstracts and say the detail is abstract-level.",
+            })
+        result = await deep_read_papers(rows, task, db, on_step=_send_status,
+                                        budget_key=_rk(pid))
+
+    # Tag every passage with BOTH handles: [n] says which paper, [Sn] says which
+    # passage (so a click can open that paper at that page, highlighted).
+    for (s_num, _entry), c in zip(_register_sources(pid, result["chunks"]), result["chunks"]):
+        n = _cite_num(pid, c["paper_id"])
+        c["n"] = n
+        c["source_n"] = s_num
+        c["cite_as"] = f"[{n}]" if n else None
+        c["quote_as"] = f"[S{s_num}]"
+
+    if result["chunks"]:
+        result["message"] = (
+            f"{len(result['chunks'])} passage(s) from {len(result['papers_read'])} paper(s). These "
+            "are the papers' actual text — write from them and cite with the [n] on each passage. "
+            "When a sentence rests on ONE specific passage, add its [Sn] too so the reader can "
+            "jump to it in the PDF. Anything not supported by a passage, you do not know."
+        )
+    elif result.get("budget_exhausted"):
+        # Distinct from "nothing found": the papers may well answer the question,
+        # there is simply no budget left to read them. Saying so is what stops the
+        # model retrying, or worse, answering from memory.
+        result["message"] = (
+            "No passages returned — this turn's reading budget is spent, not because the "
+            "papers lack the answer."
+        )
+    else:
+        result["message"] = (
+            "Nothing could be read. Fall back to the abstracts and say the detail is abstract-level."
+        )
+    result["message"] += _dr.budget_note(_rk(pid))
+    if (rlog := _rlog_ctx.get()):
+        rlog.log_phase(
+            "deep_read", "retrieval",
+            details=f"papers={len(result['papers_read'])} questions={len(result['questions'])} "
+                    f"chunks={len(result['chunks'])} skipped={len(result['skipped'])}",
+        )
+    return json.dumps(result)
+
+
+async def _seed_selected_abstracts() -> str:
+    """Medium-tier seed: the selected papers' ABSTRACTS, nothing more.
+
+    The cheap half of the tier split. One indexed SELECT — no embedding, no rerank,
+    no PDF fetch, no first-touch indexing — so a selected-paper question at Medium
+    costs what a normal chat turn costs. The model is told plainly that this is
+    abstract depth so it reports the limit instead of guessing past it.
+    """
+    selected = _selected_paper_ids_ctx.get()
+    if not selected:
+        return ""
+    pid = _current_project_id_ctx.get()
+    try:
+        async with AsyncSessionLocal() as db:
+            rows = list((await db.execute(
+                select(ResearchPaper).where(ResearchPaper.id.in_(selected))
+            )).scalars().all())
+    except Exception:
+        logger.warning("abstract seed failed", exc_info=True)
+        return ""
+    if not rows:
+        return ""
+
+    blocks = []
+    for p in rows:
+        n = _cite_num(pid, p.id)
+        abstract = (p.abstract or "").strip() or "(no abstract stored)"
+        blocks.append(f"\n[{n}] {p.title}\n{abstract}")
+    return (
+        "ABSTRACTS OF THE SELECTED PAPERS — this is ALL you have of them this turn:"
+        + "".join(blocks)
+        + "\n\nYou are reading abstracts, not the papers. An abstract states what a "
+        "paper claims; it does not contain the architecture, the datasets, the "
+        "hyper-parameters, the ablations or any numbers. Answer what the abstracts "
+        "support, and when the question needs more, say so plainly and tell the user "
+        "to switch to Max effort, which reads inside the PDFs. Never fill the gap "
+        "from memory."
+    )
+
+
+async def _seed_selected_papers(task: str) -> str:
+    """Pre-fetch passages from the papers the user selected, for the opening message.
+
+    Why this exists: a ReAct loop normally has to DISCOVER what to read — one LLM
+    call to decide, deep_read's own decomposition call, then a third call to answer.
+    But when the user has pointed at specific papers there is nothing to discover, so
+    paying three round-trips to rediscover it is pure latency.
+
+    `questions=[task]` is the important bit: deep_read_papers only calls the question
+    generator when `questions is None` (see deep_read.py), so seeding costs ONE
+    batched embedding + local hybrid retrieval + ONE rerank — no LLM call at all.
+    That is the same retrieval the old single-paper chat path paid, which is what
+    makes routing every selection through the loop latency-neutral rather than a
+    regression.
+
+    Returns a prompt block, or "" when nothing could be read (abstract-only papers,
+    exhausted budget, or any failure — seeding is an optimisation and must never be
+    what breaks a run).
+    """
+    selected = _selected_paper_ids_ctx.get()
+    pid = _current_project_id_ctx.get()
+    if not selected or not pid:
+        return ""
+
+    from app.services.deep_read import deep_read_papers
+
+    try:
+        async with AsyncSessionLocal() as db:
+            rows = list((await db.execute(
+                select(ResearchPaper).where(ResearchPaper.id.in_(selected))
+            )).scalars().all())
+            if not rows:
+                return ""
+            result = await deep_read_papers(
+                rows, task, db,
+                questions=[task],          # ← skips the decomposition LLM call
+                max_papers=len(rows),      # the user named them; read them all
+                on_step=_send_status,
+                budget_key=_rk(pid),
+            )
+    except (_asyncio.CancelledError, _AnswerNowRequested):
+        raise
+    except Exception:
+        logger.warning("seed retrieval failed; loop will read on its own", exc_info=True)
+        return ""
+
+    chunks = result.get("chunks") or []
+    if not chunks:
+        return ""
+
+    lines = [
+        "PASSAGES FROM THE SELECTED PAPERS (already retrieved for you — do NOT call "
+        "deep_read again unless these genuinely fail to answer the question):",
+    ]
+    for (s_num, _entry), c in zip(_register_sources(pid, chunks), chunks):
+        n = _cite_num(pid, c["paper_id"])
+        pages = c.get("pages") or []
+        where = f" p.{pages[0]}" if pages and pages[0] else ""
+        lines.append(
+            f"\n[S{s_num}] [{n}] {c.get('paper_title', '?')} · "
+            f"{c.get('section') or 'passage'}{where}\n{c.get('text', '')}"
+        )
+    if result.get("skipped"):
+        names = ", ".join(s["title"][:60] for s in result["skipped"][:5])
+        lines.append(
+            f"\nNot readable (abstract only): {names}. Say so rather than inventing "
+            "their contents."
+        )
+    return "\n".join(lines)
+
+
+@tool
+async def generate_illustration(description: str, caption: str = "") -> str:
+    """Draw an academic figure to include in your answer.
+
+    Call this whenever the user asks to be shown or explained something visually
+    ("explain this with a figure", "draw the architecture", "show how these papers
+    relate"), or when a diagram would genuinely carry an explanation better than
+    another paragraph.
+
+    Match the figure TYPE to what was asked:
+    - CONCEPT / MECHANISM — how something works, or what a term means. Left-to-right
+      flow, few labelled stages, one idea per box.
+    - ARCHITECTURE — a model or system. Stacked or left-to-right blocks with labelled
+      arrows for data flow; group sub-modules inside a bounding box.
+    - PROPOSED APPROACH / PIPELINE — the stages of a method end to end: input →
+      processing stages → output, each stage a labelled box.
+    - TAXONOMY / RELATED-WORK MAP — how a literature splits. A tree from one root
+      topic into branches, or clusters of related approaches with the cluster named.
+      Name the CATEGORIES, not individual papers (you cite those in the text).
+    - COMPARISON — two or three approaches side by side, same visual structure each,
+      so the difference is what stands out.
+
+    NEVER use it to depict data, results, or measurements. An image model invents
+    plausible-looking numbers, axes and tick labels, and putting those next to real
+    citations is fabrication. No charts, no plots, no "results" figures, and never a
+    reproduction of a paper's own figure.
+
+    `description` is a full visual brief for an image model that cannot see this
+    conversation or the papers. Say what to draw, the layout, every label, and the
+    style. Prefer "clean minimal vector diagram, flat colours, white background,
+    labelled boxes and arrows, plenty of whitespace, no photorealism". Keep labels
+    SHORT (1-3 words) — image models misspell long text.
+    `caption` is the one-line caption shown under it.
+
+    Returns a markdown image tag. Put that tag on its own line in your answer, at
+    the point where the illustration belongs.
+    """
+    pid = _current_project_id_ctx.get()
+    if not pid:
+        return "No project context — cannot generate an illustration."
+
+    cap = settings.image_gen_max_per_turn
+    used = _illustration_attempts.get(_rk(pid), 0)
+    if used >= cap:
+        # Phrased as a stop instruction, not an error: the model's next move on a
+        # bare failure is to retry, which is exactly what the cap exists to prevent.
+        return (
+            f"Illustration limit reached for this answer ({cap}). Do not call "
+            "generate_illustration again — write the rest of the answer in text, "
+            "and say plainly if a further figure would have helped."
+        )
+    _illustration_attempts[_rk(pid)] = used + 1
+
+    from app.services import image_gen
+
+    await _send_status("Illustration", f"Drawing an illustration ({used + 1}/{cap})", "var(--accent-2)")
+    try:
+        gen = await image_gen.generate(description)
+    except image_gen.ImageGenUnavailable as e:
+        # Never fatal to a research run: the answer is still worth writing.
+        return f"The illustration could not be generated ({e}). Write the answer without it."
+
+    # Store under the research project's OWN file prefix. Research has no file UI,
+    # but the project row and the authenticated /files byte route already exist —
+    # so this needs no new endpoint and no new auth path (see files.py).
+    from app.models.user import Project
+    from app.services import file_store
+
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(select(Project).where(Project.id == pid))).scalar_one_or_none()
+        owner_id = str(row.user_id) if row else None
+    if not owner_id:
+        return "Could not resolve the project owner — the illustration was not saved."
+
+    path = f"generated/{uuid4().hex}{gen.ext}"
+    try:
+        await file_store.awrite_file_bytes(owner_id, pid, path, gen.data)
+    except Exception:
+        logger.warning("failed to store generated illustration", exc_info=True)
+        return "The illustration could not be saved. Write the answer without it."
+
+    # Bill it. Output tokens ARE the picture, so the ordinary token path prices it.
+    try:
+        from app.services import usage_tracker as ut
+
+        if (uid := ut.usage_user_id_ctx.get()):
+            usage = gen.usage or {}
+            await ut.record_usage(
+                uid, pid, "research", "generate_illustration", gen.model,
+                int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),
+                billed_user_id=ut.usage_billed_user_id_ctx.get(),
+            )
+    except Exception:
+        logger.warning("failed to record illustration usage", exc_info=True)
+
+    caption = (caption or "").strip()
+    _illustration_registry.setdefault(_rk(pid), []).append({"path": path, "caption": caption})
+    # The `figure:` scheme is resolved client-side into an authenticated blob fetch
+    # (a bare /api/... src can't carry the Authorization header).
+    return (
+        f"Illustration ready. Place this markdown on its own line, where it belongs "
+        f"in your answer:\n\n![{caption or 'Illustration'}](figure:{path})"
+    )
+
+
 TOOLS = [search_and_index, search_collection, get_collection_summary, remove_paper_from_collection, remove_papers_from_collection]
+
+# Bound on top of TOOLS when the caller's plan includes image generation.
+IMAGE_TOOLS = [generate_illustration]
+
+# Appended to the loop prompt in the branch that binds the tool, so the rule and
+# the tool always arrive together.
+IMAGE_PROMPT = """
+
+FIGURES — you have generate_illustration this run:
+- If the user asks to be SHOWN something — "explain this with a figure", "draw the architecture", "show how these papers relate", "give me a diagram" — call generate_illustration. Do not answer such a request with prose alone.
+- Also reach for it unprompted when a diagram would carry an explanation better than another paragraph would. But most answers need no figure: use it when it does explanatory work, never to decorate.
+- Pick the figure type from the question: concept/mechanism, architecture, proposed approach or pipeline, taxonomy / related-work map (cluster the literature by approach and name the CATEGORIES, not individual papers), or a side-by-side comparison.
+- Write `description` as a complete visual brief — layout, every label, and the style — for a model that cannot see this conversation or the papers. Keep labels to 1-3 words; image models misspell long text.
+- HARD LIMIT: never generate anything showing data, results, measurements, or a paper's own figure. The model will invent convincing numbers and axis labels, and next to real citations that is fabrication. Describe those in text or a markdown table instead.
+- After the tool returns, paste its markdown on its own line at the point in your answer where the figure belongs, and refer to it in the prose."""
+
+# Bound on top of TOOLS when the effort tier is "max" — see run_research_agent.
+DEEP_READ_TOOLS = [deep_read]
+
+# The toolset when the user SELECTED papers with /papers/. Replaces TOOLS rather
+# than extending it: `search_and_index` ACQUIRES from Scholar/OpenAlex, and scoping
+# reads (via _conv_filter) does nothing to stop that — "explain this paper" was
+# observed fetching and indexing 60 new papers before answering. There is nothing
+# to search for when the user has already said which papers they mean, so the
+# acquisition tools are simply absent.
+SELECTION_TOOLS = [search_collection, get_collection_summary]
+
+SELECTION_PROMPT = """
+
+SELECTED PAPERS — the user picked the papers for this question:
+- Answer from THOSE papers only. What you have of them is already in your context above — passages if this run reads inside PDFs, abstracts otherwise. Work from that.
+- You have NO search tools this turn. That is deliberate: do not look for other papers, and do not add anything to the collection.
+- If the selected papers cannot answer the question, say exactly that and stop. Naming what is missing is a useful answer; quietly answering from something else is not.
+- Never answer from memory about these papers. If a passage does not support it, you do not know it."""
+
+# Appended to the loop prompt in the same branch that binds the tool, so the two
+# always arrive together.
+DEEP_READ_PROMPT = """
+
+READING INSIDE PAPERS — you have deep_read this run:
+- search_collection matches ABSTRACTS. An abstract states what a paper claims; it does not contain the architecture, the datasets, the hyper-parameters, the ablations, or the numbers. Do not describe any of those from an abstract.
+- Before you write anything COMPARATIVE or SPECIFIC — how a method works, how two papers differ, what score was reported, what data was used — call deep_read with a one-sentence description of what you are establishing. It returns the papers' real passages, each tagged with its [n].
+- Triage cheaply first: search_collection to find WHICH papers matter, then deep_read on those [n] numbers. Don't deep_read the whole collection.
+- A literature review written only from abstracts is a list of claims. One written from deep_read passages can say how the work actually differs. Prefer the second.
+- If deep_read reports a paper was skipped, or returns nothing, say the detail is abstract-level. Never fill the gap by guessing what a paper contains.
+- Reading is BUDGETED per turn, and each result tells you how much is left. Few well-aimed reads beat many broad ones: name the specific [n] numbers and describe one thing you are establishing. When a result says the budget is spent, stop reading and write — do not retry, and do not substitute memory for the passages you did not get.
+- Every passage carries TWO markers. [n] is the PAPER — always cite it. [Sn] is that exact PASSAGE — add it when a sentence rests on one specific passage (a number, a quoted claim, a definition), because it becomes a click that opens the PDF at that page with the sentence highlighted. Write them together: "…trained for 300 epochs [3][S7]." Never invent an [Sn]; use only numbers a tool actually handed you."""
+
+# Bound ON TOP of TOOLS only when the run's data source is "patent" — in paper
+# mode the tool has nothing to act on, so keeping it out of the schema saves
+# tokens and removes a way for the model to waste a turn.
+PATENT_TOOLS = [fetch_patent_abstracts]
 
 
 # ─── System Prompt ───────────────────────────────────────────────────────────
@@ -1382,6 +2172,18 @@ Respecting user constraints:
 - PAGINATION: Use offset=50 to fetch the next batch from the same query. Maximum 2 pages per query (offset=0 then offset=50).
 - DEFAULT SIZE: Leave num_results at its default — each search is capped to a small focused batch regardless. Prefer several targeted queries over one broad one.
 - BULK REMOVE: When removing multiple papers, always use remove_papers_from_collection with a list of titles in one call."""
+
+
+# Appended to the loop prompt ONLY when the run's data source is "patent". The
+# patent tool is bound in the same branch, so the two always arrive together.
+PATENT_MODE_PROMPT = """
+
+PATENT MODE — this run searches GOOGLE PATENTS, not academic papers:
+- Everything you index is a PATENT. Call them patents, not papers. "Authors" are inventors and "venue" is the assignee (the company or individual holding the patent). Patents have no citation counts, so never rank or describe them by citations.
+- SNIPPETS ARE TRUNCATED: patent search returns a 1–2 sentence snippet, which is enough to judge relevance but NOT enough to describe an invention. Before you write anything substantive about a patent — how it works, what it claims, how it compares to another — call fetch_patent_abstracts with that patent's [n] to read the full abstract off the patent page.
+- Pass the specific [n] numbers of the patents you will actually write about (e.g. fetch_patent_abstracts(citations=[2, 5, 9])). Each page is a paid scrape, so don't sweep the whole collection; a handful of the most relevant ones is right.
+- Already-fetched patents are skipped automatically, so calling it again after a new search is safe.
+- If the tool reports the fetch is unavailable, or a specific page could not be read, keep the snippet and SAY the description is based on a truncated snippet. Never fill the gap by guessing what the patent claims."""
 
 
 # ─── Tool-less synthesis ─────────────────────────────────────────────────────
@@ -1629,6 +2431,7 @@ async def synthesize_from_collection(
     return {
         "response_message": final_text or "(no answer produced)",
         "citations": _citation_map(project_id),
+        "images": _illustration_map(project_id),
         "prune": True,   # tool-less answer produced → prune this session's uncited adds
     }
 
@@ -1860,14 +2663,14 @@ async def _compiler_pause_card(
         )
     )
     pause_msg = (
-        f"⏸ **Paused — reached {settings.research_paper_budget}-paper budget. "
-        f"Collected {total} papers.**\n\n"
+        f"⏸ **Paused — reached {settings.research_paper_budget}-{_noun(1)} budget. "
+        f"Collected {total} {_noun(total)}.**\n\n"
         f"**Venues:** {top_venues}\n\n"
         f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
-        f"**Top papers:**\n{paper_lines}\n\n"
+        f"**Top {_noun()}:**\n{paper_lines}\n\n"
         f"Would you like me to:\n"
         f"**A)** Write the analysis / insights from what I have now\n"
-        f"**B)** Continue searching for more papers"
+        f"**B)** Continue searching for more {_noun()}"
     )
     try:
         from app.routers.ws import ws_ctx
@@ -2044,7 +2847,7 @@ async def _run_research_compiler(
             await _send_status(
                 "Joining",
                 f"Evaluating coverage of {len(per_task)} searches "
-                f"({_session_indexed_count.get(_rk(project_id), 0)} papers so far)...",
+                f"({_session_indexed_count.get(_rk(project_id), 0)} {_noun()} so far)...",
                 "var(--accent-2)",
             )
             decision = await _join_decision(spec, per_task, cos_by_n, all_summaries, planner_model)
@@ -2073,7 +2876,7 @@ async def _run_research_compiler(
     rlog.log_phase("select", planner_model, details=f"selected={len(selected)}/{len(all_summaries)}")
     await _send_status(
         "Selecting",
-        f"Selected {len(selected)} of {len(all_summaries)} papers for the answer...",
+        f"Selected {len(selected)} of {len(all_summaries)} {_noun(len(all_summaries))} for the answer...",
         "var(--accent-2)",
     )
 
@@ -2099,7 +2902,7 @@ async def _run_research_compiler(
     # silent gap while the write happens.
     await _send_status(
         "Synthesis",
-        f"Writing the analysis from {len(selected)} papers...",
+        f"Writing the analysis from {len(selected)} {_noun(len(selected))}...",
         "var(--accent-2)",
     )
     if is_hybrid:
@@ -2115,6 +2918,7 @@ async def _run_research_compiler(
         "response_message": final_content,
         "messages": [AIMessage(content=final_content)],
         "citations": _citation_map(project_id),
+        "images": _illustration_map(project_id),
         "prune": True,
     }
 
@@ -2130,20 +2934,45 @@ async def run_research_agent(
     deep_research: bool | None = None,
     data_source: str | None = None,
     conversation_id: str | None = None,
+    effort: str | None = None,
+    can_generate_images: bool = False,
+    paper_ids: list[str] | None = None,
 ) -> dict:
     """Run the unified research agent and return response.
 
-    ``deep_research``: explicit mode flag from the client. True → force the
-    sequential ReAct loop (thorough, higher step ceiling) with the SELECTED model,
-    regardless of which model it is. None (older clients) → fall back to detecting
-    deep mode from the V4-Pro model id.
+    ``deep_research``: legacy explicit mode flag. True → force the higher step
+    ceiling. No current client sends it, and its None-fallback (the retired V4-Pro
+    id) can no longer match, so today the ceiling is driven by ``effort == "max"``
+    instead — see `deep_ceiling` below.
 
     ``data_source``: "papers" (default; SS/OpenAlex/Google-Scholar) or "patent"
     (Google Patents). Works in BOTH modes — normal (compiler) and deep (ReAct).
+
+    ``paper_ids``: papers the user picked with /papers/ this turn. They SCOPE the
+    run — search and retrieval see only these — and their passages are pre-fetched
+    into the opening message so the loop can usually answer in one LLM call instead
+    of round-tripping through a tool to discover what it was already told.
+
+    ``can_generate_images``: whether the caller's plan includes AI illustrations
+    (entitlements "image_generation"). Resolved at the transport, since this
+    function has no user row. False → the tool is never bound and the prompt
+    never mentions it.
+
+    ``effort``: "medium" | "max". BOTH run the sequential ReAct loop; the tier only
+    controls `deep_read` — retrieval INSIDE paper PDFs. "max" always binds it.
+    "medium" binds it only when some paper in the chat is ALREADY indexed, because
+    reading an indexed paper costs a local cosine pass and one rerank call, while
+    first-time indexing is the part worth gating. That way a collection quietly gets
+    deeper as it is used, instead of a tier being permanently capped at abstract
+    depth. A legacy "high" from an older client is treated as "medium".
     """
     # Set the conversation FIRST: _rk() and _conv_filter() both read it, so every
     # flag clear, counter reset and collection read below must see it already bound.
     _current_conversation_id_ctx.set(str(conversation_id or ""))
+    # Selection scope, bound before anything reads the collection. Coerced to UUIDs
+    # here so a malformed id from the wire is dropped once, at the boundary, rather
+    # than blowing up inside a query later.
+    _selected_paper_ids_ctx.set(_coerce_paper_ids(paper_ids))
     clear_cancel_flag(_rk(project_id))
     clear_answer_now_flag(_rk(project_id))
     _session_indexed_count[_rk(project_id)] = 0
@@ -2152,6 +2981,12 @@ async def run_research_agent(
     _current_project_id_ctx.set(project_id)
     data_source = "patent" if data_source == "patent" else "papers"
     _data_source_ctx.set(data_source)
+    # Normalized once, here, because BOTH the passage seed and the deep_read tool
+    # binding key off it and they run at opposite ends of this function.
+    effort = (effort or "").lower()
+    if effort == "high":   # retired tier from an older client
+        effort = "medium"
+    deep_ok = effort == "max"
     rlog = ResearchLogger(project_id, user_instruction)
     _rlog_ctx.set(rlog)
 
@@ -2203,6 +3038,14 @@ async def run_research_agent(
             # Do NOT append "Search for papers NOT already in this list" — the agent already
             # knows what was searched and should respond to the user's follow-up intelligently.
             collection_ctx = stored_pause
+        elif _selected_paper_ids_ctx.get():
+            # The user picked specific papers. Telling the loop to "search for papers
+            # NOT already in this list" here is what sent a "explain this paper"
+            # question off to fetch 60 new ones.
+            collection_ctx = (
+                f"Papers in this chat ({len(existing_papers)}). The leading [n] is each "
+                "paper's citation number — cite papers using it:\n" + "\n".join(lines)
+            )
         else:
             collection_ctx = (
                 f"Already indexed in this collection ({len(existing_papers)} papers). "
@@ -2214,6 +3057,31 @@ async def run_research_agent(
         user_content = collection_ctx + "\n\n---\nUser instruction: " + user_instruction
     else:
         user_content = f"Instruction: {user_instruction}"
+
+    # Explicit /papers/ selection: name the papers, then hand over their passages
+    # up front. Without the seed the loop spends 2-3 extra LLM calls rediscovering
+    # what the user already told it by selecting.
+    if _selected_paper_ids_ctx.get():
+        picked = [
+            f"[{_cite_num(project_id, r[0])}] {r[1]}"
+            for r in existing_papers
+            if str(r[0]) in {str(x) for x in _selected_paper_ids_ctx.get()}
+        ]
+        if picked:
+            user_content += (
+                "\n\n---\nThe user SELECTED these papers for this question — answer "
+                "from them, and say so if they cannot answer it rather than reaching "
+                "for anything else:\n" + "\n".join(picked)
+            )
+        # Depth follows the tier, not the selection. Max reads inside the PDFs
+        # (fetching and indexing on first touch); Medium hands over the abstracts,
+        # which is one SELECT and keeps a selected-paper turn as fast as a chat turn.
+        seed_block = (
+            await _seed_selected_papers(user_instruction) if deep_ok
+            else await _seed_selected_abstracts()
+        )
+        if seed_block:
+            user_content += "\n\n---\n" + seed_block
 
     if editor_content:
         user_content += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
@@ -2235,8 +3103,54 @@ async def run_research_agent(
         print(f"[RESEARCH-AGENT] hybrid mode: loop={LOOP_MODEL} synth={SYNTH_MODEL}")
 
     loop_prompt = LOOP_SYSTEM_PROMPT if is_hybrid else SYSTEM_PROMPT
-    react_agent = create_react_agent(llm, tools=TOOLS, prompt=SystemMessage(content=loop_prompt))
-    agent_config = {"recursion_limit": (settings.research_react_max_rounds_deep * 2) if is_deep else _REACT_RECURSION_LIMIT}
+    if _selected_paper_ids_ctx.get():
+        # No acquisition tools at all — see SELECTION_TOOLS. Scoping reads was not
+        # enough: search_and_index pulls from Scholar/OpenAlex, which _conv_filter
+        # cannot reach, so a selected-paper question could still go shopping.
+        loop_tools = SELECTION_TOOLS
+        loop_prompt += SELECTION_PROMPT
+    else:
+        loop_tools = TOOLS
+        if data_source == "patent":
+            loop_prompt += PATENT_MODE_PROMPT
+            loop_tools = TOOLS + PATENT_TOOLS
+
+    # Effort tiers — TWO of them, both on the sequential ReAct loop. The ONLY
+    # difference is reading depth, and it is decided by the tier alone:
+    #   medium — abstracts. No deep_read, no PDF fetch, no indexing. Fast.
+    #   max    — deep_read bound: retrieval INSIDE the PDFs, fetching and indexing
+    #            them on first touch.
+    #
+    # Deliberately unconditional. Earlier versions force-bound deep_read whenever
+    # papers were explicitly selected, and otherwise auto-enabled it if the chat
+    # happened to contain an indexed paper — so the same question could be fast or
+    # slow depending on history the user couldn't see. Depth is now something you
+    # choose, not something that happens to you: every deep read costs seconds
+    # (embedding, rerank, and a first-touch index), and Max is one click away.
+    #
+    # "high" (LLMCompiler) is retired: deep_read and generate_illustration are TOOLS,
+    # and the compiler has no tool loop at all — so a compiler run silently dropped
+    # both, making the tier strictly weaker than the one below it. An older client
+    # still sending "high" is treated as medium rather than erroring.
+    if deep_ok:
+        loop_tools = loop_tools + DEEP_READ_TOOLS
+        loop_prompt += DEEP_READ_PROMPT
+    print(f"[RESEARCH-AGENT] deep_read={'on' if deep_ok else 'off'} (effort={effort or 'medium'})")
+
+    # Illustrations, gated on the caller's plan (resolved at the transport). Tool
+    # and prompt rule bind together — advertising an unbound tool just earns a
+    # wasted round-trip when the loop tries to call it.
+    if can_generate_images:
+        loop_tools = loop_tools + IMAGE_TOOLS
+        loop_prompt += IMAGE_PROMPT
+    react_agent = create_react_agent(llm, tools=loop_tools, prompt=SystemMessage(content=loop_prompt))
+    # Max effort is the LIVE depth signal: `deep_ok` binds deep_read, and a run that
+    # reads inside PDFs burns ReAct rounds far faster than an abstract-only one, so it
+    # needs the deep ceiling or it dies on "need more steps". `is_deep` is kept OR'd in
+    # for old clients that still send the explicit flag, but it is False for every
+    # current request (nothing sends `deep_research`, and the v4-pro id is retired).
+    deep_ceiling = deep_ok or is_deep
+    agent_config = {"recursion_limit": (settings.research_react_max_rounds_deep * 2) if deep_ceiling else _REACT_RECURSION_LIMIT}
 
     # Get WebSocket for streaming
     ws = None
@@ -2251,42 +3165,49 @@ async def run_research_agent(
     # the refined objective steers the search loop; the structure block shapes the
     # written answer (synthesis in hybrid mode, or the loop itself in single-model).
     # Best-effort; spec=None → unchanged static behavior.
+    #
+    # SKIPPED for a /papers/ selection. Its main output is a search_plan, and there
+    # is no searching to plan when the user has named the papers — so it would spend
+    # an LLM call (the one the passage seed exists to save) producing a block that
+    # nudges the loop back toward searching. The request also isn't vague: "explain
+    # this paper" plus the paper is already an unambiguous objective.
     spec = None
-    try:
-        # Feed the planner a titles+years DIGEST of the collection so it can route
-        # each sub-topic: source="collection" (semantic lookup over papers we already
-        # have) vs source="external" (fresh Scholar/OpenAlex search). Mis-routing is
-        # self-healing — a collection task that whiffs returns 0 found, and the joiner
-        # replans an external search for the gap. Gated by the kill-switch; when off we
-        # pass only the count and the planner emits all-external plans as before.
-        if existing_papers and settings.research_collection_tasks_enabled:
-            digest = "\n".join(
-                f"- {(r[1] or '')[:120]} ({r[2] or '?'})" for r in existing_papers[:60]
+    if not _selected_paper_ids_ctx.get():
+        try:
+            # Feed the planner a titles+years DIGEST of the collection so it can route
+            # each sub-topic: source="collection" (semantic lookup over papers we already
+            # have) vs source="external" (fresh Scholar/OpenAlex search). Mis-routing is
+            # self-healing — a collection task that whiffs returns 0 found, and the joiner
+            # replans an external search for the gap. Gated by the kill-switch; when off we
+            # pass only the count and the planner emits all-external plans as before.
+            if existing_papers and settings.research_collection_tasks_enabled:
+                digest = "\n".join(
+                    f"- {(r[1] or '')[:120]} ({r[2] or '?'})" for r in existing_papers[:60]
+                )
+                more = f" (first 60 of {len(existing_papers)})" if len(existing_papers) > 60 else ""
+                collection_hint = (
+                    f"The collection already has {len(existing_papers)} indexed papers"
+                    f"{more}, titles + year:\n{digest}\n\n"
+                    'ROUTING: for any sub-topic likely ALREADY covered by these papers, emit '
+                    'the search_plan task with "source": "collection" (semantic lookup over '
+                    'the indexed papers — no external call). For NEW or explicitly-recent '
+                    'sub-topics, use "source": "external" (the default).'
+                )
+            elif existing_papers:
+                collection_hint = f"The collection already has {len(existing_papers)} papers."
+            else:
+                collection_hint = None
+            # Use the UI-selected model for the planner JSON. In hybrid mode the selected
+            # id is virtual (no pricing, not directly callable), so use its real writer
+            # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.
+            planner_model = SYNTH_MODEL if is_hybrid else model_name
+            spec = await generate_response_spec(
+                user_instruction, chat_history, collection_hint, model=planner_model,
+                data_source=data_source,
             )
-            more = f" (first 60 of {len(existing_papers)})" if len(existing_papers) > 60 else ""
-            collection_hint = (
-                f"The collection already has {len(existing_papers)} indexed papers"
-                f"{more}, titles + year:\n{digest}\n\n"
-                'ROUTING: for any sub-topic likely ALREADY covered by these papers, emit '
-                'the search_plan task with "source": "collection" (semantic lookup over '
-                'the indexed papers — no external call). For NEW or explicitly-recent '
-                'sub-topics, use "source": "external" (the default).'
-            )
-        elif existing_papers:
-            collection_hint = f"The collection already has {len(existing_papers)} papers."
-        else:
-            collection_hint = None
-        # Use the UI-selected model for the planner JSON. In hybrid mode the selected
-        # id is virtual (no pricing, not directly callable), so use its real writer
-        # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.
-        planner_model = SYNTH_MODEL if is_hybrid else model_name
-        spec = await generate_response_spec(
-            user_instruction, chat_history, collection_hint, model=planner_model,
-            data_source=data_source,
-        )
-    except Exception:
-        logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
-        spec = None
+        except Exception:
+            logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
+            spec = None
     if spec:
         # TODO(remove after planner validated): debug-dump the generated spec AND the
         # rendered prompt blocks that actually get injected, so they're visible server-side.
@@ -2301,14 +3222,21 @@ async def run_research_agent(
             # must ride along here (hybrid injects it into synthesis instead).
             user_content += "\n\n" + render_spec_for_synthesis(spec)
 
-    # ─── LLMCompiler branch ──────────────────────────────────────────────
-    # Effort tiers pick the strategy: High effort (is_deep) runs the LLMCompiler —
-    # skip the sequential ReAct loop and instead plan → execute the searches in
-    # parallel (no LLM between them) → optionally join/replan → synthesize once.
-    # Medium effort runs the ReAct loop below. `research_compiler_enabled` remains a
-    # global override that forces the compiler on for any tier (dev A/B). A missing
-    # search_plan falls through to the ReAct loop (zero regression).
-    if (is_deep or settings.research_compiler_enabled) and spec and spec.get("search_plan"):
+    # ─── LLMCompiler branch (OPT-IN ONLY) ────────────────────────────────
+    # Plan → execute the searches in parallel (no LLM between them) → optionally
+    # join/replan → synthesize once. Faster and wider than ReAct, but it has NO
+    # tool loop, so it cannot use deep_read or generate_illustration.
+    #
+    # No longer reachable from the effort selector: both live tiers (medium, max)
+    # run the ReAct loop below, because the capabilities users actually ask for are
+    # tools. `research_compiler_enabled` is now a genuine opt-in override for dev
+    # A/B — it used to be OR'd with `is_deep`, which meant picking DeepSeek V4 Pro
+    # silently routed around every tool in the loop.
+    #
+    # `is_deep` deliberately no longer appears here (it only raises the ReAct
+    # recursion ceiling above) — matching the stated intent at the is_deep
+    # definition: "Deep Research → always the sequential ReAct loop".
+    if settings.research_compiler_enabled and spec and spec.get("search_plan"):
         if existing_papers:
             existing_block = (
                 f"Already indexed in this collection ({len(existing_papers)} papers). "
@@ -2515,20 +3443,20 @@ async def run_research_agent(
 
             if is_budget_exceeded:
                 header = (
-                    f"⏸ **Paused — reached {settings.research_paper_budget}-paper budget. "
-                    f"Collected {total} papers.**"
+                    f"⏸ **Paused — reached {settings.research_paper_budget}-{_noun(1)} budget. "
+                    f"Collected {total} {_noun(total)}.**"
                 )
             else:
-                header = f"⏸ **Paused — collected {total} papers so far.**"
+                header = f"⏸ **Paused — collected {total} {_noun(total)} so far.**"
 
             pause_msg = (
                 f"{header}\n\n"
                 f"**Venues:** {top_venues}\n\n"
                 f"**Searches run:** {', '.join(queries_run) or 'none recorded'}\n\n"
-                f"**Top papers:**\n{paper_lines}\n\n"
+                f"**Top {_noun()}:**\n{paper_lines}\n\n"
                 f"Would you like me to:\n"
                 f"**A)** Write the analysis / insights from what I have now\n"
-                f"**B)** Continue searching for more papers"
+                f"**B)** Continue searching for more {_noun()}"
             )
             if ws:
                 try:
@@ -2624,11 +3552,19 @@ async def run_research_agent(
                 await track_llm_response("research", "research_tool_loop", loop_model, m)
     else:
         # Single-model: the loop's final AI message IS the user's answer.
-        final_content = ""
-        for m in reversed(messages):
-            if hasattr(m, "type") and m.type == "ai" and m.content:
-                final_content = m.content
-                break
+        # Every AI message, in order — NOT just the last one.
+        #
+        # The loop emits a new AI message around each tool call, so a model that
+        # writes a section, generates a figure, then keeps writing produces TWO
+        # content-bearing messages. Taking only the last one silently dropped
+        # everything written before the tool call: the answer appeared to restart
+        # from the middle. This also makes the saved message identical to what was
+        # streamed, since the stream emits these same messages in this same order.
+        final_content = "\n\n".join(
+            m.content.strip()
+            for m in messages
+            if getattr(m, "type", None) == "ai" and isinstance(m.content, str) and m.content.strip()
+        )
 
         for m in messages:
             if hasattr(m, "type") and m.type == "ai":
@@ -2644,14 +3580,25 @@ async def run_research_agent(
             f"what to focus on next."
         )
 
+    # Hybrid writes the answer in a second call that never saw the tool results, so
+    # any figure tag would be lost here. Re-attach before the answer leaves.
+    final_content = _append_unreferenced_illustrations(project_id, final_content)
+
+    # [Sn] → jump-and-highlight targets. Needs the finished answer, so it runs last.
+    answer_sources = await _resolve_answer_sources(project_id, final_content)
+
     rlog.log_final(len(final_content), len(messages), tool_call_count, llm_call_count)
     rlog.close()
 
     return {
         "response_message": final_content,
         "messages": [AIMessage(content=final_content)],
+        # Passage anchors, each carrying its own paper_id — an answer spanning
+        # several papers needs several documents to jump into.
+        "sources": answer_sources,
         # number→paper_id map for every paper the model could cite this turn;
         # the client resolves [n] citations against it (see ResearchChat).
         "citations": _citation_map(project_id),
+        "images": _illustration_map(project_id),
         "prune": True,   # answer produced → prune this run's uncited adds (post-response)
     }

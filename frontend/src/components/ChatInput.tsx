@@ -22,6 +22,11 @@ interface AttachmentData {
   file_type: "pdf" | "image";
   content: string;
   size_bytes: number;
+  // Set when an attached PDF joined the project's collection. The agent then
+  // reads it with deep_read instead of receiving the whole document inline, so
+  // this doubles as the "readable in depth" flag for the chip.
+  paper_id?: string | null;
+  paper_title?: string | null;
 }
 
 export interface CollectionRef {
@@ -98,7 +103,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const [skillNotice, setSkillNotice] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode,
+  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode, writingEffort, setWritingEffort,
     activeSkill, applyActiveSkill } =
     useEditorStore();
 
@@ -926,7 +931,19 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
               }}
             >
               {a.file_type === "pdf" ? <FileText size={11} style={{ color: "var(--accent)" }} /> : <ImageIcon size={11} style={{ color: "var(--accent-2)" }} />}
-              <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.filename}</span>
+              <span
+                style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                title={a.paper_id ? `In your collection as "${a.paper_title}" — the assistant can read inside it` : a.filename}
+              >
+                {a.filename}
+              </span>
+              {/* An ingested PDF is readable in depth rather than skimmed, which
+                  is worth telling the user before they send. */}
+              {a.paper_id && (
+                <span style={{ fontSize: 9.5, color: "var(--ok)", fontFamily: "var(--font-mono)", letterSpacing: ".02em" }}>
+                  in library
+                </span>
+              )}
               <button onClick={() => removeAttachment(a.attachment_id)} className="hover:opacity-80">
                 <X size={10} style={{ color: "var(--ink-3)" }} />
               </button>
@@ -1067,6 +1084,18 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
                   value={reasoningMode}
                   onChange={(v) => setReasoningMode(v as "on" | "off" | "hybrid")}
                 />
+              </ConfigSection>
+              <ConfigSection label="Depth">
+                <Segmented
+                  options={[{ v: "medium", label: "Medium" }, { v: "max", label: "Max" }]}
+                  value={writingEffort}
+                  onChange={(v) => setWritingEffort(v as "medium" | "max")}
+                />
+                <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, lineHeight: 1.4 }}>
+                  {writingEffort === "max"
+                    ? "Reads inside your papers' PDFs — real method, results and numbers. Slower on first read of each paper."
+                    : "Cites from abstracts (default). Switch to Max when you need method or results detail."}
+                </div>
               </ConfigSection>
               <ConfigSection label="Insert" last>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>

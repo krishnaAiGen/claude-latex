@@ -12,6 +12,7 @@ import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from pydantic import BaseModel
 from sqlalchemy import select, func, or_, and_
+from sqlalchemy.orm import undefer
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -114,25 +115,10 @@ async def _require_pdf_quota(db: AsyncSession, project_id: str) -> None:
     Call only on a genuinely new attach (paper.has_pdf is False) so overwriting or
     re-fetching an existing PDF neither consumes a slot nor is blocked at the cap.
     """
-    project = await db.get(Project, project_id)
-    owner = await db.get(User, project.user_id) if project else None
-    owner_plan = owner.plan if owner else "free"
-    limit = entitlements.limits_for(owner_plan).pdf_limit
-    if limit is None:
-        return  # unlimited (pro / unlimited)
-    owner_project_ids = select(Project.id).where(Project.user_id == project.user_id)
-    count = int(
-        (
-            await db.execute(
-                select(func.count())
-                .select_from(ResearchPaper)
-                .where(ResearchPaper.project_id.in_(owner_project_ids))
-                .where(ResearchPaper.has_pdf.is_(True))
-            )
-        ).scalar()
-        or 0
-    )
-    if count >= limit:
+    from app.services.pdf_quota import pdf_slot_available
+
+    ok, owner_plan, limit = await pdf_slot_available(db, project_id)
+    if not ok:
         raise HTTPException(
             status_code=403,
             detail=(
@@ -259,6 +245,10 @@ async def list_papers(
                 "tags": p.tags or [],
                 "pinned": p.pinned,
                 "has_pdf": p.has_pdf,
+                # Flag only — the text itself is fetched per-paper by Read Mode
+                # (see /papers/{id}/full-text); shipping it in a list of 100 rows
+                # would be megabytes.
+                "has_full_text": bool(p.full_text_source),
                 "sections_json": p.sections_json,
                 "doi": p.doi,
                 "paper_type": p.paper_type,
@@ -723,6 +713,40 @@ async def stream_paper_pdf(
     )
 
 
+@router.get("/projects/{project_id}/research/papers/{paper_id}/full-text")
+async def get_paper_full_text(
+    project_id: str,
+    paper_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Readable body for a source with no PDF — today, a scraped patent.
+
+    Served on its own instead of in the papers list: it's tens of KB per row and
+    only the one paper open in Read Mode needs it. `full_text` is a deferred
+    column, so it isn't loaded by any other query either.
+    """
+    await _require_research_access(db, project_id, user["id"])
+    # undefer: full_text is a deferred column, and a lazy load inside async
+    # SQLAlchemy raises MissingGreenlet rather than fetching it.
+    paper = (await db.execute(
+        select(ResearchPaper)
+        .options(undefer(ResearchPaper.full_text))
+        .where(ResearchPaper.id == paper_id)
+    )).scalar_one_or_none()
+    if not paper or str(paper.project_id) != project_id:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if not paper.full_text:
+        raise HTTPException(status_code=404, detail="No stored text for this paper")
+
+    return {
+        "id": str(paper.id),
+        "title": paper.title,
+        "full_text": paper.full_text,
+        "source": paper.full_text_source,
+    }
+
+
 # Approximate the frontend HL_COLORS pastels as PDF stroke colors (0..1 floats).
 _HL_RGB = {
     "hl-y": (1.0, 0.91, 0.40),
@@ -904,11 +928,73 @@ async def list_conversations(
     }
 
 
+class SeedSpec(BaseModel):
+    """What to bring into a chat. The two are INDEPENDENT — papers, messages, or both.
+
+    `papers_source`  : "project" (whole library) | "conversation" (one chat's set) | None
+    `messages_from`  : copy that chat's transcript so the new chat opens mid-discussion
+    """
+    papers_source: str | None = None
+    papers_conversation_id: str | None = None
+    messages_from: str | None = None
+
+
+async def _seed_conversation(
+    db: AsyncSession,
+    project_id: str,
+    owner_id: str,
+    target_id: str,
+    seed: SeedSpec,
+) -> dict:
+    """Apply a SeedSpec to a conversation. Returns {papers_linked, messages_copied}.
+
+    Papers are LINKED (shared rows, see research_conversation_papers) while messages
+    are COPIED — a transcript is a point-in-time snapshot, so the two chats diverge
+    from here rather than staying in sync.
+    """
+    papers_linked = 0
+    if seed.papers_source in ("project", "conversation"):
+        if seed.papers_source == "conversation":
+            # Validate the source belongs to this project so a stale id can't pull
+            # papers across projects.
+            await convs.resolve_conversation(db, project_id, seed.papers_conversation_id)
+        papers_linked, _skipped = await convs.import_papers(
+            db,
+            target_id,
+            project_id=project_id,
+            source=seed.papers_source,
+            source_conversation_id=seed.papers_conversation_id,
+        )
+
+    messages_copied = 0
+    if seed.messages_from:
+        source = await convs.resolve_conversation(db, project_id, seed.messages_from)
+        default = await convs.get_default(db, project_id)
+        messages = await _load_chat_history(
+            owner_id, project_id, str(source.id), bool(default and default.id == source.id)
+        )
+        if messages:
+            await aput_object_bytes(
+                _conv_chat_history_key(owner_id, project_id, target_id),
+                json.dumps({"messages": messages}).encode("utf-8"),
+                "application/json",
+            )
+            messages_copied = len(messages)
+            await convs.touch(
+                db,
+                target_id,
+                user_message_count=sum(
+                    1 for m in messages if (m or {}).get("role") == "user"
+                ),
+            )
+    return {"papers_linked": papers_linked, "messages_copied": messages_copied}
+
+
 class CreateConversationRequest(BaseModel):
     title: str | None = None
-    # Optional seed so "New chat, bring my library" is one round-trip.
-    import_source: str | None = None  # "project" | "conversation"
-    import_conversation_id: str | None = None
+    # Optional seed applied in the SAME round-trip, so "New chat + bring things in" is
+    # one request and the chat only exists once the user has confirmed.
+    seed: SeedSpec | None = None
 
 
 @router.post("/projects/{project_id}/research/conversations")
@@ -918,22 +1004,29 @@ async def create_conversation(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create an EMPTY chat. Emptiness is the point — a new chat starts with a clean
-    paper collection; pass import_source to seed it."""
+    """Create a chat, optionally seeded with papers and/or another chat's transcript.
+
+    Empty by default — that's the feature. The seed is applied here rather than in a
+    follow-up call so the chat is only created once the user has confirmed what they
+    want; cancelling the dialog leaves nothing behind.
+    """
     await _require_research_editor(db, project_id, user["id"])
+    owner_id, _role = await _resolve_research_owner_and_role(db, project_id, user["id"])
     conv = await convs.create_conversation(
         db, project_id, title=body.title, created_by=user["id"]
     )
-    linked = 0
-    if body.import_source in ("project", "conversation"):
-        linked, _skipped = await convs.import_papers(
-            db,
-            str(conv.id),
-            project_id=project_id,
-            source=body.import_source,
-            source_conversation_id=body.import_conversation_id,
-        )
-    return {"conversation": _conversation_payload(conv, linked, False), "imported": linked}
+    seeded = {"papers_linked": 0, "messages_copied": 0}
+    if body.seed:
+        try:
+            seeded = await _seed_conversation(
+                db, project_id, owner_id, str(conv.id), body.seed
+            )
+        except convs.ConversationNotFound:
+            raise HTTPException(status_code=404, detail="Source chat not found")
+    return {
+        "conversation": _conversation_payload(conv, seeded["papers_linked"], False),
+        **seeded,
+    }
 
 
 class RenameConversationRequest(BaseModel):
@@ -997,40 +1090,29 @@ async def delete_conversation(
     }
 
 
-class ImportPapersRequest(BaseModel):
-    source: str  # "project" | "conversation"
-    source_conversation_id: str | None = None
-
-
 @router.post("/projects/{project_id}/research/conversations/{conversation_id}/import")
 async def import_conversation_papers(
     project_id: str,
     conversation_id: str,
-    body: ImportPapersRequest,
+    body: SeedSpec,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Add another chat's papers — or the whole project library — to this chat."""
+    """Bring papers and/or another chat's transcript into an EXISTING chat.
+
+    Same SeedSpec the create endpoint takes, so the dialog has one shape for both
+    "new chat, seeded" and "add to this chat".
+    """
     await _require_research_editor(db, project_id, user["id"])
-    if body.source not in ("project", "conversation"):
-        raise HTTPException(status_code=400, detail="source must be 'project' or 'conversation'")
+    if body.papers_source not in ("project", "conversation", None):
+        raise HTTPException(status_code=400, detail="papers_source must be 'project' or 'conversation'")
+    owner_id, _role = await _resolve_research_owner_and_role(db, project_id, user["id"])
     try:
         conv = await convs.resolve_conversation(db, project_id, conversation_id)
-        if body.source == "conversation":
-            # Validate the source belongs to this project too, so a stale id from
-            # another project can't pull papers across.
-            await convs.resolve_conversation(db, project_id, body.source_conversation_id)
+        seeded = await _seed_conversation(db, project_id, owner_id, str(conv.id), body)
     except convs.ConversationNotFound:
         raise HTTPException(status_code=404, detail="Conversation not found")
-
-    linked, skipped = await convs.import_papers(
-        db,
-        str(conv.id),
-        project_id=project_id,
-        source=body.source,
-        source_conversation_id=body.source_conversation_id,
-    )
-    return {"status": "imported", "linked": linked, "skipped": skipped}
+    return {"status": "imported", **seeded}
 
 
 # ─── Research Chat History (S3) ─────────────────────────────────────────────
@@ -1199,8 +1281,7 @@ class AskPaperRequest(BaseModel):
 # Anything else falls back to settings.meta_model.
 ALLOWED_ASK_MODELS: set[str] = {
     "anthropic/claude-sonnet-5",
-    "deepseek/deepseek-v4-pro",
-    "deepseek/deepseek-v4-flash",
+    "deepseek/deepseek-v4-flash-0731",
     "openai/gpt-4.1-nano",
     "moonshotai/kimi-k2.6",
     "z-ai/glm-5.2",
@@ -1222,9 +1303,9 @@ async def ask_paper(
 ):
     from fastapi.responses import StreamingResponse
     from openai import AsyncOpenAI
-    from app.services.paper_indexer import (
-        get_or_build_sections, retrieve_sections, rerank_chunks, _embed_texts,
-        build_answer_sources,
+    from app.services.paper_indexer import build_answer_sources
+    from app.services.deep_read import (
+        load_stored_text, retrieve_paper_context, stream_steps,
     )
 
     await _require_research_access(db, project_id, user["id"])
@@ -1255,9 +1336,14 @@ async def ask_paper(
     if not paper or str(paper.project_id) != project_id:
         await void_reservation(reservation_id)
         raise HTTPException(status_code=404, detail="Paper not found")
-    if not paper.has_pdf and not body.abstract:
+
+    # A patent has no PDF but does have scraped text — retrieve over that instead
+    # of falling back to the abstract.
+    stored_text = await load_stored_text(paper, db)
+
+    if not paper.has_pdf and not stored_text and not body.abstract:
         await void_reservation(reservation_id)
-        raise HTTPException(status_code=400, detail="No PDF and no abstract — cannot answer")
+        raise HTTPException(status_code=400, detail="No PDF, text or abstract — cannot answer")
 
     async def stream_sse():
         # Estimation accumulators for partial billing when the SSE stream is
@@ -1289,7 +1375,7 @@ async def ask_paper(
         logger.info("[ASK] page=%s has_pdf=%s", body.page, paper.has_pdf)
         logger.info("[ASK] model_used=%s (requested=%r)", model_used, requested_model or "—")
         try:
-            if not paper.has_pdf:
+            if not paper.has_pdf and not stored_text:
                 # ── Abstract-only path ──────────────────────────────────────
                 yield _step("Using abstract", "No PDF available — answering from abstract only…", "var(--accent-2)")
                 messages = [
@@ -1314,37 +1400,28 @@ async def ask_paper(
                 ]
             else:
                 # ── Full RAG path ───────────────────────────────────────────
-                needs_index = not paper.sections_json
-                if needs_index:
-                    yield _step("Indexing PDF", "Extracting and embedding sections for the first time…", "var(--warn)")
-
-                pdf_bytes = await aget_object_bytes(_pdf_key(paper_id))
-                payload = await get_or_build_sections(paper, pdf_bytes, db)
-
-                if needs_index:
-                    yield _step("Indexed", f"{payload.get('chunk_count', 0)} chunks extracted and embedded", "var(--ok)")
-
-                yield _step("Embedding question", "Computing semantic vector for your query…", "var(--accent-2)")
-                query_text = f"{body.question} {body.selected_text or ''}".strip()
-                question_vectors = await _embed_texts([body.question])
-                question_vector = question_vectors[0] if question_vectors else []
-
-                rerank_on = settings.rerank_enabled and bool(settings.rerank_api_key)
-                candidate_k = settings.rerank_candidates if rerank_on else 3
-                yield _step("Retrieving context", "Scoring passages with hybrid search (cosine + BM25)…", "var(--accent-2)")
-                pinned, candidates = await asyncio.to_thread(
-                    retrieve_sections, payload, question_vector, query_text, body.page, candidate_k
-                )
-                print(f"[ASK] path=ask-with-ai rerank_enabled={settings.rerank_enabled} key_set={bool(settings.rerank_api_key)} candidate_k={candidate_k} pinned={len(pinned)} candidates={len(candidates)}")
-                if rerank_on and candidates:
-                    yield _step("Reranking", f"Scoring {len(candidates)} passages with cross-encoder…", "var(--accent-2)")
-                    try:
-                        candidates = await rerank_chunks(query_text, candidates, settings.rerank_top_k)
-                    except Exception as rr_err:
-                        print(f"[ASK] rerank failed, using hybrid order: {rr_err}")
-                        candidates = candidates[: settings.rerank_top_k]
-                context_sections = pinned + candidates
-                print(f"[ASK] final context chunks={len(context_sections)} (pinned={len(pinned)} + selected={len(candidates)})")
+                # Body comes from the PDF, or from scraped text when there is no
+                # PDF (patents). Identical payload shape → identical retrieval.
+                # Shared pipeline (services.deep_read) — index-or-load, embed,
+                # hybrid retrieve, rerank. `stream_steps` bridges its on_step
+                # callback into this generator so the client keeps seeing granular
+                # progress; the final tuple carries the return value.
+                context_sections: list[dict] = []
+                pdf_bytes = None
+                async for label, message, *rest in stream_steps(
+                    lambda step: retrieve_paper_context(
+                        paper, db, body.question,
+                        selected_text=body.selected_text,
+                        page=body.page,
+                        stored_text=stored_text,
+                        on_step=step,
+                        log_prefix="ASK",
+                    )
+                ):
+                    if label == "__result__":
+                        context_sections, pdf_bytes = message
+                    else:
+                        yield _step(label, message, rest[0])
 
                 # Dump full retrieved chunks to terminal for hallucination triage.
                 logger.info("[ASK] === retrieved %d chunks ===", len(context_sections))

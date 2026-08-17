@@ -55,7 +55,9 @@ from app.routers.ws import (
     broadcast_to_project,
     ws_ctx,
 )
+from app.agent.attachments import prepare_attachments
 from app.services import entitlements
+from app.services.deep_read import reset_turn_budget
 from app.services.collaboration import get_member_role
 from app.services.document_store import aread_primary_document
 from app.services.entitlements import capabilities
@@ -172,6 +174,7 @@ class ChatRunBody(BaseModel):
     collection_refs: list[dict] | None = None
     edit_mode: str | None = None   # "manual" | "autonomous"
     reasoning: str | None = None   # "on" | "off" | "hybrid"
+    effort: str | None = None      # "medium" (abstracts) | "max" (deep_read bound)
 
 
 class ChatDecisionBody(BaseModel):
@@ -294,6 +297,17 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
 
     # Same initial_state shape as the WS handler (ws.py). Persistent memory fields
     # are omitted so LangGraph hydrates them from the checkpoint via thread_id.
+    # Turn start — the one boundary every turn crosses, whatever it routes to.
+    # See ws.py for why clear_resolved() alone isn't sufficient.
+    reset_turn_budget(project_id)
+
+    # One retrieval per turn inside any ingested PDF attachment, against the user's
+    # actual request — see ws.py for the reasoning; both transports must do this
+    # identically or the SSE path silently falls back to raw text.
+    prepared_attachments = await prepare_attachments(
+        context.get("attachments"), content, budget_key=project_id,
+    )
+
     initial_state: dict = {
         "messages": [HumanMessage(content=content)],
         "latex_content": latex_content,
@@ -309,8 +323,11 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "project_id": project_id,
         "model": model,
         "edit_mode": body.edit_mode or "manual",
+        "effort": body.effort or "medium",
         "reasoning": body.reasoning or "hybrid",
-        "attachments": context.get("attachments") or None,
+        "attachments": prepared_attachments,
+        # Plan gate for generate_figure, resolved here (the node has no DB).
+        "can_generate_images": entitlements.has_feature(caller_plan, "image_generation"),
         "tool_shortcut": tool_shortcut,
         "collection_refs": collection_refs,
         "classification": None,
@@ -499,9 +516,13 @@ class ResearchRunBody(BaseModel):
     content: str = ""
     model: str | None = None
     editor_content: str | None = None
-    paper_id: str | None = None
+    paper_id: str | None = None            # legacy single-paper form
+    paper_ids: list[str] | None = None     # /papers/ selection — scopes the run
     chat_history: str | None = None  # JSON string, matching the WS payload
     data_source: str | None = None   # "papers" (default) or "patent" (Google Patents)
+    # Effort tier ("medium" | "max"). The WS path has always sent this; SSE did not,
+    # so every SSE research turn silently ran at the default tier.
+    effort: str | None = None
     # Which chat in the project this turn belongs to. Omitted → the project's default
     # conversation, so a pre-conversations client keeps working.
     conversation_id: str | None = None
@@ -522,8 +543,10 @@ async def research_chat_run(project_id: str, body: ResearchRunBody, user: dict =
         "model": body.model,
         "editor_content": body.editor_content,
         "paper_id": body.paper_id,
+        "paper_ids": body.paper_ids or [],
         "chat_history": body.chat_history,
         "data_source": body.data_source,
+        "effort": body.effort,
         "conversation_id": body.conversation_id,
     }
     # _handle_research_chat spawns its own task and returns promptly; the shim

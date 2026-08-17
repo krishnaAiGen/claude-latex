@@ -87,6 +87,10 @@ class Project(Base):
     # Link-based access control: "none" | "viewer" | "commenter" | "editor"
     link_access: Mapped[str] = mapped_column(String(20), nullable=False, default="none")
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="writing")
+    # What the project produces: "paper" (article class) or "ppt" (beamer deck).
+    # Orthogonal to `source` — a deck is still source="writing". Research/review
+    # projects keep the default and ignore it.
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="paper", server_default="paper")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

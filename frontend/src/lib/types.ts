@@ -44,8 +44,7 @@ export interface ModelOption {
 export const AVAILABLE_MODELS: ModelOption[] = [
   { id: "anthropic/claude-sonnet-5", name: "Claude Sonnet 5", tier: "Best", inputPrice: "$2", outputPrice: "$10", reasoningScore: 3, speedScore: 3, minTier: "pro" },
   { id: "qwen/qwen3-235b-a22b-2507", name: "Qwen 3 235B", tier: "Lowest", inputPrice: "$0.07", outputPrice: "$0.10", disabled: true, minTier: "plus" },
-  { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", tier: "Best", inputPrice: "$1.521", outputPrice: "$3.042", reasoning: true, reasoningScore: 3, speedScore: 1, minTier: "plus" },
-  { id: "deepseek/deepseek-v4-flash", name: "DeepSeek V4 Flash", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80", reasoningScore: 2, speedScore: 2, minTier: "free" },
+  { id: "deepseek/deepseek-v4-flash-0731", name: "DeepSeek V4 Flash 0731", tier: "Medium", inputPrice: "$0.20", outputPrice: "$0.80", reasoningScore: 2, speedScore: 2, minTier: "free" },
   { id: "openai/gpt-4.1-nano", name: "GPT-4.1 Nano", tier: "Medium", inputPrice: "$0.10", outputPrice: "$0.40", reasoningScore: 1, speedScore: 3, minTier: "free" },
   { id: "deepseek/deepseek-v3.2", name: "DeepSeek V3.2", tier: "Medium", inputPrice: "$0.25", outputPrice: "$0.38", disabledInModes: ["writing", "research"], minTier: "plus" },
   { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", tier: "Medium", inputPrice: "$0.75", outputPrice: "$3.50", reasoning: true, reasoningScore: 1, speedScore: 3, minTier: "plus" },
@@ -60,6 +59,9 @@ export interface Project {
   name: string;
   description: string | null;
   source?: "writing" | "review" | "research";
+  // What a writing project produces. Absent on projects created before the
+  // ppt feature shipped — treat undefined as "paper".
+  kind?: "paper" | "ppt";
   created_at: string;
   updated_at: string;
   role?: "owner" | "editor" | "commenter" | "viewer";
@@ -115,6 +117,9 @@ export interface Comment {
   resolved: boolean;
   replies: Comment[];
   createdAt: string;
+  // Set on every write; only meaningful as an "edited" marker when it differs
+  // from createdAt. Older payloads omit it.
+  updatedAt?: string | null;
 }
 
 export interface PresenceUser {
@@ -178,6 +183,11 @@ export interface UnifiedReview {
   proposed: string;
   isNew: boolean;
   failedHunks: number | null;
+  // generate_figure only: the rendered image as a data: URL, plus the caption the
+  // agent intends to use. Present means "approve this picture", not "approve this
+  // diff" — the banner renders the image instead of a diff.
+  previewImage?: string | null;
+  caption?: string | null;
 }
 
 export interface SelectionContext {
@@ -236,6 +246,12 @@ export interface AnswerSource {
   page: number;
   quote: string;
   section: string;
+  // Which paper this passage lives in. An answer can span several papers, so the
+  // click target is per-source — the message-level `sourcePaperId` only ever
+  // worked because the old path was single-paper by construction. Optional so
+  // transcripts saved before multi-paper answers still parse.
+  paper_id?: string;
+  paper_title?: string;
   // false → `page` is the indexer's interpolated estimate, not a located match, so
   // the highlight may not land. Drives the "couldn't locate exactly" hint.
   page_exact: boolean;
@@ -244,12 +260,23 @@ export interface AnswerSource {
   match: "sentence" | "passage-start";
 }
 
+// An AI-generated illustration stored in the project's file prefix. `path` is a
+// project-relative file path (e.g. "generated/ab12.png"), NOT a URL — the answer
+// markdown references it as `figure:<path>` and the renderer resolves it through
+// an authenticated blob fetch, since a bare <img src> can't send the auth header.
+export interface GeneratedFigure {
+  path: string;
+  caption?: string;
+}
+
 export interface ChatMessageData {
   id: string;
   role: "user" | "assistant";
   content: string;
   timestamp: Date;
   context?: SelectionContext;
+  // Research mode: illustrations drawn during this answer.
+  images?: GeneratedFigure[];
   // Research mode: number→paperId map for resolving [n] citations in `content`.
   citations?: CitationRef[];
   // "Ask with AI": passage targets for resolving inline [Sn] markers in `content`.
@@ -300,6 +327,9 @@ export interface ResearchPaperData {
   tags: string[];
   pinned: boolean;
   has_pdf: boolean;
+  // Readable body stored server-side for sources that never have a PDF (patents
+  // scraped from Google Patents). Flag only — Read Mode fetches the text itself.
+  has_full_text?: boolean;
   sections_json: string | null;
   paper_type: string | null;
   core_rank: string | null;
@@ -502,6 +532,7 @@ export type WSMessage =
   | { type: "ai_done"; user_id: string }
   | { type: "comment_added"; comment: Comment }
   | { type: "comment_resolved"; comment_id: string; resolved: boolean }
+  | { type: "comment_updated"; comment_id: string; content: string; updated_at: string }
   | { type: "tool_status"; tool?: string; step?: string; message: string; color?: string; is_sub_item?: boolean; paper_count?: number }
   | {
       type: "research_chat_response";
@@ -509,6 +540,7 @@ export type WSMessage =
       citations?: CitationRef[];
       sources?: AnswerSource[];
       source_paper_id?: string;
+      images?: GeneratedFigure[];
     }
   | { type: "research_stopped"; message: string }
   | { type: "research_paused"; message: string }
@@ -539,6 +571,9 @@ export type WSMessage =
       proposed: string;
       is_new: boolean;
       failed_hunks: number | null;
+      // generate_figure only — the render to approve (data: URL) + its caption.
+      preview_image?: string | null;
+      caption?: string | null;
     }
   | { type: "edit_applied"; edit_id: string; file_path: string; auto?: boolean }
   | { type: "edit_rejected"; edit_id: string; file_path: string }

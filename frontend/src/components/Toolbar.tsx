@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale, Image as ImageIcon } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale, FileText, Presentation, Image as ImageIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -49,7 +49,7 @@ type ModelSort = "optimal" | "intelligence" | "latency";
 // Under the "Optimal" sort this model is pinned to the very top as the
 // recommended balanced pick (it's also the default selectedModel), ahead of
 // what its raw intelligence+speed total would earn it.
-const OPTIMAL_PIN_MODEL_ID = "deepseek/deepseek-v4-flash";
+const OPTIMAL_PIN_MODEL_ID = "deepseek/deepseek-v4-flash-0731";
 // Plan-tier ranking for model gating. A model is locked when the user's tier
 // rank is below the model's `minTier` rank. Mirrors backend entitlements
 // _TIER_RANK / MODEL_MIN_TIER. Models without an explicit minTier default to
@@ -71,8 +71,12 @@ export default function Toolbar() {
     myRole, showPushModal, setShowPushModal, showShareModal, setShowShareModal,
     showSkillsModal, setShowSkillsModal,
     showFigureModal, setShowFigureModal, setFigureSeed,
-    appMode, setAppMode, setReviewPhase,
+    appMode, setAppMode, setReviewPhase, currentProjectKind,
   } = useEditorStore();
+  // A deck and a paper share this whole editor, so the only thing telling them
+  // apart is this chip and the compile-button label. Pre-ppt projects have no
+  // kind — they're papers.
+  const isDeck = currentProjectKind === "ppt";
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
   const [modelSort, setModelSort] = useState<ModelSort>("optimal");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -205,6 +209,26 @@ export default function Toolbar() {
             Review
           </button>
         </div>}
+
+        {/* Kind chip — the only thing distinguishing a deck from a paper at a
+            glance, since both open into the identical editor. Writing mode only:
+            in review mode the project is being read as a manuscript regardless. */}
+        {appMode === "writing" && currentProjectKind && (
+          <span
+            className="chip"
+            title={isDeck ? "Beamer slide deck" : "LaTeX paper"}
+            style={{
+              display: "inline-flex", alignItems: "center", gap: 4,
+              color: isDeck ? "var(--accent-2)" : "var(--ink-3)",
+              borderColor: isDeck
+                ? "color-mix(in oklab, var(--accent-2) 35%, var(--rule))"
+                : "var(--rule)",
+            }}
+          >
+            {isDeck ? <Presentation size={11} /> : <FileText size={11} />}
+            {isDeck ? "PPT" : "Paper"}
+          </span>
+        )}
 
         {isDirty && appMode !== "review" && (
           <span className="chip" style={{ color: "var(--warn)", borderColor: "color-mix(in oklab, var(--warn) 30%, var(--rule))" }}>
@@ -436,7 +460,7 @@ export default function Toolbar() {
         ) : (
           <button onClick={compile} className="btn accent sm">
             <Play size={13} />
-            Compile
+            {isDeck ? "Build slides" : "Compile"}
           </button>
         ))}
 

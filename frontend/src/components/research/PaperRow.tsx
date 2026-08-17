@@ -69,7 +69,11 @@ export default function PaperRow({
   // known to exist (pdf_url populated at save time or by "Find PDFs"). Gating on
   // pdf_url — not doi — keeps the button off papers that have no PDF, and means
   // the click just downloads a known URL (no live Semantic Scholar lookup).
-  const canFetchPdf = !!onFetchPdf && !paper.has_pdf && !!paper.pdf_url;
+  const canFetchPdf = !!onFetchPdf && !paper.has_pdf && !!paper.pdf_url && !paper.has_full_text;
+  // A patent has no PDF anywhere, but its scraped description + claims are stored
+  // and readable — so it gets the same Read affordance a PDF paper gets, and
+  // never a "Get PDF" button for a file that doesn't exist.
+  const isReadable = paper.has_pdf || !!paper.has_full_text;
   const sourceColor = SOURCE_COLORS[paper.source || ""] || "var(--ink-3)";
   const firstAuthor = paper.authors.split(",")[0];
   const hasMoreAuthors = paper.authors.includes(",");
@@ -113,12 +117,12 @@ export default function PaperRow({
             {paper.source}
           </span>
         )}
-        {/* One-click Read — jumps straight to reading mode with the PDF open.
-            Shown only for papers that actually have a stored PDF. */}
-        {paper.has_pdf && onOpenRead && (
+        {/* One-click Read — jumps straight to reading mode. Shown for anything
+            with a readable body: a stored PDF, or scraped patent text. */}
+        {isReadable && onOpenRead && (
           <button
             onClick={(e) => { e.stopPropagation(); onOpenRead(); }}
-            title="Read PDF"
+            title={paper.has_pdf ? "Read PDF" : "Read full text"}
             style={{
               appearance: "none", cursor: "pointer", flexShrink: 0,
               display: "inline-flex", alignItems: "center", justifyContent: "center",
@@ -140,9 +144,26 @@ export default function PaperRow({
             {t}
           </span>
         ))}
+        {/* A readable paper that's already been chunked+embedded is instant to
+            deep-read; an un-indexed one costs a few seconds on first read. The dot
+            explains that latency difference before the user hits it. */}
+        {isReadable && paper.sections_json && (
+          <span
+            title="Indexed — the assistant can read inside this instantly"
+            style={{ fontSize: 9.5, color: "var(--ok)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 3 }}
+          >
+            ● indexed
+          </span>
+        )}
         {paper.has_pdf ? (
           <span style={{ fontSize: 9.5, padding: "1px 5px", borderRadius: 3, background: "color-mix(in oklab, var(--ok) 12%, transparent)", color: "var(--ok)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 3 }}>
             <FileText size={9} /> PDF
+          </span>
+        ) : paper.has_full_text ? (
+          /* Scraped body (patents). Reads like the PDF badge because it means the
+             same thing to the user: the whole document is here to read. */
+          <span style={{ fontSize: 9.5, padding: "1px 5px", borderRadius: 3, background: "color-mix(in oklab, var(--ok) 12%, transparent)", color: "var(--ok)", fontFamily: "var(--font-mono)", display: "inline-flex", alignItems: "center", gap: 3 }}>
+            <BookOpen size={9} /> Full text
           </span>
         ) : canFetchPdf ? (
           <button

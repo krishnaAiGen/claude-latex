@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo, memo, type ComponentProps } from "react";
-import { Send, Square, Sparkles, Plus, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal, Database } from "lucide-react";
-import ReactMarkdown from "react-markdown";
+import { Send, Square, Sparkles, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal, Database } from "lucide-react";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -20,8 +20,9 @@ import {
 } from "@/hooks/useChatStream";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
+import FigureLightbox from "@/components/research/FigureLightbox";
 import FeedbackButtons from "@/components/FeedbackButtons";
-import { fetchResearchChatHistory, saveResearchChatHistory, getSkills } from "@/lib/api";
+import { fetchResearchChatHistory, saveResearchChatHistory, getSkills, readFileAsBlobUrl } from "@/lib/api";
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
 import type { AnswerSource, ChatMessageData, CitationRef, Skill } from "@/lib/types";
@@ -79,7 +80,7 @@ interface Props {
   onCitationClick?: (paperId: string) => void;
   // Set by ReadMode: clicking an [Sn] marker scrolls the open PDF to that passage
   // and highlights it. Absent in the split-pane layout, where no reader is mounted.
-  onSourceClick?: (t: { page: number; quote: string; exact: boolean }) => void;
+  onSourceClick?: (t: { paperId: string | null; page: number; quote: string; exact: boolean }) => void;
 }
 
 // A [Sn] marker becomes a self-contained anchor carrying its whole target, because
@@ -87,19 +88,44 @@ interface Props {
 // renderer has no way to look up which message it came from. Parens must be escaped
 // on top of encodeURIComponent (which leaves them alone): a raw ")" inside a markdown
 // link destination closes it early and mangles the rest of the line.
+// `#src-<paperId>-<page>-<exact>-<quote>`. The paper id leads because an answer can
+// cite passages from several papers, and the click has to know which PDF to open.
+// It is omitted (empty segment) for transcripts saved before multi-paper answers,
+// which the parser reads back as "whichever paper is already open" — the old behaviour.
+/**
+ * URL policy for answer markdown.
+ *
+ * react-markdown's default transform allows only http/https/mailto/xmpp/irc and
+ * rewrites everything else to "" — which silently ate every generated figure:
+ * `figure:generated/x.png` parses as an unknown protocol, so `src` reached the
+ * renderer as an empty string and the image never appeared. `figure:` is our own
+ * scheme, resolved client-side into an authenticated blob fetch, so it is allowed
+ * through; everything else keeps the default sanitization.
+ */
+function markdownUrlTransform(url: string): string {
+  if (url.startsWith("figure:")) return url;
+  return defaultUrlTransform(url);
+}
+
 function sourceHref(s: AnswerSource): string {
   const q = encodeURIComponent(s.quote).replace(/\(/g, "%28").replace(/\)/g, "%29");
-  return `#src-${s.page}-${s.page_exact ? 1 : 0}-${q}`;
+  return `#src-${s.paper_id ?? ""}-${s.page}-${s.page_exact ? 1 : 0}-${q}`;
 }
 
 export function parseSourceHref(
   href: string,
-): { page: number; quote: string; exact: boolean } | null {
+): { paperId: string | null; page: number; quote: string; exact: boolean } | null {
   if (!href.startsWith("#src-")) return null;
-  const m = href.slice(5).match(/^(\d+)-([01])-(.*)$/);
+  // paperId is [0-9a-f-]* so it can't swallow the page digits that follow.
+  const m = href.slice(5).match(/^([0-9a-fA-F-]*)-(\d+)-([01])-(.*)$/);
   if (!m) return null;
   try {
-    return { page: parseInt(m[1], 10), exact: m[2] === "1", quote: decodeURIComponent(m[3]) };
+    return {
+      paperId: m[1] || null,
+      page: parseInt(m[2], 10),
+      exact: m[3] === "1",
+      quote: decodeURIComponent(m[4]),
+    };
   } catch {
     return null;
   }
@@ -187,6 +213,7 @@ const ResearchMarkdown = memo(function ResearchMarkdown({
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
+      urlTransform={markdownUrlTransform}
       components={components}
     >
       {linkCitations(content, papers, citations, sources)}
@@ -210,6 +237,7 @@ const StreamingMarkdown = memo(function StreamingMarkdown({
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]}
+      urlTransform={markdownUrlTransform}
       components={components}
     >
       {content}
@@ -217,11 +245,144 @@ const StreamingMarkdown = memo(function StreamingMarkdown({
   );
 });
 
+// Blob URLs for generated figures, keyed `${projectId}:${path}`.
+//
+// MODULE-LEVEL on purpose. The component below used to fetch on mount and revoke
+// on unmount, which meant every re-parse of the markdown — a new message arriving,
+// switching chats and back, a memo miss — refetched the same immutable PNG and
+// flashed "Loading illustration…" again. A generated figure never changes once
+// written, so it is fetched once per session and reused.
+//
+// Deliberately never revoked: the URL must outlive any single mount, and the set is
+// bounded by how many figures one session generates (a handful). The cap below is a
+// backstop against a pathological transcript, not an expected path.
+const _figureBlobs = new Map<string, Promise<string>>();
+const _FIGURE_CACHE_MAX = 60;
+
+function loadFigureBlob(projectId: string, path: string): Promise<string> {
+  const key = `${projectId}:${path}`;
+  const hit = _figureBlobs.get(key);
+  if (hit) return hit;
+  const pending = readFileAsBlobUrl(projectId, path).then((r) => r.url);
+  // A failed fetch must not be cached, or one network blip poisons the figure for
+  // the rest of the session with no way to retry.
+  pending.catch(() => _figureBlobs.delete(key));
+  if (_figureBlobs.size >= _FIGURE_CACHE_MAX) {
+    const oldest = _figureBlobs.keys().next().value;
+    if (oldest) _figureBlobs.delete(oldest);
+  }
+  _figureBlobs.set(key, pending);
+  return pending;
+}
+
+/**
+ * An AI-generated illustration referenced from answer markdown as
+ * `![caption](figure:generated/xyz.png)`.
+ *
+ * It can't be a plain <img src="/api/...">: the API authenticates on the
+ * Authorization header only, and an <img> can't send one. So we fetch the bytes
+ * with the auth header and render the object URL — once, through the cache above,
+ * so re-renders are instant instead of re-showing a loading placeholder.
+ */
+function GeneratedFigureImage({
+  projectId,
+  path,
+  alt,
+}: {
+  projectId: string;
+  path: string;
+  alt?: string;
+}) {
+  // One state object stamped with the path it belongs to, rather than a url/failed
+  // pair reset at the top of the effect: a synchronous setState in an effect body
+  // cascades renders. A stale stamp simply renders as "loading" until the new
+  // fetch resolves, so no reset is needed.
+  const [loaded, setLoaded] = useState<{ path: string; url: string | null; failed: boolean } | null>(null);
+  const [zoomed, setZoomed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadFigureBlob(projectId, path)
+      .then((url) => {
+        // No revoke on unmount — the URL is shared through the cache and must
+        // outlive this mount, which is the whole point.
+        if (!cancelled) setLoaded({ path, url, failed: false });
+      })
+      .catch(() => {
+        if (!cancelled) setLoaded({ path, url: null, failed: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, path]);
+
+  const current = loaded?.path === path ? loaded : null;
+  const url = current?.url ?? null;
+  const failed = !!current?.failed;
+
+  if (failed) {
+    return (
+      <span style={{ fontSize: 12, fontStyle: "italic", color: "var(--ink-3)" }}>
+        [illustration unavailable]
+      </span>
+    );
+  }
+  if (!url) {
+    return (
+      <span style={{ fontSize: 12, color: "var(--ink-3)" }}>Loading illustration…</span>
+    );
+  }
+  return (
+    <span style={{ display: "block", margin: "10px 0", textAlign: "center" }}>
+      {/* Fills the column's full width; height follows the aspect ratio, however
+          tall that makes it. Inline is a thumbnail — the labels in a 1024×1024
+          architecture diagram are only legible in the lightbox, so it's clickable. */}
+      {/* eslint-disable-next-line @next/next/no-img-element -- blob: URL from an
+          authenticated fetch; next/image can't carry the auth header. */}
+      <img
+        src={url}
+        alt={alt || "Illustration"}
+        onClick={() => setZoomed(true)}
+        style={{
+          display: "block",
+          width: "100%",
+          height: "auto",
+          borderRadius: 8,
+          border: "1px solid var(--rule)",
+          cursor: "zoom-in",
+        }}
+      />
+      {zoomed ? (
+        <FigureLightbox url={url} caption={alt} onClose={() => setZoomed(false)} />
+      ) : null}
+      {alt ? (
+        <span style={{ display: "block", marginTop: 4, fontSize: 11, color: "var(--ink-3)" }}>
+          {alt}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function makeMdComponents(
+  projectId: string,
   onCitationClick?: (id: string) => void,
-  onSourceClick?: (t: { page: number; quote: string; exact: boolean }) => void,
+  onSourceClick?: (t: { paperId: string | null; page: number; quote: string; exact: boolean }) => void,
 ) {
   return {
+    // `figure:<project-relative path>` is our own scheme for a generated
+    // illustration (see GeneratedFigureImage). Anything else is a normal image.
+    // `src` is typed `string | Blob` by react-markdown; only the string form can
+    // ever carry our scheme.
+    img: ({ src, alt }: { src?: string | Blob; alt?: string }) => {
+      if (typeof src === "string" && src.startsWith("figure:")) {
+        return (
+          <GeneratedFigureImage projectId={projectId} path={src.slice(7)} alt={alt} />
+        );
+      }
+      // eslint-disable-next-line @next/next/no-img-element -- arbitrary model output
+      return <img src={typeof src === "string" ? src : ""} alt={alt || ""} style={{ maxWidth: "100%" }} />;
+    },
     code: ({ className, children, ...props }: { className?: string; children?: React.ReactNode }) => {
       const isInline = !className;
       if (isInline) return <code style={{ backgroundColor: "var(--bg-3)", color: "var(--accent)", padding: "1px 4px", borderRadius: 3, fontSize: "0.85em", border: "1px solid var(--rule)" }} {...props}>{children}</code>;
@@ -292,6 +453,8 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     setSelectedModel,
     researchDataSource,
     setResearchDataSource,
+    researchEffort,
+    setResearchEffort,
     lockedPaper,
     setLockedPaper,
     setPendingResponseStartedAt,
@@ -306,23 +469,35 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   // chat input itself is greyed out.
   const { canUseAI, aiTooltip } = useEntitlements();
 
-  const isDeepResearch = selectedModel === "deepseek/deepseek-v4-pro";
   // Effort tiers pick the research STRATEGY (the backend routes on the model id):
-  // Medium = ReAct sequential loop (Flash, default), High = LLMCompiler parallel
-  // plan → search → synthesize (Pro). Max — read inside papers by downloading the
-  // PDF — is future work (disabled in the picker).
-  const effort = isDeepResearch ? "high" : "medium";
+  // Two tiers, both on the sequential ReAct loop so the loop's TOOLS (deep_read,
+  // generate_illustration) are always reachable:
+  //   Medium (default) — search over abstracts; deep_read available once
+  //                      the chat has an indexed paper.
+  //   Max              — deep_read force-bound, so the loop reads INSIDE
+  //                      paper PDFs from the first turn.
+  // Both tiers run on the same model (V4 Flash 0731); only the strategy differs.
+  // The tier is sent explicitly (sendResearchMessage → `effort`) rather than being
+  // re-derived from the model id.
+  const effort = researchEffort;
   const setEffort = useCallback((v: string) => {
-    if (v === "high") setSelectedModel("deepseek/deepseek-v4-pro");
-    else if (v === "medium") setSelectedModel("deepseek/deepseek-v4-flash");
-  }, [setSelectedModel]);
+    // "high" (LLMCompiler) is retired — it had no tool loop, so it silently lost
+    // deep_read and figure generation. Anything that isn't "max" is Medium.
+    const tier = v === "max" ? "max" : "medium";
+    setResearchEffort(tier);
+    // Max runs the same ReAct loop as Medium, just with deep_read bound.
+    setSelectedModel("deepseek/deepseek-v4-flash-0731");
+  }, [setSelectedModel, setResearchEffort]);
   // Any non-default setting active → surface a dot on the collapsed Config button
   // so hidden state (High effort / Patent source) stays discoverable.
-  const configDirty = isDeepResearch || researchDataSource !== "papers";
+  const configDirty = researchEffort !== "medium" || researchDataSource !== "papers";
+  // What this run collects, for user-facing copy — the backend's streaming status
+  // text switches the same way (see _noun in research_agent.py).
+  const itemNoun = researchDataSource === "patent" ? "patents" : "papers";
 
   const mdComponents = useMemo(
-    () => makeMdComponents(onCitationClick, onSourceClick),
-    [onCitationClick, onSourceClick]
+    () => makeMdComponents(projectId, onCitationClick, onSourceClick),
+    [projectId, onCitationClick, onSourceClick]
   );
 
   // Throttle the live streaming text to ~10x/sec so the bubble renders markdown
@@ -332,6 +507,10 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
 
   // Every research action and every history read/write is scoped to this chat.
   const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
+  // Bumped when a transcript is copied into the chat we're already showing.
+  const researchHistoryVersion = useEditorStore((s) => s.researchHistoryVersion);
+  // ⊕ opens the New-chat dialog owned by ResearchModeWrapper — signalled through the
+  // store because this component is mounted from two places.
 
   const ws = useWebSocketContext();
   // Hold the research SSE stream open when CHAT_SSE is on (no-op otherwise); the
@@ -339,12 +518,12 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   useResearchChatStream(CHAT_SSE);
 
   const sendResearchMessage = useCallback(
-    (content: string, model?: string, editorContent?: string, paperId?: string) => {
+    (content: string, model?: string, editorContent?: string, paperIds?: string[]) => {
       if (CHAT_SSE) {
         const p = useEditorStore.getState().currentProjectId;
-        if (p) sendResearchMessageSSE(p, content, paperId, activeConversationId);
+        if (p) sendResearchMessageSSE(p, content, paperIds, activeConversationId);
       } else {
-        ws.sendResearchMessage(content, model, editorContent, paperId, activeConversationId);
+        ws.sendResearchMessage(content, model, editorContent, paperIds, activeConversationId);
       }
     },
     [ws, activeConversationId],
@@ -445,7 +624,11 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const [input, setInput] = useState("");
   const [slashPicker, setSlashPicker] = useState<SlashPicker | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
-  const [activePaper, setActivePaper] = useState<ResearchPaperData | null>(null);
+  // Papers mentioned with /papers/ for THIS turn. A list, not one slot: selecting
+  // several scopes the question to exactly those papers and the agent decides which
+  // of them to read. `lockedPaper` (the sticky "chatting with" from the reader) is
+  // the fallback when nothing is mentioned inline.
+  const [activePapers, setActivePapers] = useState<ResearchPaperData[]>([]);
   const [skillList, setSkillList] = useState<Skill[]>([]);
   const [skillNotice, setSkillNotice] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
@@ -519,7 +702,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const insertPaperMention = useCallback((paper: ResearchPaperData) => {
     // Strip the trailing /papers/<query> token and drop in the paper mention.
     setInput((prev) => prev.replace(/(?:^|\s)\/papers\/[^\s]*$/i, (m) => (m[0] === " " || m[0] === "\n" ? m[0] : "") + `📄 ${paper.title} — `));
-    setActivePaper(paper);
+    setActivePapers((prev) => (prev.some((p) => p.id === paper.id) ? prev : [...prev, paper]));
     setSlashPicker(null);
     setSlashIdx(0);
     setTimeout(() => inputRef.current?.focus(), 0);
@@ -577,17 +760,19 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     if (rootM) { setSlashPicker({ kind: "root", query: rootM[1] }); setSlashIdx(0); return; }
 
     setSlashPicker(null);
-    // clear activePaper if user edits away the paper mention
-    if (activePaper && !val.includes(`📄 ${activePaper.title}`)) {
-      setActivePaper(null);
-    }
-  }, [activePaper, ensureSkillsLoaded]);
+    // Drop any paper whose mention the user deleted from the text — the chips and
+    // the textarea must agree, or you'd silently ask about a paper you can't see.
+    setActivePapers((prev) => {
+      const kept = prev.filter((p) => val.includes(`📄 ${p.title}`));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }, [ensureSkillsLoaded]);
 
   // Load history whenever the project OR the active chat changes. Keyed on the pair
   // because a project holds many chats and each has its own transcript blob.
   useEffect(() => {
     if (!activeConversationId) return; // wait for the conversation list to resolve
-    const key = `${projectId}:${activeConversationId}`;
+    const key = `${projectId}:${activeConversationId}:${researchHistoryVersion}`;
     if (loadedProjectRef.current === key) return; // already loaded this chat
     // Leaving a chat: flush its pending debounced save before the timer is cleared,
     // otherwise the last message of the chat you're switching away from is lost.
@@ -603,17 +788,19 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
           timestamp: new Date(m.timestamp),
           citations: m.citations,   // restore [n]→paperId map so old citations still resolve
           toolSteps: m.toolSteps,   // restore frozen timeline from stopped/paused messages
+          images: m.images,         // generated illustrations (the figure: refs in content)
+          sources: m.sources,       // [Sn] anchors — without these the markers go inert
         })));
       }
     }).catch(() => { });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, activeConversationId, setResearchChatMessages]);
+  }, [projectId, activeConversationId, researchHistoryVersion, setResearchChatMessages]);
 
   // Persist chat history whenever messages change (debounced)
   useEffect(() => {
     // Only save when we're fully loaded for this chat and have messages
     if (!activeConversationId) return;
-    if (loadedProjectRef.current !== `${projectId}:${activeConversationId}`) return;
+    if (loadedProjectRef.current !== `${projectId}:${activeConversationId}:${researchHistoryVersion}`) return;
     if (researchChatMessages.length === 0) return;
     const payload = researchChatMessages.map((m) => ({
       role: m.role,
@@ -621,6 +808,8 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
       ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
       ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
+      ...(m.images && m.images.length > 0 ? { images: m.images } : {}),
+      ...(m.sources && m.sources.length > 0 ? { sources: m.sources } : {}),
     }));
     // Stash what a flush would need to send, so switching chats mid-debounce still
     // persists the transcript we're leaving.
@@ -631,7 +820,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       pendingSaveRef.current = null;
     }, 1000);
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
-  }, [projectId, activeConversationId, researchChatMessages]);
+  }, [projectId, activeConversationId, researchHistoryVersion, researchChatMessages]);
 
   // Flush on unmount too (navigating away from research mode entirely).
   useEffect(() => () => { flushPendingSave(); }, [flushPendingSave]);
@@ -653,9 +842,10 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     const trimmed = input.trim();
     if (!trimmed || isResearchProcessing) return;
 
-    // Extract the actual question if a paper mention prefix is present
-    const question = activePaper
-      ? trimmed.replace(/^📄 .+? — /, "").trim() || trimmed
+    // Strip EVERY leading paper-mention prefix, not just the first — with several
+    // papers selected the text reads "📄 A — 📄 B — question".
+    const question = activePapers.length
+      ? trimmed.replace(/^(?:📄 .+? — )+/, "").trim() || trimmed
       : trimmed;
 
     const userMsg: ChatMessageData = {
@@ -669,11 +859,18 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     setPendingResponseStartedAt(Date.now());
     clearResearchStreaming();
 
-    sendResearchMessage(question, undefined, undefined, activePaper?.id ?? lockedPaper?.id);
+    // Inline mentions win; the reader's sticky "chatting with" paper is the fallback.
+    const paperIds = activePapers.length
+      ? activePapers.map((p) => p.id)
+      : lockedPaper?.id
+      ? [lockedPaper.id]
+      : [];
+
+    sendResearchMessage(question, undefined, undefined, paperIds);
     setInput("");
-    setActivePaper(null);
+    setActivePapers([]);
     setSlashPicker(null);
-  }, [input, activePaper, lockedPaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, setPendingResponseStartedAt, clearResearchStreaming, sendResearchMessage]);
+  }, [input, activePapers, lockedPaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, setPendingResponseStartedAt, clearResearchStreaming, sendResearchMessage]);
 
   const userInitial = (user?.name || user?.email || "U")[0].toUpperCase();
 
@@ -705,8 +902,9 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
             <Sparkles size={13} style={{ color: "var(--accent)" }} />
             Research assistant
           </div>
+          {/* New chat moved to the header's chat strip (ConversationTabs), next to
+              "All chats" — one place for chat management instead of two corners. */}
           <div style={{ display: "flex", gap: 4 }}>
-            <button className="btn ghost icon sm" title="New chat"><Plus size={12} /></button>
             <button className="btn ghost icon sm" title="More"><MoreHorizontal size={12} /></button>
           </div>
         </div>
@@ -787,7 +985,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                       <button
                         onClick={handlePauseAnswer}
                         disabled={isResearchProcessing}
-                        title="Write the analysis from the papers already collected — no further searching"
+                        title={`Write the analysis from the ${itemNoun} already collected — no further searching`}
                         className="btn sm accent"
                         style={{ padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: 5 }}
                       >
@@ -796,7 +994,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                       <button
                         onClick={handlePauseContinue}
                         disabled={isResearchProcessing}
-                        title="Keep searching for more papers"
+                        title={`Keep searching for more ${itemNoun}`}
                         className="btn sm"
                         style={{ padding: "6px 12px", display: "inline-flex", alignItems: "center", gap: 5 }}
                       >
@@ -958,12 +1156,14 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                     fontSize: 9.5, fontFamily: "var(--font-mono)", fontWeight: 600, padding: "1px 5px", borderRadius: 4, flexShrink: 0,
                     ...(p.sections_json
                       ? { background: "color-mix(in oklab, var(--ok) 12%, transparent)", color: "var(--ok)" }
-                      : p.has_pdf
+                      : p.has_pdf || p.has_full_text
                         ? { background: "color-mix(in oklab, var(--warn) 12%, transparent)", color: "var(--warn)" }
                         : { background: "color-mix(in oklab, var(--ink) 8%, transparent)", color: "var(--ink-3)" }
                     ),
                   }}>
-                    {p.sections_json ? "PDF + indexed" : p.has_pdf ? "PDF" : "abstract only"}
+                    {p.sections_json
+                      ? (p.has_pdf ? "PDF + indexed" : "text + indexed")
+                      : p.has_pdf ? "PDF" : p.has_full_text ? "full text" : "abstract only"}
                   </span>
                 </button>
               ))}
@@ -1005,21 +1205,28 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
             </div>
           )}
 
-          {/* Active paper pill */}
-          {activePaper && (
-            <div style={{ padding: "4px 8px 0" }}>
-              <span style={{
-                display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 8px",
-                borderRadius: 6, background: "color-mix(in oklab, var(--accent) 10%, transparent)",
-                border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))",
-                fontSize: 11, color: "var(--accent)", fontWeight: 600,
-              }}>
-                📄 {activePaper.title.length > 40 ? activePaper.title.slice(0, 40) + "…" : activePaper.title}
-                <button
-                  onClick={() => { setActivePaper(null); setInput((v) => v.replace(/^📄 .+? — /, "")); }}
-                  style={{ appearance: "none", border: "none", background: "transparent", cursor: "pointer", color: "var(--accent)", fontSize: 13, lineHeight: 1, padding: 0 }}
-                >×</button>
-              </span>
+          {/* Selected-paper pills. Several means "answer from these", and the agent
+              decides which of them to read. */}
+          {activePapers.length > 0 && (
+            <div style={{ padding: "4px 8px 0", display: "flex", flexWrap: "wrap", gap: 4 }}>
+              {activePapers.map((p) => (
+                <span key={p.id} style={{
+                  display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 8px",
+                  borderRadius: 6, background: "color-mix(in oklab, var(--accent) 10%, transparent)",
+                  border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))",
+                  fontSize: 11, color: "var(--accent)", fontWeight: 600,
+                }}>
+                  📄 {p.title.length > 40 ? p.title.slice(0, 40) + "…" : p.title}
+                  <button
+                    onClick={() => {
+                      setActivePapers((prev) => prev.filter((x) => x.id !== p.id));
+                      // Literal (not regex) replace — titles contain regex metacharacters.
+                      setInput((v) => v.replace(`📄 ${p.title} — `, ""));
+                    }}
+                    style={{ appearance: "none", border: "none", background: "transparent", cursor: "pointer", color: "var(--accent)", fontSize: 13, lineHeight: 1, padding: 0 }}
+                  >×</button>
+                </span>
+              ))}
             </div>
           )}
 
@@ -1091,7 +1298,9 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
               placeholder={
                 !canUseAI
                   ? aiTooltip
-                  : activePaper
+                  : activePapers.length > 1
+                    ? `Ask across these ${activePapers.length} papers…`
+                    : activePapers.length === 1
                     ? "Ask a question about this paper…"
                     : lockedPaper
                       ? "Ask anything about this paper…"
@@ -1163,16 +1372,15 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                             onChange={setEffort}
                             options={[
                               { v: "medium", label: "Medium" },
-                              { v: "high", label: "High" },
-                              { v: "max", label: "Max", badge: "Soon", disabled: true },
+                              { v: "max", label: "Max" },
                             ]}
                           />
                         </div>
                         <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, display: "flex", alignItems: "center", gap: 4, lineHeight: 1.4 }}>
                           <Telescope size={11} style={{ color: "var(--accent)", flexShrink: 0 }} />
-                          {effort === "high"
-                            ? "LLMCompiler — parallel plan & search."
-                            : "ReAct — sequential search (default)."}
+                          {effort === "max"
+                            ? "Reads inside the papers — method, results and numbers, not just abstracts. Slower on first read of each paper."
+                            : "Sequential search over abstracts (default). Reads inside a paper once it's already been indexed."}
                         </div>
                       </ConfigSection>
                     </div>

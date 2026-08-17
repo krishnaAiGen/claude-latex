@@ -51,6 +51,21 @@ def write_file(user_id: str, project_id: str, path: str, content: str) -> None:
     s3_store.write_file_text(user_id, project_id, path, content)
 
 
+def write_file_bytes(user_id: str, project_id: str, path: str, data: bytes) -> str:
+    """Write raw bytes to a full relative path (e.g. 'figures/diagram.png').
+
+    The binary counterpart of `write_file`, which is str-only and would mangle a
+    PNG through UTF-8. `save_upload` already writes bytes but forces a
+    filename/parent split; agent tools have one whole path in hand, so this takes
+    it directly and runs the same traversal validation. Returns the normalized path.
+    """
+    safe = _validate_segment(path, "path")
+    if not safe or safe.endswith("/"):
+        raise ValueError("Invalid path")
+    s3_store.write_file(user_id, project_id, safe, data)
+    return safe
+
+
 def create_file(user_id: str, project_id: str, name: str, parent_path: str = "") -> str:
     rel = f"{parent_path}/{name}".lstrip("/") if parent_path else name
     s3_store.write_file_text(user_id, project_id, rel, "")
@@ -113,6 +128,10 @@ async def aiter_project_files(user_id: str, project_id: str) -> list[tuple[str, 
 
 async def awrite_file(user_id: str, project_id: str, path: str, content: str) -> None:
     await asyncio.to_thread(write_file, user_id, project_id, path, content)
+
+
+async def awrite_file_bytes(user_id: str, project_id: str, path: str, data: bytes) -> str:
+    return await asyncio.to_thread(write_file_bytes, user_id, project_id, path, data)
 
 
 async def acreate_file(user_id: str, project_id: str, name: str, parent_path: str = "") -> str:

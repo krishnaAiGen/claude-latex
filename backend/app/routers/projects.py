@@ -10,7 +10,7 @@ from app.models.research import ResearchPaper
 from app.models.collaboration import ProjectMember
 from app.services.s3_store import ensure_default_tex, delete_project_files
 from app.services import entitlements
-from app.constants import DEFAULT_LATEX
+from app.constants import DEFAULT_LATEX, build_beamer_seed
 from app.utils.slug import slugify
 
 router = APIRouter()
@@ -20,6 +20,7 @@ class CreateProjectRequest(BaseModel):
     name: str
     description: str | None = None
     source: str | None = None  # "writing" | "research"
+    kind: str | None = None  # "paper" | "ppt" — writing projects only
 
 
 class UpdateProjectRequest(BaseModel):
@@ -77,6 +78,7 @@ async def list_projects(
             "name": p.name,
             "description": p.description,
             "source": p.source,
+            "kind": p.kind,
             "created_at": p.created_at.isoformat(),
             "updated_at": p.updated_at.isoformat(),
             "role": role,
@@ -131,6 +133,10 @@ async def create_project(
     db: AsyncSession = Depends(get_db),
 ):
     source = body.source or "writing"
+    # `kind` only means something for writing projects — a collection or a review
+    # queue is neither a paper nor a deck. Anything unrecognised falls back to
+    # "paper" so a malformed client can't create a project the UI can't render.
+    kind = body.kind if (source == "writing" and body.kind in ("paper", "ppt")) else "paper"
 
     # Plan-based project cap (total owned across all modes). Free = 4, Plus = 10,
     # Pro/Unlimited = unlimited. See entitlements.PLAN_LIMITS.
@@ -154,14 +160,20 @@ async def create_project(
         name=body.name,
         description=body.description,
         source=source,
+        kind=kind,
     )
     db.add(project)
     await db.commit()
     await db.refresh(project)
 
-    # Create default main.tex in S3 (only for writing projects)
+    # Create the seed main.tex in S3 (only for writing projects). A deck gets the
+    # beamer skeleton with the project name and the creator's name already filled
+    # in, so the first compile shows their own title page instead of a placeholder.
+    # Both kinds are named main.tex — the compiler, the agent router and the
+    # collab doc all key off that name today.
     if source == "writing":
-        ensure_default_tex(user["id"], str(project.id), DEFAULT_LATEX)
+        seed = build_beamer_seed(body.name, me.name) if kind == "ppt" else DEFAULT_LATEX
+        ensure_default_tex(user["id"], str(project.id), seed)
 
     return {
         "project": {
@@ -169,6 +181,7 @@ async def create_project(
             "name": project.name,
             "description": project.description,
             "source": project.source,
+            "kind": project.kind,
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
             "owner_plan": me.plan,
@@ -230,6 +243,7 @@ async def get_project(
             "name": project.name,
             "description": project.description,
             "source": project.source,
+            "kind": project.kind,
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
             "role": role,

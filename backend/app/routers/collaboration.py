@@ -604,8 +604,14 @@ class CommentRequest(BaseModel):
     selected_text: str | None = None
 
 
-class ResolveRequest(BaseModel):
-    resolved: bool = True
+class CommentUpdate(BaseModel):
+    """PATCH body — resolve/reopen, edit the text, or both.
+
+    Both fields are optional so existing clients that only send `resolved`
+    keep working unchanged.
+    """
+    resolved: bool | None = None
+    content: str | None = None
 
 
 @router.get("/projects/{project_id}/comments")
@@ -654,6 +660,7 @@ async def add_comment(
         "resolved": False,
         "replies": [],
         "createdAt": comment.created_at.isoformat(),
+        "updatedAt": comment.updated_at.isoformat() if comment.updated_at else None,
     }
 
     # Broadcast new comment to project room
@@ -670,26 +677,59 @@ async def add_comment(
 async def update_comment(
     project_id: str,
     comment_id: str,
-    body: ResolveRequest,
+    body: CommentUpdate,
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await _require_role(db, project_id, user["id"], "commenter")
-    try:
-        comment = await svc.resolve_comment(db, comment_id, body.resolved)
-    except ValueError as e:
-        sentry_sdk.capture_exception(e)
-        logger.warning("resolve_comment failed for comment %s: %r", comment_id, e)
-        raise HTTPException(status_code=404, detail="Comment not found")
-
     from app.routers.ws import broadcast_to_project
-    await broadcast_to_project(project_id, {
-        "type": "comment_resolved",
-        "comment_id": comment_id,
-        "resolved": body.resolved,
-    })
 
-    return {"id": comment_id, "resolved": comment.resolved}
+    comment = None
+
+    if body.content is not None:
+        content = body.content.strip()
+        if not content:
+            raise HTTPException(status_code=400, detail="Comment cannot be empty")
+        try:
+            comment = await svc.edit_comment(db, comment_id, user["id"], content)
+        except ValueError as e:
+            sentry_sdk.capture_exception(e)
+            logger.warning("edit_comment failed for comment %s: %r", comment_id, e)
+            raise HTTPException(status_code=404, detail="Comment not found")
+        except PermissionError as e:
+            logger.warning("edit_comment denied for comment %s user %s: %r", comment_id, user["id"], e)
+            raise HTTPException(status_code=403, detail="You can only edit your own comments")
+
+        await broadcast_to_project(project_id, {
+            "type": "comment_updated",
+            "comment_id": comment_id,
+            "content": comment.content,
+            "updated_at": comment.updated_at.isoformat(),
+        })
+
+    if body.resolved is not None:
+        try:
+            comment = await svc.resolve_comment(db, comment_id, body.resolved)
+        except ValueError as e:
+            sentry_sdk.capture_exception(e)
+            logger.warning("resolve_comment failed for comment %s: %r", comment_id, e)
+            raise HTTPException(status_code=404, detail="Comment not found")
+
+        await broadcast_to_project(project_id, {
+            "type": "comment_resolved",
+            "comment_id": comment_id,
+            "resolved": body.resolved,
+        })
+
+    if comment is None:
+        raise HTTPException(status_code=400, detail="Nothing to update")
+
+    return {
+        "id": comment_id,
+        "content": comment.content,
+        "resolved": comment.resolved,
+        "updatedAt": comment.updated_at.isoformat() if comment.updated_at else None,
+    }
 
 
 @router.delete("/projects/{project_id}/comments/{comment_id}")

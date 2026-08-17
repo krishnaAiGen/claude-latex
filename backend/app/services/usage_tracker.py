@@ -35,7 +35,8 @@ logger = logging.getLogger(__name__)
 # Per-million-token pricing (OpenRouter) — shared with review TokenTracker
 MODEL_PRICING: dict[str, tuple[float, float]] = {
     "deepseek/deepseek-v3.2": (0.25, 0.38),
-    "deepseek/deepseek-v4-flash": (0.20, 0.80),
+    "deepseek/deepseek-v4-flash-0731": (0.20, 0.80),
+    # Retired ids — kept so historical usage rows still price correctly.
     "deepseek/deepseek-v4-pro": (1.521, 3.042),
     "deepseek/deepseek-v4.0-pro": (1.521, 3.042),  # alias
     "deepseek/deepseek-v4-flash": (0.15, 0.30),
@@ -51,6 +52,10 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     # Nano Banana (image generation). Billed per token like any model; each image
     # is ~1290 output tokens → 1290 * 30.0 / 1e6 * 1000 ≈ 38.7 credits (~$0.039).
     # Figure Studio synthesizes output_tokens=1290/image when OpenRouter omits usage.
+    # Image generation. Output tokens ARE the picture: a 1024×1024 render bills
+    # 1290 completion tokens ≈ $0.039. Rates derived from an observed response's
+    # cost_details (0.0387/1290 → $30/M out; 3.9e-06/13 → $0.30/M in), so the
+    # token-based path below prices a render correctly with no per-image branch.
     "google/gemini-2.5-flash-image": (0.30, 30.0),
 }
 

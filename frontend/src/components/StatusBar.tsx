@@ -9,10 +9,18 @@ export default function StatusBar() {
   const { compilationStatus, compilationErrors, selectionRange } =
     useEditorStore();
   const { canUseAI, aiTooltip } = useEntitlements();
-  const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const hasErrors = compilationErrors.length > 0;
+
+  // The panel is open by default for every fresh set of errors — it used to
+  // default closed and never open itself, so a failed compile showed only a
+  // 12px "N errors" line at the very bottom of the window, easy to miss.
+  // Openness is DERIVED from which error array the user collapsed rather than
+  // synced in an effect: the store hands us a new array per compile, so the
+  // next failure re-opens on its own.
+  const [collapsedFor, setCollapsedFor] = useState<typeof compilationErrors | null>(null);
+  const expanded = hasErrors && collapsedFor !== compilationErrors;
 
   const copyErrors = () => {
     const text = compilationErrors
@@ -118,7 +126,7 @@ export default function StatusBar() {
             )}
             {compilationStatus === "error" && (
               <button
-                onClick={() => setExpanded(!expanded)}
+                onClick={() => setCollapsedFor(expanded ? compilationErrors : null)}
                 className="flex items-center gap-1.5"
                 style={{ color: "var(--err)" }}
               >

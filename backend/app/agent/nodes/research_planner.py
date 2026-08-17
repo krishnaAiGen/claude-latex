@@ -450,7 +450,7 @@ async def generate_response_spec(
     if not (user_query and user_query.strip()):
         return None
 
-    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
+    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash-0731"
 
     user_parts: list[str] = []
     if chat_history:
@@ -648,7 +648,7 @@ async def join_or_replan(
     if not shortlist and not facet_summary:
         return {"decision": "final"}
 
-    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
+    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash-0731"
 
     lines = [f"Objective: {objective}", "", "Per-subtopic coverage (strong = highly relevant):"]
     lines += [f"- {s}" for s in facet_summary]
@@ -711,7 +711,7 @@ async def select_relevant_papers(
     assign contiguous [n]s to only the kept papers afterward."""
     if not papers:
         return []
-    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
+    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash-0731"
 
     lines = [
         f"Query: {query}", "",
@@ -781,7 +781,7 @@ async def refine_selection(
     refine hiccup never silently drops papers. Bills under the planner source."""
     if not candidates:
         return []
-    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash"
+    model = model or settings.research_planner_model or "deepseek/deepseek-v4-flash-0731"
     keep_all = [p.get("n") for p in candidates if p.get("n") is not None]
 
     lines = [

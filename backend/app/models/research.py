@@ -50,6 +50,12 @@ class ResearchPaper(Base):
     core_rank: Mapped[str | None] = mapped_column(String(5), nullable=True)   # "A+", "A", "B", "C" (CORE CS)
     user_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     sections_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Readable body for sources that have no PDF — today, patents scraped from
+    # Google Patents (Abstract + Description + Claims as markdown). Powers Read
+    # Mode and the Ask-with-AI RAG path exactly like a PDF does. Deferred: it's
+    # tens of KB per row and no list/search query needs it.
+    full_text: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
+    full_text_source: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # Cached abstract embedding (JSON float array) for the knowledge graph — lets a
     # graph rebuild re-embed only new papers instead of the whole library. Deferred
     # so the large vector isn't loaded on every paper-list query (only the graph

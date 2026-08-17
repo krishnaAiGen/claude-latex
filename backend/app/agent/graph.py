@@ -2,6 +2,7 @@ from langchain_openai import ChatOpenAI
 from langchain_core.messages import AIMessage
 from langgraph.graph import StateGraph, END
 
+from app.agent.attachments import format_attachment_blocks, image_content_parts
 from app.agent.state import AgentState
 from app.agent.nodes.parse_instruction import parse_instruction
 from app.agent.nodes.analyze_latex import analyze_latex
@@ -117,19 +118,16 @@ async def answer_question(state: AgentState) -> dict:
             f"Question: {state['user_instruction']}"
         )
 
-    # Inject attachment content
+    # Inject attachment content + how-to-use guidance (shared with modify_latex
+    # and editor_agent so all three paths treat a PDF/image the same way).
     attachments = state.get("attachments") or []
-    for att in attachments:
-        if att.get("file_type") == "pdf":
-            user_text += f"\n\nAttached PDF ({att.get('filename', 'document')}):\n```\n{att.get('content', '')[:8000]}\n```"
+    for block in format_attachment_blocks(attachments):
+        user_text += f"\n\n{block}"
 
     # Build message — multimodal if images attached
-    image_attachments = [a for a in attachments if a.get("file_type") == "image" and a.get("content")]
-    if image_attachments:
-        content_parts: list = [{"type": "text", "text": user_text}]
-        for img in image_attachments:
-            content_parts.append({"type": "image_url", "image_url": {"url": img["content"]}})
-        human_msg = HumanMessage(content=content_parts)
+    image_parts = image_content_parts(attachments)
+    if image_parts:
+        human_msg = HumanMessage(content=[{"type": "text", "text": user_text}, *image_parts])
     else:
         human_msg = HumanMessage(content=user_text)
 

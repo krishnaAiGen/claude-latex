@@ -17,10 +17,14 @@ def extract_sections(content: str, section_names: list[str], include_preamble: b
     if include_preamble and structure.preamble_start and structure.preamble_end:
         extracted_ranges.append((structure.preamble_start, structure.preamble_end))
 
-    # Match requested sections by name (case-insensitive partial match)
+    # Match requested sections by name (case-insensitive partial match).
+    # Frames are searchable too, so read_section("main.tex", "Motivation")
+    # pulls one slide out of a deck instead of falling through to the whole
+    # document. A frame's end_line comes from its own \end{frame}, so the
+    # extracted range is exact.
     for target in section_names:
         target_lower = target.lower().strip()
-        for sec in structure.sections:
+        for sec in structure.sections + structure.frames:
             if target_lower in sec.title.lower() or sec.title.lower() in target_lower:
                 start = sec.start_line
                 end = sec.end_line or structure.document_end or len(lines)
