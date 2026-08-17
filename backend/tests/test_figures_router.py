@@ -144,6 +144,74 @@ def test_access_denied_returns_403(client):
     assert r.status_code == 403
 
 
+# ── Context assembly (the whole-paper "unrelated diagram" fix) ────────────────
+
+_DOC = (
+    "\\documentclass{article}\n"
+    "\\usepackage{amsmath}\n\\usepackage{graphicx}\n\\usepackage{hyperref}\n"
+    "\\title{FooNet}\n"
+    "\\begin{document}\n\\maketitle\n"
+    "\\section{Introduction}\nWe introduce FooNet.\n"
+    "\\section{Method}\n"
+    "FooNet has an Encoder module and a Decoder module linked by an Attention bridge.\n"
+    "\\section{Experiments}\nResults on CIFAR.\n"
+    "\\end{document}\n"
+)
+
+
+def test_denumber_strips_gutter_and_omitted_markers():
+    numbered = "  12 | \\section{Method}\n  ... (lines omitted) ...\n  13 | body text"
+    out = figures._denumber(numbered)
+    assert "|" not in out
+    assert "lines omitted" not in out
+    assert "\\section{Method}" in out
+    assert "body text" in out
+
+
+def test_document_body_drops_preamble_and_tail():
+    body = figures._document_body(_DOC)
+    assert "\\documentclass" not in body
+    assert "\\usepackage" not in body
+    assert "FooNet has an Encoder module" in body
+
+
+async def test_assemble_context_paper_uses_method_not_preamble(monkeypatch):
+    async def _doc(owner_id, project_id):
+        return _DOC, "main.tex", ""
+
+    monkeypatch.setattr(figures.document_store, "aread_primary_document", _doc)
+    body = figures.FigureGenerateRequest(scope="paper", style="architecture")
+    ctx = await figures._assemble_context(None, "owner-1", "p1", body)
+
+    # The paper's real components survive; the preamble boilerplate does not.
+    assert "Encoder module" in ctx and "Decoder module" in ctx
+    assert "\\documentclass" not in ctx
+    assert "\\usepackage" not in ctx
+    # No leftover line-number gutter.
+    assert "|" not in ctx.split("Encoder")[0][-6:]
+
+
+async def test_assemble_context_falls_back_to_body_when_no_section_match(monkeypatch):
+    # A doc whose sections don't match the target list → extract_sections returns
+    # the full numbered doc (with preamble); _assemble_context must strip it.
+    doc = (
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\usepackage{amsmath}\n\\usepackage{xcolor}\n"
+        "\\begin{document}\n"
+        "\\section{Background}\nOur BarNet couples a Sampler with a Refiner.\n"
+        "\\section{Discussion}\nFuture work.\n"
+        "\\end{document}\n"
+    )
+
+    async def _doc(owner_id, project_id):
+        return doc, "main.tex", ""
+
+    monkeypatch.setattr(figures.document_store, "aread_primary_document", _doc)
+    body = figures.FigureGenerateRequest(scope="paper", style="architecture")
+    ctx = await figures._assemble_context(None, "owner-1", "p1", body)
+    assert "BarNet couples a Sampler with a Refiner" in ctx
+    assert "\\documentclass" not in ctx
+
+
 def test_generation_failure_returns_502_and_releases_reservation(client):
     async def _boom(prompt, prev_image_base64=None, instruction=None, model=None, client=None):
         raise figures.FigureGenError("no image")

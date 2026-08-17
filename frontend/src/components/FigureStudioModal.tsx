@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { X, Sparkles, Loader2, Download, RefreshCw, ImageIcon, Wand2 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import { editorViewRef } from "@/hooks/useDocument";
 import { generateFigure, uploadFile, type FigureGenerateBody } from "@/lib/api";
 
 // Keys MUST match STYLE_PRESETS in backend app/services/figure_gen.py.
@@ -32,6 +33,31 @@ function base64ToFile(b64: string, filename: string): File {
   const arr = new Uint8Array(bytes.length);
   for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
   return new File([arr], filename, { type: "image/png" });
+}
+
+// Insert the figure block at a sensible spot. The cursor is usually at position 0
+// (the user was in this modal, not the editor), which would drop the figure ABOVE
+// \documentclass — invalid LaTeX. So: never insert into the preamble; if the cursor
+// isn't in the body, place it just before \end{document}. Insert on whole-line
+// boundaries with a single blank line of separation (no stacked blanks).
+function insertFigureLatex(code: string): boolean {
+  const view = editorViewRef.current;
+  if (!view) return false;
+  const doc = view.state.doc;
+  const text = doc.toString();
+  const beginIdx = text.indexOf("\\begin{document}");
+  const endIdx = text.lastIndexOf("\\end{document}");
+  const bodyStart = beginIdx >= 0 ? beginIdx + "\\begin{document}".length : 0;
+
+  let pos = view.state.selection.main.head;
+  if (pos < bodyStart) pos = endIdx >= 0 ? endIdx : doc.length; // in preamble → before \end{document}
+  else if (endIdx >= 0 && pos > endIdx) pos = endIdx;           // past the body → before \end{document}
+
+  const at = doc.lineAt(pos).from;
+  const lead = at > 0 ? "\n" : "";
+  view.dispatch({ changes: { from: at, insert: `${lead}${code}\n\n` } });
+  view.focus();
+  return true;
 }
 
 interface Props {
@@ -112,7 +138,11 @@ export default function FigureStudioModal({ onClose }: Props) {
         `  \\caption{}\n` +
         `  \\label{fig:${figureId}}\n` +
         `\\end{figure}`;
-      window.dispatchEvent(new CustomEvent("insert-latex-from-chat", { detail: { code } }));
+      // Smart placement (never in the preamble). Falls back to the generic insert
+      // event only when the editor view isn't mounted (e.g. a media file is open).
+      if (!insertFigureLatex(code)) {
+        window.dispatchEvent(new CustomEvent("insert-latex-from-chat", { detail: { code } }));
+      }
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not insert figure");

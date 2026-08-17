@@ -30,8 +30,17 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 # Cap the text handed to the planner so a huge paper can't balloon planner cost.
-_MAX_CONTEXT_CHARS = 8000
-_LINE_NUM_RE = re.compile(r"(?m)^\s*\d+\t")
+_MAX_CONTEXT_CHARS = 12000
+# section_extractor emits "  12 | <line>" (space-pipe), plus "... (lines omitted) ..."
+# gap markers. Strip both so the model sees the actual LaTeX, not gutter noise.
+_LINE_NUM_RE = re.compile(r"(?m)^\s*\d+\s*\|\s?")
+_OMITTED_RE = re.compile(r"(?m)^\s*\.\.\. \(lines omitted\) \.\.\.\s*$")
+_COMMENT_RE = re.compile(r"(?m)^\s*%.*$")
+# Sections worth basing a whole-paper figure on, best-first.
+_PAPER_SECTIONS = [
+    "method", "approach", "methodology", "architecture", "model", "framework",
+    "system", "abstract", "introduction",
+]
 
 
 class FigureGenerateRequest(BaseModel):
@@ -45,8 +54,28 @@ class FigureGenerateRequest(BaseModel):
 
 
 def _denumber(text: str) -> str:
-    """Strip the leading `<n>\\t` line-number prefixes section_extractor emits."""
-    return _LINE_NUM_RE.sub("", text)
+    """Strip section_extractor's `  12 | ` gutter + `... (lines omitted) ...` markers."""
+    text = _LINE_NUM_RE.sub("", text)
+    return _OMITTED_RE.sub("", text)
+
+
+def _document_body(content: str) -> str:
+    """Return just the body — drop the preamble (everything up to \\begin{document})
+    and anything after \\end{document}. The preamble is \\usepackage boilerplate that,
+    once truncated, would otherwise crowd out the paper's actual substance."""
+    start = content.find("\\begin{document}")
+    if start != -1:
+        content = content[start + len("\\begin{document}"):]
+    end = content.find("\\end{document}")
+    if end != -1:
+        content = content[:end]
+    return content
+
+
+def _clean_latex(text: str) -> str:
+    text = _COMMENT_RE.sub("", text)          # drop comment-only lines
+    text = re.sub(r"\n{3,}", "\n\n", text)    # collapse blank runs
+    return text.strip()
 
 
 async def _assemble_context(
@@ -57,14 +86,18 @@ async def _assemble_context(
         return body.selection_text.strip()
 
     content, _, _ = await document_store.aread_primary_document(owner_id, project_id)
-    if body.scope == "section" and body.section_name.strip():
-        return _denumber(extract_sections(content, [body.section_name.strip()]))[:_MAX_CONTEXT_CHARS]
 
-    # scope == "paper": prefer the informative sections, fall back to the doc head.
-    trimmed = _denumber(
-        extract_sections(content, ["abstract", "introduction", "method", "approach", "architecture"])
-    )
-    return trimmed[:_MAX_CONTEXT_CHARS]
+    targets = [body.section_name.strip()] if body.scope == "section" and body.section_name.strip() else _PAPER_SECTIONS
+    extracted = _denumber(extract_sections(content, targets))
+
+    # If extract_sections found no matching section it falls back to the FULL
+    # document — which includes the \documentclass/\usepackage preamble. Detect
+    # that and use the preamble-stripped body instead, so the model sees the
+    # paper's method rather than package boilerplate.
+    if "\\documentclass" in extracted or extracted.count("\\usepackage") > 2:
+        extracted = _document_body(content)
+
+    return _clean_latex(extracted)[:_MAX_CONTEXT_CHARS]
 
 
 @router.post("/projects/{project_id}/figures/generate")
@@ -110,9 +143,14 @@ async def generate_figure(
             context_text = await _assemble_context(db, owner_id, project_id, body)
             if not context_text.strip():
                 raise HTTPException(status_code=400, detail="No text found to base the figure on.")
+            logger.info(
+                "[figures] scope=%s style=%s context_chars=%d preview=%r",
+                body.scope, body.style, len(context_text), context_text[:280],
+            )
             image_prompt, plan_usage = await figure_gen.plan_figure_prompt(
                 context_text, body.style, user_notes=body.prompt,
             )
+            logger.info("[figures] planned image prompt: %s", image_prompt[:500])
             await record_usage(
                 user["id"], project_id, "writing", "figure_plan",
                 settings.image_planner_model,

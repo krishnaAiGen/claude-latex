@@ -74,12 +74,19 @@ _BASE_AESTHETIC = (
 )
 
 _PLANNER_SYSTEM = (
-    "You are a scientific illustrator's planner. Given a description or excerpt of a "
-    "research method, produce a single precise prompt for an image-generation model "
-    "that will draw the figure. Enumerate the concrete components/nodes, the "
-    "connections and arrows between them (with direction), the data-flow order, any "
-    "grouping/hierarchy, and the spatial layout. Name every box and edge label "
-    "explicitly. Do not add commentary — output ONLY the image prompt text."
+    "You are a scientific illustrator's planner. You are given (an excerpt of) a "
+    "specific research paper, usually in LaTeX. Produce a single precise prompt for "
+    "an image-generation model that draws ONE figure depicting THAT paper's method, "
+    "system, or pipeline.\n"
+    "Requirements:\n"
+    "- Ground the figure in the paper: use the ACTUAL component, model, module, "
+    "dataset, and step names that appear in the text. Never invent a generic or "
+    "placeholder diagram.\n"
+    "- Enumerate the concrete components/nodes, the connections and arrows between "
+    "them (with direction), the data-flow order, grouping/hierarchy, and spatial layout.\n"
+    "- Name every box and every edge label explicitly (real names from the paper).\n"
+    "- Ignore LaTeX markup, citations, and packages — describe the underlying ideas.\n"
+    "Output ONLY the image prompt text, no commentary."
 )
 
 _DATA_URI_RE = re.compile(r"^data:(?P<mime>[^;]+);base64,(?P<data>.+)$", re.DOTALL)
@@ -124,8 +131,11 @@ async def plan_figure_prompt(
     style_para = _style_paragraph(style)
 
     user_parts = [
-        "Draw a figure for this research content:",
+        "Design ONE figure that depicts the specific method/system in the paper below. "
+        "Use the actual names of its components, models, and steps — not generic labels.",
+        "--- PAPER (LaTeX excerpt) ---",
         context_text.strip(),
+        "--- END PAPER ---",
     ]
     if user_notes.strip():
         user_parts.append(f"Additional instructions from the author: {user_notes.strip()}")
