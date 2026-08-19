@@ -10,13 +10,14 @@ export default function FinalCTA() {
     <section className="cta">
       <div className="cta-inner" data-reveal>
         <div className="cta-kicker">
-          <span className="pulse" /> Stop guessing. Start publishing.
+          <span className="pulse" /> Get started
         </div>
         <h2>
-          Try <em>Sagitra</em> today.
+          Start with the workspace. <em>Grow into the loop.</em>
         </h2>
         <p>
-          Free for the first paper. No card required. From research question to submission in one workspace.
+          The workspace is free for your first paper, no card required. The autonomous loop is what we&rsquo;re building
+          next, and you&rsquo;ll be first in line.
         </p>
         <div className="cta-actions">
           <a className="cta-btn" href="#auth-card" onClick={scrollToAuth}>

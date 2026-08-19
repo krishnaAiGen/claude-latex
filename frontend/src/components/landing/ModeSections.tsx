@@ -1,45 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
+import StatusPill from "./StatusPill";
+import { useInView, usePrefersReducedMotion } from "./landingMotion";
 
 /* ────────────────────────────────────────────────────────────────────── */
-/* Animation primitives — bring the mocks to life on scroll               */
+/* Animation primitives, bringing the mocks to life on scroll             */
 /* ────────────────────────────────────────────────────────────────────── */
-
-const REDUCED_QUERY = "(prefers-reduced-motion: reduce)";
-function usePrefersReducedMotion() {
-  return useSyncExternalStore(
-    (cb) => {
-      const mq = window.matchMedia(REDUCED_QUERY);
-      mq.addEventListener("change", cb);
-      return () => mq.removeEventListener("change", cb);
-    },
-    () => window.matchMedia(REDUCED_QUERY).matches,
-    () => false,
-  );
-}
-
-// Fire once when the element scrolls into the viewport (the landing's scroll
-// container fills the viewport, so the default observer root works).
-function useInView<T extends HTMLElement>() {
-  const ref = useRef<T | null>(null);
-  const [inView, setInView] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (typeof IntersectionObserver === "undefined") {
-      const t = setTimeout(() => setInView(true), 0);
-      return () => clearTimeout(t);
-    }
-    const obs = new IntersectionObserver(
-      (entries) => entries.forEach((e) => { if (e.isIntersecting) { setInView(true); obs.disconnect(); } }),
-      { threshold: 0.25, rootMargin: "0px 0px -8% 0px" },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
-  return { ref, inView };
-}
 
 // Reveal `count` items one-by-one once `active`. Returns how many are shown.
 // Honors reduced-motion by showing everything immediately (derived, no setState).
@@ -103,7 +70,7 @@ function Typewriter({ text, start, speed = 20, onDone }: { text: string; start: 
 }
 
 const RESEARCH_PROMPT =
-  "Find me 20 papers on data poisoning in federated learning — A* venues only. Build a table with methodology, results, and gaps.";
+  "Find me 20 papers on data poisoning in federated learning, A* venues only. Build a table with methodology, results, and gaps.";
 
 /* ────────────────────────────────────────────────────────────────────── */
 /* Inline SVG icons matching the demo                                     */
@@ -382,17 +349,17 @@ function ReviewMock() {
             <div className="fh" style={reveal(agents >= 4)}><span>Action plan · 12 findings</span><span>↓ priority</span></div>
             <div className="rv-find crit" style={reveal(findings >= 1)}>
               <span className="fid">F1</span>
-              <span><b>Add FedAvg + SplitNN baselines</b> — required by INFOCOM accepts.</span>
+              <span><b>Add FedAvg + SplitNN baselines</b>, required by INFOCOM accepts.</span>
               <span className="fix">⚡ Auto-fix</span>
             </div>
             <div className="rv-find maj" style={reveal(findings >= 2)}>
               <span className="fid">F2</span>
-              <span><b>Statistical tests</b> — paired t-test on 5+ seeds.</span>
+              <span><b>Statistical tests</b>, paired t-test on 5+ seeds.</span>
               <span className="fix">⚡ Auto-fix</span>
             </div>
             <div className="rv-find min" style={reveal(findings >= 3)}>
               <span className="fid">F3</span>
-              <span><b>Clarify Figure 4</b> — label axes; explain dashed line.</span>
+              <span><b>Clarify Figure 4</b>, label axes; explain dashed line.</span>
               <span className="fix">⚡ Auto-fix</span>
             </div>
           </div>
@@ -413,14 +380,17 @@ export default function ModeSections() {
         <div className="lhs-section-inner">
           <div className="detail" data-reveal>
             <div className="copy">
-              <div className="lhs-kicker"><span className="pulse" /> Mode 01 · Research</div>
+              <div className="lhs-kicker">
+                <span className="pulse" /> Mode 01 · Research
+                <StatusPill state="live" />
+              </div>
               <h3>
                 Ask any research question.
                 <br />
                 <em>Get hundreds of papers indexed instantly.</em>
               </h3>
               <p>
-                Type a question in plain English. Sagitra searches ICML, NeurIPS, ICLR, CCS — or any other venue — and
+                Type a question in plain English. Sagitra searches ICML, NeurIPS, ICLR, CCS, or any other venue, and
                 indexes every paper into your shared knowledge layer. Then it analyzes key themes, builds a detailed table with
                 methodology, results, and gaps, and suggests future research directions.
               </p>
@@ -429,14 +399,14 @@ export default function ModeSections() {
                   <span className="fi"><IconSearch /></span>
                   <div>
                     <div className="ft">Multi-venue indexing</div>
-                    <div className="fb">Searches ICML, NeurIPS, ICLR, CCS — A* venues only if you want.</div>
+                    <div className="fb">Searches ICML, NeurIPS, ICLR, CCS. A* venues only if you want.</div>
                   </div>
                 </div>
                 <div className="feat">
                   <span className="fi"><IconTable /></span>
                   <div>
                     <div className="ft">Synthesis tables &amp; gaps</div>
-                    <div className="fb">Methodology · Results · Gaps · Future Directions — auto-generated.</div>
+                    <div className="fb">Methodology · Results · Gaps · Future Directions, auto-generated.</div>
                   </div>
                 </div>
                 <div className="feat">
@@ -474,7 +444,10 @@ export default function ModeSections() {
           <div className="detail rev" data-reveal>
             <WritingMock />
             <div className="copy">
-              <div className="lhs-kicker"><span className="pulse amber" /> Mode 02 · Writing</div>
+              <div className="lhs-kicker">
+                <span className="pulse amber" /> Mode 02 · Writing
+                <StatusPill state="live" />
+              </div>
               <h3>
                 Tell the AI to write.
                 <br />
@@ -483,14 +456,14 @@ export default function ModeSections() {
               <p>
                 Ask Sagitra to draft a section. It searches your indexed papers, writes publication-ready LaTeX, and
                 generates BibTeX entries linked to your references file. Review every change in a clean diff view, then accept
-                or reject. Push to main with built-in versioning — no work is ever lost.
+                or reject. Push to main with built-in versioning, no work is ever lost.
               </p>
               <div className="feat-list">
                 <div className="feat">
                   <span className="fi"><IconPencil /></span>
                   <div>
                     <div className="ft">Streaming LaTeX diff</div>
-                    <div className="fb">Side-by-side before/after. Accept or reject every line — your draft, your call.</div>
+                    <div className="fb">Side-by-side before/after. Accept or reject every line. Your draft, your call.</div>
                   </div>
                 </div>
                 <div className="feat">
@@ -533,7 +506,10 @@ export default function ModeSections() {
         <div className="lhs-section-inner">
           <div className="detail" data-reveal>
             <div className="copy">
-              <div className="lhs-kicker"><span className="pulse slate" /> Mode 03 · Review</div>
+              <div className="lhs-kicker">
+                <span className="pulse slate" /> Mode 03 · Review
+                <StatusPill state="live" />
+              </div>
               <h3>
                 Stress-test your paper
                 <br />
@@ -541,8 +517,8 @@ export default function ModeSections() {
               </h3>
               <p>
                 Pick a target venue from 32,000+ conferences and journals. Sagitra pulls recently accepted papers from that
-                venue, finds ones in your domain, and builds a benchmark. Four specialist agents — Novelty, Soundness, Rigor,
-                Clarity — compare your draft and stream their reasoning live. A meta-reviewer synthesizes everything into an
+                venue, finds ones in your domain, and builds a benchmark. Four specialist agents, namely Novelty, Soundness,
+                Rigor, and Clarity, compare your draft and stream their reasoning live. A meta-reviewer synthesizes everything into an
                 overall score with cited evidence.
               </p>
               <div className="feat-list">
@@ -557,7 +533,7 @@ export default function ModeSections() {
                   <span className="fi"><IconAgents /></span>
                   <div>
                     <div className="ft">4 specialist agents in parallel</div>
-                    <div className="fb">Novelty · Soundness · Rigor · Clarity — each streams its reasoning.</div>
+                    <div className="fb">Novelty · Soundness · Rigor · Clarity. Each streams its reasoning.</div>
                   </div>
                 </div>
                 <div className="feat">

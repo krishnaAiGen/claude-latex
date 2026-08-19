@@ -113,7 +113,7 @@ function ResendButton({ email, onResent, onResend }: { email: string; onResent: 
     try {
       await (onResend ?? resendOtpApi)(email);
       setCountdown(60);
-      onResent("New code sent — check your inbox");
+      onResent("New code sent, check your inbox");
     } catch (e: unknown) {
       onResent(e instanceof Error ? e.message : "Failed to resend");
     } finally {
@@ -288,7 +288,7 @@ export default function HeroAuthCard() {
 
     if (authStep === "credentials") {
       if (!email || !password || !name) { setErr("Fill in all fields"); return; }
-      if (!isValidEmail(email)) { setErr("Enter a valid email address — e.g. you@university.edu"); return; }
+      if (!isValidEmail(email)) { setErr("Enter a valid email address, e.g. you@university.edu"); return; }
       if (password.length < 8) { setErr("Password must be at least 8 characters"); return; }
       setAuthStep("org");
       return;

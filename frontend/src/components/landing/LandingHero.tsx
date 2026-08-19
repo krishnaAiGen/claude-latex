@@ -1,6 +1,7 @@
 "use client";
 
 import HeroAuthCard from "./HeroAuthCard";
+import LoopRing from "./LoopRing";
 
 export default function LandingHero() {
   return (
@@ -11,7 +12,7 @@ export default function LandingHero() {
       {/* LEFT — editorial */}
       <div
         className="hero-left"
-        style={{ position: "relative", padding: "80px 64px 60px", display: "flex", flexDirection: "column", overflow: "hidden" }}
+        style={{ position: "relative", padding: "56px 64px 48px", display: "flex", flexDirection: "column", overflow: "hidden" }}
       >
         <div
           className="grid-lines"
@@ -37,7 +38,7 @@ export default function LandingHero() {
         >
           <div className="lhs-kicker animate-fadeInUp" style={{ marginBottom: 0, animationDelay: "0.05s" }}>
             <span className="pulse" />
-            now in public beta · v1.0
+            Workspace live now · Autonomous loop in build
           </div>
 
           <h1
@@ -45,37 +46,24 @@ export default function LandingHero() {
             style={{
               fontFamily: "var(--font-serif)",
               fontWeight: 500,
-              fontSize: "clamp(44px, 6vw, 84px)",
-              lineHeight: 0.96,
+              fontSize: "clamp(32px, 3.8vw, 52px)",
+              lineHeight: 1.02,
               letterSpacing: "-0.03em",
-              margin: "24px 0 0",
+              margin: "18px 0 0",
               color: "var(--ink)",
               animationDelay: "0.12s",
             }}
           >
-            From research question to{" "}
-            <span className="gradient-ital">peer-reviewed</span>{" "}
-            <span className="ital">draft —</span>{" "}
-            <span className="amber-ital">in one sitting.</span>
+            We&rsquo;re building the{" "}
+            <span className="gradient-ital">autonomous research loop</span>{" "}
+            <span className="amber-ital">for scientists.</span>
           </h1>
 
-          <p
-            className="lead animate-fadeInUp"
-            style={{
-              marginTop: 28,
-              fontSize: 18,
-              lineHeight: 1.55,
-              color: "var(--ink-2)",
-              maxWidth: 560,
-              animationDelay: "0.2s",
-            }}
-          >
-            Stop hunting for papers across thirty tabs, writing sections paragraph by paragraph, and guessing what reviewers will say.{" "}
-            <b style={{ color: "var(--ink)" }}>Sagitra</b> is the AI-powered research workspace where{" "}
-            <b style={{ color: "var(--ink)" }}>discovery, writing, and peer review</b> happen in one place — connected by a shared knowledge layer.
-          </p>
+          <div className="animate-fadeInUp" style={{ animationDelay: "0.2s" }}>
+            <LoopRing />
+          </div>
 
-          <div className="animate-fadeInUp" style={{ marginTop: 32, display: "flex", gap: 12, flexWrap: "wrap", animationDelay: "0.28s" }}>
+          <div className="animate-fadeInUp" style={{ marginTop: 32, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", animationDelay: "0.28s" }}>
             <a
               className="lhs-btn-dark"
               href="#auth-card"
@@ -84,15 +72,25 @@ export default function LandingHero() {
                 document.getElementById("auth-card")?.scrollIntoView({ behavior: "smooth" });
               }}
             >
-              Try Sagitra free <span className="arr">→</span>
+              Try the workspace free <span className="arr">→</span>
             </a>
             <a
               className="lhs-btn-amber"
+              href="#loop"
+              onClick={(e) => {
+                e.preventDefault();
+                document.getElementById("loop")?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}
+            >
+              See where this is going
+            </a>
+            <a
               href="https://calendly.com/research-ykrishna/30min"
               target="_blank"
               rel="noopener noreferrer"
+              style={{ fontSize: 14, color: "var(--ink-3)", textDecoration: "none", padding: "0 4px" }}
             >
-              Book a 30-min demo
+              Book a 30-min demo <span style={{ fontSize: 13 }}>→</span>
             </a>
           </div>
 
@@ -103,7 +101,7 @@ export default function LandingHero() {
               <div className="h-cap">paper to submission</div>
             </div>
             <div className="hook">
-              <div className="h-label">With Sagitra</div>
+              <div className="h-label">With the workspace</div>
               <div className="h-num" style={{ color: "var(--accent-ink)" }}>~6 hrs</div>
               <div className="h-cap">research → reviewed draft</div>
             </div>

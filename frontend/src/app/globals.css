@@ -311,6 +311,59 @@ body {
   border: 1px solid var(--rule);
 }
 
+/* ── Status pill: live vs in-build ──
+   Deliberately unscoped: Pricing and LandingFooter render outside
+   .login-hero-scope, so this has to resolve everywhere. Both states derive from
+   a single --sp hue mixed against the current background, which keeps the pill
+   legible on all five themes without per-theme overrides. */
+.status-pill.live {
+  --sp: oklch(62% .14 165);
+}
+
+.status-pill.build {
+  --sp: oklch(66% .14 75);
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  vertical-align: middle;
+  line-height: 1.4;
+  color: var(--sp);
+  border: 1px solid color-mix(in oklab, var(--sp) 38%, transparent);
+  background: color-mix(in oklab, var(--sp) 12%, transparent);
+}
+
+.status-pill .sp-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.status-pill.live .sp-dot {
+  animation: spPulse 2.4s ease-in-out infinite;
+}
+
+@keyframes spPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pill .sp-dot { animation: none; }
+}
+
 .kbd {
   font: 500 11px/1 var(--font-mono);
   padding: 3px 6px;
@@ -1152,6 +1205,14 @@ body {
 
 .login-hero-scope .mode-card.review {
   --c-glow: oklch(85% .10 250);
+}
+
+.login-hero-scope .mode-card .mc-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .login-hero-scope .mode-card .mc-tag {
@@ -2088,6 +2149,319 @@ body {
   color: var(--accent-ink);
 }
 
+/* === Hero loop ring ===
+   Four stages cycled in quarters by pure CSS, so there is no timer to
+   desynchronise and server and client agree. Every keyframe set below is keyed
+   to the same --lr-loop duration. */
+.login-hero-scope .lr-wrap {
+  --lr-loop: 11s;
+  /* Ring geometry is fixed at 340px in the component; this scales the whole
+     subtree, labels included, so the outer labels never clip on narrow heroes.
+     The wrap reserves the scaled height plus room for the top/bottom labels. */
+  --lr-scale: .9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(340px * var(--lr-scale) + 40px);
+  margin: 18px 0 4px;
+}
+
+.login-hero-scope .lr-ring {
+  position: relative;
+  flex: none;
+  transform: scale(var(--lr-scale));
+  /* Gap between the box edge and the drawn stroke: half the 340px box minus the
+     164px radius set in LoopRing.tsx. Dots offset by this sit on the line. */
+  --lr-edge: 6px;
+}
+
+@media (max-width: 1120px) {
+  .login-hero-scope .lr-wrap { --lr-scale: .8; }
+}
+
+/* Narrow heroes cannot fit the outer labels beside the ring, and the centre
+   card already names the active stage, so drop them rather than shrink further. */
+@media (max-width: 620px) {
+  .login-hero-scope .lr-wrap { --lr-scale: .78; }
+
+  .login-hero-scope .lr-label { display: none; }
+}
+
+.login-hero-scope .lr-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  transform: rotate(-90deg);
+}
+
+.login-hero-scope .lr-draw {
+  filter: drop-shadow(0 0 8px color-mix(in oklab, var(--accent) 55%, transparent));
+  animation: lrDraw var(--lr-loop) linear infinite;
+}
+
+/* Bright head riding the drawn arc. */
+.login-hero-scope .lr-orbit {
+  position: absolute;
+  inset: 0;
+  animation: lrOrbit var(--lr-loop) linear infinite;
+}
+
+.login-hero-scope .lr-comet {
+  position: absolute;
+  left: 50%;
+  top: var(--lr-edge);
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 18px var(--accent), 0 0 40px color-mix(in oklab, var(--accent) 60%, transparent);
+}
+
+.login-hero-scope .lr-node {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: .28;
+}
+
+.login-hero-scope .lr-node.s1 { left: 50%; top: var(--lr-edge); margin: -4.5px 0 0 -4.5px; animation: lrNode1 var(--lr-loop) steps(1, end) infinite; }
+.login-hero-scope .lr-node.s2 { right: var(--lr-edge); top: 50%; margin: -4.5px -4.5px 0 0; animation: lrNode2 var(--lr-loop) steps(1, end) infinite; }
+.login-hero-scope .lr-node.s3 { left: 50%; bottom: var(--lr-edge); margin: 0 0 -4.5px -4.5px; animation: lrNode3 var(--lr-loop) steps(1, end) infinite; }
+.login-hero-scope .lr-node.s4 { left: var(--lr-edge); top: 50%; margin: -4.5px 0 0 -4.5px; animation: lrNode4 var(--lr-loop) steps(1, end) infinite; }
+
+.login-hero-scope .lr-label {
+  position: absolute;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--ink-2);
+  opacity: .34;
+}
+
+.login-hero-scope .lr-label.s1 { left: 50%; top: -26px; transform: translateX(-50%); animation: lrLabel1 var(--lr-loop) steps(1, end) infinite; }
+.login-hero-scope .lr-label.s2 { left: calc(100% + 18px); top: 50%; transform: translateY(-50%); animation: lrLabel2 var(--lr-loop) steps(1, end) infinite; }
+.login-hero-scope .lr-label.s3 { left: 50%; top: calc(100% + 16px); transform: translateX(-50%); animation: lrLabel3 var(--lr-loop) steps(1, end) infinite; }
+.login-hero-scope .lr-label.s4 { right: calc(100% + 18px); top: 50%; transform: translateY(-50%); animation: lrLabel4 var(--lr-loop) steps(1, end) infinite; }
+
+.login-hero-scope .lr-core {
+  position: absolute;
+  inset: 52px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in oklab, var(--ink) 7%, transparent);
+  display: grid;
+  place-items: center;
+}
+
+.login-hero-scope .lr-card {
+  grid-area: 1 / 1;
+  width: 196px;
+  text-align: center;
+  opacity: 0;
+}
+
+.login-hero-scope .lr-card.s1 { animation: lrCard1 var(--lr-loop) ease-out infinite; }
+.login-hero-scope .lr-card.s2 { animation: lrCard2 var(--lr-loop) ease-out infinite; }
+.login-hero-scope .lr-card.s3 { animation: lrCard3 var(--lr-loop) ease-out infinite; }
+.login-hero-scope .lr-card.s4 { animation: lrCard4 var(--lr-loop) ease-out infinite; }
+
+.login-hero-scope .lr-step {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .2em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+  margin-bottom: 10px;
+}
+
+.login-hero-scope .lr-lead {
+  margin: 0 0 10px;
+  font-size: 14.5px;
+  line-height: 1.4;
+  letter-spacing: -.01em;
+  color: var(--ink);
+}
+
+.login-hero-scope .lr-critic {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.login-hero-scope .lr-tag {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin-bottom: 3px;
+}
+
+@keyframes lrDraw {
+  0% { stroke-dashoffset: 1030.4; }
+  96%, 100% { stroke-dashoffset: 0; }
+}
+
+@keyframes lrOrbit {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes lrNode1 { 0%, 24.9% { opacity: 1; transform: scale(1.4); } 25%, 100% { opacity: .28; transform: scale(1); } }
+@keyframes lrNode2 { 0%, 24.9% { opacity: .28; transform: scale(1); } 25%, 49.9% { opacity: 1; transform: scale(1.4); } 50%, 100% { opacity: .28; transform: scale(1); } }
+@keyframes lrNode3 { 0%, 49.9% { opacity: .28; transform: scale(1); } 50%, 74.9% { opacity: 1; transform: scale(1.4); } 75%, 100% { opacity: .28; transform: scale(1); } }
+@keyframes lrNode4 { 0%, 74.9% { opacity: .28; transform: scale(1); } 75%, 100% { opacity: 1; transform: scale(1.4); } }
+
+/* Labels keep their centring transform, so only opacity moves here. */
+@keyframes lrLabel1 { 0%, 24.9% { opacity: 1; } 25%, 100% { opacity: .34; } }
+@keyframes lrLabel2 { 0%, 24.9% { opacity: .34; } 25%, 49.9% { opacity: 1; } 50%, 100% { opacity: .34; } }
+@keyframes lrLabel3 { 0%, 49.9% { opacity: .34; } 50%, 74.9% { opacity: 1; } 75%, 100% { opacity: .34; } }
+@keyframes lrLabel4 { 0%, 74.9% { opacity: .34; } 75%, 100% { opacity: 1; } }
+
+@keyframes lrCard1 { 0% { opacity: 0; transform: translateY(8px); } 3%, 20% { opacity: 1; transform: none; } 23%, 100% { opacity: 0; transform: translateY(-8px); } }
+@keyframes lrCard2 { 0%, 26% { opacity: 0; transform: translateY(8px); } 29%, 45% { opacity: 1; transform: none; } 48%, 100% { opacity: 0; transform: translateY(-8px); } }
+@keyframes lrCard3 { 0%, 51% { opacity: 0; transform: translateY(8px); } 54%, 70% { opacity: 1; transform: none; } 73%, 100% { opacity: 0; transform: translateY(-8px); } }
+@keyframes lrCard4 { 0%, 76% { opacity: 0; transform: translateY(8px); } 79%, 93% { opacity: 1; transform: none; } 96%, 100% { opacity: 0; transform: translateY(-8px); } }
+
+/* === Autonomous loop section (the thesis) ===
+   Amber-tinted to read as "in build", mirroring the teal the knowledge layer
+   uses for shipped surfaces. Mixed against --bg so dark themes hold up. */
+.login-hero-scope .loop-sec {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg,
+      var(--bg) 0%,
+      color-mix(in oklab, var(--amber) 7%, var(--bg)) 50%,
+      var(--bg) 100%);
+}
+
+.login-hero-scope .loop-stages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 20px;
+}
+
+.login-hero-scope .loop-stage {
+  position: relative;
+  padding: 22px 20px 24px;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  box-shadow: var(--shadow-1);
+}
+
+/* Arrow between stages, and a wrap-around cue after the last one. */
+.login-hero-scope .loop-stage::after {
+  content: "→";
+  position: absolute;
+  right: -16px;
+  top: 34px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--ink-4);
+}
+
+.login-hero-scope .loop-stage:last-child::after {
+  content: "↺";
+  color: var(--amber);
+}
+
+.login-hero-scope .loop-stage .ls-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.login-hero-scope .loop-stage .ls-n {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  color: var(--amber);
+}
+
+.login-hero-scope .loop-stage .ls-name {
+  font-family: var(--font-serif);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -.015em;
+  color: var(--ink);
+}
+
+.login-hero-scope .loop-stage .ls-lead {
+  margin: 0 0 14px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.login-hero-scope .loop-stage .ls-critic {
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px dashed var(--rule);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.login-hero-scope .loop-stage .ls-tag {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--amber);
+  margin-bottom: 4px;
+}
+
+.login-hero-scope .loop-bridge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 56px auto 0;
+  max-width: 620px;
+  text-align: center;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+@media (max-width: 1100px) {
+  .login-hero-scope .loop-stages {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .login-hero-scope .loop-stage:nth-child(2n)::after {
+    content: none;
+  }
+}
+
+@media (max-width: 620px) {
+  .login-hero-scope .loop-stages {
+    grid-template-columns: 1fr;
+  }
+
+  .login-hero-scope .loop-stage::after {
+    content: none !important;
+  }
+}
+
 /* === Knowledge layer === */
 .login-hero-scope .knowledge {
   position: relative;
@@ -2125,6 +2499,15 @@ body {
 }
 
 .login-hero-scope .know-content p b {
+  color: var(--ink);
+}
+
+/* Callout tying the shared layer to the loop the agents will run. */
+.login-hero-scope .know-content p.know-bridge {
+  margin: 0 0 20px;
+  padding: 2px 0 2px 18px;
+  border-left: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
+  font-size: 16px;
   color: var(--ink);
 }
 
@@ -2971,6 +3354,31 @@ body {
     opacity: 1;
     transform: none;
     transition: none;
+  }
+
+  /* The hero ring holds on stage 01: no travelling head, ring fully drawn,
+     first stage shown and the rest hidden. */
+  .login-hero-scope .lr-ring *,
+  .login-hero-scope .lr-draw {
+    animation: none !important;
+  }
+
+  .login-hero-scope .lr-orbit {
+    display: none;
+  }
+
+  .login-hero-scope .lr-draw {
+    stroke-dashoffset: 0;
+  }
+
+  .login-hero-scope .lr-card.s1 {
+    opacity: 1;
+    transform: none;
+  }
+
+  .login-hero-scope .lr-node.s1,
+  .login-hero-scope .lr-label.s1 {
+    opacity: 1;
   }
 }
 

@@ -59,7 +59,7 @@ export default function LandingFooter() {
           <div data-reveal-item style={{ "--reveal-i": 0 } as React.CSSProperties}>
             <Mark size={26} />
             <p style={{ fontSize: 13, color: "var(--ink-3)", lineHeight: 1.55, margin: "16px 0 0", maxWidth: 320 }}>
-              The AI-native academic OS for researchers. Read, write, and review — all in one workspace.
+              Building the autonomous research loop for scientists. The research workspace is live today.
             </p>
           </div>
           {COLUMNS.map((col, i) => (

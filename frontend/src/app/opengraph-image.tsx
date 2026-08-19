@@ -4,7 +4,7 @@ import { ImageResponse } from "next/og";
 // build time from this JSX — no static asset needed. Next wires the resulting
 // og:image tags into <head> automatically.
 
-export const alt = "Sagitra — The AI-native academic OS";
+export const alt = "Sagitra, building the autonomous research loop for scientists";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -35,7 +35,7 @@ export default function Image() {
             marginBottom: 28,
           }}
         >
-          THE AI-NATIVE ACADEMIC OS
+          BUILDING THE AUTONOMOUS RESEARCH LOOP
         </div>
         <div style={{ display: "flex", fontSize: 150, fontWeight: 700, letterSpacing: -2 }}>
           Sagitra
@@ -49,7 +49,7 @@ export default function Image() {
             maxWidth: 920,
           }}
         >
-          Research, write, and review papers in one workspace.
+          The research workspace is live today. The loop is what we build next.
         </div>
         <div style={{ display: "flex", fontSize: 32, color: "#7D7FE6", marginTop: 56 }}>
           sagitra.com

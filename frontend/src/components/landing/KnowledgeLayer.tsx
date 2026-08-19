@@ -1,19 +1,29 @@
 "use client";
 
+import StatusPill from "./StatusPill";
+
 export default function KnowledgeLayer() {
   return (
     <section className="lhs-section knowledge">
       <div className="lhs-section-inner">
         <div className="know-grid">
           <div className="know-content" data-reveal>
-            <div className="lhs-kicker"><span className="pulse" /> The shared knowledge layer</div>
+            <div className="lhs-kicker">
+              <span className="pulse" /> The shared knowledge layer
+              <StatusPill state="live" />
+            </div>
             <h2>
               One brain. <em>Three modes.</em> Zero context loss.
             </h2>
+            <p className="know-bridge">
+              This shared layer is also what the autonomous agents will read from and write to. Building the loop starts
+              with getting this layer right.
+            </p>
             <p>
-              Every paper you index, every note you take, every citation you add, every reviewer finding — it all lives in
+              Every paper you index, every note you take, every citation you add, every reviewer finding, it all lives in
               a single knowledge graph. Research finds it, Writing cites it, Review benchmarks against it.{" "}
-              <b>Insights carry seamlessly across modes.</b>
+              <b>Insights carry seamlessly across modes.</b> The workspace compounds as your library, annotations, and
+              findings grow.
             </p>
             <div className="kstat">
               <div className="kstat-card"><div className="knum">154</div><div className="klbl">Papers in your library</div></div>

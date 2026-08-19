@@ -7,9 +7,12 @@ import LandingHero from "./LandingHero";
 import DemoSection from "./DemoSection";
 import TrustedBy from "./TrustedBy";
 import OldWay from "./OldWay";
-import ThreeModesIntro from "./ThreeModesIntro";
+import AutonomousLoop from "./AutonomousLoop";
+// Three-modes intro and the shared knowledge layer are parked while the page
+// leads on the loop. Restore both imports alongside the JSX below to bring back.
+// import ThreeModesIntro from "./ThreeModesIntro";
 import ModeSections from "./ModeSections";
-import KnowledgeLayer from "./KnowledgeLayer";
+// import KnowledgeLayer from "./KnowledgeLayer";
 import SocialProof from "./SocialProof";
 import Founders from "./Founders";
 import FinalCTA from "./FinalCTA";
@@ -37,10 +40,11 @@ export default function LandingPage() {
           <LandingHero />
           <DemoSection />
           <TrustedBy />
+          <AutonomousLoop />
           <OldWay />
-          <ThreeModesIntro />
+          {/* <ThreeModesIntro /> */}
           <ModeSections />
-          <KnowledgeLayer />
+          {/* <KnowledgeLayer /> */}
           <SocialProof />
           <Founders />
           <FinalCTA />

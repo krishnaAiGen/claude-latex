@@ -1,5 +1,7 @@
 "use client";
 
+import StatusPill from "./StatusPill";
+
 const MODES = [
   {
     cls: "research",
@@ -54,14 +56,15 @@ export default function ThreeModesIntro() {
         <div className="lhs-sec-head" data-reveal style={{ textAlign: "center", margin: "0 auto 64px" }}>
           <div className="lhs-kicker" style={{ justifyContent: "center" }}>
             <span className="pulse" />
-            Three modes · one shared brain
+            Live today · the foundation
+            <StatusPill state="live" />
           </div>
           <h2>
-            One workspace for the <em>whole</em> <span className="accent">paper lifecycle</span>.
+            The workspace the loop <span className="accent">runs on</span>.
           </h2>
           <p className="sub" style={{ margin: "0 auto" }}>
-            Discovery, writing, and peer review — all in one place, connected by a shared knowledge layer.
-            Every paper, note, citation, and insight carries seamlessly across modes.
+            The first layer of the loop is live now, namely three modes, Research, Writing, and Review, connected by a
+            shared knowledge layer. Use it today while we build the agents that run it for you.
           </p>
         </div>
         <div className="modes-grid" data-reveal-group>
@@ -71,11 +74,14 @@ export default function ThreeModesIntro() {
               href={`#${m.target}`}
               onClick={(e) => handleClick(e, m.target)}
               className={`mode-card ${m.cls}`}
-              aria-label={`${m.foot} — jump to detail section`}
+              aria-label={`${m.foot}, jump to detail section`}
               data-reveal-item
               style={{ "--reveal-i": i } as React.CSSProperties}
             >
-              <div className="mc-tag"><span className="mcd" />{m.tag}</div>
+              <div className="mc-head">
+                <div className="mc-tag"><span className="mcd" />{m.tag}</div>
+                <StatusPill state="live" />
+              </div>
               <h3>{m.title}</h3>
               <p>{m.desc}</p>
               <ul>

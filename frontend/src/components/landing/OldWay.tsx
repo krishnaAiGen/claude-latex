@@ -35,7 +35,7 @@ export default function OldWay() {
               </div>
               <div className="tl-row">
                 <span className="tl-step">03 Review</span>
-                <span className="tl-name">Self-review (or hope reviewers are kind)</span>
+                <span className="tl-name">Self-review, or hope reviewers are kind</span>
                 <span className="tl-time">2–3 wks</span>
               </div>
               <div className="tl-row now">

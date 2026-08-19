@@ -85,7 +85,7 @@ export default function Founders() {
             Built by researchers, for researchers.
           </h2>
           <p style={{ fontSize: 15, color: "var(--ink-3)", lineHeight: 1.6, margin: "0 0 20px" }}>
-            Sagitra is the research workflow we wanted for ourselves — built by people who live in
+            Sagitra is the research workflow we wanted for ourselves, built by people who live in
             papers, reviews, and citations every day.
           </p>
           {/* "Meet the team" toggle temporarily hidden — re-enable alongside the Team nav link in a few days. */}
