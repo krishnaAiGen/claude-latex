@@ -140,6 +140,37 @@ async def create_skill(
     return _user_skill_dict(row)
 
 
+# ── Set the active skill (account-wide) ──────────────────────────────────────────
+# MUST stay above `/skills/{skill_id}`: routes match in declaration order, so with
+# the parameterised route first, "active" is read as a skill id and every selection
+# 404s ("Failed to set active skill"). Keep any other literal /skills/… route here too.
+@router.patch("/skills/active")
+async def set_active_skill(
+    body: ActiveSkillUpdate,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    sid = body.skill_id
+    if sid:
+        if cat.is_global_id(sid):
+            if not cat.get_global(sid):
+                raise HTTPException(status_code=400, detail="Unknown skill")
+        else:
+            owned = (
+                await db.execute(
+                    select(Skill).where(Skill.id == sid, Skill.user_id == user["id"])
+                )
+            ).scalar_one_or_none() if _looks_uuid(sid) else None
+            if owned is None:
+                raise HTTPException(status_code=400, detail="Unknown skill")
+    u = await db.get(User, user["id"])
+    if u is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    u.active_skill_id = sid
+    await db.commit()
+    return {"active_skill_id": sid}
+
+
 # ── Update a user skill (or a fork) by UUID ──────────────────────────────────────
 @router.patch("/skills/{skill_id}")
 async def update_skill(
@@ -177,34 +208,6 @@ async def delete_skill(
         u.active_skill_id = None
     await db.commit()
     return {"ok": True}
-
-
-# ── Set the active skill (account-wide) ──────────────────────────────────────────
-@router.patch("/skills/active")
-async def set_active_skill(
-    body: ActiveSkillUpdate,
-    user: dict = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    sid = body.skill_id
-    if sid:
-        if cat.is_global_id(sid):
-            if not cat.get_global(sid):
-                raise HTTPException(status_code=400, detail="Unknown skill")
-        else:
-            owned = (
-                await db.execute(
-                    select(Skill).where(Skill.id == sid, Skill.user_id == user["id"])
-                )
-            ).scalar_one_or_none() if _looks_uuid(sid) else None
-            if owned is None:
-                raise HTTPException(status_code=400, detail="Unknown skill")
-    u = await db.get(User, user["id"])
-    if u is None:
-        raise HTTPException(status_code=404, detail="User not found")
-    u.active_skill_id = sid
-    await db.commit()
-    return {"active_skill_id": sid}
 
 
 # ── AI generation (Claude Sonnet 5) ──────────────────────────────────────────────

@@ -1,7 +1,9 @@
 "use client";
 
+import StatusPill from "./StatusPill";
+
 const STATS = [
-  { num: "32,000+", label: "Venues indexed", desc: "Conferences and journals across every academic discipline. CORE A*, SJR Q1, MAGNA — all in." },
+  { num: "32,000+", label: "Venues indexed", desc: "Conferences and journals across every academic discipline. CORE A*, SJR Q1, MAGNA, all in." },
   { num: "2.8M", label: "Papers indexed", desc: "Annotated and cross-linked into shared knowledge graphs each month." },
   { num: "−47%", label: "Median time-to-submit", desc: "Compared to the user's own pre-Sagitra workflow on their last 3 papers." },
 ];
@@ -22,13 +24,14 @@ export default function SocialProof() {
         <div className="lhs-sec-head" data-reveal style={{ textAlign: "center", margin: "0 auto 16px" }}>
           <div className="lhs-kicker" style={{ justifyContent: "center" }}>
             <span className="pulse" /> Trusted by researchers worldwide
+            <StatusPill state="live" />
           </div>
           <h2>
             Built for <em>every discipline</em>.
           </h2>
           <p className="sub" style={{ margin: "0 auto" }}>
-            Researchers across computer science, medicine, engineering, and more — covering over thirty-two thousand venues
-            worldwide.
+            Researchers across computer science, medicine, engineering, and more, covering over thirty-two thousand
+            venues worldwide.
           </p>
         </div>
 

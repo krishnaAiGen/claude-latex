@@ -28,9 +28,9 @@ const jetbrainsMono = JetBrains_Mono({
 // NEXT_PUBLIC_SITE_URL; defaults to the production domain.
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://sagitra.com";
 
-const TITLE = "Sagitra — The AI-native academic OS";
+const TITLE = "Sagitra, building the autonomous research loop for scientists";
 const DESCRIPTION =
-  "The AI-native academic OS — research, write, and review papers in one workspace.";
+  "We're building the autonomous research loop for scientists. The first layer is live today, namely a research workspace with literature search, a LaTeX editor with real citations, and venue-benchmarked review.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

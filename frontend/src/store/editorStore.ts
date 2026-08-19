@@ -229,7 +229,9 @@ interface EditorStore {
   // Last error from an active-skill write, surfaced to the UI. null = no error.
   skillError: string | null;
   setSkillError: (msg: string | null) => void;
-  refreshActiveSkill: () => Promise<void>;
+  // Reads the account-wide selection back from the server. Reads that race a save
+  // are dropped (the local value is newer); `force` bypasses that for the rollback.
+  refreshActiveSkill: (opts?: { force?: boolean }) => Promise<void>;
   applyActiveSkill: (skill: { id: string; name: string } | null) => Promise<void>;
 
   // App mode (writing vs review)
@@ -450,6 +452,16 @@ interface EditorStore {
 // refreshActiveSkill() detect that a newer user pick landed while its getSkills()
 // was pending, so a stale server read can't clobber the fresh selection.
 let skillSelectionSeq = 0;
+// Shared in-flight hydration read. Several components mount at once and each wants
+// the active skill (toolbar menu label, chat composer chip) — they share one GET
+// instead of firing duplicates. Cleared when the request settles.
+let activeSkillRefresh: Promise<void> | null = null;
+// Saves not yet settled, plus a counter bumped as each one settles. A read that
+// overlaps a save can only be reporting pre-save truth, so it must not be applied:
+// without this, picking a skill and then mounting anything that hydrates (the
+// composer chip, the toolbar label) blanks the selection a moment later.
+let skillWritesInFlight = 0;
+let skillWriteSeq = 0;
 
 export const useEditorStore = create<EditorStore>((set, get) => ({
   // Auth
@@ -822,21 +834,38 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   showSkillsModal: false,
   setShowSkillsModal: (show) => set({ showSkillsModal: show }),
   activeSkill: null,
-  refreshActiveSkill: async () => {
+  refreshActiveSkill: async (opts) => {
+    // `force` is for the post-rejection rollback, which needs its own read rather
+    // than whatever happened to be in flight, and must be allowed to apply it.
+    const force = opts?.force === true;
+    if (!force && activeSkillRefresh) return activeSkillRefresh;  // join the in-flight read
     // Snapshot the selection counter before the async read. If the user picks a
     // skill while getSkills() is in flight, seqAtStart goes stale and we bail
     // before set(), so this older server value can't overwrite the newer pick.
     const seqAtStart = skillSelectionSeq;
-    try {
-      const { globals, user, active_skill_id } = await getSkills();
-      if (seqAtStart !== skillSelectionSeq) return;  // a newer selection won
-      if (!active_skill_id) { set({ activeSkill: null }); return; }
-      const all = [...globals, ...user];
-      const match = all.find((s) => s.id === active_skill_id);
-      set({ activeSkill: match ? { id: match.id, name: match.name } : null });
-    } catch {
-      /* non-fatal — the label just shows "None" */
-    }
+    // Same idea for saves: a read racing an unsettled save (or one that settles
+    // mid-read) can only carry pre-save truth, so its result is dropped.
+    const writeSeqAtStart = skillWriteSeq;
+    const racedWrite = skillWritesInFlight > 0;
+    const refreshP = (async () => {
+      try {
+        const { globals, user, active_skill_id } = await getSkills();
+        if (seqAtStart !== skillSelectionSeq) return;  // a newer selection won
+        if (!force && (racedWrite || skillWritesInFlight > 0 || writeSeqAtStart !== skillWriteSeq)) {
+          return;  // a save overlapped this read — the local value is the newer truth
+        }
+        if (!active_skill_id) { set({ activeSkill: null }); return; }
+        const all = [...globals, ...user];
+        const match = all.find((s) => s.id === active_skill_id);
+        set({ activeSkill: match ? { id: match.id, name: match.name } : null });
+      } catch {
+        /* non-fatal — the label just shows "None" */
+      } finally {
+        if (!force) activeSkillRefresh = null;
+      }
+    })();
+    if (!force) activeSkillRefresh = refreshP;
+    return refreshP;
   },
   skillError: null,
   setSkillError: (msg) => set({ skillError: msg }),
@@ -846,9 +875,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     // pick superseded it and won't overwrite it with a stale read.
     const mySeq = ++skillSelectionSeq;
     set({ activeSkill: skill, skillError: null });
+    // Mark the save as in flight so any read started meanwhile drops its (pre-save)
+    // result instead of blanking the chip. Released before the rollback below, so
+    // that rollback's own read is free to apply.
+    skillWritesInFlight++;
+    let failure: unknown = null;
     try {
       await setActiveSkillApi(skill ? skill.id : null);
     } catch (e) {
+      failure = e;
+    } finally {
+      skillWritesInFlight--;
+      skillWriteSeq++;
+    }
+    if (failure) {
+      const e = failure;
       const status = (e as { status?: number }).status;
       set({ skillError: e instanceof Error ? e.message : "Failed to set active skill" });
       // Only roll back to the server's truth on a genuine 4xx rejection (the
@@ -856,7 +897,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       // newer selection landing during the request wins. Network/5xx blips keep
       // the optimistic value so a successful pick doesn't silently vanish.
       if (mySeq === skillSelectionSeq && typeof status === "number" && status >= 400 && status < 500) {
-        await get().refreshActiveSkill();
+        await get().refreshActiveSkill({ force: true });
       }
       throw e;
     }

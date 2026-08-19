@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import StatusPill from "./StatusPill";
 
 // Mirrors VIDEO_SRC in DemoVideoModal.tsx (the kept /demo modal route).
 const VIDEO_SRC = "https://claude--latex.s3.us-east-1.amazonaws.com/marketing/scholarsk-demo.mp4";
@@ -32,6 +33,7 @@ export default function DemoSection() {
         <div className="demo-head" data-reveal>
           <div className="lhs-kicker" style={{ justifyContent: "center" }}>
             <span className="pulse" /> demo
+            <StatusPill state="live" />
           </div>
           <h2>
             See Sagitra go from <em>question</em> to draft.

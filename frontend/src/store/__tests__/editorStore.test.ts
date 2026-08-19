@@ -138,6 +138,23 @@ describe("active skill selection race (stale refresh must not clobber a newer pi
     await s().refreshActiveSkill();
     expect(s().activeSkill).toEqual({ id: "global:x", name: "X" });
   });
+
+  it("concurrent refreshActiveSkill() callers share one getSkills() request", async () => {
+    // Several components hydrate the chip/label on mount; they must not each fetch.
+    vi.mocked(getSkills).mockResolvedValue({
+      globals: [{ id: "global:x", name: "X", description: "", prompt: "", kind: "global" }],
+      user: [],
+      active_skill_id: "global:x",
+    } as Awaited<ReturnType<typeof getSkills>>);
+
+    await Promise.all([s().refreshActiveSkill(), s().refreshActiveSkill(), s().refreshActiveSkill()]);
+    expect(getSkills).toHaveBeenCalledTimes(1);
+    expect(s().activeSkill).toEqual({ id: "global:x", name: "X" });
+
+    // The in-flight latch is released once settled — a later refresh still reads.
+    await s().refreshActiveSkill();
+    expect(getSkills).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("edit-mode + auto-accept flags (Area C)", () => {

@@ -7,6 +7,7 @@ import { useEditorStore } from "@/store/editorStore";
 import Mark from "./Mark";
 
 const NAV_LINKS = [
+  { label: "The loop", id: "loop" },
   { label: "Research", id: "research" },
   { label: "Writing", id: "writing" },
   { label: "Review", id: "review" },

@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { Check } from "lucide-react";
+import StatusPill from "./StatusPill";
 
 type Tier = "free" | "plus" | "pro";
 
@@ -25,10 +26,10 @@ const PLANS: Plan[] = [
     period: "",
     cta: "Start free",
     features: [
-      "250 one-time credits (25-50 conversations)",
+      "250 one-time credits, roughly 25 to 50 conversations",
       "DeepSeek V4 Flash only",
-      "All three modes — Research, Writing, Review",
-      "AI access while credits last — 1 Speed Review/mo, Deep is paid",
+      "All three modes, namely Research, Writing, Review",
+      "AI access while credits last. 1 Speed Review/mo, Deep is paid",
       "Latex editor and research editor are always free",
       "CodeMirror editor + Tiptap notes + PDF viewer",
       "Live compile + diff view",
@@ -44,12 +45,12 @@ const PLANS: Plan[] = [
     cta: "Go Plus",
     features: [
       "6,000 credits / month",
-      "Mid-tier models — Gemini, DeepSeek, Kimi",
-      "All three modes — full access",
+      "Mid-tier models, namely Gemini, DeepSeek, Kimi",
+      "All three modes, full access",
       "Speed Review 5 / mo · Deep Review 2 / mo",
       "AI chat + agent edits",
-      "Voice dictation — speak to the chat in every mode",
-      "Rewind — undo agent edits turn by turn",
+      "Voice dictation, speak to the chat in every mode",
+      "Rewind, undo agent edits turn by turn",
       "10 projects · 2 collaborators",
     ],
   },
@@ -62,12 +63,12 @@ const PLANS: Plan[] = [
     badge: "Most popular",
     features: [
       "13,000 credits / month",
-      "All model families — incl. Claude Sonnet 5",
-      "Speed & Deep Review — unlimited",
+      "All model families, incl. Claude Sonnet 5",
+      "Speed & Deep Review, unlimited",
       "Everything in Plus, plus Pro-only:",
       "AI-assisted fix-all comments",
       "Parse handwritten notes & equations to LaTeX",
-      "Research filters — Q1/A* venues, SJR, publisher",
+      "Research filters, namely Q1/A* venues, SJR, publisher",
       "Version history · Export review as PDF",
       "Unlimited projects · 5 collaborators",
     ],
@@ -98,8 +99,11 @@ export default function Pricing() {
         }}
       >
         <div data-reveal>
-          <div className="rule-label" style={{ marginBottom: 16, maxWidth: 200 }}>
-            <span>get started</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
+            <div className="rule-label" style={{ maxWidth: 200 }}>
+              <span>get started</span>
+            </div>
+            <StatusPill state="live" />
           </div>
           <h2
             style={{
@@ -117,6 +121,9 @@ export default function Pricing() {
           </h2>
           <p style={{ fontSize: 17, color: "var(--ink-3)", lineHeight: 1.6, margin: "16px 0 14px", maxWidth: 460 }}>
             <strong style={{ color: "var(--ink)" }}>250 one-time credits</strong> on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more.
+          </p>
+          <p style={{ fontSize: 14, color: "var(--ink-3)", lineHeight: 1.6, margin: "0 0 14px", maxWidth: 460 }}>
+            Pricing covers the workspace that&rsquo;s live today. Loop features roll out to existing plans as they ship.
           </p>
           {/* Full feature comparison across Free / Plus / Pro. Own line so it sits
               in the gap above the CTA rather than beside it. */}
