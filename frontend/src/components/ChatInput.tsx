@@ -105,7 +105,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode, writingEffort, setWritingEffort,
-    activeSkill, applyActiveSkill, refreshActiveSkill } =
+    activeSkill, applyActiveSkill, refreshActiveSkill, skillError, setSkillError } =
     useEditorStore();
 
   // The active skill is account-wide and sticky server-side, so hydrate it on mount:
@@ -998,6 +998,20 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
             className="hover:opacity-80"
           >
             <X size={12} style={{ color: "var(--ink-3)" }} />
+          </button>
+        </div>
+      )}
+
+      {/* A rejected save used to be invisible here — the chip just reverted, which
+          reads as "the app dropped my skill". Say so instead. Cleared on the next pick. */}
+      {skillError && (
+        <div
+          className="flex items-center justify-between mb-2 p-2 rounded text-xs border"
+          style={{ backgroundColor: "var(--bg-3)", borderColor: "var(--err, #ef4444)", color: "var(--err, #ef4444)" }}
+        >
+          <span className="truncate">{skillError}</span>
+          <button onClick={() => setSkillError(null)} title="Dismiss" className="hover:opacity-80" style={{ flexShrink: 0 }}>
+            <X size={12} />
           </button>
         </div>
       )}
