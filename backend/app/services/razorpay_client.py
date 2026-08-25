@@ -93,7 +93,20 @@ async def create_order(
         raise HTTPException(status_code=502, detail="Could not reach payment provider")
 
     if res.status_code == 401:
-        logger.error("Razorpay rejected our credentials (401)")
+        # Log the key_id (public — it ships to the browser for Checkout) and the
+        # provider's own wording. Without them a 401 is indistinguishable between
+        # "wrong secret", "keys from two different accounts" and "key revoked",
+        # and the caller can't tell which of the two Razorpay accounts was used.
+        try:
+            provider_msg = res.json().get("error", {}).get("description") or res.text[:200]
+        except ValueError:
+            provider_msg = res.text[:200]
+        logger.error(
+            "Razorpay rejected our credentials (401) for key_id=%s (mode=%s): %s",
+            key_id,
+            "test" if key_id.startswith("rzp_test_") else "live",
+            provider_msg,
+        )
         raise HTTPException(status_code=500, detail="Payment provider authentication failed")
     if res.status_code >= 400:
         try:
