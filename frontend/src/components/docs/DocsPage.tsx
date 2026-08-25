@@ -6,6 +6,7 @@ import { Moon, Sun } from "lucide-react";
 import FeatureAnim, { type AnimKind } from "@/components/landing/FeatureAnim";
 import Mark from "@/components/landing/Mark";
 import LandingFooter from "@/components/landing/LandingFooter";
+import WorkshopBanner from "@/components/landing/WorkshopBanner";
 import { useEditorStore } from "@/store/editorStore";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -499,6 +500,7 @@ export default function DocsPage() {
 
   return (
     <div style={{ height: "100vh", overflowY: "auto", fontFamily: "var(--font-ui)", background: "var(--bg)", color: "var(--ink)" }}>
+      <WorkshopBanner />
       <div className="paper-bg" style={{ position: "relative" }}>
         <div
           className="grid-lines"

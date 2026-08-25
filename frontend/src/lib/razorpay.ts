@@ -69,7 +69,10 @@ declare global {
 
 let _loadPromise: Promise<void> | null = null;
 
-function loadCheckoutScript(): Promise<void> {
+// Exported so other checkout flows (e.g. the public workshop registration,
+// which runs against a DIFFERENT Razorpay merchant account) reuse the same
+// single-load promise instead of appending a second copy of checkout.js.
+export function loadCheckoutScript(): Promise<void> {
   if (typeof window === "undefined") return Promise.reject(new Error("Razorpay can only load in the browser"));
   if (window.Razorpay) return Promise.resolve();
   if (_loadPromise) return _loadPromise;

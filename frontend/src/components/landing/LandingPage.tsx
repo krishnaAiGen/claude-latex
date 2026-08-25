@@ -3,6 +3,7 @@
 import { useRef } from "react";
 import { useScrollReveal } from "./useScrollReveal";
 import LandingNav from "./LandingNav";
+import WorkshopBanner from "./WorkshopBanner";
 import LandingHero from "./LandingHero";
 import DemoSection from "./DemoSection";
 import TrustedBy from "./TrustedBy";
@@ -35,7 +36,13 @@ export default function LandingPage() {
       }}
     >
       <div className="login-hero-scope" style={{ position: "relative" }}>
-        <LandingNav scrollRef={scrollRef} />
+        {/* Banner + nav stick together as one stack. The id is how LandingNav
+            measures the real offset for anchor scrolling — the banner is not
+            always present (it hides itself when no workshop is open). */}
+        <div id="landing-sticky" style={{ position: "sticky", top: 0, zIndex: 20 }}>
+          <WorkshopBanner />
+          <LandingNav scrollRef={scrollRef} />
+        </div>
         <main>
           <LandingHero />
           <DemoSection />

@@ -49,7 +49,12 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
   const scrollTo = (id: string) => {
     const el = document.getElementById(id);
     if (el && scrollRef.current) {
-      scrollRef.current.scrollTo({ top: el.offsetTop - 60, behavior: "smooth" });
+      // Measure the sticky stack rather than assuming the nav's own height: the
+      // announcement banner sits above the nav inside it and comes and goes, so
+      // a hardcoded offset would leave section headings hidden behind the bar.
+      const stack = document.getElementById("landing-sticky");
+      const offset = (stack?.getBoundingClientRect().height ?? 60) + 12;
+      scrollRef.current.scrollTo({ top: el.offsetTop - offset, behavior: "smooth" });
     }
   };
 

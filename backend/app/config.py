@@ -390,6 +390,18 @@ class Settings(BaseSettings):
     razorpay_offer_first_month_inr_upi: str = ""
     razorpay_offer_first_month_usd_card: str = ""
 
+    # Workshop registrations settle into a DIFFERENT bank account, so they use a
+    # separate Razorpay account with its own keys and webhook secret. Never falls
+    # back to the main keys: a silent fallback would route workshop money to the
+    # subscription account. Empty → the workshop payment endpoints return 500.
+    razorpay_workshop_key_id: str = ""
+    razorpay_workshop_key_secret: str = ""
+    razorpay_workshop_webhook_secret: str = ""
+
+    # Public workshop registration is unauthenticated, so the register endpoint
+    # (which creates a Razorpay order) is the abuse surface. Tight per-IP cap.
+    rate_limit_workshop_register: str = "5/minute;30/hour"
+
     # GeoIP-based billing currency (see app/services/geo.py). `default` is used
     # when the lookup fails or the IP is private/localhost; `force` overrides
     # GeoIP entirely (set to "INR" or "USD" for local testing, "" = real GeoIP).
