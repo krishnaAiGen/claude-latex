@@ -46,7 +46,7 @@ def send_otp_email(email: str, otp: str, name: str | None = None, purpose: str =
             heading = f"Hi {display} — verify your email"
             intro = f"Use the code below to complete sign-up. It expires in {OTP_EXPIRY_MINUTES} minutes."
         resend.Emails.send({
-            "from": "noreply@thesailab.com",
+            "from": settings.email_from,
             "to": email,
             "subject": subject,
             "html": f"""<!DOCTYPE html>
@@ -93,7 +93,7 @@ def send_welcome_email(email: str, name: str | None = None) -> None:
         display = name or email.split("@")[0]
         dashboard_url = f"{settings.app_url}/dashboard"
         resend.Emails.send({
-            "from": "Sagitra <noreply@thesailab.com>",
+            "from": settings.email_from_branded,
             "to": email,
             "subject": "Welcome to Sagitra 🎉",
             "html": f"""<!DOCTYPE html>

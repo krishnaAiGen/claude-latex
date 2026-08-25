@@ -354,8 +354,19 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     app_url: str = "http://localhost:3000"
 
-    # Destination for in-app support submissions. Falls back to admin_email when unset.
-    support_email: str = ""
+    # Resend sender. The domain here MUST be verified at resend.com/domains or
+    # every send fails with "The <domain> domain is not verified" — which is
+    # silent, since all our senders are best-effort. One setting so changing the
+    # domain is a single edit rather than a grep across auth/invite/support/workshop.
+    email_from: str = "noreply@sagitra.com"
+
+    @property
+    def email_from_branded(self) -> str:
+        """`Sagitra <addr>` form, for mail a user reads in their inbox."""
+        return f"Sagitra <{self.email_from}>"
+
+    # Destination for in-app support + public contact submissions.
+    support_email: str = "hello@sagitra.com"
 
     # Razorpay — Standard Checkout. Test keys (rzp_test_*) are safe to leave
     # unset locally; the payments router refuses to create orders when either

@@ -16,7 +16,8 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-_FROM = "Sagitra <noreply@thesailab.com>"
+def _from() -> str:
+    return settings.email_from_branded
 
 
 def _admin_recipient() -> str:
@@ -49,7 +50,7 @@ def send_workshop_confirmation(
         )
 
         resend.Emails.send({
-            "from": _FROM,
+            "from": _from(),
             "to": email,
             "subject": f"You're registered — {workshop_title}",
             "html": f"""<!DOCTYPE html>
@@ -107,7 +108,7 @@ def send_workshop_admin_notification(
         )
 
         resend.Emails.send({
-            "from": _FROM,
+            "from": _from(),
             "to": recipient,
             "reply_to": contact_email,
             "subject": f"[Workshop] {seats} seat(s) — {workshop_code} ({price_tier})",

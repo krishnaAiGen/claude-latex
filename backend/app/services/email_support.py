@@ -13,7 +13,8 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-_FROM = "noreply@thesailab.com"
+def _from() -> str:
+    return settings.email_from
 
 
 def _support_recipient() -> str:
@@ -44,7 +45,7 @@ def send_support_notification(
         safe_from = html.escape(f"{display} <{from_user_email}>")
 
         payload: dict = {
-            "from": _FROM,
+            "from": _from(),
             "to": _support_recipient(),
             "reply_to": from_user_email,
             "subject": f"[Support] {title}",
