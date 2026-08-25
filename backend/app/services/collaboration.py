@@ -110,6 +110,10 @@ async def save_draft(
         raise ValueError("Draft not found — call get_or_create_draft first")
     draft.content = content
     draft.updated_at = datetime.now(timezone.utc)
+    # Editing the draft IS working on the project — without this the dashboard's
+    # "most recently updated first" ordering never saw ordinary editing.
+    from app.services.project_activity import touch_project
+    await touch_project(db, project_id)
     await db.commit()
     await db.refresh(draft)
     return draft

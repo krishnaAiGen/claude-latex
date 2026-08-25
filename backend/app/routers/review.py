@@ -147,6 +147,9 @@ async def list_review_projects(
             "name": p.name,
             "description": p.description,
             "created_at": p.created_at.isoformat(),
+            # Sort key for the dashboard list — the client shows this, so what's
+            # displayed matches the order the rows arrive in.
+            "updated_at": p.updated_at.isoformat(),
             "review_count": row.cnt if row else 0,
             "latest_status": row.status if row else None,
             "latest_venue": row.venue if row else None,
@@ -389,6 +392,10 @@ async def start_review(
         progress_pct=0,
     )
     db.add(review)
+    # Starting a review is the activity for a review project — force past the
+    # throttle since it's a discrete event, not a repeating autosave.
+    from app.services.project_activity import touch_project
+    await touch_project(db, project_id, force=True)
     await db.commit()
 
     logger.info("[review:%s] queued pipeline venue=%s topic=%s mode=%s", review.id, body.venue, body.topic, body.mode)

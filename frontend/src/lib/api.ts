@@ -1835,6 +1835,28 @@ export async function submitSupportRequest(
   return res.json();
 }
 
+// Public contact form (login page) — no auth, so no authHeaders/check401 here.
+// A 401 redirect would be wrong for a visitor who was never signed in.
+export async function submitContactRequest(
+  name: string,
+  email: string,
+  title: string,
+  message: string,
+): Promise<{ request_id: string; created_at: string }> {
+  const res = await fetch(`${API_BASE}/api/support/contact`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, email, title, message }),
+  });
+  if (res.status === 429) throw new Error("Too many messages — please try again in a few minutes.");
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to send" }));
+    const detail = err.detail;
+    throw new Error(typeof detail === "string" ? detail : "Failed to send your message");
+  }
+  return res.json();
+}
+
 // ── Writing-mode Skills ──────────────────────────────────────────────────────
 // A skill is only extra prompt text that constrains writing-mode generation. The
 // active skill is resolved + injected server-side, so the chat-run path is unchanged;

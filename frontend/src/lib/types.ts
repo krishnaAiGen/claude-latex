@@ -455,6 +455,9 @@ export interface ReviewProject {
   name: string;
   description: string | null;
   created_at: string;
+  // Last activity (a review started, the project renamed). This is what the
+  // list is ordered by, so it's what the card should show.
+  updated_at: string;
   review_count: number;
   latest_status: "pending" | "running" | "done" | "error" | null;
   latest_venue: string | null;

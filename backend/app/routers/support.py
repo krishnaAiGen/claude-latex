@@ -1,7 +1,14 @@
-"""In-app support submissions — title + message + optional screenshot/PDF.
+"""Support + contact submissions — title + message + optional screenshot/PDF.
 
-Single multipart endpoint (avoids orphaned uploads): persist the row, store any
-attachment in S3, then fire a best-effort notification email. Email failure
+Two ways in, one table:
+
+- `POST /support/requests` — authenticated, in-app Support form. Multipart in a
+  single request (avoids orphaned uploads).
+- `POST /support/contact`  — public Contact form on the login page. No auth, no
+  attachment (anonymous uploads are not worth the abuse surface); the sender's
+  email is collected in the body and stored on the row instead of a user_id.
+
+Both persist the row, then fire a best-effort notification email. Email failure
 never fails the request — the DB row is the durable record.
 """
 
@@ -9,12 +16,14 @@ import logging
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_db
 from app.middleware.auth import get_current_user
+from app.middleware.rate_limit import limiter
 from app.models.support import SupportRequest
 from app.services.email_support import send_support_notification
 from app.services.s3_store import get_s3
@@ -108,3 +117,48 @@ async def create_support_request(
     )
 
     return {"request_id": str(request_id), "created_at": support.created_at.isoformat()}
+
+
+class ContactRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    email: EmailStr
+    title: str = Field(min_length=1, max_length=255)
+    message: str = Field(min_length=1, max_length=10000)
+
+
+@router.post("/support/contact")
+@limiter.limit(settings.rate_limit_contact)
+async def create_contact_request(
+    request: Request,  # required by slowapi for the per-IP bucket
+    body: ContactRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Public contact form — no auth. Stored as a support_requests row with a
+    NULL user_id and the sender's own email for reply-to."""
+    name = body.name.strip()
+    email = body.email.lower().strip()
+    title = body.title.strip()
+    message = body.message.strip()
+    if not name or not title or not message:
+        raise HTTPException(status_code=400, detail="Name, subject and message are required.")
+
+    support = SupportRequest(
+        id=uuid4(),
+        user_id=None,
+        sender_email=email,
+        sender_name=name,
+        title=title,
+        message=message,
+    )
+    db.add(support)
+    await db.commit()
+
+    # Best-effort notification — never fail the request on email problems.
+    send_support_notification(
+        from_user_email=email,
+        from_user_name=name,
+        title=title,
+        message=message,
+    )
+
+    return {"request_id": str(support.id), "created_at": support.created_at.isoformat()}
