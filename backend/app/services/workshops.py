@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.workshop import Workshop, WorkshopParticipant, WorkshopRegistration
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,28 @@ def resolve_pricing(workshop: Workshop, seats: int) -> SeatPricing:
         raise ValueError(f"workshop {workshop.code} has no {tier} price for {seats} seat(s)")
 
     unit = int(unit)
+
+    # ── TEMPORARY TEST PRICE — remove with WORKSHOP_TEST_PRICE_PAISE ──────────
+    # Forces a ₹2 seat price so the whole pay → verify → codes flow can be run
+    # for the cost of a coffee. Off unless the setting is > 0.
+    #
+    # It belongs HERE, not at the order-creation call site: price_table() (what
+    # the registration page renders) and the register endpoint (what Razorpay
+    # charges) both come through this function. Overriding only one would show
+    # the visitor one price and charge them another.
+    #
+    # INR-only — the value is in paise, so it would be meaningless against a
+    # USD-priced workshop.
+    if settings.workshop_test_price_paise > 0 and workshop.currency == "INR":
+        logger.warning(
+            "TEST PRICE ACTIVE: WORKSHOP_TEST_PRICE_PAISE=%d overriding the %s "
+            "price for workshop %s (%d → %d paise per seat)",
+            settings.workshop_test_price_paise, tier, workshop.code,
+            unit, settings.workshop_test_price_paise,
+        )
+        unit = settings.workshop_test_price_paise
+    # ── end temporary test price ──────────────────────────────────────────────
+
     return SeatPricing(
         tier=tier,
         unit_amount=unit,
