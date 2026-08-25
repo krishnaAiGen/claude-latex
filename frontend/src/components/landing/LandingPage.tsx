@@ -1,8 +1,10 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useScrollReveal } from "./useScrollReveal";
+import ContactModal from "../ContactModal";
 import LandingNav from "./LandingNav";
+import WorkshopBanner from "./WorkshopBanner";
 import LandingHero from "./LandingHero";
 import DemoSection from "./DemoSection";
 import TrustedBy from "./TrustedBy";
@@ -23,6 +25,15 @@ export default function LandingPage() {
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollReveal(scrollRef);
 
+  // One contact modal for the whole page — the nav link and the footer link
+  // both open it by dispatching "sagitra:open-contact" on window.
+  const [contactOpen, setContactOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setContactOpen(true);
+    window.addEventListener("sagitra:open-contact", open);
+    return () => window.removeEventListener("sagitra:open-contact", open);
+  }, []);
+
   return (
     <div
       ref={scrollRef}
@@ -35,7 +46,13 @@ export default function LandingPage() {
       }}
     >
       <div className="login-hero-scope" style={{ position: "relative" }}>
-        <LandingNav scrollRef={scrollRef} />
+        {/* Banner + nav stick together as one stack. The id is how LandingNav
+            measures the real offset for anchor scrolling — the banner is not
+            always present (it hides itself when no workshop is open). */}
+        <div id="landing-sticky" style={{ position: "sticky", top: 0, zIndex: 20 }}>
+          <WorkshopBanner />
+          <LandingNav scrollRef={scrollRef} />
+        </div>
         <main>
           <LandingHero />
           <DemoSection />
@@ -52,6 +69,7 @@ export default function LandingPage() {
       </div>
       <Pricing />
       <LandingFooter />
+      {contactOpen && <ContactModal onClose={() => setContactOpen(false)} />}
     </div>
   );
 }

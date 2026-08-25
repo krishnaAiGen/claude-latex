@@ -470,7 +470,7 @@ async def invite_member(
             import resend
             resend.api_key = settings.resend_api_key
             resend.Emails.send({
-                "from": "noreply@thesailab.com",
+                "from": settings.email_from,
                 "to": body.email,
                 "subject": f"You've been invited to collaborate on '{project.name}'",
                 "html": (

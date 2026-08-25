@@ -16,8 +16,14 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const refreshedRef = useRef(false);
 
   useEffect(() => {
-    // Skip auth check on public routes
-    if (pathname === "/login" || pathname === "/docs" || pathname === "/demo" || pathname === "/pricing") {
+    // Skip auth check on public routes. /workshop/* is prefix-matched: it's a
+    // dynamic route ([code]) and every visitor arriving from the announcement
+    // banner is logged out by definition — bouncing them to /login would make
+    // the registration page unreachable for its entire audience.
+    if (
+      pathname === "/login" || pathname === "/docs" || pathname === "/demo" ||
+      pathname === "/pricing" || pathname.startsWith("/workshop")
+    ) {
       const token = getToken();
       const storedUser = getStoredUser();
       if (token && storedUser && !user) setAuth(storedUser, token);

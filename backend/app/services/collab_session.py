@@ -420,6 +420,12 @@ class CollabSession:
                 },
             )
             await db.execute(stmt)
+            # A persisted snapshot means real edits happened in the collaborative
+            # editor (the path most writing/research work actually takes). Touch
+            # the parent so the dashboard sorts it to the top; throttled inside,
+            # so frequent snapshots collapse to one row write.
+            from app.services.project_activity import touch_project
+            await touch_project(db, self.project_id)
             await db.commit()
 
         self.pending_updates = 0

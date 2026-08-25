@@ -49,7 +49,12 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
   const scrollTo = (id: string) => {
     const el = document.getElementById(id);
     if (el && scrollRef.current) {
-      scrollRef.current.scrollTo({ top: el.offsetTop - 60, behavior: "smooth" });
+      // Measure the sticky stack rather than assuming the nav's own height: the
+      // announcement banner sits above the nav inside it and comes and goes, so
+      // a hardcoded offset would leave section headings hidden behind the bar.
+      const stack = document.getElementById("landing-sticky");
+      const offset = (stack?.getBoundingClientRect().height ?? 60) + 12;
+      scrollRef.current.scrollTo({ top: el.offsetTop - offset, behavior: "smooth" });
     }
   };
 
@@ -82,6 +87,15 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
               {label}
             </a>
           ))}
+          {/* Opens the contact form. The modal is mounted once in LandingPage;
+              the footer's Contact link fires the same event. */}
+          <a
+            href="#contact"
+            onClick={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent("sagitra:open-contact")); }}
+            style={{ color: "var(--ink-3)", textDecoration: "none", paddingBottom: 2, borderBottom: "2px solid transparent", transition: "color .15s" }}
+          >
+            Contact
+          </a>
         </nav>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, justifySelf: "end" }}>

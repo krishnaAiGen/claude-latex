@@ -354,8 +354,19 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     app_url: str = "http://localhost:3000"
 
-    # Destination for in-app support submissions. Falls back to admin_email when unset.
-    support_email: str = ""
+    # Resend sender. The domain here MUST be verified at resend.com/domains or
+    # every send fails with "The <domain> domain is not verified" — which is
+    # silent, since all our senders are best-effort. One setting so changing the
+    # domain is a single edit rather than a grep across auth/invite/support/workshop.
+    email_from: str = "noreply@sagitra.com"
+
+    @property
+    def email_from_branded(self) -> str:
+        """`Sagitra <addr>` form, for mail a user reads in their inbox."""
+        return f"Sagitra <{self.email_from}>"
+
+    # Destination for in-app support + public contact submissions.
+    support_email: str = "hello@sagitra.com"
 
     # Razorpay — Standard Checkout. Test keys (rzp_test_*) are safe to leave
     # unset locally; the payments router refuses to create orders when either
@@ -389,6 +400,22 @@ class Settings(BaseSettings):
     razorpay_offer_first_month_inr_card: str = ""
     razorpay_offer_first_month_inr_upi: str = ""
     razorpay_offer_first_month_usd_card: str = ""
+
+    # Workshop registrations settle into a DIFFERENT bank account, so they use a
+    # separate Razorpay account with its own keys and webhook secret. Never falls
+    # back to the main keys: a silent fallback would route workshop money to the
+    # subscription account. Empty → the workshop payment endpoints return 500.
+    razorpay_workshop_key_id: str = ""
+    razorpay_workshop_key_secret: str = ""
+    razorpay_workshop_webhook_secret: str = ""
+
+    # Public workshop registration is unauthenticated, so the register endpoint
+    # (which creates a Razorpay order) is the abuse surface. Tight per-IP cap.
+    rate_limit_workshop_register: str = "5/minute;30/hour"
+
+    # The public Contact form (login page) is unauthenticated and sends email,
+    # so it is a spam surface. Tighter than signup.
+    rate_limit_contact: str = "3/minute;15/hour"
 
     # GeoIP-based billing currency (see app/services/geo.py). `default` is used
     # when the lookup fails or the IP is private/localhost; `force` overrides

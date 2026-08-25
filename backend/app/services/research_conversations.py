@@ -390,6 +390,10 @@ async def touch(
         .where(ResearchConversation.id == conversation_id)
         .values(**values)
     )
+    # Roll the activity up to the parent project too, so a research project you
+    # chatted in today outranks one you last opened months ago on the dashboard.
+    from app.services.project_activity import touch_project_by_conversation
+    await touch_project_by_conversation(db, conversation_id)
     if commit:
         await db.commit()
 
