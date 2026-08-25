@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { Check, Copy, Loader2, Users } from "lucide-react";
 
+import { CommunityButtons } from "@/components/CommunityButtons";
 import {
   getWorkshop,
   type WorkshopInfo,
@@ -233,12 +234,10 @@ export default function WorkshopRegistrationPage() {
   return (
     <Shell>
       <div className="ws-wrap">
+        {/* No "N of 100 seats left" counter: before the workshop fills, that
+            line advertises how few people have signed up. The early price is
+            still communicated by the seat cards and the order summary. */}
         <header className="ws-head">
-          {isEarly && workshop.early_seats_remaining > 0 && (
-            <span className="ws-chip">
-              Early price · {workshop.early_seats_remaining} of {workshop.early_bird_seat_limit} seats left
-            </span>
-          )}
           <h1 className="ws-h1">{workshop.title}</h1>
           {workshop.subtitle && <p className="ws-sub">{workshop.subtitle}</p>}
           {workshop.starts_at && (
@@ -592,9 +591,18 @@ function SuccessPanel({ result }: { result: WorkshopVerifyResponse }) {
           ))}
         </div>
 
+        {/* Straight after payment is the highest-intent moment there is for a
+            group join — before they close the tab and wait for an email. */}
+        <div className="ws-community">
+          <h2 className="ws-h2" style={{ marginBottom: 4 }}>One last step — join the group</h2>
+          <p className="ws-muted" style={{ marginBottom: 14 }}>
+            Session links, materials and reminders go out here.
+          </p>
+          <CommunityButtons />
+        </div>
+
         <p className="ws-fineprint" style={{ marginTop: 20 }}>
           Keep your code — it&apos;s how you&apos;ll join the session and the workshop group.
-          Joining details follow on WhatsApp.
         </p>
       </div>
     </div>
