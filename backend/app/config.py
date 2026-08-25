@@ -413,6 +413,12 @@ class Settings(BaseSettings):
     # (which creates a Razorpay order) is the abuse surface. Tight per-IP cap.
     rate_limit_workshop_register: str = "5/minute;30/hour"
 
+    # TEMPORARY: overrides the per-seat workshop price (in paise, INR only) so
+    # the payment flow can be exercised for ₹2 instead of full price. 0 = off.
+    # Razorpay's INR minimum is 100 paise, so 200 is the sane test value.
+    # Delete this and the block in app/services/workshops.py after testing.
+    workshop_test_price_paise: int = 0
+
     # The public Contact form (login page) is unauthenticated and sends email,
     # so it is a spam surface. Tighter than signup.
     rate_limit_contact: str = "3/minute;15/hour"
