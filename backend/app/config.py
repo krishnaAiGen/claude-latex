@@ -402,6 +402,10 @@ class Settings(BaseSettings):
     # (which creates a Razorpay order) is the abuse surface. Tight per-IP cap.
     rate_limit_workshop_register: str = "5/minute;30/hour"
 
+    # The public Contact form (login page) is unauthenticated and sends email,
+    # so it is a spam surface. Tighter than signup.
+    rate_limit_contact: str = "3/minute;15/hour"
+
     # GeoIP-based billing currency (see app/services/geo.py). `default` is used
     # when the lookup fails or the IP is private/localhost; `force` overrides
     # GeoIP entirely (set to "INR" or "USD" for local testing, "" = real GeoIP).

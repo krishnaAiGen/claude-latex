@@ -92,14 +92,6 @@ export default function LandingHero() {
             >
               See where this is going
             </a>
-            <a
-              href="https://calendly.com/research-ykrishna/30min"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ fontSize: 14, color: "var(--ink-3)", textDecoration: "none", padding: "0 4px" }}
-            >
-              Book a 30-min demo <span style={{ fontSize: 13 }}>→</span>
-            </a>
             <button
               onClick={() => setCommunityOpen(true)}
               style={{
@@ -110,6 +102,14 @@ export default function LandingHero() {
             >
               <Users size={14} aria-hidden /> Join the community
             </button>
+            <a
+              href="https://calendly.com/research-ykrishna/30min"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ fontSize: 14, color: "var(--ink-3)", textDecoration: "none", padding: "0 4px" }}
+            >
+              Book a 30-min demo <span style={{ fontSize: 13 }}>→</span>
+            </a>
           </div>
 
           {communityOpen && <CommunityModal onClose={() => setCommunityOpen(false)} />}

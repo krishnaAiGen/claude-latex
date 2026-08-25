@@ -42,6 +42,24 @@ const HERO_TEXT: Record<DashMode, { pre: string; em: string; post: string }> = {
 };
 
 
+// Last-activity label for a project card. Lists are ordered by `updated_at`, so
+// showing the creation date instead (as these cards used to) made the ordering
+// look arbitrary — a project edited today sat above one "created" more recently.
+// Recent work reads as "2h ago"; anything older falls back to a plain date.
+function lastActive(iso: string | undefined): string {
+  if (!iso) return "";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const mins = Math.floor((Date.now() - then) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
 const CREATE_PLACEHOLDER: Record<DashMode, string> = {
   writing: "Title of your paper\u2026",
   research: "Name your collection\u2026",
@@ -239,7 +257,9 @@ function WritingCard({
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14, paddingTop: 12, borderTop: "1px dashed var(--rule)" }}>
         <div style={{ fontSize: 12, color: "var(--ink-3)", display: "flex", alignItems: "center", gap: 6 }}>
           <Clock size={11} />
-          {new Date(project.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+          <span title={`Created ${new Date(project.created_at).toLocaleDateString()}`}>
+            {lastActive(project.updated_at || project.created_at)}
+          </span>
         </div>
         <div style={{ display: "flex", gap: 4 }}>
           {onRename && !confirming && !renaming && (
@@ -1200,7 +1220,7 @@ export default function DashboardPage() {
                       </div>
                     )}
                     <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginBottom: 10 }}>
-                      {new Date(p.created_at).toLocaleDateString()}
+                      {lastActive(p.updated_at || p.created_at)}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                       {renamingId !== p.id && (
@@ -1371,7 +1391,7 @@ export default function DashboardPage() {
                             {rp.latest_status || "uploaded"}
                           </span>
                           <span>·</span>
-                          <span><Clock size={10} style={{ display: "inline", verticalAlign: "middle" }} /> {new Date(rp.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
+                          <span title={`Created ${new Date(rp.created_at).toLocaleDateString()}`}><Clock size={10} style={{ display: "inline", verticalAlign: "middle" }} /> {lastActive(rp.updated_at || rp.created_at)}</span>
                         </div>
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8, flexShrink: 0 }}>
@@ -1530,7 +1550,7 @@ export default function DashboardPage() {
                             {roleChip}
                           </div>
                           <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginBottom: 10 }}>
-                            {new Date(p.created_at).toLocaleDateString()}
+                            {lastActive(p.updated_at || p.created_at)}
                           </div>
                           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                             <button

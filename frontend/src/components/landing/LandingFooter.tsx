@@ -2,7 +2,9 @@
 
 import Mark from "./Mark";
 
-type FooterLink = { label: string; target?: string };
+// `target` scrolls to a section id; `action: "contact"` opens the contact modal
+// mounted in LandingPage. Neither → a placeholder link, dimmed and inert.
+type FooterLink = { label: string; target?: string; action?: "contact" };
 
 const COLUMNS: Array<{ title: string; links: FooterLink[] }> = [
   {
@@ -21,7 +23,7 @@ const COLUMNS: Array<{ title: string; links: FooterLink[] }> = [
       { label: "About" },
       { label: "Blog" },
       { label: "Careers" },
-      { label: "Contact" },
+      { label: "Contact", action: "contact" },
     ],
   },
   {
@@ -78,14 +80,16 @@ export default function LandingFooter() {
               </div>
               <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 8 }}>
                 {col.links.map((link) => {
-                  const hasTarget = Boolean(link.target);
+                  const hasTarget = Boolean(link.target) || Boolean(link.action);
                   return (
                     <li key={link.label}>
                       <a
-                        href={hasTarget ? `#${link.target}` : "#"}
+                        href={link.action ? "#contact" : link.target ? `#${link.target}` : "#"}
                         onClick={(e) => {
                           e.preventDefault();
-                          if (link.target) {
+                          if (link.action === "contact") {
+                            window.dispatchEvent(new CustomEvent("sagitra:open-contact"));
+                          } else if (link.target) {
                             document.getElementById(link.target)?.scrollIntoView({ behavior: "smooth", block: "start" });
                           }
                         }}

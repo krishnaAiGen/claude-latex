@@ -87,6 +87,15 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
               {label}
             </a>
           ))}
+          {/* Opens the contact form. The modal is mounted once in LandingPage;
+              the footer's Contact link fires the same event. */}
+          <a
+            href="#contact"
+            onClick={(e) => { e.preventDefault(); window.dispatchEvent(new CustomEvent("sagitra:open-contact")); }}
+            style={{ color: "var(--ink-3)", textDecoration: "none", paddingBottom: 2, borderBottom: "2px solid transparent", transition: "color .15s" }}
+          >
+            Contact
+          </a>
         </nav>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, justifySelf: "end" }}>

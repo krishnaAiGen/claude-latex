@@ -20,9 +20,13 @@ class SupportRequest(Base):
     __tablename__ = "support_requests"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    # NULL for anonymous submissions from the public Contact form (login page),
+    # where sender_email/sender_name carry the reply-to identity instead.
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
     )
+    sender_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    sender_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)

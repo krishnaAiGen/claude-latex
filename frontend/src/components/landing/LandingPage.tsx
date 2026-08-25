@@ -1,7 +1,8 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useScrollReveal } from "./useScrollReveal";
+import ContactModal from "../ContactModal";
 import LandingNav from "./LandingNav";
 import WorkshopBanner from "./WorkshopBanner";
 import LandingHero from "./LandingHero";
@@ -23,6 +24,15 @@ import LandingFooter from "./LandingFooter";
 export default function LandingPage() {
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollReveal(scrollRef);
+
+  // One contact modal for the whole page — the nav link and the footer link
+  // both open it by dispatching "sagitra:open-contact" on window.
+  const [contactOpen, setContactOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setContactOpen(true);
+    window.addEventListener("sagitra:open-contact", open);
+    return () => window.removeEventListener("sagitra:open-contact", open);
+  }, []);
 
   return (
     <div
@@ -59,6 +69,7 @@ export default function LandingPage() {
       </div>
       <Pricing />
       <LandingFooter />
+      {contactOpen && <ContactModal onClose={() => setContactOpen(false)} />}
     </div>
   );
 }
