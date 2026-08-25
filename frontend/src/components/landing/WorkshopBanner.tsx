@@ -59,17 +59,16 @@ export default function WorkshopBanner({ code = BANNER_WORKSHOP_CODE }: { code?:
   );
   if (!solo || !cheapest) return null;
 
-  const seatsLeft = workshop.early_seats_remaining;
   const isEarly = solo.tier === "early";
   const when = workshop.starts_at
     ? new Date(workshop.starts_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })
     : null;
 
   const href = `/workshop/${encodeURIComponent(workshop.code)}?src=banner`;
+  // No live seat count anywhere in the bar — see the note on the page header:
+  // "only 100 left" reads as "nobody has signed up" until the workshop fills.
   const label =
-    `${workshop.title} — from ${money(workshop.symbol, cheapest.unit_amount)} per person` +
-    (isEarly && seatsLeft > 0 ? `, ${seatsLeft} early seats left` : "") +
-    ". Register now.";
+    `${workshop.title} — from ${money(workshop.symbol, cheapest.unit_amount)} per person. Register now.`;
 
   // One <Sequence> per track half; the CSS translates the pair by -50% so the
   // second copy arrives exactly where the first started (seamless loop).
@@ -103,11 +102,6 @@ export default function WorkshopBanner({ code = BANNER_WORKSHOP_CODE }: { code?:
           </>
         )}
       </span>
-      {isEarly && seatsLeft > 0 && (
-        <span className="wb-item">
-          <span className="wb-sep">·</span> only {seatsLeft} left
-        </span>
-      )}
       <span className="wb-item">
         <span className="wb-sep">·</span> <span className="wb-cta">Register now →</span>
       </span>

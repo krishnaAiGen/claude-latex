@@ -4,7 +4,7 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset, Pencil, Presentation,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset, Pencil, Presentation, Users,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
@@ -14,6 +14,8 @@ import type { Project, ReviewProject } from "@/lib/types";
 import Tour from "@/components/tour/Tour";
 import TutorialVideoModal from "@/components/TutorialVideoModal";
 import SupportModal from "@/components/SupportModal";
+import CommunityModal from "@/components/CommunityButtons";
+import { COMMUNITY_PROMPT_KEY } from "@/lib/community";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -420,11 +422,43 @@ export default function DashboardPage() {
   // Tutorial video modal — toggled from the header button and the tour's last step.
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
+
+  // Community group invite. Two ways in: the header button (any time), and a
+  // one-time prompt for a newly registered user — shown BEFORE the product tour
+  // so the first thing a new signup sees is the invitation to join the group,
+  // not a walkthrough they'll click past. Suppressed by localStorage once
+  // dismissed; there's no server flag for it, so it can reappear in a new browser.
+  const [communityOpen, setCommunityOpen] = useState(false);
+  const [communityPromptDismissed, setCommunityPromptDismissed] = useState(false);
+  const communityPrompt =
+    !!user &&
+    user.onboarding_completed === true &&
+    user.has_seen_tour === false &&
+    !communityPromptDismissed &&
+    (typeof window === "undefined" || localStorage.getItem(COMMUNITY_PROMPT_KEY) !== "1");
+
+  const closeCommunity = useCallback(() => {
+    setCommunityOpen(false);
+    // Only the auto-prompt burns the one-time flag; opening it from the header
+    // button later must not suppress a prompt the user hasn't seen yet.
+    if (communityPrompt) {
+      try {
+        localStorage.setItem(COMMUNITY_PROMPT_KEY, "1");
+      } catch {
+        // Storage disabled — the prompt reappears next load. Harmless.
+      }
+      setCommunityPromptDismissed(true);
+    }
+  }, [communityPrompt]);
+
   const showTour =
     !!user &&
     user.onboarding_completed === true &&
     user.has_seen_tour === false &&
     !tourDismissed &&
+    // Hold the tour until the community prompt is out of the way — two modals
+    // stacked on first load is a mess.
+    !communityPrompt &&
     (typeof window === "undefined" || localStorage.getItem("tour_seen_v1") !== "1");
 
   const [activeMode, setActiveMode] = useState<DashMode>(() => {
@@ -708,6 +742,16 @@ export default function DashboardPage() {
             style={{ gap: 5, fontSize: 12, color: "var(--ink-3)" }}
           >
             <FileText size={13} /> Docs
+          </button>
+
+          {/* Community */}
+          <button
+            className="btn ghost sm"
+            title="Join the WhatsApp or Discord group"
+            onClick={() => setCommunityOpen(true)}
+            style={{ gap: 5, fontSize: 12, color: "var(--ink-3)" }}
+          >
+            <Users size={13} /> Community
           </button>
 
           {/* Support */}
@@ -1535,6 +1579,20 @@ export default function DashboardPage() {
 
       {/* ── Toast ── */}
       {toast && <div className="toast animate-fadeIn">{toast}</div>}
+
+      {/* Community invite — auto-prompts once for a new signup (ahead of the
+          tour), and opens on demand from the header button after that. */}
+      {(communityOpen || communityPrompt) && (
+        <CommunityModal
+          onClose={closeCommunity}
+          title={communityPrompt ? "Welcome — join the community" : "Join the community"}
+          subtitle={
+            communityPrompt
+              ? "Before you start: hop into the group for updates, help and workshop announcements."
+              : "Get updates, ask questions, and meet other researchers using Sagitra."
+          }
+        />
+      )}
 
       {/* First-run product tour — auto-shows once for new users */}
       {showTour && <Tour onClose={() => setTourDismissed(true)} />}

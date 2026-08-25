@@ -1,9 +1,17 @@
 "use client";
 
+import { useState } from "react";
+import { Users } from "lucide-react";
+
+import CommunityModal from "@/components/CommunityButtons";
 import HeroAuthCard from "./HeroAuthCard";
 import LoopRing from "./LoopRing";
 
 export default function LandingHero() {
+  // One button opening a chooser, rather than two buttons in the CTA row —
+  // the row already carries the primary action and shouldn't compete with it.
+  const [communityOpen, setCommunityOpen] = useState(false);
+
   return (
     <section
       className="hero-grid"
@@ -92,7 +100,19 @@ export default function LandingHero() {
             >
               Book a 30-min demo <span style={{ fontSize: 13 }}>→</span>
             </a>
+            <button
+              onClick={() => setCommunityOpen(true)}
+              style={{
+                fontSize: 14, color: "var(--ink-3)", background: "none", border: "none",
+                cursor: "pointer", padding: "0 4px", display: "inline-flex", alignItems: "center", gap: 6,
+                fontFamily: "inherit",
+              }}
+            >
+              <Users size={14} aria-hidden /> Join the community
+            </button>
           </div>
+
+          {communityOpen && <CommunityModal onClose={() => setCommunityOpen(false)} />}
 
           <div className="hook-card animate-fadeInUp" style={{ animationDelay: "0.36s" }}>
             <div className="hook bad">
