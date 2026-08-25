@@ -1927,3 +1927,113 @@ export async function generateSkill(
   if (!res.ok) throw new Error("Failed to generate skill");
   return res.json();
 }
+
+// ── Workshops (public — no auth) ─────────────────────────────────────────────
+// The registration form is a shareable link, so none of these send a token and
+// none of them run check401: a 401 redirect would be wrong for a visitor with
+// no account. Prices always come from the server; the client only picks seats.
+
+export interface WorkshopPriceRow {
+  seats: number;
+  tier: "early" | "standard";
+  unit_amount: number;   // per seat, smallest currency unit (paise / cents)
+  total_amount: number;  // unit_amount × seats
+}
+
+export interface WorkshopInfo {
+  code: string;
+  title: string;
+  subtitle: string | null;
+  status: "draft" | "open" | "closed";
+  currency: string;
+  symbol: string;
+  form_version: number;
+  max_seats_per_registration: number;
+  starts_at: string | null;
+  prices: WorkshopPriceRow[];
+  early_seats_remaining: number;
+  early_bird_seat_limit: number;
+}
+
+export interface WorkshopParticipantInput {
+  name: string;
+  email: string;
+  university: string;
+  whatsapp: string;
+  role: "undergraduate" | "masters" | "phd" | "other";
+  preferred_topic?: string | null;
+  role_other?: string | null;
+  challenge?: string | null;
+  mentorship_reason?: string | null;
+}
+
+export interface WorkshopOrder {
+  registration_id: string;
+  order_id: string;
+  key_id: string;
+  amount: number;
+  unit_amount: number;
+  currency: string;
+  price_tier: "early" | "standard";
+  seats: number;
+  workshop_title: string;
+}
+
+export interface WorkshopVerifyResponse {
+  status: string;
+  order_id: string;
+  workshop_title: string;
+  seats: number;
+  attendees: { name: string; email: string; code: string }[];
+}
+
+/** Public workshop config + the live price table. Returns null when the code is
+ *  unknown or the workshop is still a draft, so callers (e.g. the site banner)
+ *  can simply render nothing. */
+export async function getWorkshop(code: string): Promise<WorkshopInfo | null> {
+  const res = await fetch(`${API_BASE}/api/workshops/${encodeURIComponent(code)}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error("Could not load the workshop");
+  return res.json();
+}
+
+/** Submit the group and get a Razorpay order back. The server prices it — the
+ *  amount is never sent from here. */
+export async function registerForWorkshop(
+  code: string,
+  input: { seats: number; participants: WorkshopParticipantInput[]; source?: string | null },
+): Promise<WorkshopOrder> {
+  const res = await fetch(`${API_BASE}/api/workshops/${encodeURIComponent(code)}/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Could not start your registration" }));
+    // FastAPI validation errors arrive as an array of {loc, msg}; surface the
+    // first message rather than "[object Object]".
+    const detail = Array.isArray(err.detail)
+      ? err.detail[0]?.msg || "Please check the form and try again"
+      : err.detail;
+    throw new Error(detail || "Could not start your registration");
+  }
+  return res.json();
+}
+
+/** Confirm the checkout callback and receive every attendee's code. */
+export async function verifyWorkshopPayment(input: {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}): Promise<WorkshopVerifyResponse> {
+  const res = await fetch(`${API_BASE}/api/workshops/verify-payment`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Payment verification failed" }));
+    throw new Error(typeof err.detail === "string" ? err.detail : "Payment verification failed");
+  }
+  return res.json();
+}

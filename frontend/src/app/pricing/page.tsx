@@ -15,6 +15,7 @@ import { Fragment, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Check, X, ArrowLeft, ArrowRight } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
+import WorkshopBanner from "@/components/landing/WorkshopBanner";
 
 type Tier = "free" | "plus" | "pro";
 
@@ -162,10 +163,10 @@ export default function PricingDetailPage() {
         height: "100vh",
         overflowY: "auto",
         background: "var(--bg)",
-        padding: "40px 24px",
       }}
     >
-      <div style={{ maxWidth: 980, margin: "0 auto" }}>
+      <WorkshopBanner />
+      <div style={{ maxWidth: 980, margin: "0 auto", padding: "40px 24px" }}>
         <button
           onClick={() => router.back()}
           className="btn ghost sm"

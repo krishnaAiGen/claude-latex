@@ -3839,3 +3839,420 @@ textarea:focus {
   right: 0;
   transform: none;
 }
+/* ─────────────────────────────────────────────────────────────────────────────
+   Workshop registration (/workshop/[code]) + the site-wide announcement banner.
+   Plain CSS with the shared tokens (same approach as the landing components) so
+   both work in every theme without per-theme overrides.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+.ws-shell {
+  height: 100vh;
+  overflow-y: auto;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+}
+
+.ws-center {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.ws-wrap {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 56px 20px 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ws-head { text-align: center; margin-bottom: 8px; }
+
+.ws-h1 {
+  font-family: var(--font-serif);
+  font-size: 34px;
+  line-height: 1.15;
+  letter-spacing: -.01em;
+  margin: 10px 0 0;
+}
+
+.ws-h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.ws-sub { color: var(--ink-2); font-size: 15px; line-height: 1.6; margin: 12px 0 0; }
+.ws-muted { color: var(--ink-3); font-size: 13px; line-height: 1.6; margin: 2px 0 0; }
+
+.ws-chip {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 30%, transparent);
+  border-radius: 999px;
+  padding: 5px 12px;
+}
+
+.ws-card {
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-lg);
+  padding: 24px;
+  box-shadow: var(--shadow-1);
+}
+
+.ws-step { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 18px; }
+
+.ws-step-n {
+  flex: none;
+  width: 24px; height: 24px;
+  display: grid; place-items: center;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* ── Seat picker ── */
+
+.ws-seats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+
+.ws-seat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+  background: var(--bg);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .15s var(--ease), background .15s var(--ease), transform .15s var(--spring);
+}
+
+.ws-seat:hover { border-color: var(--ink-4); transform: translateY(-1px); }
+
+.ws-seat.is-active {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 8%, var(--bg));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.ws-seat-top {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--ink-3);
+}
+.ws-seat-price { font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
+.ws-seat-unit { font-size: 11px; color: var(--ink-3); }
+.ws-seat-total { font-size: 11px; color: var(--ink-4); margin-top: 2px; }
+
+/* ── Per-person tabs ── */
+
+.ws-tabs {
+  display: flex; gap: 6px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--rule);
+  margin-bottom: 18px;
+}
+
+.ws-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--ink-3);
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-tab.is-active { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+.ws-tab.has-error { color: var(--err); }
+.ws-tab-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--err); }
+
+/* ── Form ── */
+
+.ws-form { display: flex; flex-direction: column; gap: 16px; }
+.ws-form-caption {
+  font-family: var(--font-mono);
+  font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--ink-4); margin: 0;
+}
+
+.ws-field { display: flex; flex-direction: column; gap: 6px; }
+
+.ws-label { font-size: 13px; font-weight: 500; color: var(--ink-2); line-height: 1.45; }
+.ws-req { color: var(--err); }
+.ws-hint { color: var(--ink-4); font-weight: 400; margin-left: 6px; font-size: 12px; }
+
+.ws-input {
+  width: 100%;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
+}
+
+.ws-input::placeholder { color: var(--ink-4); }
+.ws-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
+}
+
+.ws-textarea { resize: vertical; min-height: 76px; line-height: 1.55; }
+
+.ws-counter { font-size: 11px; color: var(--ink-4); align-self: flex-end; }
+.ws-counter.is-low { color: var(--warn); }
+
+.ws-error { font-size: 12px; color: var(--err); }
+
+.ws-error-banner {
+  font-size: 13px;
+  color: var(--err);
+  background: color-mix(in oklab, var(--err) 10%, transparent);
+  border: 1px solid color-mix(in oklab, var(--err) 30%, transparent);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  margin: 0 0 12px;
+}
+
+.ws-roles { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.ws-role {
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--bg);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: border-color .15s var(--ease), background .15s var(--ease), color .15s var(--ease);
+}
+
+.ws-role:hover { border-color: var(--ink-4); }
+.ws-role.is-active {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 12%, var(--bg));
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* ── Summary + pay ── */
+
+.ws-summary {
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: var(--bg);
+}
+
+.ws-summary-line,
+.ws-summary-total {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 14px; color: var(--ink-2);
+}
+
+.ws-summary-total {
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--rule);
+  font-size: 16px; color: var(--ink);
+}
+
+.ws-tag {
+  font-family: var(--font-mono);
+  font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--accent);
+  margin-left: 8px;
+}
+
+.ws-pay {
+  width: 100%;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  padding: 13px 20px;
+  border: none;
+  border-radius: var(--r);
+  background: var(--accent);
+  color: var(--accent-fg);
+  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  transition: background .15s var(--ease), transform .15s var(--spring);
+}
+
+.ws-pay:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); }
+.ws-pay:disabled { opacity: .65; cursor: default; }
+
+.ws-fineprint { font-size: 12px; color: var(--ink-4); text-align: center; margin: 10px 0 0; }
+
+/* ── Success ── */
+
+.ws-success { text-align: center; padding: 36px 28px; }
+
+.ws-success-mark {
+  width: 44px; height: 44px;
+  display: inline-grid; place-items: center;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--ok) 16%, transparent);
+  color: var(--ok);
+  margin-bottom: 6px;
+}
+
+.ws-codes { display: flex; flex-direction: column; gap: 10px; margin-top: 24px; text-align: left; }
+
+.ws-code-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+  padding: 12px 14px;
+  background: var(--bg);
+}
+
+.ws-code-name { font-size: 14px; font-weight: 500; }
+.ws-code-email { font-size: 12px; color: var(--ink-3); }
+
+.ws-code {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 17px;
+  letter-spacing: .16em;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--paper-hi);
+  border: 1px dashed var(--ink-4);
+  border-radius: var(--r-sm);
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.ws-code:hover { border-color: var(--accent); color: var(--accent); }
+
+.ws-spin { animation: wsSpin .9s linear infinite; }
+@keyframes wsSpin { to { transform: rotate(360deg); } }
+
+@media (max-width: 560px) {
+  .ws-wrap { padding: 32px 14px 64px; }
+  .ws-h1 { font-size: 27px; }
+  .ws-card { padding: 18px; }
+  .ws-seats { grid-template-columns: 1fr; }
+  .ws-code-row { flex-direction: column; align-items: stretch; }
+}
+
+/* ─── Announcement banner (sliding, right → left) ─────────────────────────── */
+
+.wb-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  background: var(--ink);
+  color: var(--bg);
+  border-bottom: 1px solid var(--rule);
+  overflow: hidden;
+  height: 36px;
+}
+
+.wb-link {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  text-decoration: none;
+  color: inherit;
+}
+
+/* Two identical tracks side by side; translating the pair by exactly -50%
+   lands track B where track A began, so the loop has no visible seam. */
+.wb-track {
+  display: flex;
+  flex: none;
+  min-width: 200%;
+  animation: wbSlide 28s linear infinite;
+  will-change: transform;
+}
+
+.wb-link:hover .wb-track,
+.wb-link:focus-visible .wb-track { animation-play-state: paused; }
+
+.wb-seq {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  width: 50%;
+  padding-right: 0;
+  white-space: nowrap;
+  font-size: 12.5px;
+  letter-spacing: .01em;
+}
+
+.wb-item { display: inline-flex; align-items: center; gap: 8px; padding-right: 28px; }
+.wb-sep { color: color-mix(in oklab, var(--bg) 45%, transparent); }
+.wb-strong { font-weight: 600; }
+.wb-accent { color: var(--accent-3); font-weight: 600; }
+
+.wb-live {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px; letter-spacing: .1em; text-transform: uppercase;
+}
+
+.wb-dot {
+  width: 6px; height: 6px; border-radius: 999px;
+  background: var(--accent-3);
+  animation: wbPulse 1.8s ease-in-out infinite;
+}
+
+.wb-cta { text-decoration: underline; text-underline-offset: 3px; }
+
+.wb-close {
+  flex: none;
+  display: grid; place-items: center;
+  width: 34px; height: 100%;
+  border: none;
+  background: none;
+  color: color-mix(in oklab, var(--bg) 60%, transparent);
+  cursor: pointer;
+}
+
+.wb-close:hover { color: var(--bg); }
+
+@keyframes wbSlide {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+
+@keyframes wbPulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: .35; }
+}
+
+/* Motion-sensitive visitors get one static, centred, readable line — the bar is
+   a link, so it must stay usable without the animation. */
+@media (prefers-reduced-motion: reduce) {
+  .wb-track { animation: none; min-width: 100%; justify-content: center; }
+  .wb-seq { width: auto; }
+  .wb-seq + .wb-seq { display: none; }
+  .wb-dot { animation: none; }
+}
+
+@media (max-width: 560px) {
+  .wb-seq { font-size: 12px; }
+}
