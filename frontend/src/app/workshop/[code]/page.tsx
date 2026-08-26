@@ -318,13 +318,14 @@ export default function WorkshopRegistrationPage() {
                           </span>
                         </span>
                         <span className="ws-batch-dates">{formatBatchDates(b)}</span>
-                        <span className="ws-batch-meta">
-                          {b.status === "locked"
-                            ? "Opens when the batch before it fills"
-                            : b.capacity === null
-                              ? "Open seating"
-                              : `${b.seats_remaining} of ${b.capacity} seats left`}
-                        </span>
+                        {/* No remaining-seat count: like the workshop-level
+                            counter above, it advertises how few people have
+                            signed up. Locked batches still explain themselves. */}
+                        {b.status === "locked" && (
+                          <span className="ws-batch-meta">
+                            Opens when the batch before it fills
+                          </span>
+                        )}
                       </button>
                     );
                   })}
