@@ -4364,6 +4364,23 @@ textarea:focus {
 .ws-batch-dates { font-size: 12px; color: var(--ink-2); }
 .ws-batch-meta { font-size: 11px; color: var(--ink-4); }
 
+/* Escape hatch under the batch grid — quieter than the cards it follows, but
+   the two contact links still need to read as links. */
+.ws-batch-help {
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-3);
+}
+
+.ws-batch-help a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ws-batch-help a:hover { text-decoration-thickness: 2px; }
+
 /* Two across before dropping to one — three narrow columns stop being legible
    once the card is thinner than its date range. */
 @media (max-width: 720px) {
