@@ -32,6 +32,13 @@ const ROLES: { value: Role; label: string }[] = [
 
 const MENTORSHIP_MAX = 500;
 
+// Where batch-scheduling requests go. Split into wire and display forms because
+// wa.me rejects spaces and the "+", while the number is only readable to a human
+// with them. Change both together.
+const BATCH_CONTACT_EMAIL = "krishna@sagitra.com";
+const BATCH_CONTACT_WHATSAPP = "916299207265";
+const BATCH_CONTACT_WHATSAPP_DISPLAY = "+91 62992 07265";
+
 interface FormPerson {
   name: string;
   email: string;
@@ -330,6 +337,19 @@ export default function WorkshopRegistrationPage() {
                     );
                   })}
                 </div>
+
+                {/* The batch queue is rigid by design — only one batch is ever
+                    open. This is the escape hatch for anyone whose schedule
+                    doesn't fit it, so it sits with the cards rather than in a
+                    footer nobody reads. */}
+                <p className="ws-batch-help">
+                  Need a custom batch, or want to be placed in a specific one? Email{" "}
+                  <a href={`mailto:${BATCH_CONTACT_EMAIL}`}>{BATCH_CONTACT_EMAIL}</a> or WhatsApp{" "}
+                  <a href={`https://wa.me/${BATCH_CONTACT_WHATSAPP}`} target="_blank" rel="noopener noreferrer">
+                    {BATCH_CONTACT_WHATSAPP_DISPLAY}
+                  </a>
+                  .
+                </p>
               </section>
             )}
 
@@ -456,6 +476,19 @@ export default function WorkshopRegistrationPage() {
               <p className="ws-fineprint">
                 Secure payment via Razorpay. UPI, cards and netbanking accepted.
               </p>
+            </section>
+
+            {/* Deliberately after the pay button, and unnumbered: this is not a
+                registration step, and putting a free alternative above the CTA
+                would give anyone still deciding a reason to leave. The
+                confirmation screen shows these again post-payment. */}
+            <section className="ws-card">
+              <h2 className="ws-h2">Join our research community for Q&amp;A</h2>
+              <p className="ws-muted" style={{ marginTop: 4, marginBottom: 14 }}>
+                Ask questions, get help with your work, and hear about upcoming
+                workshops. Open to everyone — you don&apos;t have to register first.
+              </p>
+              <CommunityButtons />
             </section>
           </>
         )}
