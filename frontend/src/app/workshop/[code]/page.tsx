@@ -86,6 +86,20 @@ function toPayload(p: FormPerson): WorkshopParticipantInput {
   };
 }
 
+function formatBatchDates(b: { starts_on: string | null; ends_on: string | null }): string {
+  if (!b.starts_on) return "Dates to be announced";
+  const fmt = (iso: string, opts: Intl.DateTimeFormatOptions) =>
+    new Date(iso + "T00:00:00").toLocaleDateString("en-GB", opts);
+  if (!b.ends_on || b.ends_on === b.starts_on) {
+    return fmt(b.starts_on, { day: "numeric", month: "long", year: "numeric" });
+  }
+  const sameMonth = b.starts_on.slice(0, 7) === b.ends_on.slice(0, 7);
+  // "1–3 September 2026" when both ends share a month; otherwise spell both out.
+  return sameMonth
+    ? `${fmt(b.starts_on, { day: "numeric" })}–${fmt(b.ends_on, { day: "numeric", month: "long", year: "numeric" })}`
+    : `${fmt(b.starts_on, { day: "numeric", month: "long" })} – ${fmt(b.ends_on, { day: "numeric", month: "long", year: "numeric" })}`;
+}
+
 function money(symbol: string, minorUnits: number): string {
   // Whole amounts read better without ".00" on a pricing card.
   const major = minorUnits / 100;
@@ -103,6 +117,10 @@ export default function WorkshopRegistrationPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [seats, setSeats] = useState(1);
+  // Which batch the group joins. Only one batch is ever selectable, so this is
+  // pre-filled from the server's answer; the click is a confirmation, not a
+  // choice. It's still sent so the server can 409 a form left open too long.
+  const [batchId, setBatchId] = useState<string | null>(null);
   const [people, setPeople] = useState<FormPerson[]>([emptyPerson()]);
   const [activeTab, setActiveTab] = useState(0);
   const [errors, setErrors] = useState<Errors[]>([{}]);
@@ -119,6 +137,7 @@ export default function WorkshopRegistrationPage() {
       .then((w) => {
         if (cancelled) return;
         setWorkshop(w);
+        setBatchId(w?.batches.find((b) => b.status === "open")?.id ?? null);
         setLoadError(w ? null : "This workshop link isn't active.");
       })
       .catch(() => !cancelled && setLoadError("We couldn't load this workshop. Please refresh."))
@@ -154,6 +173,11 @@ export default function WorkshopRegistrationPage() {
     [workshop, seats],
   );
 
+  const selectedBatch = useMemo(
+    () => workshop?.batches.find((b) => b.id === batchId) ?? null,
+    [workshop, batchId],
+  );
+
   const symbol = workshop?.symbol ?? "₹";
   const isEarly = priceRow?.tier === "early";
 
@@ -183,6 +207,7 @@ export default function WorkshopRegistrationPage() {
         workshopCode: workshop.code,
         seats,
         participants: people.map(toPayload),
+        batchId,
         source,
         workshopTitle: workshop.title,
       });
@@ -259,10 +284,58 @@ export default function WorkshopRegistrationPage() {
           </div>
         ) : (
           <>
+            {/* ── Stage 1: which batch ─────────────────────────────────── */}
+            {workshop.batches.length > 0 && (
+              <section className="ws-card">
+                <div className="ws-step">
+                  <span className="ws-step-n">1</span>
+                  <div>
+                    <h2 className="ws-h2">Pick your batch</h2>
+                    <p className="ws-muted">
+                      Batches run in order — the next one opens once the current batch is full.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="ws-batches">
+                  {workshop.batches.map((b) => {
+                    const selectable = b.status === "open";
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        // Every batch is shown so the whole schedule is visible,
+                        // but only the open one can be chosen.
+                        disabled={!selectable}
+                        aria-pressed={batchId === b.id}
+                        onClick={() => selectable && setBatchId(b.id)}
+                        className={`ws-batch is-${b.status} ${batchId === b.id ? "is-selected" : ""}`}
+                      >
+                        <span className="ws-batch-head">
+                          <span className="ws-batch-label">{b.label}</span>
+                          <span className={`ws-batch-tag is-${b.status}`}>
+                            {b.status === "open" ? "Open now" : b.status === "full" ? "Full" : "Locked"}
+                          </span>
+                        </span>
+                        <span className="ws-batch-dates">{formatBatchDates(b)}</span>
+                        <span className="ws-batch-meta">
+                          {b.status === "locked"
+                            ? "Opens when the batch before it fills"
+                            : b.capacity === null
+                              ? "Open seating"
+                              : `${b.seats_remaining} of ${b.capacity} seats left`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* ── Stage 1: how many people ─────────────────────────────── */}
             <section className="ws-card">
               <div className="ws-step">
-                <span className="ws-step-n">1</span>
+                <span className="ws-step-n">2</span>
                 <div>
                   <h2 className="ws-h2">How many people are registering?</h2>
                   <p className="ws-muted">The more you bring, the less each seat costs.</p>
@@ -295,7 +368,7 @@ export default function WorkshopRegistrationPage() {
             {/* ── Stage 2: the form(s) ─────────────────────────────────── */}
             <section className="ws-card">
               <div className="ws-step">
-                <span className="ws-step-n">2</span>
+                <span className="ws-step-n">3</span>
                 <div>
                   <h2 className="ws-h2">{seats > 1 ? "Everyone's details" : "Your details"}</h2>
                   <p className="ws-muted">
@@ -339,7 +412,7 @@ export default function WorkshopRegistrationPage() {
             {/* ── Stage 3: pay ─────────────────────────────────────────── */}
             <section className="ws-card">
               <div className="ws-step">
-                <span className="ws-step-n">3</span>
+                <span className="ws-step-n">4</span>
                 <div>
                   <h2 className="ws-h2">Confirm and pay</h2>
                   <p className="ws-muted">
@@ -349,6 +422,12 @@ export default function WorkshopRegistrationPage() {
               </div>
 
               <div className="ws-summary">
+                {selectedBatch && (
+                  <div className="ws-summary-line" style={{ marginBottom: 8 }}>
+                    <span>{selectedBatch.label}</span>
+                    <strong style={{ fontWeight: 500 }}>{formatBatchDates(selectedBatch)}</strong>
+                  </div>
+                )}
                 <div className="ws-summary-line">
                   <span>
                     {seats} × seat{seats > 1 ? "s" : ""} at {money(symbol, priceRow?.unit_amount ?? 0)}
@@ -575,6 +654,13 @@ function SuccessPanel({ result }: { result: WorkshopVerifyResponse }) {
             : `Your seat at ${result.workshop_title} is confirmed.`}{" "}
           We&apos;ve emailed {result.seats > 1 ? "each person" : "you"} a copy.
         </p>
+
+        {result.batch_label && (
+          <p className="ws-chip" style={{ marginTop: 14 }}>
+            {result.batch_label}
+            {result.batch_dates ? ` · ${result.batch_dates}` : ""}
+          </p>
+        )}
 
         <div className="ws-codes">
           {result.attendees.map((a) => (
