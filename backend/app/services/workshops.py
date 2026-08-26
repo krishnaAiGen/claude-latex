@@ -25,7 +25,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models.workshop import Workshop, WorkshopParticipant, WorkshopRegistration
+from app.models.workshop import (
+    Workshop,
+    WorkshopBatch,
+    WorkshopParticipant,
+    WorkshopRegistration,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,9 +83,16 @@ def resolve_pricing(workshop: Workshop, seats: int) -> SeatPricing:
     # INR-only — the value is in paise, so it would be meaningless against a
     # USD-priced workshop.
     if settings.workshop_test_price_paise > 0 and workshop.currency == "INR":
-        logger.warning(
-            "TEST PRICE ACTIVE: WORKSHOP_TEST_PRICE_PAISE=%d overriding the %s "
+        # Deliberately allowed on a LIVE account: a ₹2 real payment is how the
+        # true UPI/card rails get exercised. That also means a forgotten setting
+        # sells real seats for ₹2, so say so at ERROR level when the workshop
+        # account is live — a WARNING is too easy to scroll past.
+        is_live = settings.razorpay_workshop_key_id.startswith("rzp_live_")
+        logger.log(
+            logging.ERROR if is_live else logging.WARNING,
+            "TEST PRICE ACTIVE%s: WORKSHOP_TEST_PRICE_PAISE=%d overriding the %s "
             "price for workshop %s (%d → %d paise per seat)",
+            " ON A LIVE RAZORPAY ACCOUNT — REAL MONEY" if is_live else "",
             settings.workshop_test_price_paise, tier, workshop.code,
             unit, settings.workshop_test_price_paise,
         )
@@ -112,6 +124,58 @@ def price_table(workshop: Workshop) -> list[dict]:
             "total_amount": p.total_amount,
         })
     return table
+
+
+# ─── Batches ──────────────────────────────────────────────────────────────────
+#
+# Batches fill strictly in order: exactly ONE is selectable at a time, and the
+# next unlocks only when the current one is full. The last batch is uncapped
+# (capacity NULL), so it can never fill and registration never dead-ends.
+#
+# "Full" is measured in PAID seats. A pending checkout holds no place — an
+# abandoned form must never be able to block a batch, the same rule the
+# early-bird counter follows.
+
+BATCH_FULL = "full"
+BATCH_OPEN = "open"
+BATCH_LOCKED = "locked"
+
+
+def resolve_open_batch(workshop: Workshop) -> WorkshopBatch | None:
+    """The one batch accepting registrations: the lowest-positioned one that
+    isn't full. None when the workshop has no batches configured (pre-batch
+    workshops still register fine) or — impossible with an uncapped last batch —
+    when every batch is full."""
+    for batch in sorted(workshop.batches, key=lambda b: b.position):
+        if not batch.is_full:
+            return batch
+    return None
+
+
+def batch_table(workshop: Workshop) -> list[dict]:
+    """All batches with their display state, in order. Every batch is SHOWN;
+    only the open one is selectable, so a visitor can see the whole schedule and
+    where the queue currently is."""
+    open_batch = resolve_open_batch(workshop)
+    rows: list[dict] = []
+    for batch in sorted(workshop.batches, key=lambda b: b.position):
+        if batch.is_full:
+            status = BATCH_FULL
+        elif open_batch is not None and batch.id == open_batch.id:
+            status = BATCH_OPEN
+        else:
+            status = BATCH_LOCKED
+        rows.append({
+            "id": str(batch.id),
+            "position": batch.position,
+            "label": batch.label,
+            "status": status,
+            "capacity": batch.capacity,
+            "seats_remaining": batch.seats_remaining,
+            "starts_on": batch.starts_on.isoformat() if batch.starts_on else None,
+            "ends_on": batch.ends_on.isoformat() if batch.ends_on else None,
+        })
+    return rows
 
 
 def _random_code() -> str:
@@ -198,6 +262,20 @@ async def apply_workshop_payment_success(
 
     # Seats count against the early-bird quota only once actually paid.
     workshop.seats_sold += reg.seats
+
+    # …and against the chosen batch, which is what closes it and unlocks the
+    # next one. Row-locked for the same reason as the workshop counter: two
+    # concurrent payments must not both read a stale seats_sold and let a batch
+    # overshoot silently.
+    if reg.batch_id is not None:
+        batch = await db.get(WorkshopBatch, reg.batch_id, with_for_update=True)
+        if batch is not None:
+            batch.seats_sold += reg.seats
+            if batch.is_full:
+                logger.info(
+                    "workshop.batch_full workshop=%s batch=%s (%d/%s) — next batch now open",
+                    workshop.code, batch.label, batch.seats_sold, batch.capacity,
+                )
 
     reg.razorpay_payment_id = razorpay_payment_id
     reg.razorpay_signature = razorpay_signature

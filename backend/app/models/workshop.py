@@ -14,9 +14,9 @@ endpoint and the async webhook both converge on under a row lock.
 """
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import String, Integer, Text, DateTime, ForeignKey, Index
+from sqlalchemy import String, Integer, Text, Date, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
@@ -71,6 +71,63 @@ class Workshop(Base):
     def early_seats_remaining(self) -> int:
         return max(0, self.early_bird_seat_limit - self.seats_sold)
 
+    # Eager-loaded: every read of a workshop (the form, the banner) renders the
+    # batch list, and a lazy load inside async code raises MissingGreenlet.
+    batches: Mapped[list["WorkshopBatch"]] = relationship(
+        back_populates="workshop",
+        cascade="all, delete-orphan",
+        order_by="WorkshopBatch.position",
+        lazy="selectin",
+    )
+
+
+class WorkshopBatch(Base):
+    """One date window attendees can register for.
+
+    Batches fill strictly in `position` order: exactly one is open at a time and
+    the next unlocks only when the current one is full. `capacity = NULL` means
+    unlimited, which is how the final batch guarantees registration never
+    dead-ends — it can never be full, so nothing after it could ever open.
+
+    Like `Workshop.seats_sold`, `seats_sold` counts PAID seats only. A pending
+    checkout doesn't hold a place: abandoned forms must not block a batch.
+    """
+
+    __tablename__ = "workshop_batches"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workshop_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workshops.id", ondelete="CASCADE"), nullable=False
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)   # 1-based; display AND fill order
+    label: Mapped[str] = mapped_column(String(64), nullable=False)
+    capacity: Mapped[int | None] = mapped_column(Integer, nullable=True)   # None = unlimited
+    seats_sold: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    starts_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    ends_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    workshop: Mapped["Workshop"] = relationship(back_populates="batches")
+
+    @property
+    def is_full(self) -> bool:
+        return self.capacity is not None and self.seats_sold >= self.capacity
+
+    @property
+    def seats_remaining(self) -> int | None:
+        """None for an uncapped batch — the caller renders that as 'open', not 0."""
+        if self.capacity is None:
+            return None
+        return max(0, self.capacity - self.seats_sold)
+
+    __table_args__ = (
+        UniqueConstraint("workshop_id", "position", name="uq_workshop_batch_position"),
+        Index("ix_workshop_batches_workshop", "workshop_id", "position"),
+    )
+
 
 class WorkshopRegistration(Base):
     """One checkout — 1 to `max_seats_per_registration` people paying together."""
@@ -84,6 +141,13 @@ class WorkshopRegistration(Base):
     # Snapshot of the workshop's form_version at submit time, so a later bump
     # doesn't retroactively change how old rows should be read.
     form_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+    # Which date window this group attends. Nullable: rows created before
+    # batches existed have none, and RESTRICT stops a batch being deleted while
+    # registrations still point at it.
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workshop_batches.id", ondelete="RESTRICT"), nullable=True
+    )
 
     # Billing contact = participant #1. Duplicated here so ops can find an order
     # by email without joining participants.

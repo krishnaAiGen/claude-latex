@@ -33,7 +33,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.db import get_db
 from app.middleware.rate_limit import limiter
-from app.models.workshop import Workshop, WorkshopParticipant, WorkshopRegistration
+from app.models.workshop import (
+    Workshop,
+    WorkshopBatch,
+    WorkshopParticipant,
+    WorkshopRegistration,
+)
 from app.services.email_workshop import send_registration_emails
 from app.services.razorpay_client import (
     create_order,
@@ -42,8 +47,10 @@ from app.services.razorpay_client import (
 )
 from app.services.workshops import (
     apply_workshop_payment_success,
+    batch_table,
     mark_workshop_payment_failed,
     price_table,
+    resolve_open_batch,
     resolve_pricing,
 )
 from app.utils.net import client_ip
@@ -94,6 +101,10 @@ class ParticipantInput(BaseModel):
 class RegisterRequest(BaseModel):
     seats: int = Field(ge=1, le=3)
     participants: list[ParticipantInput] = Field(min_length=1, max_length=3)
+    # Which batch the group is joining. The server re-resolves the open batch
+    # and rejects a mismatch, so this is a concurrency check ("is the batch I
+    # was shown still the open one?"), never the authority on which batch it is.
+    batch_id: str | None = Field(default=None, max_length=64)
     # Attribution from ?src= on the inbound link (banner, whatsapp, …).
     source: str | None = Field(default=None, max_length=32)
 
@@ -108,6 +119,10 @@ class RegisterResponse(BaseModel):
     price_tier: str
     seats: int
     workshop_title: str
+    # Echo the batch the server actually assigned, so the checkout summary can
+    # name the dates the customer is paying for.
+    batch_label: str | None = None
+    batch_dates: str | None = None
 
 
 class VerifyRequest(BaseModel):
@@ -128,6 +143,8 @@ class VerifyResponse(BaseModel):
     workshop_title: str
     seats: int
     attendees: list[AttendeeCode]
+    batch_label: str | None = None
+    batch_dates: str | None = None
 
 
 class PriceRow(BaseModel):
@@ -135,6 +152,19 @@ class PriceRow(BaseModel):
     tier: str
     unit_amount: int
     total_amount: int
+
+
+class BatchRow(BaseModel):
+    id: str
+    position: int
+    label: str
+    # full | open | locked — only `open` is selectable. All are shown so the
+    # visitor can see the whole schedule and where the queue has reached.
+    status: str
+    capacity: int | None          # None = uncapped (the final batch)
+    seats_remaining: int | None   # None = uncapped
+    starts_on: str | None
+    ends_on: str | None
 
 
 class WorkshopResponse(BaseModel):
@@ -150,6 +180,7 @@ class WorkshopResponse(BaseModel):
     prices: list[PriceRow]
     early_seats_remaining: int
     early_bird_seat_limit: int
+    batches: list[BatchRow]
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -179,6 +210,21 @@ async def _load_workshop(db: AsyncSession, code: str) -> Workshop:
 
 def _symbol(currency: str) -> str:
     return "₹" if currency == "INR" else "$"
+
+
+def _batch_dates(batch) -> str | None:
+    """"1–3 September 2026" / "13 September – 2 October 2026". Collapses the
+    month and year when both ends share them, which is the common case."""
+    if batch is None or batch.starts_on is None:
+        return None
+    start, end = batch.starts_on, batch.ends_on
+    if end is None or end == start:
+        return start.strftime("%-d %B %Y")
+    if (start.year, start.month) == (end.year, end.month):
+        return f"{start.strftime('%-d')}–{end.strftime('%-d %B %Y')}"
+    if start.year == end.year:
+        return f"{start.strftime('%-d %B')} – {end.strftime('%-d %B %Y')}"
+    return f"{start.strftime('%-d %B %Y')} – {end.strftime('%-d %B %Y')}"
 
 
 def _is_ours(entity: dict) -> bool:
@@ -232,6 +278,7 @@ async def get_workshop(code: str, db: AsyncSession = Depends(get_db)) -> Worksho
         prices=[PriceRow(**row) for row in price_table(workshop)],
         early_seats_remaining=workshop.early_seats_remaining,
         early_bird_seat_limit=workshop.early_bird_seat_limit,
+        batches=[BatchRow(**row) for row in batch_table(workshop)],
     )
 
 
@@ -279,6 +326,22 @@ async def register(
             detail=f"{already} is already registered for this workshop",
         )
 
+    # Which batch this group joins is decided HERE, not by the client — the
+    # client's `batch_id` is only checked for staleness. Without that check, a
+    # form left open while the batch filled would silently register the group
+    # into a closed batch.
+    open_batch = resolve_open_batch(workshop)
+    if workshop.batches and open_batch is None:
+        # Only reachable if every batch is capped and full — a misconfiguration,
+        # since the last batch is meant to be uncapped.
+        logger.error("workshop %s has no open batch — all batches are full", workshop.code)
+        raise HTTPException(status_code=409, detail="All batches are full")
+    if open_batch is not None and body.batch_id and body.batch_id != str(open_batch.id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"That batch just filled up. {open_batch.label} is now open — please review and resubmit.",
+        )
+
     # SECURITY: the price comes from the workshop row and the CURRENT tier. The
     # client sends only a seat count — never an amount.
     try:
@@ -289,6 +352,7 @@ async def register(
     lead = body.participants[0]
     reg = WorkshopRegistration(
         workshop_id=workshop.id,
+        batch_id=open_batch.id if open_batch is not None else None,
         form_version=workshop.form_version,
         contact_name=lead.name.strip(),
         contact_email=emails[0],
@@ -360,6 +424,8 @@ async def register(
         price_tier=pricing.tier,
         seats=body.seats,
         workshop_title=workshop.title,
+        batch_label=open_batch.label if open_batch else None,
+        batch_dates=_batch_dates(open_batch),
     )
 
 
@@ -403,7 +469,13 @@ async def verify_payment(
     attendees = _attendee_payload(list(participants))
     seats_sold = workshop.seats_sold if workshop else 0
     title = workshop.title if workshop else "Workshop"
-    when = workshop.starts_at.strftime("%A, %d %B %Y") if workshop and workshop.starts_at else None
+    # The batch dates are what the attendee actually shows up for, so they beat
+    # the workshop-level starts_at in the confirmation email.
+    batch = await db.get(WorkshopBatch, reg.batch_id) if reg.batch_id else None
+    batch_dates = _batch_dates(batch)
+    when = batch_dates or (
+        workshop.starts_at.strftime("%A, %d %B %Y") if workshop and workshop.starts_at else None
+    )
     w_code = workshop.code if workshop else ""
 
     await db.commit()
@@ -429,6 +501,8 @@ async def verify_payment(
         status="paid",
         order_id=body.razorpay_order_id,
         workshop_title=title,
+        batch_label=batch.label if batch else None,
+        batch_dates=batch_dates,
         seats=reg.seats,
         attendees=[
             AttendeeCode(name=a["name"], email=a["email"], code=a["code"])
@@ -511,7 +585,10 @@ async def webhook(
         )).scalars().all()
         attendees = _attendee_payload(list(participants))
         title = workshop.title if workshop else "Workshop"
-        when = workshop.starts_at.strftime("%A, %d %B %Y") if workshop and workshop.starts_at else None
+        batch = await db.get(WorkshopBatch, reg.batch_id) if reg.batch_id else None
+        when = _batch_dates(batch) or (
+            workshop.starts_at.strftime("%A, %d %B %Y") if workshop and workshop.starts_at else None
+        )
         w_code = workshop.code if workshop else ""
         seats_sold = workshop.seats_sold if workshop else 0
 

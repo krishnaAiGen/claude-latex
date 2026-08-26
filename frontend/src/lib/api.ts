@@ -1962,6 +1962,19 @@ export interface WorkshopPriceRow {
   total_amount: number;  // unit_amount × seats
 }
 
+export interface WorkshopBatchRow {
+  id: string;
+  position: number;
+  label: string;
+  /** Only "open" is selectable. Batches fill in order — the next unlocks when
+   *  the current one is full. The last batch is uncapped and never fills. */
+  status: "full" | "open" | "locked";
+  capacity: number | null;        // null = uncapped
+  seats_remaining: number | null; // null = uncapped
+  starts_on: string | null;
+  ends_on: string | null;
+}
+
 export interface WorkshopInfo {
   code: string;
   title: string;
@@ -1975,6 +1988,7 @@ export interface WorkshopInfo {
   prices: WorkshopPriceRow[];
   early_seats_remaining: number;
   early_bird_seat_limit: number;
+  batches: WorkshopBatchRow[];
 }
 
 export interface WorkshopParticipantInput {
@@ -1999,6 +2013,10 @@ export interface WorkshopOrder {
   price_tier: "early" | "standard";
   seats: number;
   workshop_title: string;
+  // The batch the SERVER assigned — the client's choice is only a staleness
+  // check, so this is the authoritative answer for the checkout summary.
+  batch_label: string | null;
+  batch_dates: string | null;
 }
 
 export interface WorkshopVerifyResponse {
@@ -2007,6 +2025,8 @@ export interface WorkshopVerifyResponse {
   workshop_title: string;
   seats: number;
   attendees: { name: string; email: string; code: string }[];
+  batch_label: string | null;
+  batch_dates: string | null;
 }
 
 /** Public workshop config + the live price table. Returns null when the code is
@@ -2023,7 +2043,15 @@ export async function getWorkshop(code: string): Promise<WorkshopInfo | null> {
  *  amount is never sent from here. */
 export async function registerForWorkshop(
   code: string,
-  input: { seats: number; participants: WorkshopParticipantInput[]; source?: string | null },
+  input: {
+    seats: number;
+    participants: WorkshopParticipantInput[];
+    // The batch shown to the user. The server re-resolves the open batch and
+    // 409s on a mismatch, so a form left open while the batch filled can't
+    // silently register into a closed one.
+    batch_id?: string | null;
+    source?: string | null;
+  },
 ): Promise<WorkshopOrder> {
   const res = await fetch(`${API_BASE}/api/workshops/${encodeURIComponent(code)}/register`, {
     method: "POST",

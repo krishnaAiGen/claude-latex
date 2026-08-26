@@ -17,6 +17,8 @@ export interface WorkshopCheckoutInput {
   workshopCode: string;
   seats: number;
   participants: WorkshopParticipantInput[];
+  /** The batch the user was shown; the server validates it's still the open one. */
+  batchId?: string | null;
   /** ?src= attribution from the inbound link (e.g. "banner"). */
   source?: string | null;
   workshopTitle?: string;
@@ -40,6 +42,7 @@ export async function startWorkshopCheckout(
   const order = await registerForWorkshop(input.workshopCode, {
     seats: input.seats,
     participants: input.participants,
+    batch_id: input.batchId ?? null,
     source: input.source ?? null,
   });
 
@@ -57,7 +60,11 @@ export async function startWorkshopCheckout(
       prefill: lead
         ? { name: lead.name, email: lead.email, contact: lead.whatsapp }
         : undefined,
-      notes: { workshop: input.workshopCode, seats: String(order.seats) },
+      notes: {
+        workshop: input.workshopCode,
+        seats: String(order.seats),
+        batch: order.batch_label || "",
+      },
       theme: input.themeColor ? { color: input.themeColor } : undefined,
       handler: async (response) => {
         try {
