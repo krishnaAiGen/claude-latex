@@ -20,11 +20,12 @@ Run:
 import os
 import re
 import uuid
+from datetime import date
 
 import pytest
 from pydantic import ValidationError
 
-from app.models.workshop import Workshop
+from app.models.workshop import Workshop, WorkshopBatch
 from app.routers.workshops import ParticipantInput, RegisterRequest, _is_ours, router
 from app.services.razorpay_client import verify_checkout_signature, verify_webhook_signature
 from app.services.workshops import (
@@ -33,11 +34,26 @@ from app.services.workshops import (
     EARLY,
     STANDARD,
     _random_code,
+    batch_table,
     price_table,
+    resolve_open_batch,
     resolve_pricing,
 )
 
 RUN_DB_TESTS = os.getenv("RUN_DB_TESTS") == "1"
+
+
+@pytest.fixture(autouse=True)
+def _no_test_price_override(monkeypatch):
+    """Neutralise WORKSHOP_TEST_PRICE_PAISE for every test.
+
+    That setting forces a flat ₹2 seat price so the live payment rails can be
+    exercised cheaply. It's switched on in local .env files, which would
+    otherwise make every price assertion here fail depending on whose machine
+    runs the suite. The override has its own dedicated test below.
+    """
+    from app.config import settings
+    monkeypatch.setattr(settings, "workshop_test_price_paise", 0, raising=False)
 
 # The seeded ladder from migration 041, in paise.
 PRICING = {
@@ -129,6 +145,32 @@ def test_early_seats_remaining_never_goes_negative():
     assert make_workshop(seats_sold=97).early_seats_remaining == 3
     # Oversold past the limit (the bounded overshoot above) must read as 0.
     assert make_workshop(seats_sold=102).early_seats_remaining == 0
+
+
+def test_test_price_override_replaces_every_seat_price(monkeypatch):
+    """WORKSHOP_TEST_PRICE_PAISE forces a flat per-seat price so the real
+    payment rails can be exercised for ₹2. It must apply to BOTH the displayed
+    table and the charged amount — showing one price and charging another is
+    the failure mode this guards."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "workshop_test_price_paise", 200, raising=False)
+
+    w = make_workshop()
+    p = resolve_pricing(w, 3)
+    assert p.unit_amount == 200
+    assert p.total_amount == 600                      # charged
+    assert all(r["unit_amount"] == 200 for r in price_table(w))   # displayed
+
+
+def test_test_price_override_is_ignored_for_non_inr_workshops(monkeypatch):
+    """The override is a paise value, so it would be meaningless against a
+    USD-priced workshop."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "workshop_test_price_paise", 200, raising=False)
+
+    w = make_workshop()
+    w.currency = "USD"
+    assert resolve_pricing(w, 1).unit_amount == 9900   # untouched
 
 
 # ─── Attendee codes ───────────────────────────────────────────────────────────
@@ -265,6 +307,93 @@ def test_client_cannot_supply_an_amount():
     req = RegisterRequest(seats=1, participants=[_participant()], amount=100, total_amount=1)
     assert not hasattr(req, "amount")
     assert not hasattr(req, "total_amount")
+
+
+# ─── Batches ──────────────────────────────────────────────────────────────────
+# Exactly one batch is selectable at a time; the next unlocks only when the
+# current one is full; the last is uncapped so registration never dead-ends.
+
+
+def make_batches(sold=(0, 0, 0, 0)) -> Workshop:
+    """A workshop with the seeded 40 / 50 / 60 / uncapped ladder."""
+    w = make_workshop()
+    caps = [40, 50, 60, None]
+    w.batches = [
+        WorkshopBatch(
+            id=uuid.uuid4(), workshop_id=w.id, position=i + 1, label=f"Batch {i + 1}",
+            capacity=caps[i], seats_sold=sold[i],
+            starts_on=date(2026, 9, [1, 6, 13, 20][i]),
+            ends_on=date(2026, 9, [3, 8, 16, 22][i]),
+        )
+        for i in range(4)
+    ]
+    return w
+
+
+def test_batch_one_is_open_when_nothing_is_sold():
+    assert resolve_open_batch(make_batches()).label == "Batch 1"
+
+
+def test_batch_one_stays_open_until_it_is_completely_full():
+    """39 of 40 sold is still open — the rule is 'until full', not 'nearly full'."""
+    assert resolve_open_batch(make_batches(sold=(39, 0, 0, 0))).label == "Batch 1"
+
+
+def test_batch_two_opens_exactly_when_batch_one_fills():
+    assert resolve_open_batch(make_batches(sold=(40, 0, 0, 0))).label == "Batch 2"
+
+
+def test_batches_unlock_strictly_in_order():
+    assert resolve_open_batch(make_batches(sold=(40, 50, 0, 0))).label == "Batch 3"
+    assert resolve_open_batch(make_batches(sold=(40, 50, 60, 0))).label == "Batch 4"
+
+
+def test_the_uncapped_batch_never_fills():
+    """Batch 4 has no cap, so registration can't dead-end however many join."""
+    w = make_batches(sold=(40, 50, 60, 10_000))
+    assert resolve_open_batch(w).label == "Batch 4"
+    assert w.batches[3].is_full is False
+    assert w.batches[3].seats_remaining is None
+
+
+def test_an_overshooting_batch_still_reads_as_full():
+    """A 3-person group joining with 2 seats left overshoots by design — groups
+    are never split. The batch must still count as full afterwards."""
+    w = make_batches(sold=(41, 0, 0, 0))
+    assert w.batches[0].is_full
+    assert w.batches[0].seats_remaining == 0     # never negative
+    assert resolve_open_batch(w).label == "Batch 2"
+
+
+def test_batch_table_marks_exactly_one_batch_open():
+    rows = batch_table(make_batches(sold=(40, 0, 0, 0)))
+    assert [r["status"] for r in rows] == ["full", "open", "locked", "locked"]
+    assert sum(r["status"] == "open" for r in rows) == 1
+
+
+def test_batch_table_shows_every_batch_with_its_dates():
+    """All four are always visible — a visitor should see the whole schedule,
+    not just the one they can pick."""
+    rows = batch_table(make_batches())
+    assert len(rows) == 4
+    assert [r["position"] for r in rows] == [1, 2, 3, 4]
+    assert rows[0]["starts_on"] == "2026-09-01" and rows[0]["ends_on"] == "2026-09-03"
+    assert rows[3]["capacity"] is None
+
+
+def test_workshop_without_batches_still_resolves():
+    """Pre-batch workshops keep working — registration just has no batch."""
+    assert resolve_open_batch(make_workshop()) is None
+    assert batch_table(make_workshop()) == []
+
+
+def test_batch_selection_is_independent_of_the_price_tier():
+    """Batch = when you attend; tier = the first 100 paid seats. A workshop deep
+    into the standard tier can still be on Batch 1, and vice versa."""
+    w = make_batches(sold=(40, 0, 0, 0))
+    w.seats_sold = 0
+    assert resolve_open_batch(w).label == "Batch 2"
+    assert resolve_pricing(w, 1).tier == EARLY
 
 
 # ─── Webhook event filtering ──────────────────────────────────────────────────
