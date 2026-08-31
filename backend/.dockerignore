@@ -1,0 +1,27 @@
+# Secrets — must never be baked into an image layer
+.env
+.env.*
+credentials.json
+!.env.example
+
+# Runtime state. storage/ is bind-mounted by docker-compose; cache/ is
+# recreated by the app (pipeline.py mkdir's it); logs/ is runtime output.
+# On the server these grow unboundedly and were bloating every image build.
+# NOTE: data/ is NOT ignored — venue_lookup.py/venue_index.py read
+# data/scimagojr_2025.csv from inside the image.
+storage/
+cache/
+logs/
+
+# Local dev environments and tool caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/
+.DS_Store
+
+# Not needed in the runtime image
+tests/
+Google_data/
