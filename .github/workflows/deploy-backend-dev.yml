@@ -23,9 +23,11 @@ jobs:
             git pull origin develop
             # Reclaim disk before building. Build cache (esp. the full-TeXLive
             # layers) and dangling images pile up across deploys and have filled
-            # the 29G volume before. Keep cache from the last 72h so back-to-back
-            # deploys still benefit. `|| true` so cleanup can never abort a deploy.
-            docker builder prune -af --filter 'until=72h' || true
+            # the 29G volume before. An `until=72h` filter kept reclaiming 0B
+            # (all cache is recent right after a deploy), so cap by size instead:
+            # LRU cache is evicted until <=3GB remains, which preserves the
+            # hot TeXLive/pip layers. `|| true` so cleanup never aborts a deploy.
+            docker builder prune -f --keep-storage=3GB || true
             docker image prune -f || true
             # Build the new image first; the old container keeps serving until the swap.
             docker compose -p claude-latex-dev -f docker-compose.dev.yml build
@@ -34,6 +36,10 @@ jobs:
             # that expects a schema that didn't apply.
             docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic upgrade head
             docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d
+            # The old dev images just became dangling when the new build took
+            # their tags — remove them so old versions never accumulate.
+            # Dangling-only: tagged images (incl. prod's) are untouched.
+            docker image prune -f || true
             # Log the applied revision (alembic current is the source of truth).
             docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic current
             echo "Dev backend deployed at $(date)"
