@@ -520,6 +520,7 @@ export default function DocsPage() {
               <nav style={{ display: "flex", gap: 20, fontSize: 13 }}>
                 <a href="/" style={{ color: "var(--ink-3)", textDecoration: "none" }}>Home</a>
                 <span style={{ color: "var(--ink)", fontWeight: 600, borderBottom: "2px solid var(--accent)", paddingBottom: 2 }}>Docs</span>
+                <a href="/blog" style={{ color: "var(--ink-3)", textDecoration: "none" }}>Blog</a>
               </nav>
               <span style={{ flex: 1 }} />
               <button onClick={toggleTheme} className="btn ghost icon" title="Toggle theme">
