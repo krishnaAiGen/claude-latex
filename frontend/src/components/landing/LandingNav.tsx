@@ -18,6 +18,7 @@ const NAV_LINKS = [
 
 const EXTERNAL_LINKS = [
   { label: "Docs", href: "/docs" },
+  { label: "Blog", href: "/blog" },
 ] as const;
 
 export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDivElement | null> }) {
