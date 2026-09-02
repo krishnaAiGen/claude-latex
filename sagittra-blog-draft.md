@@ -1,6 +1,6 @@
 # Benchmarking Sagitra: What Happens When You Measure a Multi-Agent Reviewer Properly
 
-Peer review is the bottleneck of modern science, and LLM-generated reviews are the most promising tool we have for easing it. But "promising" only counts if you can measure it — and measuring review quality turns out to be harder than generating reviews in the first place. We recently ran Sagittra, our multi-agent peer-review system, through a controlled benchmark against the field-standard single-agent reviewer on 50 ICLR 2026 submissions. Sagittra surfaced far more of what human reviewers actually said, and — the number every author cares about most — its predicted paper score tracked the real conference ratings with a markedly lower error than the single-agent baseline. Here's what we found — about Sagittra, and about the measurement itself.
+Peer review is the bottleneck of modern science, and LLM-generated reviews are the most promising tool we have for easing it. But "promising" only counts if you can measure it — and measuring review quality turns out to be harder than generating reviews in the first place. We recently ran Sagittra, our multi-agent peer-review system, through a controlled benchmark against the field-standard single-agent reviewer on 50 ICLR 2026 submissions. Sagittra surfaced far more of what human reviewers actually said, and — the number every author cares about most — its predicted paper score landed within **0.90 points of the real reviewers' average rating** on ICLR's 10-point scale, a 20% lower error than the single-agent baseline's 1.13. Here's what we found — about Sagittra, and about the measurement itself.
 
 ## The setup
 
@@ -10,7 +10,15 @@ Every review was then scored with the field's standard instrument: an extractor 
 
 ## The number authors actually want: your predicted score
 
-Before any talk of extraction points and F1, there is the question every submitting author asks first: *"What score is this paper going to get?"* Alongside its written review, Sagittra predicts the rating your paper would receive at the target venue. In our benchmarks, those predicted ratings tracked the scores the real conference reviewers gave with a **very low mean absolute error — substantially lower than the single-agent baseline's**. In practice that means the score Sagittra shows you before submission is close to the score the venue's reviewers will give you, so you know where you stand — and whether the paper clears the bar — while there is still time to fix it.
+Before any talk of extraction points and F1, there is the question every submitting author asks first: *"What score is this paper going to get?"* Alongside its written review, Sagittra predicts the rating your paper would receive at the target venue. On the 50 benchmark papers, Sagittra's predicted rating differed from the real ICLR reviewers' average rating by **0.90 points on the 10-point scale (mean absolute error)**, against **1.13 for the single-agent baseline** — a 20% lower error. Sagittra also led on every other measure of score quality we recorded: its ratings correlate more strongly with the human ratings (Spearman ρ = +0.38 vs +0.27), and its accept/reject calls score higher balanced accuracy against the real conference decisions (0.65 vs 0.48).
+
+| Predicting the real reviewer scores | Sagittra (multi-agent) | Single-agent baseline |
+|---|---:|---:|
+| Mean absolute error vs. average human rating (10-pt scale) | **0.90** | 1.13 |
+| Rank correlation with human ratings (Spearman ρ) | **+0.38** | +0.27 |
+| Balanced accuracy vs. real accept/reject decision | **0.65** | 0.48 |
+
+In practice that means the score Sagittra shows you before submission sits within about one rating point of what the venue's reviewers will say — so you know where you stand while there is still time to fix it.
 
 ## Finding 1: Sagittra surfaces substantially more of the review
 

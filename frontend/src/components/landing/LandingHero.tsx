@@ -6,6 +6,7 @@ import { Users } from "lucide-react";
 import CommunityModal from "@/components/CommunityButtons";
 import HeroAuthCard from "./HeroAuthCard";
 import LoopRing from "./LoopRing";
+import { BANNER_WORKSHOP_CODE } from "./WorkshopBanner";
 
 export default function LandingHero() {
   // One button opening a chooser, rather than two buttons in the CTA row —
@@ -72,8 +73,14 @@ export default function LandingHero() {
           </div>
 
           <div className="animate-fadeInUp" style={{ marginTop: 32, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", animationDelay: "0.28s" }}>
+            {/* TEMPORARY while the workshop is open — remove this button (and the
+                BANNER_WORKSHOP_CODE import) after the event, and restore
+                "Try the workspace free" to lhs-btn-dark as the primary CTA. */}
+            <a className="lhs-btn-dark" href={`/workshop/${encodeURIComponent(BANNER_WORKSHOP_CODE)}?src=hero`}>
+              Register for workshop <span className="arr">→</span>
+            </a>
             <a
-              className="lhs-btn-dark"
+              className="lhs-btn-amber"
               href="#auth-card"
               onClick={(e) => {
                 e.preventDefault();
