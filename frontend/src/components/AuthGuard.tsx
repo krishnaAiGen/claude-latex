@@ -16,13 +16,14 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const refreshedRef = useRef(false);
 
   useEffect(() => {
-    // Skip auth check on public routes. /workshop/* is prefix-matched: it's a
-    // dynamic route ([code]) and every visitor arriving from the announcement
-    // banner is logged out by definition — bouncing them to /login would make
-    // the registration page unreachable for its entire audience.
+    // Skip auth check on public routes. /workshop/* and /blog/* are
+    // prefix-matched: they have sub-routes, and their visitors (announcement
+    // banner, shared blog links) are logged out by definition — bouncing them
+    // to /login would make those pages unreachable for their entire audience.
     if (
       pathname === "/login" || pathname === "/docs" || pathname === "/demo" ||
-      pathname === "/pricing" || pathname.startsWith("/workshop")
+      pathname === "/pricing" || pathname.startsWith("/workshop") ||
+      pathname === "/blog" || pathname.startsWith("/blog/")
     ) {
       const token = getToken();
       const storedUser = getStoredUser();
