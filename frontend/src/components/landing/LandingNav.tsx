@@ -68,7 +68,7 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
       backdropFilter: "blur(10px)", WebkitBackdropFilter: "blur(10px)",
       borderBottom: "1px solid var(--rule)",
     }}>
-      <div style={{ padding: "14px 48px", display: "grid", gridTemplateColumns: "1fr auto 1fr", alignItems: "center" }}>
+      <div className="landing-nav-bar" style={{ padding: "14px 48px", display: "grid", gridTemplateColumns: "1fr auto 1fr", alignItems: "center" }}>
         <div style={{ display: "flex", alignItems: "center" }}>
           <Mark />
         </div>
@@ -77,7 +77,7 @@ export default function LandingNav({ scrollRef }: { scrollRef: RefObject<HTMLDiv
           {NAV_LINKS.map(({ label, id }) => {
             const active = activeId === id;
             return (
-              <a key={id} href={`#${id}`} onClick={(e) => { e.preventDefault(); scrollTo(id); /* Team nav temporarily disabled — restore the "sagitra:open-team" dispatch when re-enabling the Team link. */ }}
+              <a key={id} className="landing-nav-anchor" href={`#${id}`} onClick={(e) => { e.preventDefault(); scrollTo(id); /* Team nav temporarily disabled — restore the "sagitra:open-team" dispatch when re-enabling the Team link. */ }}
                 style={{ color: active ? "var(--ink)" : "var(--ink-3)", textDecoration: "none", fontWeight: active ? 600 : 400, borderBottom: active ? "2px solid var(--accent)" : "2px solid transparent", paddingBottom: 2, transition: "color .15s, border-color .15s" }}>
                 {label}
               </a>
