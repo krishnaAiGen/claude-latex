@@ -84,7 +84,10 @@ export default function BenchmarkingSagitraPost() {
         tool we have for easing it. But &ldquo;promising&rdquo; only counts if you can measure it — and measuring review
         quality turns out to be harder than generating reviews in the first place. We recently ran Sagitra, our
         multi-agent peer-review system, through a controlled benchmark against the field-standard single-agent
-        reviewer on 50 ICLR 2026 submissions. Here&rsquo;s what we found — about Sagitra, and about the measurement itself.
+        reviewer on 50 ICLR 2026 submissions. Sagitra surfaced far more of what human reviewers actually said,
+        and — the number every author cares about most — its predicted paper score tracked the real conference
+        ratings with a markedly lower error than the single-agent baseline. Here&rsquo;s what we found — about Sagitra,
+        and about the measurement itself.
       </P>
 
       <H2>The setup</H2>
@@ -99,6 +102,17 @@ export default function BenchmarkingSagitraPost() {
       <P>
         Every review was then scored with the field&rsquo;s standard instrument: an extractor model decomposes each review
         into atomic points, and a matcher aligns them with the points raised by the human ICLR reviewers of the same paper.
+      </P>
+
+      <H2>The number authors actually want: your predicted score</H2>
+      <P>
+        Before any talk of extraction points and F1, there is the question every submitting author asks
+        first: <em>&ldquo;What score is this paper going to get?&rdquo;</em> Alongside its written review, Sagitra predicts
+        the rating your paper would receive at the target venue. In our benchmarks, those predicted ratings tracked
+        the scores the real conference reviewers gave with a <B>very low mean absolute error — substantially lower
+        than the single-agent baseline&rsquo;s</B>. In practice that means the score Sagitra shows you before submission
+        is close to the score the venue&rsquo;s reviewers will give you, so you know where you stand — and whether the
+        paper clears the bar — while there is still time to fix it.
       </P>
 
       <H2>Finding 1: Sagitra surfaces substantially more of the review</H2>
@@ -205,8 +219,9 @@ export default function BenchmarkingSagitraPost() {
       <P>
         Benchmarked head-to-head on 50 ICLR submissions with the same base model, Sagitra&rsquo;s multi-agent architecture
         delivered <B>~63% more distinct, actionable review points per paper</B>, produced reviews <B>twice as stable
-        to measure</B>, and its harness surfaced a measurement problem the entire field had been silently inheriting.
-        The single number that favored the baseline turned out to be the number the instrument measures worst.
+        to measure</B>, predicted paper scores with <B>the lowest rating error we measured</B>, and its harness
+        surfaced a measurement problem the entire field had been silently inheriting. The single number that favored
+        the baseline turned out to be the number the instrument measures worst.
       </P>
       <P>
         If you want reviews that give authors more to work with — and evaluations you can actually trust — that&rsquo;s the
