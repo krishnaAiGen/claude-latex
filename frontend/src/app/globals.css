@@ -3116,8 +3116,18 @@ body {
   }
 }
 
+/* On phones, hide only the in-page section anchors; real page links
+   (Docs, Blog, Contact) must stay reachable — there is no hamburger menu. */
 @media (max-width: 640px) {
+  .landing-nav-bar {
+    padding: 12px 16px !important;
+  }
+
   .landing-nav-links {
+    gap: 14px !important;
+  }
+
+  .landing-nav-links .landing-nav-anchor {
     display: none !important;
   }
 }
