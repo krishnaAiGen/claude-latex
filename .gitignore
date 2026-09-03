@@ -21,6 +21,7 @@ backend/data/
 *.json
 features.md
 secuity&pentest_audit.md
+resume/
 
 # Environment & Secrets
 .env
