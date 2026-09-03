@@ -75,10 +75,13 @@ Benchmarked head-to-head on 50 ICLR submissions with the same base model, Sagitt
 
 If you want reviews that give authors more to work with — and evaluations you can actually trust — that's the case for multi-agent.
 
-*The full analysis is in our paper, "Measure the Instrument First: The Standard Evaluation of LLM-Generated Reviews Fails Test–Retest Reliability."* <!-- TODO: link the paper (arXiv/OpenReview) once it is public -->
+*The full analysis is in our papers below — all three are under review at NeurIPS AI4Science 2026.*
 
 ## References
 
+- Yadav, K., Chui, K. T., & Gupta, B. B. (2026). [Verifying the Verifier: Agreement with Human Reviewers Does Not Measure the Validity of LLM-Generated Reviews](https://claude--latex.s3.us-east-1.amazonaws.com/Portfolio/papers/Verifying+the+Verifier.pdf). Under review at *NeurIPS AI4Science 2026*. — The head-to-head benchmark behind the coverage and score-prediction results reported here.
+- Yadav, K., Chui, K. T., & Gupta, B. B. (2026). [Severity Is Signal, Confidence Is Noise: Auditing the Verbalized Self-Assessments of an LLM Reviewer](https://claude--latex.s3.us-east-1.amazonaws.com/Portfolio/papers/Severity+Is+Signal%2C+Confidence+Is+Noise.pdf). Under review at *NeurIPS AI4Science 2026*. — An audit of the reviewer's severity and confidence self-labels against blind external judges.
+- Yadav, K., Chui, K. T., & Gupta, B. B. (2026). [Measure the Instrument First: The Standard Evaluation of LLM-Generated Reviews Fails Test–Retest Reliability](https://claude--latex.s3.us-east-1.amazonaws.com/Portfolio/papers/Measure+the+Instrument+First.pdf). Under review at *NeurIPS AI4Science 2026*. — The test–retest reliability analysis and three-run consensus protocol described in this post.
 - Liang, W., Zhang, Y., Cao, H., et al. (2024). [Can large language models provide useful feedback on research papers? A large-scale empirical analysis](https://arxiv.org/abs/2310.01783). *NEJM AI*, 1(8). — The single-agent reviewer prompt and the extract-and-match evaluation protocol used as our baseline.
 - Shrout, P. E., & Fleiss, J. L. (1979). [Intraclass correlations: Uses in assessing rater reliability](https://doi.org/10.1037/0033-2909.86.2.420). *Psychological Bulletin*, 86(2), 420–428. — The test–retest reliability (ICC) framework behind our stability numbers.
 - Spearman, C. (1910). [Correlation calculated from faulty data](https://doi.org/10.1111/j.2044-8295.1910.tb00206.x). *British Journal of Psychology*, 3(3), 271–295. — The Spearman–Brown projection behind "runs needed for reliability."
