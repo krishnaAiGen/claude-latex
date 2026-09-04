@@ -1,9 +1,9 @@
 import FounderPage from "@/components/founder/FounderPage";
 
 export const metadata = {
-  title: "Krishna Yadav — Founding AI Engineer",
+  title: "Krishna Yadav — Founder, Sagitra",
   description:
-    "Krishna Yadav is the Founding AI Engineer at Sagitra, building multi-agent AI systems for how science is written and reviewed. Published at AAAI, INFOCOM, and IEEE ICDM with 500+ citations.",
+    "Krishna Yadav is a founder at Sagitra, building the autonomous research loop for scientists. Published at AAAI, INFOCOM, and IEEE ICDM with 500+ citations.",
 };
 
 export default function Page() {
