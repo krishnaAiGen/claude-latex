@@ -1146,14 +1146,16 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
               </ConfigSection>
               <ConfigSection label="Depth">
                 <Segmented
-                  options={[{ v: "medium", label: "Medium" }, { v: "max", label: "Max" }]}
+                  options={[{ v: "min", label: "Min" }, { v: "medium", label: "Medium" }, { v: "max", label: "Max" }]}
                   value={writingEffort}
-                  onChange={(v) => setWritingEffort(v as "medium" | "max")}
+                  onChange={(v) => setWritingEffort(v as "min" | "medium" | "max")}
                 />
                 <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, lineHeight: 1.4 }}>
                   {writingEffort === "max"
                     ? "Reads inside your papers' PDFs — real method, results and numbers. Slower on first read of each paper."
-                    : "Cites from abstracts (default). Switch to Max when you need method or results detail."}
+                    : writingEffort === "min"
+                      ? "Plain chat — answers from the model's own knowledge. No edits, no paper search, no document tools."
+                      : "Cites from abstracts (default). Switch to Max when you need method or results detail."}
                 </div>
               </ConfigSection>
               <ConfigSection label="Insert" last>

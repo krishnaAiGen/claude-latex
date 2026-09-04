@@ -475,22 +475,22 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const { canUseAI, aiTooltip } = useEntitlements();
 
   // Effort tiers pick the research STRATEGY (the backend routes on the model id):
-  // Two tiers, both on the sequential ReAct loop so the loop's TOOLS (deep_read,
-  // generate_illustration) are always reachable:
-  //   Medium (default) — search over abstracts; deep_read available once
-  //                      the chat has an indexed paper.
+  //   Min              — plain chat: no tools, no search, no collection; one
+  //                      streamed answer from model knowledge alone.
+  //   Medium (default) — sequential ReAct loop, search over abstracts; deep_read
+  //                      available once the chat has an indexed paper.
   //   Max              — deep_read force-bound, so the loop reads INSIDE
   //                      paper PDFs from the first turn.
-  // Both tiers run on the same model (V4 Flash 0731); only the strategy differs.
+  // All tiers run on the same model (V4 Flash 0731); only the strategy differs.
   // The tier is sent explicitly (sendResearchMessage → `effort`) rather than being
   // re-derived from the model id.
   const effort = researchEffort;
   const setEffort = useCallback((v: string) => {
     // "high" (LLMCompiler) is retired — it had no tool loop, so it silently lost
-    // deep_read and figure generation. Anything that isn't "max" is Medium.
-    const tier = v === "max" ? "max" : "medium";
+    // deep_read and figure generation. Anything unrecognized is Medium.
+    const tier = v === "max" ? "max" : v === "min" ? "min" : "medium";
     setResearchEffort(tier);
-    // Max runs the same ReAct loop as Medium, just with deep_read bound.
+    // Every tier runs on the cheap default model; Max just binds deep_read.
     setSelectedModel("deepseek/deepseek-v4-flash-0731");
   }, [setSelectedModel, setResearchEffort]);
   // Any non-default setting active → surface a dot on the collapsed Config button
@@ -1417,6 +1417,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                             value={effort}
                             onChange={setEffort}
                             options={[
+                              { v: "min", label: "Min" },
                               { v: "medium", label: "Medium" },
                               { v: "max", label: "Max" },
                             ]}
@@ -1426,7 +1427,9 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                           <Telescope size={11} style={{ color: "var(--accent)", flexShrink: 0 }} />
                           {effort === "max"
                             ? "Reads inside the papers — method, results and numbers, not just abstracts. Slower on first read of each paper."
-                            : "Sequential search over abstracts (default). Reads inside a paper once it's already been indexed."}
+                            : effort === "min"
+                              ? "Plain chat — no search, no collection, no citations. Answers from the model's knowledge only."
+                              : "Sequential search over abstracts (default). Reads inside a paper once it's already been indexed."}
                         </div>
                       </ConfigSection>
                     </div>

@@ -128,7 +128,7 @@ export async function postChatStop(projectId: string): Promise<void> {
 /** Start a research-chat run over HTTP+SSE (events arrive on the open kind=research stream). */
 export async function postResearchRun(
   projectId: string,
-  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; paper_ids?: string[]; chat_history?: string | null; data_source?: "papers" | "patent"; effort?: "medium" | "max"; conversation_id?: string | null },
+  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; paper_ids?: string[]; chat_history?: string | null; data_source?: "papers" | "patent"; effort?: "min" | "medium" | "max"; conversation_id?: string | null },
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/run`, {
     method: "POST",

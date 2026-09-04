@@ -1131,7 +1131,7 @@ async def websocket_endpoint(
                 "model": model,
                 # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
                 "edit_mode": data.get("edit_mode") or "manual",
-                # Reading depth: "medium" (abstracts) | "max" (deep_read bound).
+                # Depth: "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound).
                 "effort": data.get("effort") or "medium",
                 "reasoning": data.get("reasoning") or "hybrid",
                 "attachments": prepared_attachments,
@@ -1747,9 +1747,9 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             # Data source: "papers" (default) or "patent" (Google Patents).
             data_source=data.get("data_source"),
             conversation_id=conversation_id,
-            # Effort tier: "medium" | "high" | "max". Only "max" force-binds
-            # deep_read; lower tiers get it when the chat already has an indexed
-            # paper (see run_research_agent).
+            # Effort tier: "min" | "medium" | "high" (retired) | "max". "min" is
+            # plain chat (no tools); only "max" force-binds deep_read; lower tiers
+            # get it when the chat already has an indexed paper (see run_research_agent).
             effort=data.get("effort"),
             # Plan gate for generate_illustration — the agent has no user row.
             can_generate_images=entitlements.has_feature(caller_plan, "image_generation"),

@@ -172,3 +172,22 @@ describe("edit-mode + auto-accept flags (Area C)", () => {
     expect(s().autoAcceptEdits).toBe(true);
   });
 });
+
+describe("effort tiers (min = pure chat)", () => {
+  it("defaults both modes to medium", () => {
+    expect(s().writingEffort).toBe("medium");
+    expect(s().researchEffort).toBe("medium");
+  });
+
+  it("setWritingEffort('min') updates state and persists to localStorage", () => {
+    s().setWritingEffort("min");
+    expect(s().writingEffort).toBe("min");
+    expect(localStorage.getItem("writingEffort")).toBe("min");
+  });
+
+  it("setResearchEffort('min') updates state (session-only, no localStorage)", () => {
+    s().setResearchEffort("min");
+    expect(s().researchEffort).toBe("min");
+    expect(localStorage.getItem("researchEffort")).toBeNull();
+  });
+});

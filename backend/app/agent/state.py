@@ -15,9 +15,10 @@ class AgentState(TypedDict):
     project_id: str
     model: str | None
     edit_mode: str | None       # "manual" (vanilla ReAct, per-edit accept) | "autonomous" (ReWOO, auto-apply)
-    # Reading depth, mirroring research mode: "medium" (abstracts only) | "max"
-    # (deep_read bound — retrieval INSIDE paper PDFs). Every deep read costs
-    # seconds, so depth is chosen rather than inferred. None → medium.
+    # Depth tier, mirroring research mode: "min" (pure chat — no tools, routed
+    # straight to answer_question) | "medium" (abstracts only) | "max" (deep_read
+    # bound — retrieval INSIDE paper PDFs). Every deep read costs seconds, so
+    # depth is chosen rather than inferred. None → medium.
     effort: str | None
     reasoning: str | None        # 3-state reasoning control: "on" | "off" | "hybrid" (default hybrid)
 

@@ -49,6 +49,17 @@ def _build_conv_context(
     return "\n\n".join(parts) if parts else ""
 
 
+_MIN_ANSWER_SYSTEM_PROMPT = (
+    "You are a knowledgeable, concise assistant for an academic writing tool. "
+    "Answer the user directly from your own knowledge — you have no tools, search, "
+    "or retrieval this turn. The user's document and any attachments are provided "
+    "as context; use them when the question is about them, otherwise just answer. "
+    "If a reliable answer would require searching or reading papers, say so and "
+    "suggest switching Depth to Medium or Max. "
+    "Use $...$ for inline and $$...$$ for display math."
+)
+
+
 async def answer_question(state: AgentState) -> dict:
     """Answer a question about the document without modifying it."""
     from langchain_core.messages import SystemMessage, HumanMessage
@@ -76,10 +87,16 @@ async def answer_question(state: AgentState) -> dict:
     selected_text = (state.get("selected_text") or "").strip()
     selection_context = (state.get("selection_context") or "").strip()
 
-    system_prompt = (
-        "You are a helpful LaTeX expert. Answer the user's question about their "
-        "document concisely. Use conversation history for context when available."
-    )
+    # Min effort = plain chat: same node, but the prompt drops the LaTeX-expert
+    # framing and tells the model it has no tools this turn. The selection-focused
+    # variant below still wins when the user highlighted a passage.
+    if (state.get("effort") or "").lower() == "min":
+        system_prompt = _MIN_ANSWER_SYSTEM_PROMPT
+    else:
+        system_prompt = (
+            "You are a helpful LaTeX expert. Answer the user's question about their "
+            "document concisely. Use conversation history for context when available."
+        )
 
     if state.get("comment_line"):
         # Comment-targeted question — answer about the commented window.
@@ -219,6 +236,16 @@ async def handle_clarification(state: AgentState) -> dict:
     }
 
 
+def route_after_analyze(state: AgentState) -> str:
+    """Min effort = pure chat: skip the classifier LLM call and every tool-bound
+    route, going straight to the tool-free answer node. Collection refs, tool
+    shortcuts, and edit intents are ignored at min by design — the helper text in
+    the client says so. All other efforts take the pre-existing classifier path."""
+    if (state.get("effort") or "").lower() == "min":
+        return "answer_question"
+    return "parse_instruction"
+
+
 def route_after_parse(state: AgentState) -> str:
     """Route based on classification result."""
     # Unified-agent rollout: a single tool-using loop handles every edit/cite/
@@ -343,9 +370,17 @@ def build_graph() -> StateGraph:
     graph.add_node("editor_agent", editor_agent)
     graph.add_node("autonomous_gather", autonomous_gather)
 
-    # Entry: analyze first (build skeleton + ref map), then classify
+    # Entry: analyze first (build skeleton + ref map), then classify — except at
+    # min effort, which jumps straight to the tool-free answer node (pure chat).
     graph.set_entry_point("analyze_latex")
-    graph.add_edge("analyze_latex", "parse_instruction")
+    graph.add_conditional_edges(
+        "analyze_latex",
+        route_after_analyze,
+        {
+            "parse_instruction": "parse_instruction",
+            "answer_question": "answer_question",
+        },
+    )
 
     # Route based on classification
     graph.add_conditional_edges(

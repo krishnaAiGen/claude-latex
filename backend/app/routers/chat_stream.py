@@ -174,7 +174,7 @@ class ChatRunBody(BaseModel):
     collection_refs: list[dict] | None = None
     edit_mode: str | None = None   # "manual" | "autonomous"
     reasoning: str | None = None   # "on" | "off" | "hybrid"
-    effort: str | None = None      # "medium" (abstracts) | "max" (deep_read bound)
+    effort: str | None = None      # "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound)
 
 
 class ChatDecisionBody(BaseModel):
@@ -520,7 +520,7 @@ class ResearchRunBody(BaseModel):
     paper_ids: list[str] | None = None     # /papers/ selection — scopes the run
     chat_history: str | None = None  # JSON string, matching the WS payload
     data_source: str | None = None   # "papers" (default) or "patent" (Google Patents)
-    # Effort tier ("medium" | "max"). The WS path has always sent this; SSE did not,
+    # Effort tier ("min" | "medium" | "max"). The WS path has always sent this; SSE did not,
     # so every SSE research turn silently ran at the default tier.
     effort: str | None = None
     # Which chat in the project this turn belongs to. Omitted → the project's default

@@ -2125,6 +2125,19 @@ PATENT_TOOLS = [fetch_patent_abstracts]
 
 # ─── System Prompt ───────────────────────────────────────────────────────────
 
+# Min effort = plain chat. No loop, no tools, no collection — one streamed
+# completion (see the is_min branch in run_research_agent). The [n] ban matters:
+# the client resolves [n] clicks against the citations map, which is empty here.
+MIN_CHAT_SYSTEM_PROMPT = (
+    "You are a knowledgeable research assistant in plain-chat mode. Answer the "
+    "user's question directly from your own knowledge — you have NO search, paper "
+    "collection, or retrieval tools this turn, so never claim to have searched "
+    "and never emit [n] citation numbers. If a reliable answer would need a "
+    "literature search or reading papers, answer what you can and note that "
+    "Medium or Max effort can search. "
+    "Use $...$ for inline and $$...$$ for display math — never \\(...\\) or \\[...\\]."
+)
+
 SYSTEM_PROMPT = """You are a research assistant with access to a paper collection and academic search tools.
 
 You can do everything in a single conversation:
@@ -2958,7 +2971,10 @@ async def run_research_agent(
     function has no user row. False → the tool is never bound and the prompt
     never mentions it.
 
-    ``effort``: "medium" | "max". BOTH run the sequential ReAct loop; the tier only
+    ``effort``: "min" | "medium" | "max". "min" is plain chat: no loop, no tools,
+    no collection — one streamed completion from model knowledge alone (paper_ids
+    and the collection are ignored by design). "medium"/"max" BOTH run the
+    sequential ReAct loop; between those two the tier only
     controls `deep_read` — retrieval INSIDE paper PDFs. "max" always binds it.
     "medium" binds it only when some paper in the chat is ALREADY indexed, because
     reading an indexed paper costs a local cosine pass and one rerank call, while
@@ -2987,11 +3003,59 @@ async def run_research_agent(
     if effort == "high":   # retired tier from an older client
         effort = "medium"
     deep_ok = effort == "max"
+    is_min = effort == "min"
     rlog = ResearchLogger(project_id, user_instruction)
     _rlog_ctx.set(rlog)
 
     model_name = model or settings.research_tool_model
     is_hybrid = (model_name == HYBRID_MODEL_ID)
+
+    # Min effort: plain chat. One tool-less streamed completion, then out — the
+    # collection SELECT, planner spec, and ReAct loop below are all skipped. Placed
+    # here (inside run_research_agent, not the transport) so quota, cancel, stream
+    # and conversation plumbing in _spawn_research_task keep working unchanged.
+    if is_min:
+        # The hybrid id is virtual (no pricing row, not directly callable) — use
+        # the synthesis model it normally writes answers with.
+        min_model = SYNTH_MODEL if is_hybrid else model_name
+        user_content = ""
+        if chat_history:
+            history_lines = []
+            for m in chat_history:
+                role = "User" if m.get("role") == "user" else "Assistant"
+                history_lines.append(f"{role}: {m.get('content', '')[:400]}")
+            user_content += "Previous conversation:\n" + "\n".join(history_lines) + "\n\n---\n"
+        if editor_content:
+            user_content += f"Current editor content:\n```\n{editor_content[:4000]}\n```\n\n"
+        user_content += f"User question: {user_instruction}"
+
+        ws = None
+        try:
+            from app.routers.ws import ws_ctx
+            ws = ws_ctx.get()
+        except Exception:
+            pass
+
+        await _send_status("Answering", "Answering from model knowledge (min effort)...")
+        rlog.log_setup(min_model, user_content)
+        rlog.log_phase("min_chat", min_model)
+        print(f"[RESEARCH-AGENT] min effort: tool-less chat (model={min_model})")
+        final_text = ""
+        try:
+            final_text = await _stream_synthesis(
+                min_model, MIN_CHAT_SYSTEM_PROMPT, user_content, ws, rlog,
+                bill_source="research_agent_min",
+            )
+        finally:
+            rlog.log_final(len(final_text or ""), 0, 0, 1)
+            rlog.close()
+        return {
+            "response_message": final_text or "(no answer produced)",
+            "citations": [],
+            "images": [],
+            "sources": [],
+        }
+
     # Deep Research → always the sequential ReAct loop (never the compiler), on the
     # SELECTED model. Prefer the explicit client flag; fall back to the V4-Pro id.
     is_deep = bool(deep_research) if deep_research is not None else (model_name in DEEP_RESEARCH_FALLBACK_MODELS)
@@ -3115,7 +3179,8 @@ async def run_research_agent(
             loop_prompt += PATENT_MODE_PROMPT
             loop_tools = TOOLS + PATENT_TOOLS
 
-    # Effort tiers — TWO of them, both on the sequential ReAct loop. The ONLY
+    # Effort tiers on the loop — TWO of them, both on the sequential ReAct loop
+    # ("min" never reaches here — it returned above). The ONLY
     # difference is reading depth, and it is decided by the tier alone:
     #   medium — abstracts. No deep_read, no PDF fetch, no indexing. Fast.
     #   max    — deep_read bound: retrieval INSIDE the PDFs, fetching and indexing
