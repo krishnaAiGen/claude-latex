@@ -42,10 +42,10 @@ const EXPERIENCE = [
   {
     org: "Sagitra",
     url: "https://sagitra.com",
-    role: "Founding AI Engineer",
+    role: "Founder",
     where: "Remote",
     when: "April 2026 – Present",
-    desc: "Building a real-time collaborative LaTeX editor with an agentic AI co-author, a cross-encoder RAG assistant, and a multi-agent peer-review pipeline benchmarked against the field-standard baseline.",
+    desc: "Building the autonomous research loop for scientists: a live research workspace (agentic literature search, collaborative LaTeX editing with an AI co-author, specialist-agent peer review) and an autonomous loop that takes a research idea from one prompt through literature, experiments, drafting, and review. Live since June 2026 with 80+ researchers and 8 paying, across Yale, Northwestern, IIT Bombay, and IIT Guwahati.",
   },
   {
     org: "Polkassembly",
@@ -259,7 +259,7 @@ export default function FounderPage() {
               Krishna Yadav
             </h1>
             <p style={{ fontSize: 16, color: "var(--ink-3)", margin: "0 0 16px", lineHeight: 1.5 }}>
-              Building multi-agent AI systems for how science is written and reviewed
+              Founder at Sagitra — building the autonomous research loop for scientists
             </p>
             <div style={{ display: "flex", gap: 14 }}>
               {SOCIALS.map(({ label, href, Icon }) => (
@@ -274,17 +274,31 @@ export default function FounderPage() {
         {/* ── Bio ── */}
         <div style={{ marginTop: 36, fontSize: 15, lineHeight: 1.75, color: "var(--ink-2)", display: "flex", flexDirection: "column", gap: 16 }}>
           <p style={{ margin: 0 }}>
-            I am an AI researcher and founding engineer with 4+ years of experience in multi-agent systems,
-            retrieval-augmented generation, and federated learning.{" "}
+            I am a founder at <a href="https://sagitra.com" style={{ color: "var(--accent)" }}>Sagitra</a>, where
+            we are building the autonomous research loop for scientists.{" "}
             <strong style={{ color: "var(--ink)", fontWeight: 600 }}>
-              My mission is to build AI systems that accelerate how science is written, reviewed, and published.
+              Describe a research idea in one prompt, and agents validate it end to end — compressing the research
+              cycle from months to days.
             </strong>
           </p>
           <p style={{ margin: 0 }}>
-            I am the Founding AI Engineer at <a href="https://sagitra.com" style={{ color: "var(--accent)" }}>Sagitra</a>,
-            where I ship a real-time collaborative LaTeX editor with an agentic AI co-author and a multi-agent
-            peer-review pipeline. Our benchmarking of LLM-generated reviews — and the measurement problems it
-            surfaced — is written up in three papers under review at <em>NeurIPS AI4Science 2026</em> (see{" "}
+            The product is built in three layers. The first is the live workspace, in production today: agentic
+            literature search across millions of papers from OpenAlex, Semantic Scholar, Google Scholar, and Google
+            Patents; a real-time collaborative LaTeX editor with an AI co-author that pulls every citation from a
+            real paper rather than inventing it; and peer review by specialist agents that score a draft against a
+            benchmark built from papers the target venue actually accepted — surfacing the objections that get
+            papers rejected before submission, not months after. The second is the autonomous loop we are building
+            on top: from a single prompt it searches the literature for prior work that supports or kills the idea,
+            turns what survives into an experiment plan, writes and runs the code, drafts the paper from the
+            results, and reviews it — objections flow back into literature and code until the idea holds or dies.
+            The third is the data moat: running that loop captures how a strong researcher reasons — which
+            assumptions they test first, why an idea dies — data that is not on the internet and cannot be
+            synthesized, which we use to train future research agents that inherit that judgment.
+          </p>
+          <p style={{ margin: 0 }}>
+            Sagitra has been live since June 2026, with 80+ researchers and 8 paying across Yale, Northwestern,
+            IIT Bombay, and IIT Guwahati. Our benchmarking of LLM-generated reviews — and the measurement problems
+            it surfaced — is written up in three papers under review at <em>NeurIPS AI4Science 2026</em> (see{" "}
             <a href="/blog/benchmarking-sagitra" style={{ color: "var(--accent)" }}>the benchmark write-up</a>).
             I have published at venues including <em>AAAI</em>, <em>INFOCOM</em>, and <em>IEEE ICDM</em>, with 500+
             citations (<a href="https://scholar.google.com/citations?user=y6-LtiIAAAAJ" target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)" }}>Google Scholar</a>).
