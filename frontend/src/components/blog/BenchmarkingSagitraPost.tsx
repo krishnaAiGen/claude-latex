@@ -248,17 +248,17 @@ export default function BenchmarkingSagitraPost() {
       <ul style={{ margin: 0, paddingLeft: 20, display: "flex", flexDirection: "column", gap: 12 }}>
         <li style={{ color: "var(--ink-3)", fontSize: 13.5, lineHeight: 1.6 }}>
           Yadav, K., Chui, K. T., &amp; Gupta, B. B. (2026).{" "}
-          <Ext href="https://claude--latex.s3.us-east-1.amazonaws.com/Portfolio/papers/Verifying+the+Verifier.pdf">Verifying the Verifier: Agreement with Human Reviewers Does Not Measure the Validity of LLM-Generated Reviews</Ext>.{" "}
+          <Ext href="/papers/verifying-the-verifier.pdf">Verifying the Verifier: Agreement with Human Reviewers Does Not Measure the Validity of LLM-Generated Reviews</Ext>.{" "}
           Under review at <em>NeurIPS AI4Science 2026</em>. — The head-to-head benchmark behind the coverage and score-prediction results reported here.
         </li>
         <li style={{ color: "var(--ink-3)", fontSize: 13.5, lineHeight: 1.6 }}>
           Yadav, K., Chui, K. T., &amp; Gupta, B. B. (2026).{" "}
-          <Ext href="https://claude--latex.s3.us-east-1.amazonaws.com/Portfolio/papers/Severity+Is+Signal%2C+Confidence+Is+Noise.pdf">Severity Is Signal, Confidence Is Noise: Auditing the Verbalized Self-Assessments of an LLM Reviewer</Ext>.{" "}
+          <Ext href="/papers/severity-is-signal-confidence-is-noise.pdf">Severity Is Signal, Confidence Is Noise: Auditing the Verbalized Self-Assessments of an LLM Reviewer</Ext>.{" "}
           Under review at <em>NeurIPS AI4Science 2026</em>. — An audit of the reviewer&rsquo;s severity and confidence self-labels against blind external judges.
         </li>
         <li style={{ color: "var(--ink-3)", fontSize: 13.5, lineHeight: 1.6 }}>
           Yadav, K., Chui, K. T., &amp; Gupta, B. B. (2026).{" "}
-          <Ext href="https://claude--latex.s3.us-east-1.amazonaws.com/Portfolio/papers/Measure+the+Instrument+First.pdf">Measure the Instrument First: The Standard Evaluation of LLM-Generated Reviews Fails Test–Retest Reliability</Ext>.{" "}
+          <Ext href="/papers/measure-the-instrument-first.pdf">Measure the Instrument First: The Standard Evaluation of LLM-Generated Reviews Fails Test–Retest Reliability</Ext>.{" "}
           Under review at <em>NeurIPS AI4Science 2026</em>. — The test–retest reliability analysis and three-run consensus protocol described in this post.
         </li>
         <li style={{ color: "var(--ink-3)", fontSize: 13.5, lineHeight: 1.6 }}>
