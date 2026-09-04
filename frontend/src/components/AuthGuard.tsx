@@ -23,7 +23,8 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
     if (
       pathname === "/login" || pathname === "/docs" || pathname === "/demo" ||
       pathname === "/pricing" || pathname.startsWith("/workshop") ||
-      pathname === "/blog" || pathname.startsWith("/blog/")
+      pathname === "/blog" || pathname.startsWith("/blog/") ||
+      pathname === "/founder"
     ) {
       const token = getToken();
       const storedUser = getStoredUser();
