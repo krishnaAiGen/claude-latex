@@ -576,3 +576,36 @@ class TestPaymentStateMachine:
         async with AsyncSessionLocal() as db:
             w = await db.get(Workshop, workshop_id)
             assert w.seats_sold == 0    # a failed payment never consumes seats
+
+
+# ─── Admin registrations endpoint (auth gate) ─────────────────────────────────
+
+
+class TestAdminRegistrationsAuth:
+    """The registrations list is the one authenticated route in an otherwise
+    public router — losing the admin dependency would leak applicant PII."""
+
+    def test_route_is_gated_by_get_admin_user(self):
+        from app.middleware.auth import get_admin_user
+
+        route = next(
+            r for r in router.routes
+            if getattr(r, "path", "") == "/workshops/{code}/registrations"
+        )
+        dep_calls = [d.call for d in route.dependant.dependencies]
+        assert get_admin_user in dep_calls
+
+    async def test_non_admin_is_rejected(self):
+        from fastapi import HTTPException
+
+        from app.middleware.auth import get_admin_user
+
+        with pytest.raises(HTTPException) as exc:
+            await get_admin_user(user={"id": "u1", "is_admin": False})
+        assert exc.value.status_code == 403
+
+    async def test_admin_passes_through(self):
+        from app.middleware.auth import get_admin_user
+
+        user = {"id": "u1", "is_admin": True}
+        assert await get_admin_user(user=user) is user

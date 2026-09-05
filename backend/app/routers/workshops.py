@@ -24,7 +24,7 @@ import logging
 import secrets
 
 import sentry_sdk
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_db
+from app.middleware.auth import get_admin_user
 from app.middleware.rate_limit import limiter
 from app.models.workshop import (
     Workshop,
@@ -618,3 +619,133 @@ async def webhook(
         return {"status": "ok"}
 
     return {"status": "ignored", "event": event}
+
+
+# ─── Admin: view submitted applications ──────────────────────────────────────
+# The one authenticated exception to this router's "no auth" rule: the list of
+# registrations exposes applicant PII, so it requires an admin account.
+
+
+class AdminParticipantRow(BaseModel):
+    id: str
+    position: int
+    name: str
+    email: str
+    university: str
+    preferred_topic: str | None
+    whatsapp: str
+    role: str
+    role_other: str | None
+    challenge: str | None
+    mentorship_reason: str | None
+    code: str | None
+    answers: dict | None
+
+
+class AdminRegistrationRow(BaseModel):
+    id: str
+    status: str                    # pending | paid | failed
+    seats: int
+    contact_name: str
+    contact_email: str
+    contact_phone: str
+    batch_label: str | None
+    price_tier: str
+    unit_amount: int
+    total_amount: int
+    currency: str
+    symbol: str
+    source: str | None
+    created_at: str
+    paid_at: str | None
+    participants: list[AdminParticipantRow]
+
+
+class AdminRegistrationList(BaseModel):
+    workshop_code: str
+    workshop_title: str
+    total: int
+    status_counts: dict[str, int]
+    registrations: list[AdminRegistrationRow]
+
+
+@router.get("/workshops/{code}/registrations", response_model=AdminRegistrationList)
+async def list_registrations(
+    code: str,
+    status: str | None = None,
+    limit: int = Query(default=500, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    admin: dict = Depends(get_admin_user),
+    db: AsyncSession = Depends(get_db),
+) -> AdminRegistrationList:
+    """Every registration for a workshop, participants (= the submitted form)
+    inline. Unlike the public loader, drafts are visible here."""
+    workshop = (await db.execute(
+        select(Workshop).where(Workshop.code == code)
+    )).scalar_one_or_none()
+    if workshop is None:
+        raise HTTPException(status_code=404, detail="Workshop not found")
+
+    counts_q = (
+        select(WorkshopRegistration.status, func.count())
+        .where(WorkshopRegistration.workshop_id == workshop.id)
+        .group_by(WorkshopRegistration.status)
+    )
+    status_counts = {row[0]: row[1] for row in (await db.execute(counts_q)).all()}
+
+    regs_q = (
+        select(WorkshopRegistration)
+        .where(WorkshopRegistration.workshop_id == workshop.id)
+        .order_by(WorkshopRegistration.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    if status:
+        regs_q = regs_q.where(WorkshopRegistration.status == status)
+    regs = (await db.execute(regs_q)).scalars().all()
+
+    batch_labels = {b.id: b.label for b in workshop.batches}
+    return AdminRegistrationList(
+        workshop_code=workshop.code,
+        workshop_title=workshop.title,
+        total=sum(status_counts.values()),
+        status_counts=status_counts,
+        registrations=[
+            AdminRegistrationRow(
+                id=str(r.id),
+                status=r.status,
+                seats=r.seats,
+                contact_name=r.contact_name,
+                contact_email=r.contact_email,
+                contact_phone=r.contact_phone,
+                batch_label=batch_labels.get(r.batch_id),
+                price_tier=r.price_tier,
+                unit_amount=r.unit_amount,
+                total_amount=r.total_amount,
+                currency=r.currency,
+                symbol=_symbol(r.currency),
+                source=r.source,
+                created_at=r.created_at.isoformat(),
+                paid_at=r.paid_at.isoformat() if r.paid_at else None,
+                participants=[
+                    AdminParticipantRow(
+                        id=str(p.id),
+                        position=p.position,
+                        name=p.name,
+                        email=p.email,
+                        university=p.university,
+                        preferred_topic=p.preferred_topic,
+                        whatsapp=p.whatsapp,
+                        role=p.role,
+                        role_other=p.role_other,
+                        challenge=p.challenge,
+                        mentorship_reason=p.mentorship_reason,
+                        code=p.code,
+                        answers=p.answers,
+                    )
+                    for p in r.participants
+                ],
+            )
+            for r in regs
+        ],
+    )

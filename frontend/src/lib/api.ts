@@ -2090,6 +2090,65 @@ export async function registerForWorkshop(
   return res.json();
 }
 
+// ── Workshop applications (admin — the one authenticated workshop call) ──────
+
+export interface WorkshopApplicantRow {
+  id: string;
+  position: number;
+  name: string;
+  email: string;
+  university: string;
+  preferred_topic: string | null;
+  whatsapp: string;
+  role: "undergraduate" | "masters" | "phd" | "other";
+  role_other: string | null;
+  challenge: string | null;
+  mentorship_reason: string | null;
+  code: string | null;
+  answers: Record<string, unknown> | null;
+}
+
+export interface WorkshopRegistrationRow {
+  id: string;
+  status: "pending" | "paid" | "failed";
+  seats: number;
+  contact_name: string;
+  contact_email: string;
+  contact_phone: string;
+  batch_label: string | null;
+  price_tier: "early" | "standard";
+  unit_amount: number;
+  total_amount: number;
+  currency: string;
+  symbol: string;
+  source: string | null;
+  created_at: string;
+  paid_at: string | null;
+  participants: WorkshopApplicantRow[];
+}
+
+export interface WorkshopRegistrationList {
+  workshop_code: string;
+  workshop_title: string;
+  total: number;
+  status_counts: Record<string, number>;
+  registrations: WorkshopRegistrationRow[];
+}
+
+/** Admin-only list of a workshop's registrations, form answers inline. */
+export async function listWorkshopRegistrations(
+  code: string,
+): Promise<WorkshopRegistrationList> {
+  const res = await fetch(
+    `${API_BASE}/api/workshops/${encodeURIComponent(code)}/registrations`,
+    { headers: authHeaders() },
+  );
+  check401(res);
+  if (res.status === 403) throw new Error("This page needs an admin account.");
+  if (!res.ok) throw new Error("Could not load the applications");
+  return res.json();
+}
+
 /** Confirm the checkout callback and receive every attendee's code. */
 export async function verifyWorkshopPayment(input: {
   razorpay_order_id: string;
