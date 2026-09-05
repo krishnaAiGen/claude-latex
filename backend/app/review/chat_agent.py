@@ -16,6 +16,7 @@ from pathlib import Path
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, AIMessage
 from langchain_openai import ChatOpenAI
 
+from app.agent.attachments import format_attachment_blocks, image_content_parts
 from app.config import settings
 from app.review.context_retriever import retrieve_context
 
@@ -247,19 +248,31 @@ async def run_review_chat_stream(
     review_summary: str,
     history: list[BaseMessage] | None = None,
     on_token=None,
+    attachments: list[dict] | None = None,
 ) -> str:
     """Run the review chat agent with token-by-token streaming.
 
     1. Classify query (Gemini Flash)
     2. If "review": retrieve context via hybrid search
     3. Build prompt and stream answer (Sonnet 5)
+
+    ``attachments``: per-message file uploads (writing-chat wire shape, already
+    retrieval-prepared by the transport). Transient — never persisted to
+    ReviewChatMessage. An image forces the vision model (chat_answer_model
+    rejects image input).
     """
     clog = ChatLogger(review_id, user_id)
     t0 = time.monotonic()
 
     try:
-        # Step 1: Classify
-        query_type = await _classify_query(user_message)
+        # Step 1: Classify. An attachment-heavy message with thin text ("look at
+        # this figure") would misclassify as "general" and skip KB retrieval —
+        # give the classifier the filenames (only; they are never persisted).
+        classify_input = user_message
+        if attachments:
+            names = ", ".join(a.get("filename", "file") for a in attachments)
+            classify_input = f"{user_message}\n(User attached files: {names})"
+        query_type = await _classify_query(classify_input)
         clog.log_query(user_message, query_type)
 
         # Step 2: Retrieve context (only for review queries)
@@ -291,11 +304,25 @@ async def run_review_chat_stream(
 
         clog.log_history(history_messages)
 
-        final_messages = [SystemMessage(content=system)] + history_messages + [HumanMessage(content=user_message)]
+        # Per-message attachments: blocks appended to the user text; images ride
+        # as multimodal parts. History stays untouched (attachments are per-turn).
+        user_text = user_message
+        for _att_block in format_attachment_blocks(attachments, flavor="chat"):
+            user_text += f"\n\n{_att_block}"
+        image_parts = image_content_parts(attachments or [])
+        if image_parts:
+            human_msg = HumanMessage(content=[{"type": "text", "text": user_text}, *image_parts])
+        else:
+            human_msg = HumanMessage(content=user_text)
 
-        # Step 4: Stream LLM response
+        final_messages = [SystemMessage(content=system)] + history_messages + [human_msg]
+
+        # Step 4: Stream LLM response. chat_answer_model (DeepSeek) rejects image
+        # input — swap to the vision model when the turn carries images, and bill
+        # under whichever model actually ran (see record_usage below).
+        answer_model = settings.vision_model if image_parts else settings.chat_answer_model
         llm = ChatOpenAI(
-            model=settings.chat_answer_model,
+            model=answer_model,
             api_key=settings.openrouter_api_key,
             base_url=settings.openrouter_base_url,
             max_tokens=2048,
@@ -320,7 +347,7 @@ async def run_review_chat_stream(
         uid = usage_user_id_ctx.get() or user_id
         input_est = sum(len(str(m.content)) for m in final_messages) // 4
         output_est = len(full_response) // 4
-        await record_usage(uid, None, "review", "review_chat", settings.chat_answer_model, input_est, output_est)
+        await record_usage(uid, None, "review", "review_chat", answer_model, input_est, output_est)
 
         return full_response
     finally:

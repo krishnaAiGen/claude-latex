@@ -174,7 +174,7 @@ class ChatRunBody(BaseModel):
     collection_refs: list[dict] | None = None
     edit_mode: str | None = None   # "manual" | "autonomous"
     reasoning: str | None = None   # "on" | "off" | "hybrid"
-    effort: str | None = None      # "medium" (abstracts) | "max" (deep_read bound)
+    effort: str | None = None      # "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound)
 
 
 class ChatDecisionBody(BaseModel):
@@ -520,12 +520,15 @@ class ResearchRunBody(BaseModel):
     paper_ids: list[str] | None = None     # /papers/ selection — scopes the run
     chat_history: str | None = None  # JSON string, matching the WS payload
     data_source: str | None = None   # "papers" (default) or "patent" (Google Patents)
-    # Effort tier ("medium" | "max"). The WS path has always sent this; SSE did not,
+    # Effort tier ("min" | "medium" | "max"). The WS path has always sent this; SSE did not,
     # so every SSE research turn silently ran at the default tier.
     effort: str | None = None
     # Which chat in the project this turn belongs to. Omitted → the project's default
     # conversation, so a pre-conversations client keeps working.
     conversation_id: str | None = None
+    # Per-message file attachments (same wire shape as writing chat — the full
+    # objects returned by POST .../chat/attachment). Prepared in _handle_research_chat.
+    attachments: list[dict] | None = None
 
 
 @router.post("/projects/{project_id}/research/chat/run")
@@ -548,6 +551,7 @@ async def research_chat_run(project_id: str, body: ResearchRunBody, user: dict =
         "data_source": body.data_source,
         "effort": body.effort,
         "conversation_id": body.conversation_id,
+        "attachments": body.attachments,
     }
     # _handle_research_chat spawns its own task and returns promptly; the shim
     # carries every event (agent_thinking, tool_status, research_chat_response,
@@ -620,6 +624,8 @@ async def research_chat_answer_from_collection(project_id: str, body: ResearchRu
 class ReviewRunBody(BaseModel):
     review_id: str
     content: str
+    # Per-message file attachments (same wire shape as writing chat).
+    attachments: list[dict] | None = None
 
 
 @router.post("/projects/{project_id}/review/chat/run")
@@ -628,7 +634,7 @@ async def review_chat_run(project_id: str, body: ReviewRunBody, user: dict = Dep
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
     user_id = str(user["id"])
     shim = _PublisherWS(f"review:{user_id}_{project_id}")
-    data = {"review_id": body.review_id, "content": body.content}
+    data = {"review_id": body.review_id, "content": body.content, "attachments": body.attachments}
 
     async def _task():
         ws_ctx.set(shim)

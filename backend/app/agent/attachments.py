@@ -90,6 +90,28 @@ _PDF_GUIDANCE = (
     "conclusion — one idea per frame, phrases rather than sentences."
 )
 
+# Chat-flavored variants, for the research/review chat renderers. Those surfaces
+# render markdown + KaTeX and require $...$ / $$...$$ math — the writing-mode
+# guidance above would push the model toward \[...\], tabular environments and
+# bibkeys, which the chat renderers cannot display.
+_IMAGE_GUIDANCE_CHAT = (
+    "How to use an attached IMAGE: it is normally an equation to transcribe, a "
+    "figure or plot to describe, a table to rebuild, or a screenshot giving "
+    "context. Transcribe mathematics using $...$ for inline and $$...$$ for "
+    "display math — never \\(...\\) or \\[...\\]. Rebuild tables as markdown "
+    "tables rather than describing them. If the image is only context, let it "
+    "inform your answer and don't try to reproduce it. Never guess at content "
+    "you cannot actually read in the image."
+)
+
+_PDF_GUIDANCE_CHAT = (
+    "How to use an attached PDF: it is a source document. Typical requests are to "
+    "summarise it, compare it with other papers, answer questions from it, or "
+    "brainstorm from it. Use only what the PDF actually says — never invent "
+    "findings it does not contain, and say so when the excerpt does not cover "
+    "what was asked."
+)
+
 # Shown when the PDF arrived as RETRIEVED PASSAGES rather than as raw text.
 _RETRIEVED_PDF_GUIDANCE = (
     "The passages above were retrieved from the attached PDF against what you were "
@@ -124,7 +146,7 @@ def format_retrieved_block(att: dict) -> str | None:
     return f"{header}\n\n{body}"
 
 
-def format_attachment_blocks(attachments: list[dict] | None) -> list[str]:
+def format_attachment_blocks(attachments: list[dict] | None, *, flavor: str = "writing") -> list[str]:
     """Prompt blocks for the attachments on this turn.
 
     Returns a list of ready-to-join strings: one block per PDF (trimmed), a
@@ -132,6 +154,10 @@ def format_attachment_blocks(attachments: list[dict] | None) -> list[str]:
     content parts — see `image_content_parts`), then the guidance for whichever
     kinds are present. Empty list when there are no attachments, so callers can
     splice it in unconditionally.
+
+    ``flavor``: "writing" (default — LaTeX editor guidance: real LaTeX math,
+    tabular, bibkeys) or "chat" (research/review chat renderers: $-math and
+    markdown tables). The default keeps every existing caller byte-identical.
     """
     attachments = attachments or []
     if not attachments:
@@ -165,12 +191,15 @@ def format_attachment_blocks(attachments: list[dict] | None) -> list[str]:
                 f"included with this message)"
             )
 
+    chat = flavor == "chat"
     if has_retrieved:
+        # Same for both flavors — its deep_read mention self-guards ("if
+        # deep_read is available to you this turn").
         blocks.append(_RETRIEVED_PDF_GUIDANCE)
     if has_pdf:
-        blocks.append(_PDF_GUIDANCE)
+        blocks.append(_PDF_GUIDANCE_CHAT if chat else _PDF_GUIDANCE)
     if has_image:
-        blocks.append(_IMAGE_GUIDANCE)
+        blocks.append(_IMAGE_GUIDANCE_CHAT if chat else _IMAGE_GUIDANCE)
     return blocks
 
 

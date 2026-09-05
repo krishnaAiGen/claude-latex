@@ -6,28 +6,19 @@ import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import {
   uploadChatAttachment,
+  MAX_CHAT_ATTACHMENTS,
   fetchResearchProjects,
   fetchAllResearchPapers,
   getSkills,
   type ResearchProjectSummary,
 } from "@/lib/api";
-import type { ResearchPaperData, Skill } from "@/lib/types";
+import type { ChatAttachment, ResearchPaperData, Skill } from "@/lib/types";
 import { slugify } from "@/lib/slug";
 import { ConfigSection, Segmented, footerBtnStyle, insertBtnStyle } from "@/components/chat/ChatConfigControls";
 import VoiceInputButton from "@/components/chat/VoiceInputButton";
 
-interface AttachmentData {
-  attachment_id: string;
-  filename: string;
-  file_type: "pdf" | "image";
-  content: string;
-  size_bytes: number;
-  // Set when an attached PDF joined the project's collection. The agent then
-  // reads it with deep_read instead of receiving the whole document inline, so
-  // this doubles as the "readable in depth" flag for the chip.
-  paper_id?: string | null;
-  paper_title?: string | null;
-}
+// Wire shape shared by every chat's attachment flow — see lib/types.ts.
+type AttachmentData = ChatAttachment;
 
 export interface CollectionRef {
   token: string;       // the literal /research/... text in the message
@@ -81,6 +72,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const [selectedToolIdx, setSelectedToolIdx] = useState(0);
   const [attachments, setAttachments] = useState<AttachmentData[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   // /research/... autocomplete state. Three stages: "root" shows just the /research hint,
   // "projects" lists research-mode projects, "papers" lists papers in the active project.
   const [researchStage, setResearchStage] = useState<"root" | "projects" | "papers" | null>(null);
@@ -496,19 +488,34 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   );
 
   const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !currentProjectId) return;
+    const files = Array.from(e.target.files ?? []);
+    if (!files.length || !currentProjectId) return;
+    setUploadErrors([]);
+    // Cap per message; extras are reported, not silently dropped. Uploads run
+    // sequentially (each triggers PDF extraction + an embed job server-side) and
+    // chips appear one-by-one as they land — that IS the progress indicator.
+    const room = Math.max(0, MAX_CHAT_ATTACHMENTS - attachments.length);
+    const toUpload = files.slice(0, room);
+    const errors: string[] = files.slice(room).map(
+      (f) => `${f.name}: limit of ${MAX_CHAT_ATTACHMENTS} files per message`,
+    );
     setUploading(true);
     try {
-      const result = await uploadChatAttachment(currentProjectId, file);
-      setAttachments(prev => [...prev, result]);
-    } catch (err) {
-      console.error("Failed to upload attachment:", err);
+      for (const file of toUpload) {
+        try {
+          const result = await uploadChatAttachment(currentProjectId, file);
+          setAttachments(prev => [...prev, result]);
+        } catch (err) {
+          console.error("Failed to upload attachment:", err);
+          errors.push(`${file.name}: ${err instanceof Error ? err.message : "upload failed"}`);
+        }
+      }
     } finally {
       setUploading(false);
+      setUploadErrors(errors);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
-  }, [currentProjectId]);
+  }, [currentProjectId, attachments.length]);
 
   const removeAttachment = useCallback((id: string) => {
     setAttachments(prev => prev.filter(a => a.attachment_id !== id));
@@ -527,6 +534,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
     );
     setInput("");
     setAttachments([]);
+    setUploadErrors([]);
     setMentions([]);
     setShowTools(false);
     setShowSkills(false);
@@ -930,6 +938,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
         ref={fileInputRef}
         type="file"
         accept=".pdf,.png,.jpg,.jpeg,.webp"
+        multiple
         onChange={handleFileUpload}
         style={{ display: "none" }}
       />
@@ -973,6 +982,16 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
       {uploading && (
         <div className="flex items-center gap-2 mb-2 text-xs" style={{ color: "var(--ink-3)" }}>
           <Loader2 size={12} className="animate-spin" /> Uploading attachment…
+        </div>
+      )}
+
+      {/* Per-file upload failures — one bad file never blocks the rest */}
+      {uploadErrors.length > 0 && (
+        <div className="flex items-start gap-2 mb-2 text-xs" style={{ color: "var(--err)" }}>
+          <span style={{ flex: 1 }}>Couldn&apos;t attach: {uploadErrors.join("; ")}</span>
+          <button onClick={() => setUploadErrors([])} className="hover:opacity-80" aria-label="Dismiss upload errors">
+            <X size={10} style={{ color: "var(--ink-3)" }} />
+          </button>
         </div>
       )}
 
@@ -1146,14 +1165,16 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
               </ConfigSection>
               <ConfigSection label="Depth">
                 <Segmented
-                  options={[{ v: "medium", label: "Medium" }, { v: "max", label: "Max" }]}
+                  options={[{ v: "min", label: "Min" }, { v: "medium", label: "Medium" }, { v: "max", label: "Max" }]}
                   value={writingEffort}
-                  onChange={(v) => setWritingEffort(v as "medium" | "max")}
+                  onChange={(v) => setWritingEffort(v as "min" | "medium" | "max")}
                 />
                 <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, lineHeight: 1.4 }}>
                   {writingEffort === "max"
                     ? "Reads inside your papers' PDFs — real method, results and numbers. Slower on first read of each paper."
-                    : "Cites from abstracts (default). Switch to Max when you need method or results detail."}
+                    : writingEffort === "min"
+                      ? "Plain chat — answers from the model's own knowledge. No edits, no paper search, no document tools."
+                      : "Cites from abstracts (default). Switch to Max when you need method or results detail."}
                 </div>
               </ConfigSection>
               <ConfigSection label="Insert" last>

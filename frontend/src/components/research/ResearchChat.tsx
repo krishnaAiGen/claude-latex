@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo, memo, type ComponentProps } from "react";
-import { Send, Square, Sparkles, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal, Database } from "lucide-react";
+import { Send, Square, Sparkles, MoreHorizontal, Copy, FileText, Check, Telescope, X, SlidersHorizontal, Database, Paperclip, Image as ImageIcon, Loader2 } from "lucide-react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -22,10 +22,10 @@ import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
 import FigureLightbox from "@/components/research/FigureLightbox";
 import FeedbackButtons from "@/components/FeedbackButtons";
-import { fetchResearchChatHistory, saveResearchChatHistory, getSkills, readFileAsBlobUrl } from "@/lib/api";
+import { fetchResearchChatHistory, saveResearchChatHistory, getSkills, readFileAsBlobUrl, uploadChatAttachment, MAX_CHAT_ATTACHMENTS } from "@/lib/api";
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
-import type { AnswerSource, ChatMessageData, CitationRef, Skill } from "@/lib/types";
+import type { AnswerSource, ChatAttachment, ChatMessageData, CitationRef, Skill } from "@/lib/types";
 import { ConfigSection, Segmented, footerBtnStyle, insertBtnStyle } from "@/components/chat/ChatConfigControls";
 import VoiceInputButton from "@/components/chat/VoiceInputButton";
 
@@ -475,22 +475,22 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const { canUseAI, aiTooltip } = useEntitlements();
 
   // Effort tiers pick the research STRATEGY (the backend routes on the model id):
-  // Two tiers, both on the sequential ReAct loop so the loop's TOOLS (deep_read,
-  // generate_illustration) are always reachable:
-  //   Medium (default) — search over abstracts; deep_read available once
-  //                      the chat has an indexed paper.
+  //   Min              — plain chat: no tools, no search, no collection; one
+  //                      streamed answer from model knowledge alone.
+  //   Medium (default) — sequential ReAct loop, search over abstracts; deep_read
+  //                      available once the chat has an indexed paper.
   //   Max              — deep_read force-bound, so the loop reads INSIDE
   //                      paper PDFs from the first turn.
-  // Both tiers run on the same model (V4 Flash 0731); only the strategy differs.
+  // All tiers run on the same model (V4 Flash 0731); only the strategy differs.
   // The tier is sent explicitly (sendResearchMessage → `effort`) rather than being
   // re-derived from the model id.
   const effort = researchEffort;
   const setEffort = useCallback((v: string) => {
     // "high" (LLMCompiler) is retired — it had no tool loop, so it silently lost
-    // deep_read and figure generation. Anything that isn't "max" is Medium.
-    const tier = v === "max" ? "max" : "medium";
+    // deep_read and figure generation. Anything unrecognized is Medium.
+    const tier = v === "max" ? "max" : v === "min" ? "min" : "medium";
     setResearchEffort(tier);
-    // Max runs the same ReAct loop as Medium, just with deep_read bound.
+    // Every tier runs on the cheap default model; Max just binds deep_read.
     setSelectedModel("deepseek/deepseek-v4-flash-0731");
   }, [setSelectedModel, setResearchEffort]);
   // Any non-default setting active → surface a dot on the collapsed Config button
@@ -522,17 +522,58 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   // four actions below route to HTTP POSTs in that case, else the WebSocket.
   useResearchChatStream(CHAT_SSE);
 
+  // Per-message file uploads — pre-send chips only, cleared on send (parity
+  // with writing chat). Works on every effort tier, min included.
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadErrors, setUploadErrors] = useState<string[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const sendResearchMessage = useCallback(
-    (content: string, model?: string, editorContent?: string, paperIds?: string[]) => {
+    (content: string, model?: string, editorContent?: string, paperIds?: string[], turnAttachments?: ChatAttachment[]) => {
       if (CHAT_SSE) {
         const p = useEditorStore.getState().currentProjectId;
-        if (p) sendResearchMessageSSE(p, content, paperIds, activeConversationId);
+        if (p) sendResearchMessageSSE(p, content, paperIds, activeConversationId, turnAttachments);
       } else {
-        ws.sendResearchMessage(content, model, editorContent, paperIds, activeConversationId);
+        ws.sendResearchMessage(content, model, editorContent, paperIds, activeConversationId, turnAttachments);
       }
     },
     [ws, activeConversationId],
   );
+
+  // Same capped, sequential multi-file upload as writing chat's paperclip —
+  // one bad file never aborts the rest; chips appear as each upload lands.
+  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    const pid = useEditorStore.getState().currentProjectId;
+    if (!files.length || !pid) return;
+    setUploadErrors([]);
+    const room = Math.max(0, MAX_CHAT_ATTACHMENTS - attachments.length);
+    const toUpload = files.slice(0, room);
+    const errors: string[] = files.slice(room).map(
+      (f) => `${f.name}: limit of ${MAX_CHAT_ATTACHMENTS} files per message`,
+    );
+    setUploading(true);
+    try {
+      for (const file of toUpload) {
+        try {
+          const result = await uploadChatAttachment(pid, file);
+          setAttachments((prev) => [...prev, result]);
+        } catch (err) {
+          console.error("Failed to upload attachment:", err);
+          errors.push(`${file.name}: ${err instanceof Error ? err.message : "upload failed"}`);
+        }
+      }
+    } finally {
+      setUploading(false);
+      setUploadErrors(errors);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }, [attachments.length]);
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((a) => a.attachment_id !== id));
+  }, []);
   const sendStopResearch = useCallback(() => {
     if (CHAT_SSE) {
       const p = useEditorStore.getState().currentProjectId;
@@ -856,7 +897,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
 
   const handleSend = useCallback(() => {
     const trimmed = input.trim();
-    if (!trimmed || isResearchProcessing) return;
+    if (!trimmed || isResearchProcessing || uploading) return;
 
     // Strip EVERY leading paper-mention prefix, not just the first — with several
     // papers selected the text reads "📄 A — 📄 B — question".
@@ -882,11 +923,13 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       ? [lockedPaper.id]
       : [];
 
-    sendResearchMessage(question, undefined, undefined, paperIds);
+    sendResearchMessage(question, undefined, undefined, paperIds, attachments.length ? attachments : undefined);
     setInput("");
     setActivePapers([]);
+    setAttachments([]);
+    setUploadErrors([]);
     setSlashPicker(null);
-  }, [input, activePapers, lockedPaper, isResearchProcessing, addResearchChatMessage, setResearchProcessing, setPendingResponseStartedAt, clearResearchStreaming, sendResearchMessage]);
+  }, [input, activePapers, lockedPaper, isResearchProcessing, uploading, attachments, addResearchChatMessage, setResearchProcessing, setPendingResponseStartedAt, clearResearchStreaming, sendResearchMessage]);
 
   const userInitial = (user?.name || user?.email || "U")[0].toUpperCase();
 
@@ -1313,10 +1356,63 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
               </button>
             </div>
           )}
+          {/* Attachment previews — pre-send only, same chip markup as writing chat */}
+          {attachments.length > 0 && (
+            <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+              {attachments.map((a) => (
+                <div
+                  key={a.attachment_id}
+                  className="flex items-center gap-1.5 px-2 py-1 rounded text-xs border"
+                  style={{
+                    backgroundColor: "var(--bg-3)",
+                    borderColor: a.file_type === "pdf" ? "var(--accent)" : "var(--accent-2)",
+                    color: "var(--ink-2)",
+                  }}
+                >
+                  {a.file_type === "pdf" ? <FileText size={11} style={{ color: "var(--accent)" }} /> : <ImageIcon size={11} style={{ color: "var(--accent-2)" }} />}
+                  <span
+                    style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                    title={a.paper_id ? `In your collection as "${a.paper_title}" — the assistant can read inside it` : a.filename}
+                  >
+                    {a.filename}
+                  </span>
+                  {a.paper_id && (
+                    <span style={{ fontSize: 9.5, color: "var(--ok)", fontFamily: "var(--font-mono)", letterSpacing: ".02em" }}>
+                      in library
+                    </span>
+                  )}
+                  <button onClick={() => removeAttachment(a.attachment_id)} className="hover:opacity-80">
+                    <X size={10} style={{ color: "var(--ink-3)" }} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {uploading && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6, fontSize: 11, color: "var(--ink-3)" }}>
+              <Loader2 size={12} className="animate-spin" /> Uploading attachment…
+            </div>
+          )}
+          {uploadErrors.length > 0 && (
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 6, marginBottom: 6, fontSize: 11, color: "var(--err)" }}>
+              <span style={{ flex: 1 }}>Couldn&apos;t attach: {uploadErrors.join("; ")}</span>
+              <button onClick={() => setUploadErrors([])} className="hover:opacity-80" aria-label="Dismiss upload errors">
+                <X size={10} style={{ color: "var(--ink-3)" }} />
+              </button>
+            </div>
+          )}
           <div style={{
             background: "var(--paper)", border: "1px solid var(--rule)", borderRadius: 12,
             transition: "border-color .15s, box-shadow .15s",
           }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg,.webp"
+              multiple
+              onChange={handleFileUpload}
+              style={{ display: "none" }}
+            />
             <textarea
               ref={inputRef}
               value={input}
@@ -1417,6 +1513,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                             value={effort}
                             onChange={setEffort}
                             options={[
+                              { v: "min", label: "Min" },
                               { v: "medium", label: "Medium" },
                               { v: "max", label: "Max" },
                             ]}
@@ -1426,7 +1523,9 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                           <Telescope size={11} style={{ color: "var(--accent)", flexShrink: 0 }} />
                           {effort === "max"
                             ? "Reads inside the papers — method, results and numbers, not just abstracts. Slower on first read of each paper."
-                            : "Sequential search over abstracts (default). Reads inside a paper once it's already been indexed."}
+                            : effort === "min"
+                              ? "Plain chat — no search, no collection, no citations. Answers from the model's knowledge only."
+                              : "Sequential search over abstracts (default). Reads inside a paper once it's already been indexed."}
                         </div>
                       </ConfigSection>
                     </div>
@@ -1438,6 +1537,15 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                   onChange={setInput}
                   disabled={isResearchProcessing || !canUseAI}
                 />
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading || isResearchProcessing || !canUseAI || attachments.length >= MAX_CHAT_ATTACHMENTS}
+                  title={attachments.length >= MAX_CHAT_ATTACHMENTS ? `Up to ${MAX_CHAT_ATTACHMENTS} files per message` : "Attach PDFs or images"}
+                  className="hover:opacity-80"
+                  style={{ ...footerBtnStyle, opacity: uploading || attachments.length >= MAX_CHAT_ATTACHMENTS ? 0.5 : 1 }}
+                >
+                  <Paperclip size={12} style={{ color: "var(--accent)" }} />
+                </button>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 {isResearchProcessing ? (

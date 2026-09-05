@@ -5,6 +5,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
 import { CHAT_SSE } from "@/lib/features";
 import { useReviewChatStream, sendReviewMessageSSE, flushReviewStream } from "@/hooks/useChatStream";
+import type { ChatAttachment } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
@@ -153,7 +154,7 @@ export function useReviewChat() {
     if (!CHAT_SSE && currentProjectId) ensureWs();
   }, [currentProjectId, ensureWs]);
 
-  const sendMessage = useCallback((content: string) => {
+  const sendMessage = useCallback((content: string, attachments?: ChatAttachment[]) => {
     if (!content.trim() || !reviewId) return;
 
     // Add user message to local state immediately
@@ -169,7 +170,7 @@ export function useReviewChat() {
       // Hybrid path: start the run over HTTP; the open kind=review SSE stream
       // delivers review_chat_thinking/delta/response.
       const pid = useEditorStore.getState().currentProjectId;
-      if (pid) sendReviewMessageSSE(pid, reviewId, content);
+      if (pid) sendReviewMessageSSE(pid, reviewId, content, attachments);
       return;
     }
 
@@ -177,6 +178,9 @@ export function useReviewChat() {
       type: "review_chat_message",
       review_id: reviewId,
       content,
+      // Per-message file uploads — the pendingRef queue below carries them for
+      // free since it queues the serialized payload.
+      ...(attachments?.length ? { attachments } : {}),
     });
 
     const ws = ensureWs();

@@ -18,7 +18,7 @@ import {
   saveSnapshot,
   type ChatRunContext,
 } from "@/lib/api";
-import type { ChatMessageData } from "@/lib/types";
+import type { ChatAttachment, ChatMessageData } from "@/lib/types";
 
 /**
  * Writing-mode AI chat over HTTP+SSE (hybrid Phase 2; gated by CHAT_SSE).
@@ -578,6 +578,7 @@ export async function sendResearchMessageSSE(
   content: string,
   paperIds?: string[] | null,
   conversationId?: string | null,
+  attachments?: ChatAttachment[],
 ): Promise<void> {
   const store = useEditorStore.getState();
   const history = store.researchChatMessages
@@ -594,6 +595,7 @@ export async function sendResearchMessageSSE(
       effort: store.researchEffort,
       chat_history: history.length > 0 ? JSON.stringify(history) : undefined,
       conversation_id: conversationId ?? null,
+      attachments: attachments?.length ? attachments : undefined,
     });
   } catch {
     store.setResearchProcessing(false);
@@ -620,9 +622,9 @@ export const answerFromCollectionSSE = (projectId: string, model?: string, conve
 };
 
 /** Send a review-chat message over HTTP+SSE. */
-export async function sendReviewMessageSSE(projectId: string, reviewId: string, content: string): Promise<void> {
+export async function sendReviewMessageSSE(projectId: string, reviewId: string, content: string, attachments?: ChatAttachment[]): Promise<void> {
   try {
-    await postReviewRun(projectId, reviewId, content);
+    await postReviewRun(projectId, reviewId, content, attachments?.length ? attachments : undefined);
   } catch {
     const store = useEditorStore.getState();
     store.setReviewChatProcessing(false);

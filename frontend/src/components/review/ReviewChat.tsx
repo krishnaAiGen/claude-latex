@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useMemo, useCallback, useEffect, memo, type ComponentProps } from "react";
-import { Send, Plus, Clock, Square, Copy, FileCode, Sparkles } from "lucide-react";
+import { Send, Plus, Clock, Square, Copy, FileCode, Sparkles, Paperclip, FileText, Image as ImageIcon, Loader2, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -13,6 +13,8 @@ import { preprocessLatex } from "@/lib/preprocessLatex";
 import { useThrottledValue } from "@/hooks/useThrottledValue";
 import FeedbackButtons from "@/components/FeedbackButtons";
 import VoiceInputButton from "@/components/chat/VoiceInputButton";
+import { uploadChatAttachment, MAX_CHAT_ATTACHMENTS } from "@/lib/api";
+import type { ChatAttachment } from "@/lib/types";
 
 interface ChatMsg {
   id: number;
@@ -264,6 +266,12 @@ export default function ReviewChat() {
   const resizingRef = useRef(false);
 
   const [input, setInput] = useState("");
+  // Per-message file uploads — pre-send chips only, cleared on send (parity
+  // with writing/research chat).
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadErrors, setUploadErrors] = useState<string[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [mention, setMention] = useState<MentionState | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -325,12 +333,48 @@ export default function ReviewChat() {
     setTimeout(() => inputRef.current?.focus(), 0);
   }, [input]);
 
+  // Same capped, sequential multi-file upload as writing chat's paperclip —
+  // one bad file never aborts the rest; chips appear as each upload lands.
+  const handleFileUpload = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    const pid = useEditorStore.getState().currentProjectId;
+    if (!files.length || !pid) return;
+    setUploadErrors([]);
+    const room = Math.max(0, MAX_CHAT_ATTACHMENTS - attachments.length);
+    const toUpload = files.slice(0, room);
+    const errors: string[] = files.slice(room).map(
+      (f) => `${f.name}: limit of ${MAX_CHAT_ATTACHMENTS} files per message`,
+    );
+    setUploading(true);
+    try {
+      for (const file of toUpload) {
+        try {
+          const result = await uploadChatAttachment(pid, file);
+          setAttachments((prev) => [...prev, result]);
+        } catch (err) {
+          console.error("Failed to upload attachment:", err);
+          errors.push(`${file.name}: ${err instanceof Error ? err.message : "upload failed"}`);
+        }
+      }
+    } finally {
+      setUploading(false);
+      setUploadErrors(errors);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }, [attachments.length]);
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((a) => a.attachment_id !== id));
+  }, []);
+
   const send = useCallback(() => {
-    if (!input.trim() || isAgentProcessing) return;
-    sendReviewMessage(input);
+    if (!input.trim() || isAgentProcessing || uploading) return;
+    sendReviewMessage(input, attachments.length ? attachments : undefined);
     setInput("");
+    setAttachments([]);
+    setUploadErrors([]);
     setMention(null);
-  }, [input, isAgentProcessing, sendReviewMessage]);
+  }, [input, isAgentProcessing, uploading, attachments, sendReviewMessage]);
 
   return (
     <aside style={{ display: "flex", flexDirection: "row", minWidth: 0, background: "var(--bg)", height: "100%", width: panelWidth }}>
@@ -495,7 +539,52 @@ export default function ReviewChat() {
           </div>
         )}
 
+        {/* Attachment previews — pre-send only */}
+        {attachments.length > 0 && (
+          <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+            {attachments.map((a) => (
+              <div
+                key={a.attachment_id}
+                className="flex items-center gap-1.5 px-2 py-1 rounded text-xs border"
+                style={{
+                  backgroundColor: "var(--bg-3)",
+                  borderColor: a.file_type === "pdf" ? "var(--accent-3)" : "var(--accent-2)",
+                  color: "var(--ink-2)",
+                }}
+              >
+                {a.file_type === "pdf" ? <FileText size={11} style={{ color: "var(--accent-3)" }} /> : <ImageIcon size={11} style={{ color: "var(--accent-2)" }} />}
+                <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={a.filename}>
+                  {a.filename}
+                </span>
+                <button onClick={() => removeAttachment(a.attachment_id)} className="hover:opacity-80">
+                  <X size={10} style={{ color: "var(--ink-3)" }} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {uploading && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6, fontSize: 11, color: "var(--ink-3)" }}>
+            <Loader2 size={12} className="animate-spin" /> Uploading attachment…
+          </div>
+        )}
+        {uploadErrors.length > 0 && (
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 6, marginBottom: 6, fontSize: 11, color: "var(--err)" }}>
+            <span style={{ flex: 1 }}>Couldn&apos;t attach: {uploadErrors.join("; ")}</span>
+            <button onClick={() => setUploadErrors([])} className="hover:opacity-80" aria-label="Dismiss upload errors">
+              <X size={10} style={{ color: "var(--ink-3)" }} />
+            </button>
+          </div>
+        )}
         <div style={{ position: "relative" }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.png,.jpg,.jpeg,.webp"
+            multiple
+            onChange={handleFileUpload}
+            style={{ display: "none" }}
+          />
           <textarea
             ref={inputRef}
             value={input}
@@ -548,6 +637,19 @@ export default function ReviewChat() {
               onChange={setInput}
               disabled={isAgentProcessing}
             />
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading || isAgentProcessing || attachments.length >= MAX_CHAT_ATTACHMENTS}
+              title={attachments.length >= MAX_CHAT_ATTACHMENTS ? `Up to ${MAX_CHAT_ATTACHMENTS} files per message` : "Attach PDFs or images"}
+              style={{
+                appearance: "none", background: "none", border: "none", cursor: "pointer",
+                padding: 2, display: "flex", color: "var(--ink-3)",
+                opacity: uploading || attachments.length >= MAX_CHAT_ATTACHMENTS ? 0.5 : 1,
+              }}
+              className="hover:opacity-80"
+            >
+              <Paperclip size={13} style={{ color: "var(--accent-3)" }} />
+            </button>
             <span>
               Mentions:{" "}
               <span className="kbd">@F</span>{" "}
