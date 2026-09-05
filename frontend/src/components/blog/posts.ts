@@ -16,4 +16,12 @@ export const POSTS: BlogPostMeta[] = [
     readTime: "7 min read",
     tag: "Benchmarks",
   },
+  {
+    slug: "counting-active-researchers",
+    title: "How Many Researchers Are Actively Publishing? Counting Them with the OpenAlex API",
+    dateLabel: "September 5, 2026",
+    excerpt: "OpenAlex has 127 million author profiles, but no way to ask “who published in the last decade?” directly. With per-year counts, random sampling, and a little inclusion–exclusion, we counted the world's active researchers — and computer scientists — anyway.",
+    readTime: "6 min read",
+    tag: "Data",
+  },
 ];
