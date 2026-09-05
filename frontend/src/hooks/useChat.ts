@@ -6,7 +6,7 @@ import { useWebSocketContext } from "@/components/WebSocketProvider";
 import { fetchChatMessages, saveChatMessage } from "@/lib/api";
 import { CHAT_SSE } from "@/lib/features";
 import { useChatStream, sendChatMessageSSE, stopChatSSE } from "@/hooks/useChatStream";
-import type { ChatMessageData } from "@/lib/types";
+import type { ChatAttachment, ChatMessageData } from "@/lib/types";
 
 export function useChat() {
   const {
@@ -57,7 +57,7 @@ export function useChat() {
         selection_context?: string;
         comment_line?: number;
         comment_text?: string;
-        attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
+        attachments?: ChatAttachment[];
         collection_refs?: { token: string; project_id: string; paper_id?: string }[];
       },
     ) => {

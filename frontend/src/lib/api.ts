@@ -9,6 +9,7 @@ import type {
   ProjectMember, Comment, MemberDraft,
   ReviewConfig, ReviewFinding, ReviewStrength, DimensionScore, MetaRecommendation, BenchmarkPaper,
   VenueSearchResult, Skill, PaperGraphResponse, AnswerSource, ResearchConversationData,
+  ChatAttachment,
 } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -68,7 +69,7 @@ export interface ChatRunContext {
   comment_line?: number;
   comment_text?: string;
   active_file_path?: string | null;
-  attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
+  attachments?: ChatAttachment[];
   // AI Paraphraser Mode 2 (auto-paraphrase generated text). Omitted → disabled.
   paraphrase?: { enabled: boolean; params: { intensity: string; register: string; reading_level: string; preserve_terms: boolean } };
 }
@@ -128,7 +129,7 @@ export async function postChatStop(projectId: string): Promise<void> {
 /** Start a research-chat run over HTTP+SSE (events arrive on the open kind=research stream). */
 export async function postResearchRun(
   projectId: string,
-  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; paper_ids?: string[]; chat_history?: string | null; data_source?: "papers" | "patent"; effort?: "min" | "medium" | "max"; conversation_id?: string | null },
+  body: { content: string; model?: string | null; editor_content?: string | null; paper_id?: string | null; paper_ids?: string[]; chat_history?: string | null; data_source?: "papers" | "patent"; effort?: "min" | "medium" | "max"; conversation_id?: string | null; attachments?: ChatAttachment[] },
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/research/chat/run`, {
     method: "POST",
@@ -176,11 +177,11 @@ export async function postResearchAnswerFromCollection(
 }
 
 /** Start a review-chat run over HTTP+SSE (events arrive on the open kind=review stream). */
-export async function postReviewRun(projectId: string, reviewId: string, content: string): Promise<void> {
+export async function postReviewRun(projectId: string, reviewId: string, content: string, attachments?: ChatAttachment[]): Promise<void> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/review/chat/run`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ review_id: reviewId, content }),
+    body: JSON.stringify({ review_id: reviewId, content, attachments }),
   });
   check401(res);
   await check402(res);
@@ -971,13 +972,7 @@ export async function searchVenues(area: string, type?: string, q?: string, limi
 
 // ─── Chat Attachment Upload API ──────────────────────────────────────────────
 
-export async function uploadChatAttachment(projectId: string, file: File): Promise<{
-  attachment_id: string;
-  filename: string;
-  file_type: "pdf" | "image";
-  content: string;
-  size_bytes: number;
-}> {
+export async function uploadChatAttachment(projectId: string, file: File): Promise<ChatAttachment> {
   const formData = new FormData();
   formData.append("file", file);
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/attachment`, {
@@ -991,6 +986,31 @@ export async function uploadChatAttachment(projectId: string, file: File): Promi
     throw new Error(err.detail || "Failed to upload attachment");
   }
   return res.json();
+}
+
+// Per-message file cap, shared by every chat's paperclip. Each attachment's
+// full content is echoed back on EVERY subsequent turn until cleared, so N
+// files multiply the request body — keep N small.
+export const MAX_CHAT_ATTACHMENTS = 5;
+
+/** Upload several files sequentially (each triggers PDF extraction + S3 + a
+ *  background embed job server-side — parallel uploads would multiply that
+ *  load). One bad file never aborts the rest: failures are returned alongside
+ *  the successes so the caller can surface them. */
+export async function uploadChatAttachments(
+  projectId: string,
+  files: File[],
+): Promise<{ ok: ChatAttachment[]; failed: { name: string; error: string }[] }> {
+  const ok: ChatAttachment[] = [];
+  const failed: { name: string; error: string }[] = [];
+  for (const file of files) {
+    try {
+      ok.push(await uploadChatAttachment(projectId, file));
+    } catch (e) {
+      failed.push({ name: file.name, error: e instanceof Error ? e.message : "Upload failed" });
+    }
+  }
+  return { ok, failed };
 }
 
 // ─── Onboarding API ─────────────────────────────────────────────────────────

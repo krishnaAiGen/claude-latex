@@ -1569,6 +1569,12 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
         # Notify client that we're processing
         await ws.send_text(json.dumps({"type": "review_chat_thinking"}))
 
+        # Retrieval pass over PDF attachments, same as writing chat (ws.py:1111).
+        # budget_key=None deliberately: review has no reset_turn_budget hook, so a
+        # real key would accumulate spend across turns forever; None still gets
+        # the bounded per-call default.
+        prepared_attachments = await prepare_attachments(data.get("attachments"), content, budget_key=None)
+
         # Load review from DB
         async with AsyncSessionLocal() as db:
             review = await db.get(Review, review_id)
@@ -1640,6 +1646,7 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
             review_summary=review_summary,
             history=history,
             on_token=on_token,
+            attachments=prepared_attachments,
         )
 
         # Save assistant response
@@ -1733,6 +1740,13 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
 
     conversation_id = await _resolve_research_conversation(project_id, data.get("conversation_id"), user_id)
 
+    # Retrieval pass over PDF attachments, same as writing chat (ws.py:1111).
+    # budget_key=None deliberately: run_research_agent resets its OWN turn budget
+    # key (conversation-scoped _rk) after this point, so charging project_id here
+    # would poke the writing-mode key instead; None still gets the bounded
+    # per-call default.
+    prepared_attachments = await prepare_attachments(data.get("attachments"), content, budget_key=None)
+
     await _spawn_research_task(
         ws, user_id, project_id,
         runner=lambda: run_research_agent(
@@ -1755,6 +1769,9 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             can_generate_images=entitlements.has_feature(caller_plan, "image_generation"),
             # /papers/ selection — scopes the run and seeds the opening message.
             paper_ids=paper_ids,
+            # Per-message file uploads (retrieval-prepared above) — injected into
+            # the prompt on every effort tier, including min.
+            attachments=prepared_attachments,
         ),
         log_label=f"Query: {content[:100]}",
         conversation_id=conversation_id,

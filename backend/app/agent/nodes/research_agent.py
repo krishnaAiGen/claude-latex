@@ -34,6 +34,7 @@ from app.services.paper_search import (
     enrich_with_abstracts_oa_first,
     _merge_dedup_papers,
 )
+from app.agent.attachments import format_attachment_blocks, image_content_parts
 from app.agent.research_logger import ResearchLogger
 from app.agent.nodes.research_synthesis import (
     HYBRID_MODEL_ID,
@@ -2464,10 +2465,14 @@ async def _stream_synthesis(
     rlog,
     *,
     bill_source: str = "research_agent",
+    image_parts: list[dict] | None = None,
 ) -> str:
     """One tool-less streaming completion against ``model_name``. Streams tokens to
     the ws (agent_message_delta) and bills the output. Returns the full text. Used
     by the compiler's single-model synthesis (hybrid uses synthesize_with_v4_flash).
+
+    ``image_parts``: multimodal image_url parts from attached images. The caller
+    is responsible for having picked a vision-capable ``model_name``.
     """
     from app.services.openrouter_extras import openrouter_extra_body
     from app.services.usage_tracker import track_llm_response
@@ -2481,12 +2486,16 @@ async def _stream_synthesis(
         max_tokens=settings.research_max_tokens,
         **llm_kwargs,
     )
+    if image_parts:
+        human_msg = HumanMessage(content=[{"type": "text", "text": user_content}, *image_parts])
+    else:
+        human_msg = HumanMessage(content=user_content)
     final_text = ""
     final_msg = None
     accumulated_chunk = None
     try:
         async for event in llm.astream_events(
-            [SystemMessage(content=system_content), HumanMessage(content=user_content)],
+            [SystemMessage(content=system_content), human_msg],
             version="v2",
         ):
             kind = event.get("event")
@@ -2812,10 +2821,16 @@ async def _run_research_compiler(
     editor_content: str | None,
     ws,
     rlog: ResearchLogger,
+    att_blocks: list[str] | None = None,
+    att_images: list[dict] | None = None,
 ) -> dict:
     """LLMCompiler-style path: plan (already in spec) → parallel execute →
     bounded join/replan → one synthesis call. Replaces the sequential ReAct loop
     when ``research_compiler_enabled`` and a usable ``search_plan`` exist.
+
+    ``att_blocks`` / ``att_images``: per-message attachment prompt blocks and
+    multimodal image parts, precomputed in run_research_agent. Images imply the
+    caller already swapped to the vision model and disabled hybrid.
     """
     # Per-task cap does the real limiting; `ceiling` is only a high SILENT safety
     # stop (no pause card). Stage-2 selection trims the collection at the end, so
@@ -2905,6 +2920,8 @@ async def _run_research_compiler(
     )
     if editor_content:
         synth_user += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
+    for _att_block in att_blocks or []:
+        synth_user += f"\n\n{_att_block}"
 
     rlog.log_phase(
         "synthesis", SYNTH_MODEL if is_hybrid else model_name,
@@ -2919,10 +2936,12 @@ async def _run_research_compiler(
         "var(--accent-2)",
     )
     if is_hybrid:
+        # att_images can't reach here — an image attachment force-disables hybrid.
         final_content = await synthesize_with_v4_flash(user_content=synth_user, ws=ws, rlog=rlog)
     else:
         final_content = await _stream_synthesis(
             model_name, SYNTHESIS_SYSTEM_PROMPT, synth_user, ws, rlog,
+            image_parts=att_images,
         )
 
     rlog.log_final(len(final_content), 0, len(plan), replans + 1)
@@ -2950,6 +2969,7 @@ async def run_research_agent(
     effort: str | None = None,
     can_generate_images: bool = False,
     paper_ids: list[str] | None = None,
+    attachments: list[dict] | None = None,
 ) -> dict:
     """Run the unified research agent and return response.
 
@@ -2970,6 +2990,12 @@ async def run_research_agent(
     (entitlements "image_generation"). Resolved at the transport, since this
     function has no user row. False → the tool is never bound and the prompt
     never mentions it.
+
+    ``attachments``: per-message file uploads (writing-chat wire shape, already
+    retrieval-prepared by the transport). Their blocks are appended to the
+    opening message on EVERY tier — min included, where they are the only
+    context besides the conversation. An image attachment forces the vision
+    model and disables hybrid (Phase B's DeepSeek writer rejects image input).
 
     ``effort``: "min" | "medium" | "max". "min" is plain chat: no loop, no tools,
     no collection — one streamed completion from model knowledge alone (paper_ids
@@ -3010,6 +3036,17 @@ async def run_research_agent(
     model_name = model or settings.research_tool_model
     is_hybrid = (model_name == HYBRID_MODEL_ID)
 
+    # Per-message attachments, one switch for every path below. An image forces
+    # the vision model and disables hybrid: hybrid's Phase-B writer (DeepSeek)
+    # rejects image input, so the turn silently becomes a single-model Gemini
+    # turn — billed under the real Gemini id. Same trade editor_agent makes
+    # (editor_agent.py vision-model swap). PDF-only attachments change nothing.
+    att_blocks = format_attachment_blocks(attachments, flavor="chat")
+    att_images = image_content_parts(attachments or [])
+    if att_images:
+        model_name = settings.vision_model
+        is_hybrid = False
+
     # Min effort: plain chat. One tool-less streamed completion, then out — the
     # collection SELECT, planner spec, and ReAct loop below are all skipped. Placed
     # here (inside run_research_agent, not the transport) so quota, cancel, stream
@@ -3028,6 +3065,8 @@ async def run_research_agent(
         if editor_content:
             user_content += f"Current editor content:\n```\n{editor_content[:4000]}\n```\n\n"
         user_content += f"User question: {user_instruction}"
+        for block in att_blocks:
+            user_content += f"\n\n{block}"
 
         ws = None
         try:
@@ -3045,6 +3084,7 @@ async def run_research_agent(
             final_text = await _stream_synthesis(
                 min_model, MIN_CHAT_SYSTEM_PROMPT, user_content, ws, rlog,
                 bill_source="research_agent_min",
+                image_parts=att_images,
             )
         finally:
             rlog.log_final(len(final_text or ""), 0, 0, 1)
@@ -3149,6 +3189,10 @@ async def run_research_agent(
 
     if editor_content:
         user_content += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
+
+    # Per-message attachments — retrieved passages (or trimmed text) + guidance.
+    for _att_block in att_blocks:
+        user_content += f"\n\n{_att_block}"
 
     # Prepend conversation history so agent understands follow-up messages
     if chat_history:
@@ -3320,12 +3364,19 @@ async def run_research_agent(
             model_name=model_name, is_hybrid=is_hybrid, spec=spec,
             existing_block=existing_block,
             chat_history=chat_history, editor_content=editor_content, ws=ws, rlog=rlog,
+            att_blocks=att_blocks, att_images=att_images,
         )
 
     messages = []
+    # Attached images ride as multimodal parts on the opening message; the
+    # vision-model swap above guarantees the loop model can read them.
+    if att_images:
+        _opening_msg = HumanMessage(content=[{"type": "text", "text": user_content}, *att_images])
+    else:
+        _opening_msg = HumanMessage(content=user_content)
     try:
         async for event in react_agent.astream_events(
-            {"messages": [HumanMessage(content=user_content)]},
+            {"messages": [_opening_msg]},
             config=agent_config,
             version="v2",
         ):
@@ -3597,6 +3648,9 @@ async def run_research_agent(
         )
         if editor_content:
             synth_user += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"
+        # Per-message PDF attachments (images can't reach hybrid — they disable it).
+        for _att_block in att_blocks:
+            synth_user += f"\n\n{_att_block}"
 
         rlog.log_phase(
             "synthesis", SYNTH_MODEL,

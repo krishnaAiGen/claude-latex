@@ -269,6 +269,25 @@ export interface GeneratedFigure {
   caption?: string;
 }
 
+// A per-message file upload, exactly as returned by POST .../chat/attachment.
+// The FULL object (including the extracted text / base64 data URL in `content`)
+// is echoed back in the run body of whichever chat sends it — writing, research
+// or review. `paper_id`/`paper_title` are present when a PDF was ingested into
+// the project's paper collection (enables retrieval + deep_read server-side).
+export interface ChatAttachment {
+  attachment_id: string;
+  filename: string;
+  file_type: "pdf" | "image";
+  content: string;
+  size_bytes?: number;
+  s3_key?: string;
+  // Set when an attached PDF joined the project's collection. The agent then
+  // reads it with deep_read instead of receiving the whole document inline, so
+  // this doubles as the "readable in depth" flag for the chip.
+  paper_id?: string | null;
+  paper_title?: string | null;
+}
+
 export interface ChatMessageData {
   id: string;
   role: "user" | "assistant";

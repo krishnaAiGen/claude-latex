@@ -68,11 +68,12 @@ def patched(monkeypatch):
     it must not (DB, ReAct loop)."""
     calls: dict = {}
 
-    async def fake_stream(model_name, system_content, user_content, ws, rlog, *, bill_source="research_agent"):
+    async def fake_stream(model_name, system_content, user_content, ws, rlog, *, bill_source="research_agent", image_parts=None):
         calls["model"] = model_name
         calls["system"] = system_content
         calls["user"] = user_content
         calls["bill_source"] = bill_source
+        calls["image_parts"] = image_parts
         return "a knowledge-only answer"
 
     async def fake_status(*a, **k):
@@ -128,3 +129,35 @@ class TestResearchMinBranch:
         with pytest.raises(_DBTouched):
             await ra.run_research_agent("p1", "q", model="m", effort=effort)
         assert "system" not in patched  # _stream_synthesis never called
+
+
+class TestMinAttachments:
+    """Attachments at min effort — user-provided context, like uploading a file
+    to claude.ai chat. PDFs inject text blocks; images swap to the vision model."""
+
+    async def test_pdf_attachment_text_reaches_the_prompt(self, patched):
+        result = await ra.run_research_agent(
+            "p1", "summarize this paper", model="m", effort="min",
+            attachments=[{"file_type": "pdf", "filename": "paper.pdf", "content": "novel findings about transformers"}],
+        )
+        assert "novel findings about transformers" in patched["user"]
+        assert "Attached PDF (paper.pdf)" in patched["user"]
+        # Chat-flavored guidance, not the writing-mode one (no bibkey/slides talk).
+        assert "bibkey" not in patched["user"]
+        assert result["citations"] == []
+
+    async def test_image_attachment_swaps_to_vision_model(self, patched):
+        from app.config import settings
+        await ra.run_research_agent(
+            "p1", "what is in this figure", model="deepseek/deepseek-v4-flash-0731", effort="min",
+            attachments=[{"file_type": "image", "filename": "fig.png", "content": "data:image/png;base64,abc"}],
+        )
+        assert patched["model"] == settings.vision_model
+        assert patched["image_parts"] == [{"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}]
+
+    async def test_no_attachments_prompt_unchanged(self, patched):
+        """Regression pin: an attachment-free min turn must produce the exact
+        prompt shape it did before attachments existed."""
+        await ra.run_research_agent("p1", "just a question", model="m", effort="min")
+        assert patched["user"] == "User question: just a question"
+        assert patched["image_parts"] == []

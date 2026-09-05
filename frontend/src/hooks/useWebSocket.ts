@@ -7,7 +7,7 @@ import { saveChatMessage, getPdfUrl, saveSnapshot } from "@/lib/api";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 import { kindForTag, type CollabKind } from "@/lib/yjs-provider";
 import { CHAT_SSE } from "@/lib/features";
-import type { WSMessage, ChatMessageData } from "@/lib/types";
+import type { WSMessage, ChatAttachment, ChatMessageData } from "@/lib/types";
 import * as Y from "yjs";
 
 // Module-level handle to the live WebSocket. The collab provider reads it on
@@ -806,7 +806,7 @@ export function useWebSocket() {
         selection_context?: string;
         comment_line?: number;
         comment_text?: string;
-        attachments?: { attachment_id: string; filename: string; file_type: string; content: string }[];
+        attachments?: ChatAttachment[];
         // /research/... mentions: separated from the per-turn `context` because the backend
         // resolves them against the DB at the top level of the chat_message payload.
         collection_refs?: { token: string; project_id: string; paper_id?: string }[];
@@ -907,17 +907,19 @@ export function useWebSocket() {
   }, [connect, currentProjectId]);
 
   const sendResearchMessage = useCallback(
-    (content: string, model?: string, editorContent?: string, paperIds?: string[], conversationId?: string | null) => {
+    (content: string, model?: string, editorContent?: string, paperIds?: string[], conversationId?: string | null, attachments?: ChatAttachment[]) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
       const payload: Record<string, unknown> = {
         type: "research_chat_message",
         content,
         model: model || useEditorStore.getState().selectedModel,
         data_source: useEditorStore.getState().researchDataSource,
-        // "medium" | "max" — "max" force-binds deep_read.
+        // "min" (pure chat) | "medium" | "max" — "max" force-binds deep_read.
         effort: useEditorStore.getState().researchEffort,
       };
       if (editorContent) payload.editor_content = editorContent;
+      // Per-message file uploads — full objects, same shape writing chat sends.
+      if (attachments?.length) payload.attachments = attachments;
       // /papers/ selection: scopes the run to these papers and seeds their passages
       // into the agent's first message.
       if (paperIds?.length) payload.paper_ids = paperIds;
