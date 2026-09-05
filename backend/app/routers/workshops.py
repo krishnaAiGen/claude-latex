@@ -214,19 +214,27 @@ def _symbol(currency: str) -> str:
     return "₹" if currency == "INR" else "$"
 
 
+# Sessions run 2–3 PM IST on every batch day. Shown wherever batch dates are
+# (summary, confirmation, emails); the frontend picker repeats it, so keep the
+# two in sync (BATCH_TIME in frontend/src/app/workshop/[code]/page.tsx).
+BATCH_TIME = "2–3 PM IST"
+
+
 def _batch_dates(batch) -> str | None:
-    """"1–3 September 2026" / "13 September – 2 October 2026". Collapses the
-    month and year when both ends share them, which is the common case."""
+    """"1–3 September 2026, 2–3 PM IST" / "13 September – 2 October 2026, …".
+    Collapses the month and year when both ends share them, the common case."""
     if batch is None or batch.starts_on is None:
         return None
     start, end = batch.starts_on, batch.ends_on
     if end is None or end == start:
-        return start.strftime("%-d %B %Y")
-    if (start.year, start.month) == (end.year, end.month):
-        return f"{start.strftime('%-d')}–{end.strftime('%-d %B %Y')}"
-    if start.year == end.year:
-        return f"{start.strftime('%-d %B')} – {end.strftime('%-d %B %Y')}"
-    return f"{start.strftime('%-d %B %Y')} – {end.strftime('%-d %B %Y')}"
+        dates = start.strftime("%-d %B %Y")
+    elif (start.year, start.month) == (end.year, end.month):
+        dates = f"{start.strftime('%-d')}–{end.strftime('%-d %B %Y')}"
+    elif start.year == end.year:
+        dates = f"{start.strftime('%-d %B')} – {end.strftime('%-d %B %Y')}"
+    else:
+        dates = f"{start.strftime('%-d %B %Y')} – {end.strftime('%-d %B %Y')}"
+    return f"{dates}, {BATCH_TIME}"
 
 
 def _is_ours(entity: dict) -> bool:
