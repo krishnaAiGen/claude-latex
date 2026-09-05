@@ -93,18 +93,26 @@ function toPayload(p: FormPerson): WorkshopParticipantInput {
   };
 }
 
+// Sessions run 2–3 PM IST on every batch day. Kept in sync with BATCH_TIME in
+// backend/app/routers/workshops.py, which stamps the same time onto the
+// checkout summary and confirmation emails.
+const BATCH_TIME = "2–3 PM IST";
+
 function formatBatchDates(b: { starts_on: string | null; ends_on: string | null }): string {
   if (!b.starts_on) return "Dates to be announced";
   const fmt = (iso: string, opts: Intl.DateTimeFormatOptions) =>
     new Date(iso + "T00:00:00").toLocaleDateString("en-GB", opts);
+  let dates: string;
   if (!b.ends_on || b.ends_on === b.starts_on) {
-    return fmt(b.starts_on, { day: "numeric", month: "long", year: "numeric" });
+    dates = fmt(b.starts_on, { day: "numeric", month: "long", year: "numeric" });
+  } else {
+    const sameMonth = b.starts_on.slice(0, 7) === b.ends_on.slice(0, 7);
+    // "1–3 September 2026" when both ends share a month; otherwise spell both out.
+    dates = sameMonth
+      ? `${fmt(b.starts_on, { day: "numeric" })}–${fmt(b.ends_on, { day: "numeric", month: "long", year: "numeric" })}`
+      : `${fmt(b.starts_on, { day: "numeric", month: "long" })} – ${fmt(b.ends_on, { day: "numeric", month: "long", year: "numeric" })}`;
   }
-  const sameMonth = b.starts_on.slice(0, 7) === b.ends_on.slice(0, 7);
-  // "1–3 September 2026" when both ends share a month; otherwise spell both out.
-  return sameMonth
-    ? `${fmt(b.starts_on, { day: "numeric" })}–${fmt(b.ends_on, { day: "numeric", month: "long", year: "numeric" })}`
-    : `${fmt(b.starts_on, { day: "numeric", month: "long" })} – ${fmt(b.ends_on, { day: "numeric", month: "long", year: "numeric" })}`;
+  return `${dates}, ${BATCH_TIME}`;
 }
 
 function money(symbol: string, minorUnits: number): string {
@@ -299,7 +307,8 @@ export default function WorkshopRegistrationPage() {
                   <div>
                     <h2 className="ws-h2">Pick your batch</h2>
                     <p className="ws-muted">
-                      Batches run in order — the next one opens once the current batch is full.
+                      Batches run in order — the next one opens once the current batch fills
+                      or its start date gets close (registration shuts 2 days before a batch starts).
                     </p>
                   </div>
                 </div>
@@ -321,7 +330,13 @@ export default function WorkshopRegistrationPage() {
                         <span className="ws-batch-head">
                           <span className="ws-batch-label">{b.label}</span>
                           <span className={`ws-batch-tag is-${b.status}`}>
-                            {b.status === "open" ? "Open now" : b.status === "full" ? "Full" : "Locked"}
+                            {b.status === "open"
+                              ? "Open now"
+                              : b.status === "full"
+                                ? "Full"
+                                : b.status === "closed"
+                                  ? "Closed"
+                                  : "Locked"}
                           </span>
                         </span>
                         <span className="ws-batch-dates">{formatBatchDates(b)}</span>
@@ -331,6 +346,11 @@ export default function WorkshopRegistrationPage() {
                         {b.status === "locked" && (
                           <span className="ws-batch-meta">
                             Opens when the batch before it fills
+                          </span>
+                        )}
+                        {b.status === "closed" && (
+                          <span className="ws-batch-meta">
+                            Registration closed — starts too soon to join
                           </span>
                         )}
                       </button>

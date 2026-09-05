@@ -22,7 +22,7 @@ import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
 import FigureLightbox from "@/components/research/FigureLightbox";
 import FeedbackButtons from "@/components/FeedbackButtons";
-import { fetchResearchChatHistory, saveResearchChatHistory, getSkills, readFileAsBlobUrl, uploadChatAttachment, MAX_CHAT_ATTACHMENTS } from "@/lib/api";
+import { fetchResearchChatHistory, saveResearchChatHistory, getSkills, setActiveSkill as setActiveSkillApi, readFileAsBlobUrl, uploadChatAttachment, MAX_CHAT_ATTACHMENTS } from "@/lib/api";
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
 import type { AnswerSource, ChatAttachment, ChatMessageData, CitationRef, Skill } from "@/lib/types";
@@ -38,7 +38,7 @@ const PAPERS_SLASH_RE = /(?:^|\s)\/papers\/([^\s]*)$/i;
 const ROOT_SLASH_RE = /(?:^|\s)\/([a-z]*)$/i;
 const ROOT_CMDS: { key: "papers" | "skills"; label: string; desc: string }[] = [
   { key: "papers", label: "/papers/", desc: "Insert a paper from this collection" },
-  { key: "skills", label: "/skills/", desc: "Switch the active writing skill" },
+  { key: "skills", label: "/skills/", desc: "Switch the active research skill" },
 ];
 
 type SlashPicker = { kind: "root" | "papers" | "skills"; query: string };
@@ -459,14 +459,12 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     setLockedPaper,
     setPendingResponseStartedAt,
     wsConnected,
-    activeSkill,
-    applyActiveSkill,
-    refreshActiveSkill,
   } = useEditorStore();
 
-  // Hydrate the account-wide active skill on mount so the chip reflects a selection
-  // made earlier (other tab / previous session). The store dedupes concurrent reads.
-  useEffect(() => { refreshActiveSkill(); }, [refreshActiveSkill]);
+  // The active RESEARCH skill — a separate account-wide pointer from the writing
+  // skill (the two agents must not fight over one slot), so it's held here rather
+  // than in the store's writing-skill plumbing. Hydrated with the catalog below.
+  const [activeResearchSkill, setActiveResearchSkill] = useState<{ id: string; name: string } | null>(null);
   // canUseAI is false for viewers in research mode and for owners whose
   // biller is exhausted / unpaid. We disable the textarea + send button
   // when locked; the backend role gate on `research_chat_message` already
@@ -699,14 +697,27 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const skillsLoaded = useRef(false);
   const configRef = useRef<HTMLDivElement>(null);
 
-  // Load the skill catalog once, lazily, the first time the user reaches for /skills.
+  // Load the RESEARCH skill catalog once. Also hydrates the active-skill chip
+  // from the account-wide pointer, so it's called on mount (below) rather than
+  // only when the user reaches for /skills.
   const ensureSkillsLoaded = useCallback(() => {
     if (skillsLoaded.current) return;
     skillsLoaded.current = true;
-    getSkills()
-      .then((d) => setSkillList([...d.globals, ...d.user]))
+    getSkills("research")
+      .then((d) => {
+        const all = [...d.globals, ...d.user];
+        setSkillList(all);
+        const active = d.active_research_skill_id
+          ? all.find((s) => s.id === d.active_research_skill_id)
+          : null;
+        setActiveResearchSkill(active ? { id: active.id, name: active.name } : null);
+      })
       .catch((err) => { skillsLoaded.current = false; console.warn("getSkills failed:", err); });
   }, []);
+
+  // Hydrate on mount so the chip reflects a selection made earlier
+  // (other tab / previous session).
+  useEffect(() => { ensureSkillsLoaded(); }, [ensureSkillsLoaded]);
 
   // Close the Config popover on an outside click.
   useEffect(() => {
@@ -730,14 +741,14 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   // entry (id "") clears the active skill (mirrors the writing-mode chat).
   const skillOptions = useMemo<Skill[]>(() => {
     if (slashPicker?.kind !== "skills") return [];
-    const off: Skill = { id: "", name: "Off — no skill", description: "Clear the active skill", prompt: "", kind: "user" };
+    const off: Skill = { id: "", name: "Off — no skill", description: "Clear the active research skill", prompt: "", kind: "user" };
     const q = slashPicker.query.trim().toLowerCase();
     const matched = q
       ? skillList.filter((s) => s.name.toLowerCase().includes(q) || (s.description ?? "").toLowerCase().includes(q))
       : skillList;
-    const showOff = !q || "off none clear".includes(q) || !!activeSkill;
+    const showOff = !q || "off none clear".includes(q) || !!activeResearchSkill;
     return showOff ? [off, ...matched] : matched;
-  }, [slashPicker, skillList, activeSkill]);
+  }, [slashPicker, skillList, activeResearchSkill]);
 
   const rootOptions = useMemo(() => {
     if (slashPicker?.kind !== "root") return [];
@@ -760,7 +771,11 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
     setSlashPicker(null);
     setSlashIdx(0);
     const target = skill.id ? { id: skill.id, name: skill.name } : null;
-    applyActiveSkill(target).catch(() => {}); // store records skillError + rolls back on rejection
+    // Optimistic set; roll back to the previous selection if the server rejects.
+    setActiveResearchSkill((prev) => {
+      setActiveSkillApi(target?.id ?? null, "research").catch(() => setActiveResearchSkill(prev));
+      return target;
+    });
     // Only clearing needs a toast — a set skill stays visible as the chip above the composer.
     setSkillNotice(null);
     if (!target) {
@@ -768,14 +783,17 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       setTimeout(() => setSkillNotice(null), 2600);
     }
     setTimeout(() => inputRef.current?.focus(), 0);
-  }, [applyActiveSkill]);
+  }, []);
 
   // Turn the active skill off from the chip's × (same path as picking "Off").
   const clearActiveSkill = useCallback(() => {
-    applyActiveSkill(null).catch(() => {});
+    setActiveResearchSkill((prev) => {
+      setActiveSkillApi(null, "research").catch(() => setActiveResearchSkill(prev));
+      return null;
+    });
     setSkillNotice("Skill cleared");
     setTimeout(() => setSkillNotice(null), 2600);
-  }, [applyActiveSkill]);
+  }, []);
 
   // Root palette selection: rewrite "/…" to "/papers/" or "/skills/" and drill in.
   const pickRoot = useCallback((cmd: "papers" | "skills") => {
@@ -1240,7 +1258,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
               </div>
               {skillOptions.map((s, i) => {
                 const isOff = !s.id;
-                const isActive = !isOff && activeSkill?.id === s.id;
+                const isActive = !isOff && activeResearchSkill?.id === s.id;
                 return (
                   <button
                     key={s.id || "__off__"}
@@ -1291,7 +1309,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
 
           {/* Active skill — persists while the skill is selected (account-wide and
               sticky server-side), so it can't read as "the selection was dropped". */}
-          {activeSkill && (
+          {activeResearchSkill && (
             <div style={{ padding: "4px 8px 0" }}>
               <span style={{
                 display: "inline-flex", alignItems: "center", gap: 5, maxWidth: "100%",
@@ -1302,7 +1320,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
               }}>
                 <Sparkles size={11} style={{ flexShrink: 0 }} />
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  Skill: {activeSkill.name}
+                  Skill: {activeResearchSkill.name}
                 </span>
                 <button
                   onClick={clearActiveSkill}

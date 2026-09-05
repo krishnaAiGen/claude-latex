@@ -314,6 +314,11 @@ def test_client_cannot_supply_an_amount():
 # current one is full; the last is uncapped so registration never dead-ends.
 
 
+# A fixed "today" well before every batch date, so the fill-order tests below
+# exercise capacity logic alone. The date-cutoff tests pick their own days.
+LONG_BEFORE = date(2026, 8, 1)
+
+
 def make_batches(sold=(0, 0, 0, 0)) -> Workshop:
     """A workshop with the seeded 40 / 50 / 60 / uncapped ladder."""
     w = make_workshop()
@@ -331,27 +336,27 @@ def make_batches(sold=(0, 0, 0, 0)) -> Workshop:
 
 
 def test_batch_one_is_open_when_nothing_is_sold():
-    assert resolve_open_batch(make_batches()).label == "Batch 1"
+    assert resolve_open_batch(make_batches(), today=LONG_BEFORE).label == "Batch 1"
 
 
 def test_batch_one_stays_open_until_it_is_completely_full():
     """39 of 40 sold is still open — the rule is 'until full', not 'nearly full'."""
-    assert resolve_open_batch(make_batches(sold=(39, 0, 0, 0))).label == "Batch 1"
+    assert resolve_open_batch(make_batches(sold=(39, 0, 0, 0)), today=LONG_BEFORE).label == "Batch 1"
 
 
 def test_batch_two_opens_exactly_when_batch_one_fills():
-    assert resolve_open_batch(make_batches(sold=(40, 0, 0, 0))).label == "Batch 2"
+    assert resolve_open_batch(make_batches(sold=(40, 0, 0, 0)), today=LONG_BEFORE).label == "Batch 2"
 
 
 def test_batches_unlock_strictly_in_order():
-    assert resolve_open_batch(make_batches(sold=(40, 50, 0, 0))).label == "Batch 3"
-    assert resolve_open_batch(make_batches(sold=(40, 50, 60, 0))).label == "Batch 4"
+    assert resolve_open_batch(make_batches(sold=(40, 50, 0, 0)), today=LONG_BEFORE).label == "Batch 3"
+    assert resolve_open_batch(make_batches(sold=(40, 50, 60, 0)), today=LONG_BEFORE).label == "Batch 4"
 
 
 def test_the_uncapped_batch_never_fills():
     """Batch 4 has no cap, so registration can't dead-end however many join."""
     w = make_batches(sold=(40, 50, 60, 10_000))
-    assert resolve_open_batch(w).label == "Batch 4"
+    assert resolve_open_batch(w, today=LONG_BEFORE).label == "Batch 4"
     assert w.batches[3].is_full is False
     assert w.batches[3].seats_remaining is None
 
@@ -362,11 +367,11 @@ def test_an_overshooting_batch_still_reads_as_full():
     w = make_batches(sold=(41, 0, 0, 0))
     assert w.batches[0].is_full
     assert w.batches[0].seats_remaining == 0     # never negative
-    assert resolve_open_batch(w).label == "Batch 2"
+    assert resolve_open_batch(w, today=LONG_BEFORE).label == "Batch 2"
 
 
 def test_batch_table_marks_exactly_one_batch_open():
-    rows = batch_table(make_batches(sold=(40, 0, 0, 0)))
+    rows = batch_table(make_batches(sold=(40, 0, 0, 0)), today=LONG_BEFORE)
     assert [r["status"] for r in rows] == ["full", "open", "locked", "locked"]
     assert sum(r["status"] == "open" for r in rows) == 1
 
@@ -374,7 +379,7 @@ def test_batch_table_marks_exactly_one_batch_open():
 def test_batch_table_shows_every_batch_with_its_dates():
     """All four are always visible — a visitor should see the whole schedule,
     not just the one they can pick."""
-    rows = batch_table(make_batches())
+    rows = batch_table(make_batches(), today=LONG_BEFORE)
     assert len(rows) == 4
     assert [r["position"] for r in rows] == [1, 2, 3, 4]
     assert rows[0]["starts_on"] == "2026-09-01" and rows[0]["ends_on"] == "2026-09-03"
@@ -392,8 +397,52 @@ def test_batch_selection_is_independent_of_the_price_tier():
     into the standard tier can still be on Batch 1, and vice versa."""
     w = make_batches(sold=(40, 0, 0, 0))
     w.seats_sold = 0
-    assert resolve_open_batch(w).label == "Batch 2"
+    assert resolve_open_batch(w, today=LONG_BEFORE).label == "Batch 2"
     assert resolve_pricing(w, 1).tier == EARLY
+
+
+# ─── Batch date cutoff ────────────────────────────────────────────────────────
+# A batch also closes by date, BATCH_CLOSE_BUFFER_DAYS before it starts:
+# Batch 2 starts 6 Sept, so it is selectable through 4 Sept and closed from the
+# 5th. Resolution skips a date-closed batch exactly as it skips a full one.
+
+
+def test_batch_selectable_through_its_cutoff_day():
+    w = make_batches(sold=(40, 0, 0, 0))   # Batch 2 (starts 6 Sept) is next
+    assert resolve_open_batch(w, today=date(2026, 9, 4)).label == "Batch 2"
+
+
+def test_batch_closes_the_day_after_its_cutoff():
+    w = make_batches(sold=(40, 0, 0, 0))
+    assert resolve_open_batch(w, today=date(2026, 9, 5)).label == "Batch 3"
+
+
+def test_date_closed_batch_is_skipped_even_with_seats_free():
+    """Batch 1 starts 1 Sept; on 31 Aug it's inside the buffer with all 40
+    seats free — the calendar closes it anyway."""
+    assert resolve_open_batch(make_batches(), today=date(2026, 8, 31)).label == "Batch 2"
+
+
+def test_batch_table_marks_date_closed_batches():
+    rows = batch_table(make_batches(), today=date(2026, 9, 5))
+    assert [r["status"] for r in rows] == ["closed", "closed", "open", "locked"]
+
+
+def test_registration_ends_when_the_final_batch_hits_its_cutoff():
+    """Batch 4 starts 20 Sept → cutoff 18 Sept; from the 19th nothing is open,
+    even though the batch is uncapped."""
+    assert resolve_open_batch(make_batches(), today=date(2026, 9, 18)).label == "Batch 4"
+    assert resolve_open_batch(make_batches(), today=date(2026, 9, 19)) is None
+
+
+def test_dateless_batches_never_date_close():
+    """Pre-batch-dates rows (starts_on NULL) only ever close by filling."""
+    w = make_workshop()
+    w.batches = [WorkshopBatch(
+        id=uuid.uuid4(), workshop_id=w.id, position=1, label="Batch 1",
+        capacity=None, seats_sold=0, starts_on=None, ends_on=None,
+    )]
+    assert resolve_open_batch(w, today=date(2099, 1, 1)).label == "Batch 1"
 
 
 # ─── Webhook event filtering ──────────────────────────────────────────────────
@@ -578,14 +627,14 @@ class TestPaymentStateMachine:
             assert w.seats_sold == 0    # a failed payment never consumes seats
 
 
-# ─── Admin registrations endpoint (auth gate) ─────────────────────────────────
+# ─── Registrations endpoint ───────────────────────────────────────────────────
 
 
-class TestAdminRegistrationsAuth:
-    """The registrations list is the one authenticated route in an otherwise
-    public router — losing the admin dependency would leak applicant PII."""
+class TestRegistrationsRoute:
+    """The registrations list is public by design (no admin account needed),
+    like every other route in this router."""
 
-    def test_route_is_gated_by_get_admin_user(self):
+    def test_route_has_no_auth_dependency(self):
         from app.middleware.auth import get_admin_user
 
         route = next(
@@ -593,19 +642,4 @@ class TestAdminRegistrationsAuth:
             if getattr(r, "path", "") == "/workshops/{code}/registrations"
         )
         dep_calls = [d.call for d in route.dependant.dependencies]
-        assert get_admin_user in dep_calls
-
-    async def test_non_admin_is_rejected(self):
-        from fastapi import HTTPException
-
-        from app.middleware.auth import get_admin_user
-
-        with pytest.raises(HTTPException) as exc:
-            await get_admin_user(user={"id": "u1", "is_admin": False})
-        assert exc.value.status_code == 403
-
-    async def test_admin_passes_through(self):
-        from app.middleware.auth import get_admin_user
-
-        user = {"id": "u1", "is_admin": True}
-        assert await get_admin_user(user=user) is user
+        assert get_admin_user not in dep_calls

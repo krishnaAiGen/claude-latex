@@ -2970,8 +2970,20 @@ async def run_research_agent(
     can_generate_images: bool = False,
     paper_ids: list[str] | None = None,
     attachments: list[dict] | None = None,
+    skill_prompt: str | None = None,
+    skill_name: str | None = None,
 ) -> dict:
     """Run the unified research agent and return response.
+
+    ``skill_prompt`` / ``skill_name``: the user's active RESEARCH skill (already
+    precedence-wrapped by the transport). When set, the planner meta-prompt is
+    SKIPPED — a skill carries its own search strategy and output contract, and
+    running the planner alongside it would put two competing authorities on
+    structure in the same context (same reasoning as the /papers/ planner skip).
+    The block is injected into the loop's opening user message where the
+    planner's rendered spec would have gone, and doubles as the synthesis
+    structure block in hybrid mode. "min" ignores it: the skills are
+    search-driven methods, and min has no tools to execute them with.
 
     ``deep_research``: legacy explicit mode flag. True → force the higher step
     ceiling. No current client sends it, and its None-fallback (the retired V4-Pro
@@ -3280,8 +3292,12 @@ async def run_research_agent(
     # an LLM call (the one the passage seed exists to save) producing a block that
     # nudges the loop back toward searching. The request also isn't vague: "explain
     # this paper" plus the paper is already an unambiguous objective.
+    #
+    # ALSO SKIPPED when a research skill is active: the skill prescribes both the
+    # search strategy and the output contract, which is precisely the planner's
+    # job — two authorities on structure in one context dilute each other.
     spec = None
-    if not _selected_paper_ids_ctx.get():
+    if not _selected_paper_ids_ctx.get() and not skill_prompt:
         try:
             # Feed the planner a titles+years DIGEST of the collection so it can route
             # each sub-topic: source="collection" (semantic lookup over papers we already
@@ -3330,6 +3346,17 @@ async def run_research_agent(
             # Single-model: the loop also writes the answer, so the structure block
             # must ride along here (hybrid injects it into synthesis instead).
             user_content += "\n\n" + render_spec_for_synthesis(spec)
+
+    if skill_prompt:
+        # The skill rides in the opening user message exactly where the planner's
+        # blocks would have gone. One block serves both phases: the loop reads the
+        # METHOD steps to steer its searches, and in hybrid mode the same text is
+        # passed to synthesis as the structure block (see synth_user below).
+        await _send_status(
+            "Applying skill", f"Following skill — {skill_name or 'custom'}...", "var(--accent-2)"
+        )
+        rlog.log_phase("skill", model_name, details=f"skill={skill_name or 'custom'}")
+        user_content += "\n\n" + skill_prompt
 
     # ─── LLMCompiler branch (OPT-IN ONLY) ────────────────────────────────
     # Plan → execute the searches in parallel (no LLM between them) → optionally
@@ -3644,7 +3671,9 @@ async def run_research_agent(
             new_papers_summaries=new_papers_summaries,
             queries_run=queries_run,
             chat_history=chat_history,
-            structure_block=render_spec_for_synthesis(spec) if spec else None,
+            # A research skill's output contract takes the structure slot; the
+            # planner spec only exists when no skill is active (they're exclusive).
+            structure_block=skill_prompt or (render_spec_for_synthesis(spec) if spec else None),
         )
         if editor_content:
             synth_user += f"\n\nCurrent editor content:\n```\n{editor_content[:4000]}\n```"

@@ -9,6 +9,7 @@ import {
   updateSkill,
   deleteSkill,
   generateSkill,
+  setActiveSkill as setActiveSkillApi,
 } from "@/lib/api";
 import type { Skill } from "@/lib/types";
 
@@ -36,6 +37,10 @@ export default function SkillsModal({ onClose }: Props) {
   const [activeId, setActiveId] = useState<string | null>(activeSkill?.id ?? null);
   const [loading, setLoading] = useState(true);
   const [panel, setPanel] = useState<Panel>({ mode: "none" });
+  // Which catalog the modal shows. Writing skills go through the store's
+  // race-hardened pointer plumbing; research skills use their own independent
+  // account-wide pointer and are applied directly against the API.
+  const [skillMode, setSkillMode] = useState<"writing" | "research">("writing");
 
   // Draft form fields (shared by create / ai-review).
   const [name, setName] = useState("");
@@ -56,12 +61,12 @@ export default function SkillsModal({ onClose }: Props) {
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  const refresh = async () => {
+  const refresh = async (mode: "writing" | "research" = skillMode) => {
     try {
-      const data = await getSkills();
+      const data = await getSkills(mode);
       setGlobals(data.globals);
       setUserSkills(data.user);
-      setActiveId(data.active_skill_id);
+      setActiveId(mode === "research" ? data.active_research_skill_id : data.active_skill_id);
     } catch (e) {
       console.error(e);
     } finally {
@@ -70,17 +75,30 @@ export default function SkillsModal({ onClose }: Props) {
   };
 
   useEffect(() => {
-    refresh();
-  }, []);
+    setLoading(true);
+    setExpandedId(null);
+    refresh(skillMode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skillMode]);
 
   // Keep the selected radio in lockstep with the store's account-wide truth so a
   // rollback (e.g. a rejected write) can't leave the modal showing a stale pick.
+  // Writing tab only — the research pointer doesn't live in the store.
   useEffect(() => {
-    setActiveId(activeSkill?.id ?? null);
-  }, [activeSkill]);
+    if (skillMode === "writing") setActiveId(activeSkill?.id ?? null);
+  }, [activeSkill, skillMode]);
 
   const select = async (skill: Skill | null) => {
+    const prev = activeId;
     setActiveId(skill?.id ?? null);
+    if (skillMode === "research") {
+      try {
+        await setActiveSkillApi(skill?.id ?? null, "research");
+      } catch {
+        setActiveId(prev); // roll back the radio on rejection
+      }
+      return;
+    }
     try {
       await applyActiveSkill(skill ? { id: skill.id, name: skill.name } : null);
     } catch {
@@ -136,7 +154,7 @@ export default function SkillsModal({ onClose }: Props) {
     if (!aiPrompt.trim()) return;
     setGenerating(true); setError(null);
     try {
-      const draft = await generateSkill(aiPrompt.trim());
+      const draft = await generateSkill(aiPrompt.trim(), skillMode);
       setName(draft.name);
       setDescription(draft.description ?? "");
       setPrompt(draft.prompt);
@@ -154,8 +172,8 @@ export default function SkillsModal({ onClose }: Props) {
     }
     setSaving(true); setError(null);
     try {
-      // create or ai — both persist a from-scratch user skill.
-      await createSkill({ name, description, prompt });
+      // create or ai — both persist a from-scratch user skill in the active tab's mode.
+      await createSkill({ name, description, prompt, mode: skillMode });
       await refresh();
       closePanel();
     } catch (e) {
@@ -167,7 +185,7 @@ export default function SkillsModal({ onClose }: Props) {
 
   const handleDuplicate = async (skill: Skill) => {
     try {
-      await createSkill({ name: `${skill.name} (copy)`, description: skill.description, prompt: skill.prompt });
+      await createSkill({ name: `${skill.name} (copy)`, description: skill.description, prompt: skill.prompt, mode: skillMode });
       await refresh();
     } catch (e) { console.error(e); }
   };
@@ -180,7 +198,9 @@ export default function SkillsModal({ onClose }: Props) {
     if (typeof window !== "undefined" && !window.confirm(verb)) return;
     try {
       await deleteSkill(targetId);
-      if (skill.kind !== "global" && activeId === skill.id) {
+      // The server clears whichever active pointer referenced the deleted row;
+      // the writing store additionally needs its local chip synced.
+      if (skillMode === "writing" && skill.kind !== "global" && activeId === skill.id) {
         try { await applyActiveSkill(null); } catch { /* store surfaces the error */ }
       }
       if (expandedId === skill.id) setExpandedId(null);
@@ -252,7 +272,27 @@ export default function SkillsModal({ onClose }: Props) {
               <Sparkles size={18} style={{ color: "var(--accent)" }} /> Skills
             </div>
             <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 3 }}>
-              A selected skill adds constraints to how the AI writes, generates & searches. One active at a time.
+              {skillMode === "research"
+                ? "A research skill sets the methodology the research agent follows — how it searches and how it structures the answer."
+                : "A selected skill adds constraints to how the AI writes, generates & searches. One active at a time."}
+            </div>
+            <div style={{ display: "flex", gap: 4, marginTop: 10 }}>
+              {(["writing", "research"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setSkillMode(m)}
+                  style={{
+                    appearance: "none", cursor: "pointer", fontSize: 11.5, fontWeight: 600,
+                    padding: "3px 12px", borderRadius: 999,
+                    border: `1px solid ${skillMode === m ? "var(--accent)" : "var(--rule)"}`,
+                    background: skillMode === m ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
+                    color: skillMode === m ? "var(--accent)" : "var(--ink-3)",
+                    textTransform: "capitalize",
+                  }}
+                >
+                  {m}
+                </button>
+              ))}
             </div>
           </div>
           <button className="btn icon ghost" onClick={onClose}><X size={15} /></button>
@@ -322,7 +362,9 @@ export default function SkillsModal({ onClose }: Props) {
               <SkillRow
                 selected={!activeId}
                 title="No skill"
-                subtitle="Default — the AI writes without extra constraints"
+                subtitle={skillMode === "research"
+                  ? "Default — the agent plans each request's structure automatically"
+                  : "Default — the AI writes without extra constraints"}
                 onSelect={() => select(null)}
               />
 

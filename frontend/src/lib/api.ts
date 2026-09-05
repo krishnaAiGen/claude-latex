@@ -1884,12 +1884,14 @@ export async function submitContactRequest(
 
 /** Full skills catalog for the current user: code-defined globals (with the user's
  *  edits folded in) + the user's own skills + the active selection. */
-export async function getSkills(): Promise<{
+export async function getSkills(mode?: "writing" | "research"): Promise<{
   globals: Skill[];
   user: Skill[];
   active_skill_id: string | null;
+  active_research_skill_id: string | null;
 }> {
-  const res = await fetch(`${API_BASE}/api/skills`, { headers: authHeaders() });
+  const qs = mode ? `?mode=${mode}` : "";
+  const res = await fetch(`${API_BASE}/api/skills${qs}`, { headers: authHeaders() });
   check401(res);
   if (!res.ok) throw new Error("Failed to load skills");
   return res.json();
@@ -1902,6 +1904,7 @@ export async function createSkill(body: {
   description?: string | null;
   prompt: string;
   base_skill_id?: string | null;
+  mode?: "writing" | "research";
 }): Promise<Skill & { fork_id?: string }> {
   const res = await fetch(`${API_BASE}/api/skills`, {
     method: "POST",
@@ -1937,12 +1940,17 @@ export async function deleteSkill(skillId: string): Promise<void> {
   if (!res.ok) throw new Error("Failed to delete skill");
 }
 
-/** Set the account-wide active skill (a global id, a user-skill UUID, or null to clear). */
-export async function setActiveSkill(skillId: string | null): Promise<void> {
+/** Set the account-wide active skill (a global id, a user-skill UUID, or null to clear).
+ *  `mode` picks which pointer: the writing skill (default) or the research skill —
+ *  the two selections are independent. */
+export async function setActiveSkill(
+  skillId: string | null,
+  mode: "writing" | "research" = "writing",
+): Promise<void> {
   const res = await fetch(`${API_BASE}/api/skills/active`, {
     method: "PATCH",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ skill_id: skillId }),
+    body: JSON.stringify({ skill_id: skillId, mode }),
   });
   check401(res);
   if (!res.ok) {
@@ -1958,11 +1966,12 @@ export async function setActiveSkill(skillId: string | null): Promise<void> {
  *  Returns an unsaved draft — the user reviews it, then calls createSkill to save. */
 export async function generateSkill(
   prompt: string,
+  mode: "writing" | "research" = "writing",
 ): Promise<{ name: string; description: string | null; prompt: string }> {
   const res = await fetch(`${API_BASE}/api/skills/generate`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({ prompt, mode }),
   });
   check401(res);
   await check402(res);
@@ -1988,7 +1997,7 @@ export interface WorkshopBatchRow {
   label: string;
   /** Only "open" is selectable. Batches fill in order — the next unlocks when
    *  the current one is full. The last batch is uncapped and never fills. */
-  status: "full" | "open" | "locked";
+  status: "full" | "open" | "locked" | "closed";
   capacity: number | null;        // null = uncapped
   seats_remaining: number | null; // null = uncapped
   starts_on: string | null;
@@ -2090,7 +2099,7 @@ export async function registerForWorkshop(
   return res.json();
 }
 
-// ── Workshop applications (admin — the one authenticated workshop call) ──────
+// ── Workshop applications ────────────────────────────────────────────────────
 
 export interface WorkshopApplicantRow {
   id: string;
@@ -2135,16 +2144,13 @@ export interface WorkshopRegistrationList {
   registrations: WorkshopRegistrationRow[];
 }
 
-/** Admin-only list of a workshop's registrations, form answers inline. */
+/** List of a workshop's registrations, form answers inline. */
 export async function listWorkshopRegistrations(
   code: string,
 ): Promise<WorkshopRegistrationList> {
   const res = await fetch(
     `${API_BASE}/api/workshops/${encodeURIComponent(code)}/registrations`,
-    { headers: authHeaders() },
   );
-  check401(res);
-  if (res.status === 403) throw new Error("This page needs an admin account.");
   if (!res.ok) throw new Error("Could not load the applications");
   return res.json();
 }

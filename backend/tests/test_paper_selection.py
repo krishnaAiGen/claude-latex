@@ -352,13 +352,15 @@ class TestSelectionDisablesAcquisition:
 class TestPlannerSkippedOnSelection:
     def test_planner_is_guarded_by_the_selection(self):
         """The planner's output is a search_plan; with papers named there is nothing
-        to plan, and running it costs the very LLM call the seed exists to save."""
+        to plan, and running it costs the very LLM call the seed exists to save.
+        (The guard also skips on an active research skill — same exclusivity logic,
+        pinned separately in test_research_skills.py.)"""
         import inspect
 
         src = inspect.getsource(ra.run_research_agent)
         guard = next(
             line for line in src.splitlines()
-            if line.strip() == "if not _selected_paper_ids_ctx.get():"
+            if line.strip() == "if not _selected_paper_ids_ctx.get() and not skill_prompt:"
         )
         assert guard  # present
         # generate_response_spec must sit INSIDE that guard (deeper indentation).

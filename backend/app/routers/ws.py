@@ -1747,6 +1747,16 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
     # per-call default.
     prepared_attachments = await prepare_attachments(data.get("attachments"), content, budget_key=None)
 
+    # The caller's active RESEARCH skill (account-wide, independent of the writing
+    # pointer). When one resolves, run_research_agent skips the planner meta-prompt
+    # and follows the skill's method/output contract instead.
+    from app.services.skills_catalog import resolve_active_research_skill
+    skill_name = skill_prompt = None
+    async with AsyncSessionLocal() as skill_db:
+        _resolved_skill = await resolve_active_research_skill(skill_db, user_id)
+        if _resolved_skill:
+            skill_name, skill_prompt = _resolved_skill
+
     await _spawn_research_task(
         ws, user_id, project_id,
         runner=lambda: run_research_agent(
@@ -1772,6 +1782,9 @@ async def _handle_research_chat(ws: WebSocket, data: dict, user_id: str, project
             # Per-message file uploads (retrieval-prepared above) — injected into
             # the prompt on every effort tier, including min.
             attachments=prepared_attachments,
+            # Active research skill — replaces the planner meta-prompt (min ignores it).
+            skill_prompt=skill_prompt,
+            skill_name=skill_name,
         ),
         log_label=f"Query: {content[:100]}",
         conversation_id=conversation_id,

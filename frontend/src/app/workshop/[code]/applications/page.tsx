@@ -1,10 +1,8 @@
 "use client";
 
-// Admin view of a workshop's applications. The list shows every registration
+// View of a workshop's applications. The list shows every registration
 // (one checkout = 1-3 people); clicking one shows the form exactly as each
-// participant submitted it. The backend endpoint is admin-only, so this page
-// renders an error state for anyone else — the route itself stays public like
-// the rest of /workshop/*.
+// participant submitted it. Public, like the rest of /workshop/*.
 
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";

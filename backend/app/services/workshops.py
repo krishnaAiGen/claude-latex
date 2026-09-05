@@ -19,7 +19,8 @@ Pricing rules (all server-side; the client only picks how many seats):
 import logging
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -135,31 +136,64 @@ def price_table(workshop: Workshop) -> list[dict]:
 # "Full" is measured in PAID seats. A pending checkout holds no place — an
 # abandoned form must never be able to block a batch, the same rule the
 # early-bird counter follows.
+#
+# A batch also closes by DATE: attendees need lead time (emails, WhatsApp group,
+# prep), so registration for a batch shuts `BATCH_CLOSE_BUFFER_DAYS` before it
+# starts — a batch starting 6 Sept is selectable through 4 Sept and closed from
+# the 5th. A date-closed batch behaves exactly like a full one: resolution skips
+# past it to the next batch in line.
 
 BATCH_FULL = "full"
 BATCH_OPEN = "open"
 BATCH_LOCKED = "locked"
+BATCH_CLOSED = "closed"   # its start date is too near (or past) to join
+
+BATCH_CLOSE_BUFFER_DAYS = 2
+
+# Batch dates are calendar dates in India (Razorpay/INR product), so "today" for
+# the cutoff must tick over at IST midnight, not UTC's — otherwise the cutoff
+# lands 5½ hours late.
+_BATCH_TZ = ZoneInfo("Asia/Kolkata")
 
 
-def resolve_open_batch(workshop: Workshop) -> WorkshopBatch | None:
-    """The one batch accepting registrations: the lowest-positioned one that
-    isn't full. None when the workshop has no batches configured (pre-batch
-    workshops still register fine) or — impossible with an uncapped last batch —
-    when every batch is full."""
+def _today() -> date:
+    return datetime.now(_BATCH_TZ).date()
+
+
+def batch_is_closed(batch: WorkshopBatch, today: date | None = None) -> bool:
+    """True once `batch` is within the pre-start buffer (or already started).
+    Dateless batches never close this way — they only fill."""
+    if batch.starts_on is None:
+        return False
+    if today is None:
+        today = _today()
+    return today > batch.starts_on - timedelta(days=BATCH_CLOSE_BUFFER_DAYS)
+
+
+def resolve_open_batch(workshop: Workshop, today: date | None = None) -> WorkshopBatch | None:
+    """The one batch accepting registrations: the lowest-positioned one that is
+    neither full nor date-closed. None when the workshop has no batches
+    configured (pre-batch workshops still register fine) or when every batch is
+    full/closed — which, unlike fullness alone, is genuinely reachable once the
+    final batch's start date draws near."""
     for batch in sorted(workshop.batches, key=lambda b: b.position):
-        if not batch.is_full:
+        if not batch.is_full and not batch_is_closed(batch, today):
             return batch
     return None
 
 
-def batch_table(workshop: Workshop) -> list[dict]:
+def batch_table(workshop: Workshop, today: date | None = None) -> list[dict]:
     """All batches with their display state, in order. Every batch is SHOWN;
     only the open one is selectable, so a visitor can see the whole schedule and
     where the queue currently is."""
-    open_batch = resolve_open_batch(workshop)
+    open_batch = resolve_open_batch(workshop, today)
     rows: list[dict] = []
     for batch in sorted(workshop.batches, key=lambda b: b.position):
-        if batch.is_full:
+        if batch_is_closed(batch, today):
+            # Date-closed beats "full": once the start date is near, the reason
+            # nobody can join is the calendar, whatever the seat count says.
+            status = BATCH_CLOSED
+        elif batch.is_full:
             status = BATCH_FULL
         elif open_batch is not None and batch.id == open_batch.id:
             status = BATCH_OPEN
