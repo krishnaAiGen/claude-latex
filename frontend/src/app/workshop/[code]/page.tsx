@@ -299,7 +299,8 @@ export default function WorkshopRegistrationPage() {
                   <div>
                     <h2 className="ws-h2">Pick your batch</h2>
                     <p className="ws-muted">
-                      Batches run in order — the next one opens once the current batch is full.
+                      Batches run in order — the next one opens once the current batch fills
+                      or its start date gets close (registration shuts 2 days before a batch starts).
                     </p>
                   </div>
                 </div>
@@ -321,7 +322,13 @@ export default function WorkshopRegistrationPage() {
                         <span className="ws-batch-head">
                           <span className="ws-batch-label">{b.label}</span>
                           <span className={`ws-batch-tag is-${b.status}`}>
-                            {b.status === "open" ? "Open now" : b.status === "full" ? "Full" : "Locked"}
+                            {b.status === "open"
+                              ? "Open now"
+                              : b.status === "full"
+                                ? "Full"
+                                : b.status === "closed"
+                                  ? "Closed"
+                                  : "Locked"}
                           </span>
                         </span>
                         <span className="ws-batch-dates">{formatBatchDates(b)}</span>
@@ -331,6 +338,11 @@ export default function WorkshopRegistrationPage() {
                         {b.status === "locked" && (
                           <span className="ws-batch-meta">
                             Opens when the batch before it fills
+                          </span>
+                        )}
+                        {b.status === "closed" && (
+                          <span className="ws-batch-meta">
+                            Registration closed — starts too soon to join
                           </span>
                         )}
                       </button>

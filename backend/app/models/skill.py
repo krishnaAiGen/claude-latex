@@ -31,6 +31,10 @@ class Skill(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    # Which agent this skill constrains: "writing" (the LaTeX editor agent) or
+    # "research" (the research chat loop). One table serves both; the resolvers
+    # and the /api/skills surface filter on it.
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="writing", server_default="writing")
     # When set, this row is a private fork/override of the code-defined global
     # skill with this id (e.g. "global:ats-resume"). Null → a from-scratch user skill.
     base_skill_id: Mapped[str | None] = mapped_column(String(120), nullable=True)

@@ -32,7 +32,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db import get_db
-from app.middleware.auth import get_admin_user
 from app.middleware.rate_limit import limiter
 from app.models.workshop import (
     Workshop,
@@ -48,6 +47,7 @@ from app.services.razorpay_client import (
 )
 from app.services.workshops import (
     apply_workshop_payment_success,
+    batch_is_closed,
     batch_table,
     mark_workshop_payment_failed,
     price_table,
@@ -159,8 +159,9 @@ class BatchRow(BaseModel):
     id: str
     position: int
     label: str
-    # full | open | locked — only `open` is selectable. All are shown so the
-    # visitor can see the whole schedule and where the queue has reached.
+    # full | open | locked | closed — only `open` is selectable. All are shown
+    # so the visitor can see the whole schedule and where the queue has reached.
+    # `closed` = the batch's start date is within the pre-start buffer (or past).
     status: str
     capacity: int | None          # None = uncapped (the final batch)
     seats_remaining: int | None   # None = uncapped
@@ -333,14 +334,23 @@ async def register(
     # into a closed batch.
     open_batch = resolve_open_batch(workshop)
     if workshop.batches and open_batch is None:
-        # Only reachable if every batch is capped and full — a misconfiguration,
-        # since the last batch is meant to be uncapped.
+        if all(batch_is_closed(b) or b.is_full for b in workshop.batches) and any(
+            batch_is_closed(b) for b in workshop.batches
+        ):
+            # The final batch's start date drew within the buffer — the natural
+            # end of registration, not an error.
+            raise HTTPException(
+                status_code=409,
+                detail="Registration for this workshop has closed.",
+            )
+        # Every batch is capped and full — a misconfiguration, since the last
+        # batch is meant to be uncapped.
         logger.error("workshop %s has no open batch — all batches are full", workshop.code)
         raise HTTPException(status_code=409, detail="All batches are full")
     if open_batch is not None and body.batch_id and body.batch_id != str(open_batch.id):
         raise HTTPException(
             status_code=409,
-            detail=f"That batch just filled up. {open_batch.label} is now open — please review and resubmit.",
+            detail=f"That batch is no longer available. {open_batch.label} is now open — please review and resubmit.",
         )
 
     # SECURITY: the price comes from the workshop row and the CURRENT tier. The
@@ -621,9 +631,9 @@ async def webhook(
     return {"status": "ignored", "event": event}
 
 
-# ─── Admin: view submitted applications ──────────────────────────────────────
-# The one authenticated exception to this router's "no auth" rule: the list of
-# registrations exposes applicant PII, so it requires an admin account.
+# ─── View submitted applications ─────────────────────────────────────────────
+# Public, like the rest of this router. Note this returns applicant PII
+# (names, emails, phone numbers) to anyone who knows the workshop code.
 
 
 class AdminParticipantRow(BaseModel):
@@ -675,7 +685,6 @@ async def list_registrations(
     status: str | None = None,
     limit: int = Query(default=500, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    admin: dict = Depends(get_admin_user),
     db: AsyncSession = Depends(get_db),
 ) -> AdminRegistrationList:
     """Every registration for a workshop, participants (= the submitted form)

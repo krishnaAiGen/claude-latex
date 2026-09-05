@@ -8,6 +8,9 @@ export interface Skill {
   description: string | null;
   prompt: string;
   kind: "global" | "user";
+  // Which agent the skill constrains — "writing" (editor) or "research" (chat loop).
+  // Optional because older cached payloads may lack it; absent → writing.
+  mode?: "writing" | "research";
   is_edited?: boolean;
   fork_id?: string | null;
   base_skill_id?: string | null;

@@ -851,7 +851,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     const racedWrite = skillWritesInFlight > 0;
     const refreshP = (async () => {
       try {
-        const { globals, user, active_skill_id } = await getSkills();
+        const { globals, user, active_skill_id } = await getSkills("writing");
         if (seqAtStart !== skillSelectionSeq) return;  // a newer selection won
         if (!force && (racedWrite || skillWritesInFlight > 0 || writeSeqAtStart !== skillWriteSeq)) {
           return;  // a save overlapped this read — the local value is the newer truth

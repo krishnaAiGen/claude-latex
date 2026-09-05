@@ -61,6 +61,9 @@ class User(Base):
     # Holds a global id ("global:…") or a Skill row UUID (as string); null = no skill
     # selected (default — zero-overhead, today's behaviour). See migration 036.
     active_skill_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Research-mode Skills: same shape, independent pointer — selecting a research
+    # skill must not clobber the writing one (and vice versa). See migration 045.
+    active_research_skill_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     # Email verification
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     otp_code: Mapped[str | None] = mapped_column(String(64), nullable=True)        # SHA-256 of the 6-digit code

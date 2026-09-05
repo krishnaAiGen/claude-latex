@@ -109,7 +109,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const ensureSkillsLoaded = useCallback(() => {
     if (skillsLoaded.current) return;
     skillsLoaded.current = true;
-    getSkills()
+    getSkills("writing")
       .then((d) => setSkillList([...d.globals, ...d.user]))
       .catch((err) => {
         skillsLoaded.current = false; // allow a retry on the next trigger

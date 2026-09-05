@@ -4370,6 +4370,7 @@ textarea:focus {
 }
 
 .ws-batch-tag.is-full { color: var(--ink-4); text-decoration: line-through; }
+.ws-batch-tag.is-closed { color: var(--ink-4); text-decoration: line-through; }
 
 .ws-batch-dates { font-size: 12px; color: var(--ink-2); }
 .ws-batch-meta { font-size: 11px; color: var(--ink-4); }
