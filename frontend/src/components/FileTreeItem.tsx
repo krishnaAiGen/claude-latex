@@ -104,14 +104,19 @@ export default function FileTreeItem({ node, depth, onDelete, onRename, onRefres
     input.onchange = async () => {
       const files = input.files;
       if (!files) return;
+      const failed: string[] = [];
       for (const file of Array.from(files)) {
         try {
           await uploadFile(currentProjectId, file, node.path);
         } catch (err) {
           console.error(err);
+          failed.push(`${file.name}: ${err instanceof Error ? err.message : "upload failed"}`);
         }
       }
       onRefresh();
+      // uploadFile now rejects on server errors — tell the user instead of
+      // silently pretending the file made it into the folder.
+      if (failed.length) alert(`Some uploads failed:\n${failed.join("\n")}`);
     };
     input.click();
   }, [currentProjectId, node.path, onRefresh]);
@@ -137,6 +142,7 @@ export default function FileTreeItem({ node, depth, onDelete, onRename, onRefres
     <div>
       <div
         onClick={handleClick}
+        data-testid={`file-tree-item-${node.path}`}
         className={`tree-row group${isActive ? " active" : ""}`}
         style={{ paddingLeft: `${depth * 16 + 8}px` }}
       >
@@ -234,6 +240,8 @@ export default function FileTreeItem({ node, depth, onDelete, onRename, onRefres
             e.stopPropagation();
             onDelete(node.path);
           }}
+          data-testid={`file-delete-${node.path}`}
+          title="Delete"
           className="opacity-0 group-hover:opacity-100 p-0.5 rounded transition-opacity duration-150"
           style={{ color: "var(--err)" }}
         >

@@ -27,6 +27,14 @@ class CompilationResult:
     log: str = ""
     errors: list[CompilationError] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Project-relative path of the .tex that was ACTUALLY compiled (after
+    # target resolution). The S3 writeback must use this — re-resolving the
+    # target after the fact is what used to resurrect deleted main.tex files.
+    tex_rel_path: str | None = None
+    # S3 ETag of that .tex as observed by sync_to_cache at compile start
+    # (None = object absent). Lets the writeback skip its S3 write when a
+    # concurrent save changed the object mid-compile (compare-and-swap).
+    s3_etag_before: str | None = None
 
 
 def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
@@ -71,6 +79,17 @@ def get_cache_dir(user_id: str, project_id: str) -> str:
     cache = os.path.join(str(settings.storage_dir), "cache", user_id, project_id)
     os.makedirs(cache, exist_ok=True)
     return cache
+
+
+def _relocate_outputs(flat_pdf_path: str, pdf_path: str) -> None:
+    """Copy a subdir target's flat latexmk outputs (PDF + synctex) to their
+    project-relative locations. Copy, not move: the flat copy keeps latexmk's
+    up-to-date bookkeeping intact for the next run."""
+    os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
+    shutil.copyfile(flat_pdf_path, pdf_path)
+    flat_synctex = os.path.splitext(flat_pdf_path)[0] + ".synctex.gz"
+    if os.path.exists(flat_synctex):
+        shutil.copyfile(flat_synctex, os.path.splitext(pdf_path)[0] + ".synctex.gz")
 
 
 def _write_tex_file(tex_path: str, latex_content: str) -> None:
@@ -204,14 +223,20 @@ async def compile_latex(
     # Sync project files from S3 to cache (manifest-based: only downloads changed/new files).
     # boto3 is synchronous — run it in a thread so it doesn't freeze the event loop
     # (and stall every other request) while listing/downloading from S3.
-    await asyncio.to_thread(sync_to_cache, user_id, project_id, cache_dir)
+    s3_state = await asyncio.to_thread(sync_to_cache, user_id, project_id, cache_dir)
 
     try:
         # Resolve compile target: explicit file_path if safe, else auto-detect.
         tex_path = _resolve_compile_target(cache_dir, file_path)
-        tex_name = os.path.basename(tex_path)
-        pdf_name = tex_name.rsplit(".", 1)[0] + ".pdf"
-        pdf_path = os.path.join(cache_dir, pdf_name)
+        rel_tex = os.path.relpath(tex_path, cache_dir)
+        s3_etag_before = s3_state.get(rel_tex)
+        # latexmk runs with a flat -outdir=<cache_dir>, so the PDF always
+        # lands at <cache_dir>/<basename>.pdf regardless of the target's
+        # subdirectory. For subdir targets we copy it to the project-relative
+        # location after the run, because GET /pdf and the S3 sync both
+        # address PDFs by the .tex file's relative path.
+        flat_pdf_path = os.path.join(cache_dir, os.path.basename(rel_tex).rsplit(".", 1)[0] + ".pdf")
+        pdf_path = os.path.join(cache_dir, os.path.splitext(rel_tex)[0] + ".pdf")
 
         # Write content to the resolved target file. For non-main targets the
         # parent directory may not exist in cache (sync_to_cache only creates
@@ -241,13 +266,22 @@ async def compile_latex(
                     line=None,
                     message=f"Compilation timed out after {settings.compile_timeout_seconds}s",
                 )],
+                tex_rel_path=rel_tex,
+                s3_etag_before=s3_etag_before,
             )
 
-        # Second pass only if needed
+        # Second pass only if needed — MUST reuse the pass-1 target. Passing
+        # no target here used to re-run _find_main_tex, which could compile a
+        # completely different file (main.tex) than the one the user asked for.
         if "Rerun" in log_text or "rerun" in log_text:
-            returncode, log_text = await _run_pdflatex(cache_dir)
+            returncode, log_text = await _run_pdflatex(cache_dir, tex_path)
 
         errors, warnings = parse_latex_log(log_text)
+
+        # Relocate flat outputs to the project-relative location for subdir
+        # targets, so GET /pdf and the S3 sync find them where they expect.
+        if os.path.dirname(rel_tex) and os.path.exists(flat_pdf_path):
+            await asyncio.to_thread(_relocate_outputs, flat_pdf_path, pdf_path)
 
         if os.path.exists(pdf_path):
             return CompilationResult(
@@ -256,6 +290,8 @@ async def compile_latex(
                 log=log_text,
                 errors=errors,
                 warnings=warnings,
+                tex_rel_path=rel_tex,
+                s3_etag_before=s3_etag_before,
             )
         else:
             return CompilationResult(
@@ -263,6 +299,8 @@ async def compile_latex(
                 log=log_text,
                 errors=errors or [CompilationError(line=None, message=_extract_error_summary(log_text))],
                 warnings=warnings,
+                tex_rel_path=rel_tex,
+                s3_etag_before=s3_etag_before,
             )
 
     except FileNotFoundError:

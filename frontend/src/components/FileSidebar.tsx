@@ -51,6 +51,9 @@ interface UploadProgress {
   completed: number;
   currentFile: string;
   done: boolean;
+  // Per-file failures (server rejection, network error). Shown in the
+  // status strip — a failed upload must never render as "N files uploaded".
+  failed: { name: string; reason: string }[];
 }
 
 export default function FileSidebar() {
@@ -83,8 +86,10 @@ export default function FileSidebar() {
   useEffect(() => {
     if (!currentProjectId) return;
     const handler = (e: Event) => {
-      const path = (e as CustomEvent<{ path: string }>).detail.path;
-      setPendingAiFiles((prev) => [...prev, path]);
+      const { path, deleted } = (e as CustomEvent<{ path: string; deleted?: boolean }>).detail;
+      // Ghost row only for creations — a deletion must not re-materialize
+      // the deleted path as a phantom "creating…" entry.
+      if (!deleted) setPendingAiFiles((prev) => [...prev, path]);
       fetchFileTree(currentProjectId)
         .then((data) => {
           setFileTree(data.files);
@@ -99,7 +104,8 @@ export default function FileSidebar() {
   // Auto-hide the "done" banner after 2s
   useEffect(() => {
     if (upload?.done) {
-      const t = setTimeout(() => setUpload(null), 2000);
+      // Failures stay on screen long enough to read; clean success clears fast.
+      const t = setTimeout(() => setUpload(null), upload.failed.length > 0 ? 10000 : 2000);
       return () => clearTimeout(t);
     }
   }, [upload?.done]);
@@ -133,18 +139,18 @@ export default function FileSidebar() {
       if (!confirm(`Delete "${path}"?`)) return;
       if (!currentProjectId) return;
       try {
-        await deleteFile(currentProjectId, path);
+        const { primary_tex } = await deleteFile(currentProjectId, path);
         loadTree();
-        // If the deleted file was the active file, clear editor content
-        if (path === activeFilePath) {
-          setLatexContent("");
-          setSavedContent("");
-        }
+        // Retarget the editor off the deleted path (to the surviving
+        // primary .tex, or to "no file open" when none is left). Leaving
+        // activeFilePath pointing at the ghost made the next compile and
+        // autosave recreate the deleted file.
+        useEditorStore.getState().retargetAfterDelete(path, primary_tex);
       } catch (e) {
         console.error(e);
       }
     },
-    [loadTree, currentProjectId, activeFilePath, setLatexContent, setSavedContent]
+    [loadTree, currentProjectId]
   );
 
   const handleRename = useCallback(
@@ -179,30 +185,34 @@ export default function FileSidebar() {
     async (fileList: { file: File; parentPath: string }[]) => {
       if (!currentProjectId || fileList.length === 0) return;
 
-      setUpload({ total: fileList.length, completed: 0, currentFile: fileList[0].file.name, done: false });
+      setUpload({ total: fileList.length, completed: 0, currentFile: fileList[0].file.name, done: false, failed: [] });
 
+      const failed: { name: string; reason: string }[] = [];
       for (let i = 0; i < fileList.length; i++) {
         const { file, parentPath } = fileList[i];
-        setUpload({ total: fileList.length, completed: i, currentFile: file.name, done: false });
+        setUpload({ total: fileList.length, completed: i, currentFile: file.name, done: false, failed });
         try {
           await uploadFile(currentProjectId, file, parentPath);
         } catch (err) {
           console.error(err);
+          failed.push({ name: file.name, reason: err instanceof Error ? err.message : "Upload failed" });
         }
       }
 
-      setUpload({ total: fileList.length, completed: fileList.length, currentFile: "", done: true });
+      setUpload({ total: fileList.length, completed: fileList.length - failed.length, currentFile: "", done: true, failed });
       loadTree();
-      // Force reload active file content in editor (fixes stale content after ZIP upload)
-      console.log("[FileSidebar] Upload done. Reloading active file:", activeFilePath);
+      // Refresh the store copy of the active file so non-editor consumers
+      // (outline, draft chip) see the uploaded content. The editor itself is
+      // refreshed by the server: uploads replace any live Y.Text and the
+      // CRDT update lands in the buffer — a store write can't reach a
+      // collab-bound editor.
       if (currentProjectId && activeFilePath) {
         readFile(currentProjectId, activeFilePath)
           .then((content) => {
-            console.log("[FileSidebar] Reloaded content:", content.length, "chars, first 80:", content.substring(0, 80));
             setLatexContent(content);
             setSavedContent(content);
           })
-          .catch((err) => { console.error("[FileSidebar] Failed to reload:", err); });
+          .catch(() => { /* active file may be binary or just deleted */ });
       }
     },
     [currentProjectId, loadTree, activeFilePath, setLatexContent, setSavedContent]
@@ -335,6 +345,7 @@ export default function FileSidebar() {
             className="p-1 rounded hover:opacity-80"
             data-tip="New file"
             aria-label="New file"
+            data-testid="new-file-button"
           >
             <FilePlus size={14} />
           </button>
@@ -385,12 +396,27 @@ export default function FileSidebar() {
           style={{ borderColor: "var(--rule)" }}
         >
           {upload.done ? (
-            <div className="flex items-center gap-2">
-              <CheckCircle size={14} style={{ color: "var(--ok)" }} />
-              <span className="text-xs" style={{ color: "var(--ok)" }}>
-                {upload.total} file{upload.total !== 1 ? "s" : ""} uploaded
-              </span>
-            </div>
+            upload.failed.length > 0 ? (
+              <div data-testid="upload-errors">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs" style={{ color: "var(--err, #d33)" }}>
+                    {upload.failed.length} of {upload.total} upload{upload.total !== 1 ? "s" : ""} failed
+                  </span>
+                </div>
+                {upload.failed.slice(0, 3).map((f) => (
+                  <div key={f.name} className="text-xs truncate" style={{ color: "var(--ink-3)" }} title={f.reason}>
+                    {f.name}: {f.reason}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <CheckCircle size={14} style={{ color: "var(--ok)" }} />
+                <span className="text-xs" style={{ color: "var(--ok)" }}>
+                  {upload.total} file{upload.total !== 1 ? "s" : ""} uploaded
+                </span>
+              </div>
+            )
           ) : (
             <>
               <div className="flex items-center justify-between mb-1">

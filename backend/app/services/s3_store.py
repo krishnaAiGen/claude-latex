@@ -3,6 +3,8 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
+import threading
 
 import boto3
 from botocore.exceptions import ClientError
@@ -265,6 +267,56 @@ def download_all_to_dir(user_id: str, project_id: str, local_dir: str) -> None:
 _MANIFEST = ".manifest.json"
 _COMPILE_ARTIFACTS = {".aux", ".log", ".out", ".toc", ".fls", ".fdb_latexmk", ".synctex.gz", ".pdf", ".bbl", ".blg"}
 
+# One lock per cache directory serializes every mutator of that dir (sync,
+# manifest stamps, upload/delete cache writes) so a compile's sync can never
+# interleave with an in-flight upload and delete its files. In-process only:
+# a multi-worker deployment would need a cross-process lock (flock) or
+# S3-conditional writes — the current deployment runs a single uvicorn process.
+_cache_locks: dict[str, threading.RLock] = {}
+_cache_locks_guard = threading.Lock()
+
+
+def cache_lock(local_dir: str) -> threading.RLock:
+    """Reentrant so a caller holding the lock around a cache write can still
+    call set_manifest_entry (which locks internally) without deadlocking."""
+    key = os.path.abspath(local_dir)
+    with _cache_locks_guard:
+        lock = _cache_locks.get(key)
+        if lock is None:
+            lock = _cache_locks[key] = threading.RLock()
+        return lock
+
+
+def _write_manifest_atomic(manifest_path: str, data: dict[str, str]) -> None:
+    """Write the manifest via tempfile + os.replace so readers never see a
+    truncated JSON file (a concurrent reader either gets the old or the new
+    manifest, never half of one)."""
+    directory = os.path.dirname(manifest_path)
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".manifest-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp_path, manifest_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def head_etag(user_id: str, project_id: str, path: str) -> str | None:
+    """Current S3 ETag for a project file, or None if the object is absent.
+    Used as a compare-and-swap check by the post-compile S3 writeback."""
+    s3 = get_s3()
+    key = _prefix(user_id, project_id) + path
+    try:
+        return s3.head_object(Bucket=settings.s3_bucket, Key=key)["ETag"]
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return None
+        raise
+
 
 def _etag_for_bytes(data: bytes) -> str:
     """Compute the S3 ETag for a single-part `put_object` upload — MD5 hex
@@ -288,86 +340,98 @@ def set_manifest_entry(local_dir: str, rel_path: str, etag: str) -> None:
     if not os.path.isdir(local_dir):
         return
     manifest_path = os.path.join(local_dir, _MANIFEST)
-    current: dict[str, str] = {}
-    if os.path.exists(manifest_path):
-        try:
-            with open(manifest_path, "r") as f:
-                current = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            current = {}
-    current[rel_path] = etag
-    with open(manifest_path, "w") as f:
-        json.dump(current, f)
+    with cache_lock(local_dir):
+        current: dict[str, str] = {}
+        if os.path.exists(manifest_path):
+            try:
+                with open(manifest_path, "r") as f:
+                    current = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                current = {}
+        current[rel_path] = etag
+        _write_manifest_atomic(manifest_path, current)
 
 
-def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> None:
+def sync_to_cache(user_id: str, project_id: str, local_dir: str) -> dict[str, str]:
     """Manifest-based sync: only download changed/new files from S3.
 
-    1. List S3 objects → {rel_path: etag}
-    2. Read .manifest.json from cache (if exists)
+    1. Read .manifest.json from cache (if exists)
+    2. List S3 objects → {rel_path: etag}
     3. Download files where etag differs or file is new
     4. Delete local files removed from S3 (except compiler artifacts)
     5. Write updated .manifest.json
+
+    The manifest is read BEFORE the S3 listing and the whole operation runs
+    under the per-cache-dir lock: an upload that lands concurrently either
+    completes before we start (its manifest entry and bytes are both
+    visible) or waits until we finish — it can never be half-visible, which
+    previously let step 4 delete freshly uploaded files whose manifest entry
+    existed but whose object post-dated our S3 listing.
+
+    Returns the S3 state {rel_path: etag} observed by this sync, so callers
+    (the compiler) can capture pre-compile ETags for compare-and-swap
+    writebacks.
     """
     s3 = get_s3()
     prefix = _prefix(user_id, project_id)
-
-    # 1. Get S3 state: {relative_path: etag}
-    s3_files: dict[str, str] = {}
-    paginator = s3.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=prefix):
-        for obj in page.get("Contents", []):
-            rel = obj["Key"][len(prefix):]
-            if not rel or rel.endswith("/"):
-                continue
-            s3_files[rel] = obj["ETag"]
-
-    logger.info("[sync] S3 files found: %s", list(s3_files.keys()))
-
-    # 2. Read existing manifest
     manifest_path = os.path.join(local_dir, _MANIFEST)
-    old_manifest: dict[str, str] = {}
-    if os.path.exists(manifest_path):
-        try:
-            with open(manifest_path, "r") as f:
-                old_manifest = json.load(f)
-            logger.info("[sync] Manifest loaded: %s", list(old_manifest.keys()))
-        except (json.JSONDecodeError, OSError):
-            old_manifest = {}
-            logger.warning("[sync] Manifest exists but failed to parse — treating as empty")
-    else:
-        logger.info("[sync] No manifest found — first sync, will download all")
 
-    # 3. Download changed/new files
-    downloaded = 0
-    skipped = 0
-    for rel, etag in s3_files.items():
-        if old_manifest.get(rel) == etag:
-            skipped += 1
-            continue
-        reason = "NEW" if rel not in old_manifest else "CHANGED"
-        logger.info("[sync] Downloading (%s): %s", reason, rel)
-        local_path = os.path.join(local_dir, rel)
-        os.makedirs(os.path.dirname(local_path), exist_ok=True)
-        s3.download_file(settings.s3_bucket, prefix + rel, local_path)
-        downloaded += 1
+    with cache_lock(local_dir):
+        # 1. Read existing manifest (before listing S3 — see docstring)
+        old_manifest: dict[str, str] = {}
+        if os.path.exists(manifest_path):
+            try:
+                with open(manifest_path, "r") as f:
+                    old_manifest = json.load(f)
+                logger.info("[sync] Manifest loaded: %s", list(old_manifest.keys()))
+            except (json.JSONDecodeError, OSError):
+                old_manifest = {}
+                logger.warning("[sync] Manifest exists but failed to parse — treating as empty")
+        else:
+            logger.info("[sync] No manifest found — first sync, will download all")
 
-    # 4. Delete local files that were removed from S3 (keep compiler artifacts)
-    for rel in list(old_manifest.keys()):
-        if rel not in s3_files:
-            logger.info("[sync] Deleting (removed from S3): %s", rel)
+        # 2. Get S3 state: {relative_path: etag}
+        s3_files: dict[str, str] = {}
+        paginator = s3.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=settings.s3_bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                rel = obj["Key"][len(prefix):]
+                if not rel or rel.endswith("/"):
+                    continue
+                s3_files[rel] = obj["ETag"]
+
+        logger.info("[sync] S3 files found: %s", list(s3_files.keys()))
+
+        # 3. Download changed/new files
+        downloaded = 0
+        skipped = 0
+        for rel, etag in s3_files.items():
+            if old_manifest.get(rel) == etag:
+                skipped += 1
+                continue
+            reason = "NEW" if rel not in old_manifest else "CHANGED"
+            logger.info("[sync] Downloading (%s): %s", reason, rel)
             local_path = os.path.join(local_dir, rel)
-            if os.path.exists(local_path):
-                os.remove(local_path)
+            os.makedirs(os.path.dirname(local_path), exist_ok=True)
+            s3.download_file(settings.s3_bucket, prefix + rel, local_path)
+            downloaded += 1
 
-    # 5. Write updated manifest
-    with open(manifest_path, "w") as f:
-        json.dump(s3_files, f)
+        # 4. Delete local files that were removed from S3 (keep compiler artifacts)
+        for rel in list(old_manifest.keys()):
+            if rel not in s3_files:
+                logger.info("[sync] Deleting (removed from S3): %s", rel)
+                local_path = os.path.join(local_dir, rel)
+                if os.path.exists(local_path):
+                    os.remove(local_path)
+
+        # 5. Write updated manifest
+        _write_manifest_atomic(manifest_path, s3_files)
 
     logger.info("[sync] Done: %d downloaded, %d skipped (hash matched)", downloaded, skipped)
 
     cache_files = [f for f in os.listdir(local_dir) if f != _MANIFEST and not f.startswith(".")]
     logger.info("[sync] Cache contents: %s", cache_files)
+    return s3_files
 
 
 def upload_from_dir(user_id: str, project_id: str, local_dir: str, filename: str) -> None:

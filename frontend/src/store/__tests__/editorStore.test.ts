@@ -53,6 +53,44 @@ describe("active file (Area A/B)", () => {
   });
 });
 
+describe("retargetAfterDelete (Area A — delete stays deleted)", () => {
+  it("retargets to the surviving primary when the active file is deleted", () => {
+    s().setActiveFile("main.tex");
+    s().setLatexContent("ghost content");
+    s().retargetAfterDelete("main.tex", "chapter1.tex");
+    expect(s().activeFilePath).toBe("chapter1.tex");
+    expect(s().latexContent).toBe("");
+    expect(s().savedContent).toBe("");
+    expect(s().isDirty).toBe(false);
+  });
+
+  it("retargets when the active file lives inside a deleted folder", () => {
+    s().setActiveFile("chapters/intro.tex");
+    s().retargetAfterDelete("chapters", "main.tex");
+    expect(s().activeFilePath).toBe("main.tex");
+  });
+
+  it("does not overmatch on path prefixes", () => {
+    s().setActiveFile("chapters/intro.tex");
+    s().retargetAfterDelete("chap", "main.tex");
+    expect(s().activeFilePath).toBe("chapters/intro.tex");
+  });
+
+  it("leaves an unrelated active file untouched", () => {
+    s().setActiveFile("chapter1.tex");
+    s().setLatexContent("keep me");
+    s().retargetAfterDelete("figures/plot.png", "main.tex");
+    expect(s().activeFilePath).toBe("chapter1.tex");
+    expect(s().latexContent).toBe("keep me");
+  });
+
+  it("empties the active path when no .tex survives", () => {
+    s().setActiveFile("main.tex");
+    s().retargetAfterDelete("main.tex", null);
+    expect(s().activeFilePath).toBe("");
+  });
+});
+
 describe("review accept/reject state machine (Area C)", () => {
   const ORIGINAL = "\\section{Intro}\nold body\n";
   const PROPOSED = "\\section{Intro}\nnew body\n";

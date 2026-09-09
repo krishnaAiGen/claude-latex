@@ -449,14 +449,21 @@ export default function Toolbar() {
           );
         })}
 
+        {/* Machine-readable compile status for e2e (visually hidden). */}
+        {appMode === "writing" && (
+          <span data-testid="compile-status" className="sr-only" aria-hidden="true">
+            {compilationStatus}
+          </span>
+        )}
+
         {/* Compile / Stop (owners and editors only) */}
         {appMode === "writing" && canCompile && (isCompiling ? (
-          <button onClick={stopCompile} className="btn sm" style={{ background: "var(--err)", color: "white", borderColor: "var(--err)" }}>
+          <button onClick={stopCompile} data-testid="compile-button" data-compile-status="compiling" className="btn sm" style={{ background: "var(--err)", color: "white", borderColor: "var(--err)" }}>
             <Loader2 size={13} className="animate-spin" />
             {remoteCompilerName ? `${remoteCompilerName} is compiling…` : "Stop"}
           </button>
         ) : (
-          <button onClick={compile} className="btn accent sm">
+          <button onClick={compile} data-testid="compile-button" data-compile-status={compilationStatus} className="btn accent sm">
             <Play size={13} />
             {isDeck ? "Build slides" : "Compile"}
           </button>

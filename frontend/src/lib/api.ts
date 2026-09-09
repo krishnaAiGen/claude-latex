@@ -12,7 +12,7 @@ import type {
   ChatAttachment,
 } from "@/lib/types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 function authHeaders(): Record<string, string> {
   const token = getToken();
@@ -567,12 +567,22 @@ export async function createFolder(projectId: string, name: string, parentPath: 
   return data.path;
 }
 
-export async function deleteFile(projectId: string, path: string): Promise<void> {
-  await fetch(`${API_BASE}/api/projects/${projectId}/files/${encodeURIComponent(path)}`, {
+// The backend returns which .tex file survives as the project's primary
+// (null when the last .tex was just deleted) so callers can retarget the
+// editor instead of leaving activeFilePath pointing at a ghost.
+export async function deleteFile(
+  projectId: string,
+  path: string
+): Promise<{ deleted: string; primary_tex: string | null }> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}/files/${encodeURIComponent(path)}`, {
     method: "DELETE",
     headers: authHeaders(),
   });
+  check401(res);
+  if (!res.ok) throw new Error("Failed to delete file");
+  const data = await res.json();
   invalidateFileTree(projectId);
+  return { deleted: data.deleted ?? path, primary_tex: data.primary_tex ?? null };
 }
 
 export async function renameFile(projectId: string, oldPath: string, newPath: string): Promise<string> {
@@ -597,6 +607,17 @@ export async function uploadFile(projectId: string, file: File, parentPath: stri
     headers: authHeaders(),
     body: formData,
   });
+  check401(res);
+  if (!res.ok) {
+    // Surface the server's reason (413 too large, 400 bad archive, …). A
+    // rejected upload used to parse as success and show "uploaded".
+    let detail = `Upload failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+    } catch { /* non-JSON error body */ }
+    throw new Error(detail);
+  }
   const data = await res.json();
   invalidateFileTree(projectId);
   return data.path;

@@ -11,6 +11,14 @@ import type { EditorView } from "@codemirror/view";
 // This avoids calling doc.toString() on every keystroke.
 export const editorViewRef: { current: EditorView | null } = { current: null };
 
+// Which file path the mounted EditorView is currently bound to. EditorPanel
+// keeps this in lockstep with the view. Compile uses it to guarantee the
+// {content, file_path} pair in a compile_request comes from ONE snapshot:
+// when this differs from store.activeFilePath (e.g. setActiveFile + compile
+// in the same tick, before the editor rebuild effect ran), the view's text
+// belongs to a DIFFERENT file and must not be sent under the new path.
+export const editorBoundPathRef: { current: string | null } = { current: null };
+
 // Module-level save timer so flushEditorSave can cancel it from outside the hook.
 const saveTimer: { current: ReturnType<typeof setTimeout> | undefined } = { current: undefined };
 
@@ -22,7 +30,8 @@ const saveTimer: { current: ReturnType<typeof setTimeout> | undefined } = { curr
 export function flushEditorSave(): void {
   clearTimeout(saveTimer.current);
   const { activeFilePath, currentProjectId, savedContent } = useEditorStore.getState();
-  if (!currentProjectId) return;
+  // Empty activeFilePath = no file open (e.g. the last .tex was deleted).
+  if (!currentProjectId || !activeFilePath) return;
   const content = editorViewRef.current?.state.doc.toString() ?? "";
   if (!content || content === savedContent) return;
   const flushedPath = activeFilePath;
@@ -48,7 +57,9 @@ export function useDocument() {
   useEffect(() => {
     let ignore = false;
     const token = getToken();
-    if (!token || !currentProjectId) return;
+    // Empty activeFilePath = no file open (post-delete). Don't fetch — the
+    // default "main.tex" fallback here was one of the resurrection paths.
+    if (!token || !currentProjectId || !activeFilePath) return;
 
     readFile(currentProjectId, activeFilePath)
       .then((content) => {
@@ -89,7 +100,7 @@ export function useDocument() {
       // Capture which file the user is editing RIGHT NOW (not when the timer fires).
       const { activeFilePath: pathAtKeystroke, currentProjectId: projectAtKeystroke } = useEditorStore.getState();
       saveTimer.current = setTimeout(() => {
-        if (!projectAtKeystroke) return;
+        if (!projectAtKeystroke || !pathAtKeystroke) return;
         const { activeFilePath, savedContent } = useEditorStore.getState();
         // If the user switched files before the timer fired, bail out — the
         // editor content no longer belongs to pathAtKeystroke. flushEditorSave()

@@ -508,6 +508,13 @@ async def websocket_endpoint(
     # the receive loop — otherwise the pending hold leaks and inflates the
     # user's counted usage until the sweeper makes it a permanent charge.
     reservation_id: str | None = None
+    # The agent run currently executing for this connection (chat_message or
+    # an edit_decision resume), dispatched as a task so the receive loop keeps
+    # draining frames — compile_request used to sit unread until the agent
+    # finished ("compile does nothing" during AI runs). One run at a time per
+    # connection: a second request while busy gets a friendly error, which
+    # preserves the previous inline-serial semantics.
+    agent_task: asyncio.Task | None = None
 
     _project_rooms[project_id].add(ws)
 
@@ -804,100 +811,112 @@ async def websocket_endpoint(
             # Resumes the suspended run via Command(resume=...). The run lives in
             # the checkpoint; `pending_run` is the local handle.
             if msg_type == "edit_decision":
-                incoming_edit_id = data.get("edit_id")
-                # When the in-memory handle is missing or doesn't match the incoming
-                # edit — e.g. the decision arrived on a freshly reconnected socket whose
-                # pending_run hasn't been rebuilt yet, or the client auto-flushed a
-                # decision it made during a reconnect gap — recover from the durable
-                # checkpoint instead of erroring. The suspended interrupt is the source
-                # of truth; this mirrors the get_chat_status re-surface path. Without
-                # this, a decision sent on a new connection is dropped with a scary
-                # error and the run stays stuck until a full page reload.
-                if pending_run is None or incoming_edit_id != pending_run["edit_id"]:
+                # Dispatched as a task (see agent_task) so an Accept that
+                # resumes a long agent run doesn't block the receive loop.
+                async def _run_edit_decision(data: dict = data) -> None:
+                    nonlocal pending_run
+                    incoming_edit_id = data.get("edit_id")
+                    # When the in-memory handle is missing or doesn't match the incoming
+                    # edit — e.g. the decision arrived on a freshly reconnected socket whose
+                    # pending_run hasn't been rebuilt yet, or the client auto-flushed a
+                    # decision it made during a reconnect gap — recover from the durable
+                    # checkpoint instead of erroring. The suspended interrupt is the source
+                    # of truth; this mirrors the get_chat_status re-surface path. Without
+                    # this, a decision sent on a new connection is dropped with a scary
+                    # error and the run stays stuck until a full page reload.
+                    if pending_run is None or incoming_edit_id != pending_run["edit_id"]:
+                        graph = agent_module.agent_graph
+                        tid = f"{user_id}_{project_id}"
+                        cfg = {"configurable": {"thread_id": tid}}
+                        snap = await graph.aget_state(cfg) if graph is not None else None
+                        interrupts = getattr(snap, "interrupts", None) if snap else None
+                        cp_payload = (getattr(interrupts[0], "value", None) or {}) if interrupts else {}
+                        if (
+                            interrupts
+                            and cp_payload.get("edit_id") == incoming_edit_id
+                            and tid not in _cancelled_proposals
+                        ):
+                            # Rebuild the handle from the checkpoint, then fall through to
+                            # the normal resume below. Reservation was already voided on the
+                            # prior connection's teardown; the resumed apply is cheap.
+                            pending_run = {
+                                "config": cfg, "project_id": project_id, "reservation_id": None,
+                                "edit_id": cp_payload.get("edit_id"),
+                                "file_path": cp_payload.get("file_path"),
+                                "auto_accept": False,
+                            }
+                        elif pending_run is None:
+                            await ws.send_text(json.dumps({
+                                "type": "error", "code": "no_pending_edit",
+                                "message": "No edit is awaiting review.",
+                            }))
+                            return
+                        else:
+                            # Stale (multi-tab / double-click / already-resolved).
+                            await ws.send_text(json.dumps({
+                                "type": "error", "code": "stale_edit",
+                                "message": "That edit is no longer pending.",
+                            }))
+                            return
+                    from app.services.usage_tracker import void_reservation
+                    decision = data.get("decision", "reject")
+                    if decision == "accept_all":
+                        pending_run["auto_accept"] = True
+                        decision = "accept"
                     graph = agent_module.agent_graph
-                    tid = f"{user_id}_{project_id}"
-                    cfg = {"configurable": {"thread_id": tid}}
-                    snap = await graph.aget_state(cfg) if graph is not None else None
-                    interrupts = getattr(snap, "interrupts", None) if snap else None
-                    cp_payload = (getattr(interrupts[0], "value", None) or {}) if interrupts else {}
-                    if (
-                        interrupts
-                        and cp_payload.get("edit_id") == incoming_edit_id
-                        and tid not in _cancelled_proposals
-                    ):
-                        # Rebuild the handle from the checkpoint, then fall through to
-                        # the normal resume below. Reservation was already voided on the
-                        # prior connection's teardown; the resumed apply is cheap.
-                        pending_run = {
-                            "config": cfg, "project_id": project_id, "reservation_id": None,
-                            "edit_id": cp_payload.get("edit_id"),
-                            "file_path": cp_payload.get("file_path"),
-                            "auto_accept": False,
-                        }
-                    elif pending_run is None:
-                        await ws.send_text(json.dumps({
-                            "type": "error", "code": "no_pending_edit",
-                            "message": "No edit is awaiting review.",
-                        }))
-                        continue
-                    else:
-                        # Stale (multi-tab / double-click / already-resolved).
-                        await ws.send_text(json.dumps({
-                            "type": "error", "code": "stale_edit",
-                            "message": "That edit is no longer pending.",
-                        }))
-                        continue
-                from app.services.usage_tracker import void_reservation
-                decision = data.get("decision", "reject")
-                if decision == "accept_all":
-                    pending_run["auto_accept"] = True
-                    decision = "accept"
-                graph = agent_module.agent_graph
-                cfg = pending_run["config"]
-                pr_project = pending_run["project_id"]
-                pr_reservation = pending_run.get("reservation_id")
-                resolved_edit_id = pending_run["edit_id"]
-                ws_ctx.set(ws)
-                try:
-                    suspended, final_state = await _drive_run(
-                        ws, graph,
-                        Command(resume={"decision": decision, "edit_id": resolved_edit_id}),
-                        cfg, pr_project, auto_accept=pending_run.get("auto_accept", False),
-                    )
-                except WebSocketDisconnect:
+                    cfg = pending_run["config"]
+                    pr_project = pending_run["project_id"]
+                    pr_reservation = pending_run.get("reservation_id")
+                    resolved_edit_id = pending_run["edit_id"]
+                    ws_ctx.set(ws)
+                    try:
+                        suspended, final_state = await _drive_run(
+                            ws, graph,
+                            Command(resume={"decision": decision, "edit_id": resolved_edit_id}),
+                            cfg, pr_project, auto_accept=pending_run.get("auto_accept", False),
+                        )
+                    except WebSocketDisconnect:
+                        if pr_reservation:
+                            await void_reservation(pr_reservation)
+                        pending_run = None
+                        return
+                    except Exception as e:
+                        sentry_sdk.capture_exception(e)
+                        traceback.print_exc()
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "error", "message": "Something went wrong applying the edit.",
+                            }))
+                        except Exception:
+                            pass
+                        if pr_reservation:
+                            await void_reservation(pr_reservation)
+                        pending_run = None
+                        return
+                    # Tell the client the card's outcome (Y.Doc already converged via
+                    # the tool's own broadcast on accept).
+                    await ws.send_text(json.dumps({
+                        "type": ("edit_applied" if decision != "reject" else "edit_rejected"),
+                        "edit_id": resolved_edit_id,
+                        "file_path": pending_run.get("file_path"),
+                    }))
+                    if suspended is not None:
+                        pending_run["edit_id"] = suspended.get("edit_id")
+                        pending_run["file_path"] = suspended.get("file_path")
+                        await _send_edit_review(ws, suspended)
+                        return
+                    await _finalize_unified(ws, graph, pr_project, user_id, cfg, final_state)
                     if pr_reservation:
                         await void_reservation(pr_reservation)
                     pending_run = None
                     return
-                except Exception as e:
-                    sentry_sdk.capture_exception(e)
-                    traceback.print_exc()
-                    try:
-                        await ws.send_text(json.dumps({
-                            "type": "error", "message": "Something went wrong applying the edit.",
-                        }))
-                    except Exception:
-                        pass
-                    if pr_reservation:
-                        await void_reservation(pr_reservation)
-                    pending_run = None
+                if agent_task is not None and not agent_task.done():
+                    await ws.send_text(json.dumps({
+                        "type": "error", "code": "agent_busy",
+                        "message": "The AI is still working — wait for it to finish first.",
+                    }))
                     continue
-                # Tell the client the card's outcome (Y.Doc already converged via
-                # the tool's own broadcast on accept).
-                await ws.send_text(json.dumps({
-                    "type": ("edit_applied" if decision != "reject" else "edit_rejected"),
-                    "edit_id": resolved_edit_id,
-                    "file_path": pending_run.get("file_path"),
-                }))
-                if suspended is not None:
-                    pending_run["edit_id"] = suspended.get("edit_id")
-                    pending_run["file_path"] = suspended.get("file_path")
-                    await _send_edit_review(ws, suspended)
-                    continue
-                await _finalize_unified(ws, graph, pr_project, user_id, cfg, final_state)
-                if pr_reservation:
-                    await void_reservation(pr_reservation)
-                pending_run = None
+                agent_task = asyncio.create_task(_run_edit_decision())
                 continue
 
             # ── Unified agent: user pressed Stop — hard-cancel the aborted turn ──
@@ -974,502 +993,523 @@ async def websocket_endpoint(
             if msg_type != "chat_message":
                 continue
 
-            content = data.get("content", "")
-            context = data.get("context", {})
-
-            # `/skills <name>` — sticky skill switch. Persist the selection, strip
-            # the command line, and short-circuit if the message was only the command.
-            from app.services.skills_catalog import parse_skill_command, apply_skill_command
-            _is_cmd, _arg, _rest = parse_skill_command(content)
-            if _is_cmd:
-                async with AsyncSessionLocal() as sdb:
-                    skill_result = await apply_skill_command(sdb, user_id, _arg)
-                content = _rest
-                if not content and not context.get("attachments"):
-                    await ws.send_text(json.dumps({"type": "skill_command", **skill_result}))
-                    continue
-
-            # Gate the user-selected model to the caller's plan (Sonnet 5 = Pro,
-            # mid-tier = Plus+); a disallowed pick is downgraded, not errored.
-            model = entitlements.gate_model(caller_plan, data.get("model"))
-            raw_collection_refs = data.get("collection_refs") or []
-
-            # Detect @tool shortcuts — anywhere in the message.
-            # @scholar is the current label; @google_scholar kept as alias for
-            # backward compatibility with already-saved chat history and external links.
-            tool_shortcut = None
-            if "@scholar" in content or "@google_scholar" in content:
-                tool_shortcut = "scholar"
-                content = content.replace("@google_scholar", "").replace("@scholar", "").strip()
-
-            # Resolve /research/... mentions to paper rows. The client sends only
-            # {project_id, paper_id?} — we hydrate so the agent never re-resolves by
-            # fuzzy name and ownership is checked once, here.
-            collection_refs: list[dict] | None = None
-            if not raw_collection_refs and "/research/" in content:
-                # Typed / pasted / half-finished mention — recover it from the text.
-                async with AsyncSessionLocal() as ref_db:
-                    raw_collection_refs = await _refs_from_text(content, user_id, ref_db)
-            if raw_collection_refs:
-                async with AsyncSessionLocal() as ref_db:
-                    collection_refs, ref_err = await _resolve_collection_refs(
-                        raw_collection_refs, user_id, ref_db,
-                    )
-                if ref_err:
-                    await ws.send_text(json.dumps({"type": "error", "message": ref_err}))
-                    continue
-
-            print(f"\n{'='*60}")
-            print(f"[CHAT] User: {user_id[:8]}... | Project: {project_id[:8]}...")
-            print(f"[CHAT] Model: {model or 'default'}")
-            if tool_shortcut:
-                print(f"[CHAT] Tool shortcut: @{tool_shortcut}")
-            print(f"[CHAT] Instruction: {content[:100]}{'...' if len(content) > 100 else ''}")
-            if context.get("selected_text"):
-                print(f"[CHAT] Selection: {context['selected_text'][:80]}...")
-            if context.get("attachments"):
-                print(f"[CHAT] Attachments: {len(context['attachments'])} ({', '.join(a.get('file_type', '?') for a in context['attachments'])})")
-            print(f"{'='*60}")
-
-            # Check quota before running agent. Returns a pending reservation
-            # that gates concurrent same-user requests via an advisory lock;
-            # the finally below voids it once the real usage rows have landed.
-            from app.services.usage_tracker import (
-                check_quota,
-                void_reservation,
-                usage_user_id_ctx,
-                usage_project_id_ctx,
-                usage_billed_user_id_ctx,
-            )
-            # project_id is the room the WS is bound to. check_quota resolves
-            # the project owner and bills credits against THEM, not the caller —
-            # so editors invited to A's project consume A's credits.
-            allowed, remaining, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
-            if not allowed:
-                # `code` is the stable, machine-readable trigger the frontend
-                # branches on. `reason` is preserved for telemetry. Self-payable
-                # rejections (no_coupon/exhausted) flow to /billing; owner_not_paid
-                # surfaces as a toast to the collaborator who can't fix it.
-                if reason == "owner_not_paid":
-                    code = "owner_no_credits"
-                    msg = "Project owner is out of credits — they need to top up. AI is paused for everyone in this project."
-                elif reason == "no_coupon":
-                    code = "out_of_credits"
-                    msg = "You're out of credits. Redeem a coupon or pick a plan to keep using AI."
-                else:
-                    code = "out_of_credits"
-                    msg = "You've used all your credits. Top up or enter a new coupon code to continue."
-                await ws.send_text(json.dumps({"type": "error", "code": code, "reason": reason, "message": msg}))
+            # Run the whole agent turn as a task so the receive loop keeps
+            # draining frames (compile_request, awareness, Yjs sync) while the
+            # model streams — an inline await here starved compiles for the
+            # duration of every AI run. One run at a time per connection.
+            if agent_task is not None and not agent_task.done():
+                await ws.send_text(json.dumps({
+                    "type": "error", "code": "agent_busy",
+                    "message": "The AI is still working on your previous request — wait or press Stop.",
+                }))
                 continue
 
-            # Set context vars for usage tracking in agent nodes. `billed_user_id`
-            # flows into TokenUsage rows written by stream_with_tracking.
-            usage_user_id_ctx.set(user_id)
-            usage_project_id_ctx.set(project_id)
-            usage_billed_user_id_ctx.set(billed_uid)
+            async def _run_chat_turn(data: dict = data) -> None:
+                nonlocal pending_run, reservation_id
+                content = data.get("content", "")
+                context = data.get("context", {})
 
-            # Read the project's PRIMARY .tex from S3 (owner's prefix, off the loop).
-            # Prefer the caller's open/active file so a renamed entrypoint (e.g.
-            # resume.tex) works instead of hardcoding main.tex.
-            latex_content, _, primary_path = await aread_primary_document(
-                owner_id, project_id, context.get("active_file_path")
-            )
-            print(f"[DOC] Loaded {primary_path} ({len(latex_content)} chars)")
+                # `/skills <name>` — sticky skill switch. Persist the selection, strip
+                # the command line, and short-circuit if the message was only the command.
+                from app.services.skills_catalog import parse_skill_command, apply_skill_command
+                _is_cmd, _arg, _rest = parse_skill_command(content)
+                if _is_cmd:
+                    async with AsyncSessionLocal() as sdb:
+                        skill_result = await apply_skill_command(sdb, user_id, _arg)
+                    content = _rest
+                    if not content and not context.get("attachments"):
+                        await ws.send_text(json.dumps({"type": "skill_command", **skill_result}))
+                        return
 
-            # Broadcast ai_thinking to all project members
-            await broadcast_to_project(project_id, {
-                "type": "ai_thinking",
-                "user_id": user_id,
-                "user_name": user_name,
-            })
+                # Gate the user-selected model to the caller's plan (Sonnet 5 = Pro,
+                # mid-tier = Plus+); a disallowed pick is downgraded, not errored.
+                model = entitlements.gate_model(caller_plan, data.get("model"))
+                raw_collection_refs = data.get("collection_refs") or []
 
-            # Resolve the CALLER's active writing-mode skill (account-wide) into an
-            # injectable, precedence-wrapped prompt. None → no skill (zero-overhead default).
-            from app.services.skills_catalog import resolve_active_skill_prompt
-            async with AsyncSessionLocal() as skill_db:
-                active_skill_prompt = await resolve_active_skill_prompt(skill_db, user_id)
+                # Detect @tool shortcuts — anywhere in the message.
+                # @scholar is the current label; @google_scholar kept as alias for
+                # backward compatibility with already-saved chat history and external links.
+                tool_shortcut = None
+                if "@scholar" in content or "@google_scholar" in content:
+                    tool_shortcut = "scholar"
+                    content = content.replace("@google_scholar", "").replace("@scholar", "").strip()
 
-            # Build initial state as a partial delta. Persistent memory fields
-            # (conversation_summary, turn_count, search_papers, search_queries,
-            # venue_preference, search_session_summary) are intentionally OMITTED
-            # so LangGraph hydrates them from the PostgresSaver checkpoint via
-            # thread_id below. Setting them to None would overwrite the checkpoint
-            # because only `messages` has a reducer in AgentState — every other
-            # field uses the default LastValue reducer.
-            # Turn start is the only boundary EVERY turn crosses. approval's
-            # clear_resolved() also resets this, but it only runs when the turn
-            # reached editor_agent — a turn routed to answer_question/modify_latex
-            # would otherwise leak its spend forward and drain the project's budget.
-            # Resumes don't come through here (they use the edit_decision handler),
-            # so this stays once-per-turn rather than once-per-approval.
-            reset_turn_budget(project_id)
+                # Resolve /research/... mentions to paper rows. The client sends only
+                # {project_id, paper_id?} — we hydrate so the agent never re-resolves by
+                # fuzzy name and ownership is checked once, here.
+                collection_refs: list[dict] | None = None
+                if not raw_collection_refs and "/research/" in content:
+                    # Typed / pasted / half-finished mention — recover it from the text.
+                    async with AsyncSessionLocal() as ref_db:
+                        raw_collection_refs = await _refs_from_text(content, user_id, ref_db)
+                if raw_collection_refs:
+                    async with AsyncSessionLocal() as ref_db:
+                        collection_refs, ref_err = await _resolve_collection_refs(
+                            raw_collection_refs, user_id, ref_db,
+                        )
+                    if ref_err:
+                        await ws.send_text(json.dumps({"type": "error", "message": ref_err}))
+                        return
 
-            # Retrieve inside any ingested PDF attachment ONCE, here, against what
-            # the user actually asked. Every node then reads passages out of
-            # checkpointed state, so the single-shot nodes benefit without needing
-            # deep_read bound, and interrupt resumes replay identical prompts.
-            prepared_attachments = await prepare_attachments(
-                context.get("attachments"), content, budget_key=project_id,
-            )
+                print(f"\n{'='*60}")
+                print(f"[CHAT] User: {user_id[:8]}... | Project: {project_id[:8]}...")
+                print(f"[CHAT] Model: {model or 'default'}")
+                if tool_shortcut:
+                    print(f"[CHAT] Tool shortcut: @{tool_shortcut}")
+                print(f"[CHAT] Instruction: {content[:100]}{'...' if len(content) > 100 else ''}")
+                if context.get("selected_text"):
+                    print(f"[CHAT] Selection: {context['selected_text'][:80]}...")
+                if context.get("attachments"):
+                    print(f"[CHAT] Attachments: {len(context['attachments'])} ({', '.join(a.get('file_type', '?') for a in context['attachments'])})")
+                print(f"{'='*60}")
 
-            initial_state: dict = {
-                # Per-turn inputs (must update each turn)
-                "messages": [HumanMessage(content=content)],
-                "latex_content": latex_content,
-                "user_instruction": content,
-                "selected_text": context.get("selected_text"),
-                "selection_range": context.get("selection_range"),
-                "selection_context": context.get("selection_context"),
-                "comment_line": context.get("comment_line"),
-                "comment_text": context.get("comment_text"),
-                # AI Paraphraser Mode 2 flag (absent/None → disabled bypass).
-                "paraphrase": context.get("paraphrase"),
-                # Writing-mode skill (resolved + precedence-wrapped; None → no skill).
-                "active_skill_prompt": active_skill_prompt,
-                "user_id": owner_id,
-                "project_id": project_id,
-                "model": model,
-                # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
-                "edit_mode": data.get("edit_mode") or "manual",
-                # Depth: "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound).
-                "effort": data.get("effort") or "medium",
-                "reasoning": data.get("reasoning") or "hybrid",
-                "attachments": prepared_attachments,
-                # Plan gate for generate_figure, resolved here (the node has no DB).
-                "can_generate_images": entitlements.has_feature(caller_plan, "image_generation"),
-                "tool_shortcut": tool_shortcut,
-                "collection_refs": collection_refs,
-                # Per-turn ephemerals — legitimately reset each turn (pipeline outputs)
-                "classification": None,
-                "skeleton": None,
-                "ref_map_summary": None,
-                "modified_latex": None,
-                "raw_patches": None,
-                "diff": None,
-                "compilation_result": None,
-                "response_message": None,
-                "retry_count": 0,
-                # Multi-file editing
-                "active_file_path": context.get("active_file_path") or primary_path,
-                "pending_file_edits": None,
-                "created_files": None,
-            }
+                # Check quota before running agent. Returns a pending reservation
+                # that gates concurrent same-user requests via an advisory lock;
+                # the finally below voids it once the real usage rows have landed.
+                from app.services.usage_tracker import (
+                    check_quota,
+                    void_reservation,
+                    usage_user_id_ctx,
+                    usage_project_id_ctx,
+                    usage_billed_user_id_ctx,
+                )
+                # project_id is the room the WS is bound to. check_quota resolves
+                # the project owner and bills credits against THEM, not the caller —
+                # so editors invited to A's project consume A's credits.
+                allowed, remaining, reason, reservation_id, billed_uid = await check_quota(user_id, project_id=project_id)
+                if not allowed:
+                    # `code` is the stable, machine-readable trigger the frontend
+                    # branches on. `reason` is preserved for telemetry. Self-payable
+                    # rejections (no_coupon/exhausted) flow to /billing; owner_not_paid
+                    # surfaces as a toast to the collaborator who can't fix it.
+                    if reason == "owner_not_paid":
+                        code = "owner_no_credits"
+                        msg = "Project owner is out of credits — they need to top up. AI is paused for everyone in this project."
+                    elif reason == "no_coupon":
+                        code = "out_of_credits"
+                        msg = "You're out of credits. Redeem a coupon or pick a plan to keep using AI."
+                    else:
+                        code = "out_of_credits"
+                        msg = "You've used all your credits. Top up or enter a new coupon code to continue."
+                    await ws.send_text(json.dumps({"type": "error", "code": code, "reason": reason, "message": msg}))
+                    return
 
-            thread_id = f"{user_id}_{project_id}"
-            config = {"configurable": {"thread_id": thread_id}}
-            print(f"[THREAD] {thread_id[:20]}...")
+                # Set context vars for usage tracking in agent nodes. `billed_user_id`
+                # flows into TokenUsage rows written by stream_with_tracking.
+                usage_user_id_ctx.set(user_id)
+                usage_project_id_ctx.set(project_id)
+                usage_billed_user_id_ctx.set(billed_uid)
 
-            # ── Unified agent path (Claude-Code-style interrupt/resume loop) ──
-            if settings.unified_agent:
-                graph = agent_module.agent_graph
-                if graph is None:
-                    await ws.send_text(json.dumps({
-                        "type": "error",
-                        "message": "Agent not initialized yet. Please wait and try again.",
-                    }))
-                    await void_reservation(reservation_id)
-                    continue
+                # Read the project's PRIMARY .tex from S3 (owner's prefix, off the loop).
+                # Prefer the caller's open/active file so a renamed entrypoint (e.g.
+                # resume.tex) works instead of hardcoding main.tex.
+                latex_content, _, primary_path = await aread_primary_document(
+                    owner_id, project_id, context.get("active_file_path")
+                )
+                print(f"[DOC] Loaded {primary_path} ({len(latex_content)} chars)")
 
-                # A new instruction abandons any pending proposal (reject + drain)
-                # so the graph starts from a clean state. This covers BOTH a card
-                # still live on this connection (pending_run) AND a proposal the
-                # user abandoned via Stop that only lingers in the checkpoint
-                # (pending_run is None after the reconnect). Draining here — at the
-                # start of the user's next request — is the right place to pay the
-                # cost, rather than silently re-running the agent on Stop.
-                _cancelled_proposals.discard(thread_id)
-                stale_snap = await graph.aget_state(config)
-                stale_interrupts = getattr(stale_snap, "interrupts", None) if stale_snap else None
-                if pending_run is not None or stale_interrupts:
-                    drain_edit_id = (
-                        pending_run["edit_id"] if pending_run is not None
-                        else (getattr(stale_interrupts[0], "value", None) or {}).get("edit_id")
-                    )
-                    try:
-                        await _drain_reject(_MutedWS(), graph, config, drain_edit_id)
-                    except Exception:
-                        traceback.print_exc()
-                    if pending_run is not None:
+                # Broadcast ai_thinking to all project members
+                await broadcast_to_project(project_id, {
+                    "type": "ai_thinking",
+                    "user_id": user_id,
+                    "user_name": user_name,
+                })
+
+                # Resolve the CALLER's active writing-mode skill (account-wide) into an
+                # injectable, precedence-wrapped prompt. None → no skill (zero-overhead default).
+                from app.services.skills_catalog import resolve_active_skill_prompt
+                async with AsyncSessionLocal() as skill_db:
+                    active_skill_prompt = await resolve_active_skill_prompt(skill_db, user_id)
+
+                # Build initial state as a partial delta. Persistent memory fields
+                # (conversation_summary, turn_count, search_papers, search_queries,
+                # venue_preference, search_session_summary) are intentionally OMITTED
+                # so LangGraph hydrates them from the PostgresSaver checkpoint via
+                # thread_id below. Setting them to None would overwrite the checkpoint
+                # because only `messages` has a reducer in AgentState — every other
+                # field uses the default LastValue reducer.
+                # Turn start is the only boundary EVERY turn crosses. approval's
+                # clear_resolved() also resets this, but it only runs when the turn
+                # reached editor_agent — a turn routed to answer_question/modify_latex
+                # would otherwise leak its spend forward and drain the project's budget.
+                # Resumes don't come through here (they use the edit_decision handler),
+                # so this stays once-per-turn rather than once-per-approval.
+                reset_turn_budget(project_id)
+
+                # Retrieve inside any ingested PDF attachment ONCE, here, against what
+                # the user actually asked. Every node then reads passages out of
+                # checkpointed state, so the single-shot nodes benefit without needing
+                # deep_read bound, and interrupt resumes replay identical prompts.
+                prepared_attachments = await prepare_attachments(
+                    context.get("attachments"), content, budget_key=project_id,
+                )
+
+                initial_state: dict = {
+                    # Per-turn inputs (must update each turn)
+                    "messages": [HumanMessage(content=content)],
+                    "latex_content": latex_content,
+                    "user_instruction": content,
+                    "selected_text": context.get("selected_text"),
+                    "selection_range": context.get("selection_range"),
+                    "selection_context": context.get("selection_context"),
+                    "comment_line": context.get("comment_line"),
+                    "comment_text": context.get("comment_text"),
+                    # AI Paraphraser Mode 2 flag (absent/None → disabled bypass).
+                    "paraphrase": context.get("paraphrase"),
+                    # Writing-mode skill (resolved + precedence-wrapped; None → no skill).
+                    "active_skill_prompt": active_skill_prompt,
+                    "user_id": owner_id,
+                    "project_id": project_id,
+                    "model": model,
+                    # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
+                    "edit_mode": data.get("edit_mode") or "manual",
+                    # Depth: "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound).
+                    "effort": data.get("effort") or "medium",
+                    "reasoning": data.get("reasoning") or "hybrid",
+                    "attachments": prepared_attachments,
+                    # Plan gate for generate_figure, resolved here (the node has no DB).
+                    "can_generate_images": entitlements.has_feature(caller_plan, "image_generation"),
+                    "tool_shortcut": tool_shortcut,
+                    "collection_refs": collection_refs,
+                    # Per-turn ephemerals — legitimately reset each turn (pipeline outputs)
+                    "classification": None,
+                    "skeleton": None,
+                    "ref_map_summary": None,
+                    "modified_latex": None,
+                    "raw_patches": None,
+                    "diff": None,
+                    "compilation_result": None,
+                    "response_message": None,
+                    "retry_count": 0,
+                    # Multi-file editing
+                    "active_file_path": context.get("active_file_path") or primary_path,
+                    "pending_file_edits": None,
+                    "created_files": None,
+                }
+
+                thread_id = f"{user_id}_{project_id}"
+                config = {"configurable": {"thread_id": thread_id}}
+                print(f"[THREAD] {thread_id[:20]}...")
+
+                # ── Unified agent path (Claude-Code-style interrupt/resume loop) ──
+                if settings.unified_agent:
+                    graph = agent_module.agent_graph
+                    if graph is None:
                         await ws.send_text(json.dumps({
-                            "type": "edit_rejected", "edit_id": pending_run["edit_id"],
-                            "file_path": pending_run.get("file_path"),
+                            "type": "error",
+                            "message": "Agent not initialized yet. Please wait and try again.",
                         }))
-                        if pending_run.get("reservation_id"):
-                            await void_reservation(pending_run["reservation_id"])
-                    pending_run = None
+                        await void_reservation(reservation_id)
+                        return
 
-                await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Processing..."}))
-                ws_ctx.set(ws)
+                    # A new instruction abandons any pending proposal (reject + drain)
+                    # so the graph starts from a clean state. This covers BOTH a card
+                    # still live on this connection (pending_run) AND a proposal the
+                    # user abandoned via Stop that only lingers in the checkpoint
+                    # (pending_run is None after the reconnect). Draining here — at the
+                    # start of the user's next request — is the right place to pay the
+                    # cost, rather than silently re-running the agent on Stop.
+                    _cancelled_proposals.discard(thread_id)
+                    stale_snap = await graph.aget_state(config)
+                    stale_interrupts = getattr(stale_snap, "interrupts", None) if stale_snap else None
+                    if pending_run is not None or stale_interrupts:
+                        drain_edit_id = (
+                            pending_run["edit_id"] if pending_run is not None
+                            else (getattr(stale_interrupts[0], "value", None) or {}).get("edit_id")
+                        )
+                        try:
+                            await _drain_reject(_MutedWS(), graph, config, drain_edit_id)
+                        except Exception:
+                            traceback.print_exc()
+                        if pending_run is not None:
+                            await ws.send_text(json.dumps({
+                                "type": "edit_rejected", "edit_id": pending_run["edit_id"],
+                                "file_path": pending_run.get("file_path"),
+                            }))
+                            if pending_run.get("reservation_id"):
+                                await void_reservation(pending_run["reservation_id"])
+                        pending_run = None
+
+                    await ws.send_text(json.dumps({"type": "agent_thinking", "content": "Processing..."}))
+                    ws_ctx.set(ws)
+                    try:
+                        suspended, final_state = await _drive_run(
+                            ws, graph, initial_state, config, project_id,
+                            # Autonomous mode batches edits but still proposes them via the normal
+                            # edit_file → Accept card (one/two cards instead of five) — so it is NOT
+                            # auto-accepted; only the explicit auto_accept flag forces no-review.
+                            auto_accept=bool(data.get("auto_accept")),
+                        )
+                    except WebSocketDisconnect:
+                        await void_reservation(reservation_id)
+                        return
+                    except Exception as e:
+                        sentry_sdk.capture_exception(e)
+                        traceback.print_exc()
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "error", "message": "Something went wrong. Please try again later.",
+                            }))
+                        except Exception:
+                            pass
+                        await void_reservation(reservation_id)
+                        return
+
+                    if suspended is not None:
+                        # Suspended awaiting Accept/Reject. Release the concurrency
+                        # reservation during the (possibly long) human review wait —
+                        # token usage is billed separately by the agent on completion,
+                        # and holding the gate would block the user's next action.
+                        await void_reservation(reservation_id)
+                        pending_run = {
+                            "config": config, "project_id": project_id,
+                            "reservation_id": None,
+                            "edit_id": suspended.get("edit_id"),
+                            "file_path": suspended.get("file_path"),
+                            "auto_accept": bool(data.get("auto_accept")),
+                        }
+                        await _send_edit_review(ws, suspended)
+                        return
+
+                    await _finalize_unified(ws, graph, project_id, user_id, config, final_state)
+                    await void_reservation(reservation_id)
+                    return
+
                 try:
-                    suspended, final_state = await _drive_run(
-                        ws, graph, initial_state, config, project_id,
-                        # Autonomous mode batches edits but still proposes them via the normal
-                        # edit_file → Accept card (one/two cards instead of five) — so it is NOT
-                        # auto-accepted; only the explicit auto_accept flag forces no-review.
-                        auto_accept=bool(data.get("auto_accept")),
+                    graph = agent_module.agent_graph
+                    if graph is None:
+                        raise RuntimeError("Agent not initialized yet. Please wait and try again.")
+
+                    await ws.send_text(
+                        json.dumps({"type": "agent_thinking", "content": "Processing..."})
                     )
+
+                    final_state = None
+                    ws_ctx.set(ws)  # Make WebSocket available to tool_agent via contextvars
+                    async for event in graph.astream_events(initial_state, config, version="v2"):
+                        kind = event.get("event")
+
+                        if kind == "on_chat_model_stream":
+                            # Only stream tokens from user-facing nodes. Internal nodes like
+                            # parse_instruction emit JSON classifier output that must not leak
+                            # into the chat UI.
+                            node_name = event.get("metadata", {}).get("langgraph_node", "")
+                            USER_FACING_NODES = {"modify_latex", "tool_agent", "analyze_latex", "answer_question", "respond_to_user"}
+                            if node_name and node_name not in USER_FACING_NODES:
+                                continue
+
+                            chunk = event.get("data", {}).get("chunk")
+                            if chunk:
+                                # Stream reasoning tokens (DeepSeek V4 Pro)
+                                reasoning = getattr(chunk, "reasoning_content", None) or getattr(chunk, "reasoning", None)
+                                if reasoning:
+                                    try:
+                                        await ws.send_text(json.dumps({
+                                            "type": "agent_reasoning_delta",
+                                            "content": reasoning,
+                                        }))
+                                    except Exception:
+                                        return
+                                # Stream content tokens
+                                if hasattr(chunk, "content"):
+                                    text = extract_chunk_text(chunk.content)
+                                    if text:
+                                        try:
+                                            await ws.send_text(json.dumps({
+                                                "type": "agent_message_delta",
+                                                "content": text,
+                                            }))
+                                        except Exception:
+                                            return
+
+                        elif kind == "on_chain_start":
+                            name = event.get("name", "")
+                            if name in ("compile_pdf", "modify_latex", "parse_instruction", "analyze_latex", "answer_question", "tool_agent"):
+                                print(f"[STREAM] {time.strftime('%H:%M:%S')} | Node: {name}")
+                                try:
+                                    await ws.send_text(json.dumps({
+                                        "type": "compile_status",
+                                        "status": name,
+                                    }))
+                                except Exception:
+                                    return
+
+                        elif kind == "on_chain_end":
+                            output = event.get("data", {}).get("output")
+                            if isinstance(output, dict) and "response_message" in output:
+                                final_state = output
+                            elif isinstance(output, dict) and "modified_latex" in output:
+                                if final_state is None:
+                                    final_state = dict(initial_state)
+                                final_state.update(output)
+                            # Stream tool_status if the tool agent returned papers
+                            if isinstance(output, dict) and output.get("search_papers"):
+                                papers = output["search_papers"]
+                                print(f"[TOOL] Found {len(papers)} papers")
+                                try:
+                                    await ws.send_text(json.dumps({
+                                        "type": "tool_status",
+                                        "tool": "scholar",
+                                        "message": f"Found {len(papers)} relevant papers",
+                                        "paper_count": len(papers),
+                                    }))
+                                except Exception:
+                                    pass
+
+                    if final_state is None:
+                        state_snapshot = await graph.aget_state(config)
+                        final_state = dict(state_snapshot.values) if state_snapshot else initial_state
+
+                    print(f"[DONE] {time.strftime('%H:%M:%S')}")
+
+                    # Push the AI's modified text into the live Y.Doc so every
+                    # connected editor sees it immediately via the Yjs broadcast.
+                    # Without this, the PDF would update (compile_pdf writes to the
+                    # local cache) while CodeMirror — bound to Y.Text via yCollab —
+                    # stays at the old content until the user reloads the page and
+                    # re-hydrates the session from Postgres / S3.
+                    #
+                    # No-op short-circuit inside replace_text() when the agent
+                    # returned the same text (e.g. answer_question, clarifications).
+                    modified_latex_out = final_state.get("modified_latex")
+                    if modified_latex_out:
+                        try:
+                            sess = get_session(project_id)
+                            if sess is not None:
+                                update_bytes = sess.replace_text(modified_latex_out)
+                                if update_bytes:
+                                    # Broadcast to ALL clients including the one
+                                    # that triggered the edit (exclude_ws=None) —
+                                    # their local Y.Doc has no record of this
+                                    # update because the mutation happened server-
+                                    # side, so they need the delta too.
+                                    await sess.broadcast_update(update_bytes, exclude_ws=None)
+                                    sess.schedule_snapshot()
+                                    print(f"[AI-SYNC] Broadcast {len(update_bytes)}B update to {len(sess.clients)} client(s)")
+                        except Exception as e:
+                            # Don't fail the user's request because of a sync hiccup;
+                            # the chat response still arrives and a reload recovers.
+                            print(f"[AI-SYNC] replace_text failed: {e!r}")
+
+                    # Apply multi-file edits from file_editor_agent. Each entry in
+                    # pending_file_edits is pushed into the Yjs Y.Map so all connected
+                    # editors converge immediately — same broadcast pattern as replace_text.
+                    # We also capture originals + compute per-file diffs so the frontend
+                    # can show a review banner (accept / reject) for each changed file.
+                    pending_edits = final_state.get("pending_file_edits") or {}
+                    file_edits_diff: list[dict] = []
+                    if pending_edits:
+                        try:
+                            sess = get_session(project_id)
+                            if sess is not None:
+                                created_files = set(final_state.get("created_files") or [])
+                                for fpath, new_content in pending_edits.items():
+                                    original = sess.materialize_file_text(fpath)
+                                    update_bytes = sess.replace_file_text(fpath, new_content)
+                                    if update_bytes:
+                                        await sess.broadcast_update(update_bytes, exclude_ws=None)
+                                        diff = compute_diff(original, new_content)
+                                        file_edits_diff.append({
+                                            "file_path": fpath,
+                                            "original": original,
+                                            "diff": diff,
+                                            "is_new": fpath in created_files,
+                                        })
+                                sess.schedule_snapshot()
+                                print(f"[AI-SYNC] Applied file edits to: {list(pending_edits.keys())}")
+                        except Exception as e:
+                            print(f"[AI-SYNC] replace_file_text failed: {e!r}")
+
+                    # Notify all clients of newly created files so the file tree refreshes.
+                    for fpath in (final_state.get("created_files") or []):
+                        await broadcast_to_project(project_id, {
+                            "type": "file_created",
+                            "path": fpath,
+                        })
+
+                    response = {
+                        "type": "agent_response",
+                        "message": final_state.get("response_message", ""),
+                        # Only include latex_content when the agent actually modified main.tex
+                        # (modified_latex is set). Sending the original latex_content for
+                        # non-modifying paths (file_editor_agent, answer_question) causes
+                        # the frontend to trigger review mode with the wrong content when
+                        # the user has a non-main.tex file open (store.latexContent is
+                        # the active file's content, not main.tex).
+                        "latex_content": final_state.get("modified_latex"),
+                        "diff": final_state.get("diff"),
+                        "pdf_url": (final_state.get("compilation_result") or {}).get("pdf_url"),
+                        "compilation": final_state.get("compilation_result"),
+                        # Per-file diffs for file_editor_agent edits (non-empty only).
+                        # Frontend uses this to show a per-file review banner.
+                        "file_edits_diff": file_edits_diff if file_edits_diff else None,
+                    }
+
+                    try:
+                        await ws.send_text(json.dumps(response))
+                    except Exception:
+                        return
+
+                    # Notify all project members that AI is done
+                    await broadcast_to_project(project_id, {
+                        "type": "ai_done",
+                        "user_id": user_id,
+                    })
+
+                    # Run memory summarization in background (doesn't block response).
+                    # `asyncio` is already imported at module top — DO NOT re-import
+                    # here, or Python will scope it as function-local across the
+                    # entire handler and any earlier `asyncio.*` reference raises
+                    # UnboundLocalError.
+                    from app.agent.nodes.summarize_memory import summarize_memory
+                    async def _bg_summarize():
+                        try:
+                            state_snapshot = await graph.aget_state(config)
+                            if state_snapshot and state_snapshot.values:
+                                current_state = dict(state_snapshot.values)
+                                result = await summarize_memory(current_state)
+                                if result.get("conversation_summary"):
+                                    # Update the checkpointed state with the new summary
+                                    await graph.aupdate_state(config, result)
+                                    print(f"[MEMORY] Background summary saved")
+                        except Exception as e:
+                            print(f"[MEMORY] Background summarization failed: {e}")
+                    asyncio.create_task(_bg_summarize())
+
                 except WebSocketDisconnect:
+                    print(f"[WS] Client disconnected during processing")
+                    # Partial usage for any LLM call mid-flight has already been
+                    # written by node-level finally blocks (graph.py, modify_latex.py).
+                    # Void the placeholder reservation so the user isn't held against it.
                     await void_reservation(reservation_id)
                     return
                 except Exception as e:
                     sentry_sdk.capture_exception(e)
                     traceback.print_exc()
+                    print(f"[ERROR] {e}")
                     try:
                         await ws.send_text(json.dumps({
-                            "type": "error", "message": "Something went wrong. Please try again later.",
+                            "type": "error",
+                            "message": "Something went wrong. Please try again later.",
                         }))
                     except Exception:
                         pass
                     await void_reservation(reservation_id)
-                    continue
-
-                if suspended is not None:
-                    # Suspended awaiting Accept/Reject. Release the concurrency
-                    # reservation during the (possibly long) human review wait —
-                    # token usage is billed separately by the agent on completion,
-                    # and holding the gate would block the user's next action.
-                    await void_reservation(reservation_id)
-                    pending_run = {
-                        "config": config, "project_id": project_id,
-                        "reservation_id": None,
-                        "edit_id": suspended.get("edit_id"),
-                        "file_path": suspended.get("file_path"),
-                        "auto_accept": bool(data.get("auto_accept")),
-                    }
-                    await _send_edit_review(ws, suspended)
-                    continue
-
-                await _finalize_unified(ws, graph, project_id, user_id, config, final_state)
-                await void_reservation(reservation_id)
-                continue
-
-            try:
-                graph = agent_module.agent_graph
-                if graph is None:
-                    raise RuntimeError("Agent not initialized yet. Please wait and try again.")
-
-                await ws.send_text(
-                    json.dumps({"type": "agent_thinking", "content": "Processing..."})
-                )
-
-                final_state = None
-                ws_ctx.set(ws)  # Make WebSocket available to tool_agent via contextvars
-                async for event in graph.astream_events(initial_state, config, version="v2"):
-                    kind = event.get("event")
-
-                    if kind == "on_chat_model_stream":
-                        # Only stream tokens from user-facing nodes. Internal nodes like
-                        # parse_instruction emit JSON classifier output that must not leak
-                        # into the chat UI.
-                        node_name = event.get("metadata", {}).get("langgraph_node", "")
-                        USER_FACING_NODES = {"modify_latex", "tool_agent", "analyze_latex", "answer_question", "respond_to_user"}
-                        if node_name and node_name not in USER_FACING_NODES:
-                            continue
-
-                        chunk = event.get("data", {}).get("chunk")
-                        if chunk:
-                            # Stream reasoning tokens (DeepSeek V4 Pro)
-                            reasoning = getattr(chunk, "reasoning_content", None) or getattr(chunk, "reasoning", None)
-                            if reasoning:
-                                try:
-                                    await ws.send_text(json.dumps({
-                                        "type": "agent_reasoning_delta",
-                                        "content": reasoning,
-                                    }))
-                                except Exception:
-                                    return
-                            # Stream content tokens
-                            if hasattr(chunk, "content"):
-                                text = extract_chunk_text(chunk.content)
-                                if text:
-                                    try:
-                                        await ws.send_text(json.dumps({
-                                            "type": "agent_message_delta",
-                                            "content": text,
-                                        }))
-                                    except Exception:
-                                        return
-
-                    elif kind == "on_chain_start":
-                        name = event.get("name", "")
-                        if name in ("compile_pdf", "modify_latex", "parse_instruction", "analyze_latex", "answer_question", "tool_agent"):
-                            print(f"[STREAM] {time.strftime('%H:%M:%S')} | Node: {name}")
-                            try:
-                                await ws.send_text(json.dumps({
-                                    "type": "compile_status",
-                                    "status": name,
-                                }))
-                            except Exception:
-                                return
-
-                    elif kind == "on_chain_end":
-                        output = event.get("data", {}).get("output")
-                        if isinstance(output, dict) and "response_message" in output:
-                            final_state = output
-                        elif isinstance(output, dict) and "modified_latex" in output:
-                            if final_state is None:
-                                final_state = dict(initial_state)
-                            final_state.update(output)
-                        # Stream tool_status if the tool agent returned papers
-                        if isinstance(output, dict) and output.get("search_papers"):
-                            papers = output["search_papers"]
-                            print(f"[TOOL] Found {len(papers)} papers")
-                            try:
-                                await ws.send_text(json.dumps({
-                                    "type": "tool_status",
-                                    "tool": "scholar",
-                                    "message": f"Found {len(papers)} relevant papers",
-                                    "paper_count": len(papers),
-                                }))
-                            except Exception:
-                                pass
-
-                if final_state is None:
-                    state_snapshot = await graph.aget_state(config)
-                    final_state = dict(state_snapshot.values) if state_snapshot else initial_state
-
-                print(f"[DONE] {time.strftime('%H:%M:%S')}")
-
-                # Push the AI's modified text into the live Y.Doc so every
-                # connected editor sees it immediately via the Yjs broadcast.
-                # Without this, the PDF would update (compile_pdf writes to the
-                # local cache) while CodeMirror — bound to Y.Text via yCollab —
-                # stays at the old content until the user reloads the page and
-                # re-hydrates the session from Postgres / S3.
-                #
-                # No-op short-circuit inside replace_text() when the agent
-                # returned the same text (e.g. answer_question, clarifications).
-                modified_latex_out = final_state.get("modified_latex")
-                if modified_latex_out:
-                    try:
-                        sess = get_session(project_id)
-                        if sess is not None:
-                            update_bytes = sess.replace_text(modified_latex_out)
-                            if update_bytes:
-                                # Broadcast to ALL clients including the one
-                                # that triggered the edit (exclude_ws=None) —
-                                # their local Y.Doc has no record of this
-                                # update because the mutation happened server-
-                                # side, so they need the delta too.
-                                await sess.broadcast_update(update_bytes, exclude_ws=None)
-                                sess.schedule_snapshot()
-                                print(f"[AI-SYNC] Broadcast {len(update_bytes)}B update to {len(sess.clients)} client(s)")
-                    except Exception as e:
-                        # Don't fail the user's request because of a sync hiccup;
-                        # the chat response still arrives and a reload recovers.
-                        print(f"[AI-SYNC] replace_text failed: {e!r}")
-
-                # Apply multi-file edits from file_editor_agent. Each entry in
-                # pending_file_edits is pushed into the Yjs Y.Map so all connected
-                # editors converge immediately — same broadcast pattern as replace_text.
-                # We also capture originals + compute per-file diffs so the frontend
-                # can show a review banner (accept / reject) for each changed file.
-                pending_edits = final_state.get("pending_file_edits") or {}
-                file_edits_diff: list[dict] = []
-                if pending_edits:
-                    try:
-                        sess = get_session(project_id)
-                        if sess is not None:
-                            created_files = set(final_state.get("created_files") or [])
-                            for fpath, new_content in pending_edits.items():
-                                original = sess.materialize_file_text(fpath)
-                                update_bytes = sess.replace_file_text(fpath, new_content)
-                                if update_bytes:
-                                    await sess.broadcast_update(update_bytes, exclude_ws=None)
-                                    diff = compute_diff(original, new_content)
-                                    file_edits_diff.append({
-                                        "file_path": fpath,
-                                        "original": original,
-                                        "diff": diff,
-                                        "is_new": fpath in created_files,
-                                    })
-                            sess.schedule_snapshot()
-                            print(f"[AI-SYNC] Applied file edits to: {list(pending_edits.keys())}")
-                    except Exception as e:
-                        print(f"[AI-SYNC] replace_file_text failed: {e!r}")
-
-                # Notify all clients of newly created files so the file tree refreshes.
-                for fpath in (final_state.get("created_files") or []):
-                    await broadcast_to_project(project_id, {
-                        "type": "file_created",
-                        "path": fpath,
-                    })
-
-                response = {
-                    "type": "agent_response",
-                    "message": final_state.get("response_message", ""),
-                    # Only include latex_content when the agent actually modified main.tex
-                    # (modified_latex is set). Sending the original latex_content for
-                    # non-modifying paths (file_editor_agent, answer_question) causes
-                    # the frontend to trigger review mode with the wrong content when
-                    # the user has a non-main.tex file open (store.latexContent is
-                    # the active file's content, not main.tex).
-                    "latex_content": final_state.get("modified_latex"),
-                    "diff": final_state.get("diff"),
-                    "pdf_url": (final_state.get("compilation_result") or {}).get("pdf_url"),
-                    "compilation": final_state.get("compilation_result"),
-                    # Per-file diffs for file_editor_agent edits (non-empty only).
-                    # Frontend uses this to show a per-file review banner.
-                    "file_edits_diff": file_edits_diff if file_edits_diff else None,
-                }
-
-                try:
-                    await ws.send_text(json.dumps(response))
-                except Exception:
                     return
+                else:
+                    await void_reservation(reservation_id)
 
-                # Notify all project members that AI is done
-                await broadcast_to_project(project_id, {
-                    "type": "ai_done",
-                    "user_id": user_id,
-                })
-
-                # Run memory summarization in background (doesn't block response).
-                # `asyncio` is already imported at module top — DO NOT re-import
-                # here, or Python will scope it as function-local across the
-                # entire handler and any earlier `asyncio.*` reference raises
-                # UnboundLocalError.
-                from app.agent.nodes.summarize_memory import summarize_memory
-                async def _bg_summarize():
-                    try:
-                        state_snapshot = await graph.aget_state(config)
-                        if state_snapshot and state_snapshot.values:
-                            current_state = dict(state_snapshot.values)
-                            result = await summarize_memory(current_state)
-                            if result.get("conversation_summary"):
-                                # Update the checkpointed state with the new summary
-                                await graph.aupdate_state(config, result)
-                                print(f"[MEMORY] Background summary saved")
-                    except Exception as e:
-                        print(f"[MEMORY] Background summarization failed: {e}")
-                asyncio.create_task(_bg_summarize())
-
-            except WebSocketDisconnect:
-                print(f"[WS] Client disconnected during processing")
-                # Partial usage for any LLM call mid-flight has already been
-                # written by node-level finally blocks (graph.py, modify_latex.py).
-                # Void the placeholder reservation so the user isn't held against it.
-                await void_reservation(reservation_id)
-                return
-            except Exception as e:
-                sentry_sdk.capture_exception(e)
-                traceback.print_exc()
-                print(f"[ERROR] {e}")
-                try:
-                    await ws.send_text(json.dumps({
-                        "type": "error",
-                        "message": "Something went wrong. Please try again later.",
-                    }))
-                except Exception:
-                    pass
-                await void_reservation(reservation_id)
-                continue
-            else:
-                await void_reservation(reservation_id)
+            agent_task = asyncio.create_task(_run_chat_turn())
+            continue
 
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
+        # The socket is gone — cancel any in-flight agent run dispatched from
+        # this connection. Node-level finally blocks persist partial usage;
+        # the reservation void below covers the hold.
+        if agent_task is not None and not agent_task.done():
+            agent_task.cancel()
         from app.services.usage_tracker import void_reservation as _void
         # Safety net: flush the current message's reservation. If an exception in
         # the per-message setup (aread_document / broadcast / aget_state, which

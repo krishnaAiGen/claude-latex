@@ -272,6 +272,36 @@ export default function PdfPreviewPanel() {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pageSizes = useRef<Record<number, { width: number; height: number }>>({});
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Transient PDF load failures (401 blip, aborted fetch mid-rerender, 404
+  // racing the first compile) retry with backoff by bumping the cache-bust
+  // timestamp. Only after the retries are exhausted do we clear pdfUrl —
+  // clearing it on the FIRST error left the preview permanently blank until
+  // the next successful compile, even when the PDF was perfectly fine.
+  const loadRetriesRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const MAX_PDF_LOAD_RETRIES = 3;
+
+  const handlePdfLoadError = useCallback(() => {
+    if (loadRetriesRef.current < MAX_PDF_LOAD_RETRIES) {
+      const attempt = loadRetriesRef.current++;
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = setTimeout(() => {
+        useEditorStore.getState().refreshPdf();
+      }, 500 * 2 ** attempt);
+    } else {
+      // Genuinely unavailable (e.g. never compiled). Fall back to the empty
+      // state; a later compile_status success restores pdfUrl.
+      setPdfUrl(null);
+      loadRetriesRef.current = 0;
+    }
+  }, [setPdfUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
+  }, []);
   // Scroll-position preservation. `anchorRef` tracks the page currently at the
   // top of the viewport (updated on scroll); `pendingRestoreRef` is a one-shot
   // request to scroll back to that page after a reflow (zoom) or reload (compile).
@@ -656,6 +686,7 @@ export default function PdfPreviewPanel() {
       {/* PDF Content */}
       <div
         ref={containerRef}
+        data-testid="pdf-preview"
         className="flex-1 overflow-auto"
         style={{ backgroundColor: "#525659", position: "relative" }}
         onContextMenu={handleContextMenu}
@@ -694,8 +725,11 @@ export default function PdfPreviewPanel() {
         {pdfFile && compilationStatus !== "compiling" && (
           <Document
             file={pdfFile}
-            onLoadSuccess={({ numPages: n }) => setNumPages(n)}
-            onLoadError={() => setPdfUrl(null)}
+            onLoadSuccess={({ numPages: n }) => {
+              loadRetriesRef.current = 0;
+              setNumPages(n);
+            }}
+            onLoadError={handlePdfLoadError}
             className="flex flex-col items-center py-4 gap-4"
           >
             {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNumber) => (

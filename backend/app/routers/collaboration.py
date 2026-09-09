@@ -20,7 +20,18 @@ from sqlalchemy import func
 
 logger = logging.getLogger(__name__)
 from app.services.diff_summary import compute_diff_stats, generate_diff_summary
-from app.services.document_store import aread_document, awrite_document
+from app.services.document_store import awrite_document, aread_primary_document
+
+
+async def _read_primary_or_empty(owner_id: str, project_id: str) -> str:
+    """Primary .tex content, or "" when the project has none. The old
+    hardcoded main.tex read 500'd every draft/collab endpoint after main.tex
+    was deleted and the project retargeted to another file."""
+    try:
+        content, _, _ = await aread_primary_document(owner_id, project_id)
+        return content
+    except FileNotFoundError:
+        return ""
 from app.config import settings
 
 router = APIRouter()
@@ -97,8 +108,9 @@ async def get_draft(
     await _require_role(db, project_id, user["id"], "editor")
     project = await _get_project_or_404(db, project_id)
 
-    # Read main content from S3 (owner's S3 path)
-    main_content, _ = await aread_document(str(project.user_id), project_id)
+    # Read the primary document from S3 (owner's S3 path) — resolved, not
+    # hardcoded main.tex, so a retargeted project doesn't 500 on editor load.
+    main_content = await _read_primary_or_empty(str(project.user_id), project_id)
     draft = await svc.get_or_create_draft(
         db, project_id, user["id"], main_content, project.doc_version
     )
@@ -123,7 +135,7 @@ async def save_draft(
     project = await _get_project_or_404(db, project_id)
 
     # Ensure draft exists
-    main_content, _ = await aread_document(str(project.user_id), project_id)
+    main_content = await _read_primary_or_empty(str(project.user_id), project_id)
     await svc.get_or_create_draft(
         db, project_id, user["id"], main_content, project.doc_version
     )
@@ -226,7 +238,7 @@ async def push_to_main(
     project = await _get_project_or_404(db, project_id)
 
     # Read the latest content from S3 (auto-save writes here)
-    current_content, _ = await aread_document(str(project.user_id), project_id)
+    current_content = await _read_primary_or_empty(str(project.user_id), project_id)
     if not current_content:
         raise HTTPException(status_code=400, detail="No content found — nothing to push")
 
@@ -763,7 +775,7 @@ async def list_member_drafts(
     await _require_role(db, project_id, user["id"], "owner")
     project = await _get_project_or_404(db, project_id)
 
-    main_content, _ = await aread_document(str(project.user_id), project_id)
+    main_content = await _read_primary_or_empty(str(project.user_id), project_id)
     members = await svc.get_project_members(db, project_id)
 
     result = []

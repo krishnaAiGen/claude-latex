@@ -3,7 +3,7 @@
 import { useEffect, useRef, useCallback } from "react";
 import { createWebSocket } from "@/lib/ws";
 import { useEditorStore } from "@/store/editorStore";
-import { saveChatMessage, getPdfUrl, saveSnapshot } from "@/lib/api";
+import { saveChatMessage, getPdfUrl, saveSnapshot, API_BASE } from "@/lib/api";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 import { kindForTag, type CollabKind } from "@/lib/yjs-provider";
 import { CHAT_SSE } from "@/lib/features";
@@ -416,13 +416,18 @@ export function useWebSocket() {
             const me = store.user?.id;
             store.setRemoteCompilerName(null);
             if (triggeredBy === me) {
-              // I triggered this compile — refresh my PDF preview, scoped
-              // to whichever file I was compiling (so non-main targets
-              // serve chapters/intro.pdf instead of main.pdf).
+              // I triggered this compile — refresh my PDF preview. Prefer the
+              // broadcast's pdf_url: the backend built it from the target it
+              // ACTUALLY compiled. Reading store.activeFilePath here (at
+              // broadcast time, not compile time) pointed the preview at the
+              // wrong PDF whenever the user switched files mid-compile.
               store.setCompilationStatus("success");
               const pid = store.currentProjectId;
+              const broadcastPdfUrl = (data as { pdf_url?: string | null }).pdf_url;
               if (pid) {
-                store.setPdfUrl(getPdfUrl(pid, store.activeFilePath));
+                store.setPdfUrl(
+                  broadcastPdfUrl ? `${API_BASE}${broadcastPdfUrl}` : getPdfUrl(pid, store.activeFilePath)
+                );
                 store.refreshPdf();
               }
               // Any prior peer-compile hint is stale now that I've compiled.
@@ -623,6 +628,23 @@ export function useWebSocket() {
           }
           window.dispatchEvent(new CustomEvent("project-files-changed", {
             detail: { path: data.new_path },
+          }));
+          break;
+        }
+
+        case "file_deleted": {
+          // A collaborator (or our own delete request, echoed back) removed a
+          // file/folder. Retarget if our open file was inside it — the backend
+          // includes the surviving primary .tex so we don't have to guess —
+          // then refresh the tree. The Y.Doc entry itself is removed by the
+          // CRDT update the server broadcast alongside this event.
+          const deletedPath = (data as { path: string }).path;
+          const primaryTex = (data as { primary_tex?: string | null }).primary_tex ?? null;
+          store.retargetAfterDelete(deletedPath, primaryTex);
+          // `deleted: true` tells the sidebar to reload the tree WITHOUT the
+          // ghost "creating…" row it shows for newly created files.
+          window.dispatchEvent(new CustomEvent("project-files-changed", {
+            detail: { path: deletedPath, deleted: true },
           }));
           break;
         }
