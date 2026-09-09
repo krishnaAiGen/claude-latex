@@ -3,9 +3,10 @@
 import { useState } from "react";
 import { Users } from "lucide-react";
 
+import Link from "next/link";
+
 import CommunityModal from "@/components/CommunityButtons";
 import HeroAuthCard from "./HeroAuthCard";
-import LoopRing from "./LoopRing";
 import { BANNER_WORKSHOP_CODE } from "./WorkshopBanner";
 
 export default function LandingHero() {
@@ -47,7 +48,7 @@ export default function LandingHero() {
         >
           <div className="lhs-kicker animate-fadeInUp" style={{ marginBottom: 0, animationDelay: "0.05s" }}>
             <span className="pulse" />
-            Workspace live now · Autonomous loop in build
+            Scripta · The workspace is live
           </div>
 
           <h1
@@ -63,14 +64,16 @@ export default function LandingHero() {
               animationDelay: "0.12s",
             }}
           >
-            We&rsquo;re building the{" "}
-            <span className="gradient-ital">autonomous research loop</span>{" "}
+            Scripta, the{" "}
+            <span className="gradient-ital">AI research workspace</span>{" "}
             <span className="amber-ital">for scientists.</span>
           </h1>
 
-          <div className="animate-fadeInUp" style={{ animationDelay: "0.2s" }}>
-            <LoopRing />
-          </div>
+          <p className="animate-fadeInUp" style={{ marginTop: 18, maxWidth: "52ch", fontSize: 16, lineHeight: 1.6, color: "var(--ink-2)", animationDelay: "0.2s" }}>
+            Research, write and review in one place: literature search across millions of papers,
+            a collaborative LaTeX editor whose citations resolve to real DOIs, and venue-calibrated
+            review before a human reviewer ever sees your draft.
+          </p>
 
           <div className="animate-fadeInUp" style={{ marginTop: 32, display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", animationDelay: "0.28s" }}>
             {/* TEMPORARY while the workshop is open — remove this button (and the
@@ -89,16 +92,10 @@ export default function LandingHero() {
             >
               Try the workspace free <span className="arr">→</span>
             </a>
-            <a
-              className="lhs-btn-amber"
-              href="#loop"
-              onClick={(e) => {
-                e.preventDefault();
-                document.getElementById("loop")?.scrollIntoView({ behavior: "smooth", block: "start" });
-              }}
-            >
-              See where this is going
-            </a>
+            {/* The loop story lives on the root landing now — link out, not down. */}
+            <Link className="lhs-btn-amber" href="/">
+              See the autonomous loop we&rsquo;re building
+            </Link>
             <button
               onClick={() => setCommunityOpen(true)}
               style={{

@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 export default function FinalCTA() {
   const scrollToAuth = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -13,11 +15,13 @@ export default function FinalCTA() {
           <span className="pulse" /> Get started
         </div>
         <h2>
-          Start with the workspace. <em>Grow into the loop.</em>
+          Your first paper is <em>free.</em>
         </h2>
         <p>
-          The workspace is free for your first paper, no card required. The autonomous loop is what we&rsquo;re building
-          next, and you&rsquo;ll be first in line.
+          Research, write and review in one workspace, no card required. Curious where this is heading?{" "}
+          <Link href="/" style={{ textDecoration: "underline", textUnderlineOffset: 3, color: "inherit" }}>
+            See the autonomous research loop we&rsquo;re building →
+          </Link>
         </p>
         <div className="cta-actions">
           <a className="cta-btn" href="#auth-card" onClick={scrollToAuth}>

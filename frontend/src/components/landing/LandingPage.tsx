@@ -9,9 +9,8 @@ import LandingHero from "./LandingHero";
 import DemoSection from "./DemoSection";
 import TrustedBy from "./TrustedBy";
 import OldWay from "./OldWay";
-import AutonomousLoop from "./AutonomousLoop";
-// Three-modes intro and the shared knowledge layer are parked while the page
-// leads on the loop. Restore both imports alongside the JSX below to bring back.
+// The autonomous-loop story now lives on the root landing (sagitra.com, see
+// components/loop-landing). This page is Scripta, the workspace layer only.
 // import ThreeModesIntro from "./ThreeModesIntro";
 import ModeSections from "./ModeSections";
 // import KnowledgeLayer from "./KnowledgeLayer";
@@ -57,7 +56,6 @@ export default function LandingPage() {
           <LandingHero />
           <DemoSection />
           <TrustedBy />
-          <AutonomousLoop />
           <OldWay />
           {/* <ThreeModesIntro /> */}
           <ModeSections />

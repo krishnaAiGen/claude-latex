@@ -21,6 +21,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
     // banner, shared blog links) are logged out by definition — bouncing them
     // to /login would make those pages unreachable for their entire audience.
     if (
+      pathname === "/" || pathname === "/scripta" ||
       pathname === "/login" || pathname === "/docs" || pathname === "/demo" ||
       pathname === "/pricing" || pathname.startsWith("/workshop") ||
       pathname === "/blog" || pathname.startsWith("/blog/") ||

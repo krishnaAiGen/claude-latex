@@ -123,7 +123,7 @@ export default function Pricing() {
             <strong style={{ color: "var(--ink)" }}>250 one-time credits</strong> on signup, no card required. All three modes, AI access while credits last. Upgrade to Plus for 6,000/month or Pro for 13,000/month when you need more.
           </p>
           <p style={{ fontSize: 14, color: "var(--ink-3)", lineHeight: 1.6, margin: "0 0 14px", maxWidth: 460 }}>
-            Pricing covers the workspace that&rsquo;s live today. Loop features roll out to existing plans as they ship.
+            Pricing covers the Scripta workspace. New features roll out to existing plans as they ship.
           </p>
           {/* Full feature comparison across Free / Plus / Pro. Own line so it sits
               in the gap above the CTA rather than beside it. */}
