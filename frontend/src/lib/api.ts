@@ -1855,6 +1855,33 @@ export async function submitSupportRequest(
   return res.json();
 }
 
+// Public Loop-tier waitlist form (loop landing) — unauthenticated, like the
+// contact form below. A 409 means the email is already on the list; callers
+// treat that as a friendly outcome, not an error, so it's flagged here.
+export class AlreadyOnWaitlistError extends Error {}
+
+export async function joinWaitlist(body: {
+  name: string;
+  email: string;
+  institution: string;
+  referrer: string;
+  position: string;
+  other_info?: string;
+}): Promise<{ message: string }> {
+  const res = await fetch(`${API_BASE}/api/waitlist`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 409) throw new AlreadyOnWaitlistError("You're already on the waitlist");
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to join the waitlist" }));
+    const detail = err.detail;
+    throw new Error(typeof detail === "string" ? detail : "Failed to join the waitlist");
+  }
+  return res.json();
+}
+
 // Public contact form (login page) — no auth, so no authHeaders/check401 here.
 // A 401 redirect would be wrong for a visitor who was never signed in.
 export async function submitContactRequest(

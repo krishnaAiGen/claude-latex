@@ -61,7 +61,7 @@ export default function LandingFooter() {
           <div data-reveal-item style={{ "--reveal-i": 0 } as React.CSSProperties}>
             <Mark size={26} />
             <p style={{ fontSize: 13, color: "var(--ink-3)", lineHeight: 1.55, margin: "16px 0 0", maxWidth: 320 }}>
-              Building the autonomous research loop for scientists. The research workspace is live today.
+              Scripta, the AI research workspace by Sagitra. Research, write and review in one place.
             </p>
           </div>
           {COLUMNS.map((col, i) => (

@@ -2,7 +2,8 @@
 
 // Ordered for visual scanning: most-recognized names occupy the high-attention
 // zones (far-left, center, far-right); lesser-known ones fill the interior.
-const ORGS: Array<{ name: string; file: string }> = [
+// Exported: the loop landing renders the same list so the two pages can't drift.
+export const TRUSTED_ORGS: Array<{ name: string; file: string }> = [
   { name: "Yale University", file: "yale.png" }, // left anchor (seen first)
   { name: "IIT Guwahati", file: "iitg.png" },
   { name: "National Yang Ming Chiao Tung University", file: "nycu.png" },
@@ -45,7 +46,7 @@ export default function TrustedBy() {
           Trusted by researchers at
         </div>
         <div className="trusted-by-row">
-          {ORGS.map((o) => (
+          {TRUSTED_ORGS.map((o) => (
             <div key={o.name} className="tb-chip" title={o.name}>
               <img className="tb-logo" src={`/logos/${o.file}`} alt={o.name} loading="lazy" decoding="async" />
             </div>
