@@ -86,63 +86,22 @@ export const MODES: Mode[] = [
   { n: "04", name: "Experiment agent, in build", desc: "Runs the experiment it designed, on background workers, and brings the numbers back into the draft.", bg: "#fdf8ef", border: "rgba(166,112,26,.32)", chipBg: "#f6ead4", chipColor: "#a6701a" },
 ];
 
-export const ORGS = [
-  "Yale",
-  "Northwestern University",
-  "Amazon AI",
-  "Microsoft Research",
-  "Imperial College London",
-  "IIT Bombay",
-  "IIT Guwahati",
-];
-
-export interface Plan {
-  tier: string;
-  badge: string;
-  price: string;
-  per: string;
-  bg: string;
-  border: string;
-  tagColor: string;
-  badgeColor: string;
-  priceColor: string;
-  itemColor: string;
-  cta: string;
-  ctaBg: string;
-  ctaColor: string;
-  ctaBorder: string;
-  /** Where the CTA goes; "waitlist" opens the waitlist modal instead. */
-  href: string;
-  items: string[];
-}
-
-export const PLANS: Plan[] = [
-  {
-    tier: "Free", badge: "live", price: "$0", per: "", bg: "#fff", border: "rgba(20,23,26,.1)",
-    tagColor: "#5c6169", badgeColor: "var(--a1)", priceColor: "#14171a", itemColor: "#3f454c",
-    cta: "Start free", ctaBg: "#fff", ctaColor: "#14171a", ctaBorder: "rgba(20,23,26,.2)", href: "/scripta",
-    items: ["250 one-time credits, no card", "All three live agents, credits last", "LaTeX editor + research editor always free"],
-  },
-  {
-    tier: "Plus", badge: "live", price: "$12", per: "/ month", bg: "#fff", border: "rgba(20,23,26,.1)",
-    tagColor: "#5c6169", badgeColor: "var(--a1)", priceColor: "#14171a", itemColor: "#3f454c",
-    cta: "Go Plus", ctaBg: "var(--a1)", ctaColor: "#fff", ctaBorder: "var(--a1)", href: "/scripta",
-    items: ["6,000 credits / month", "Mid-tier model families", "Speed review 5 / mo · deep review 2 / mo", "Rewind agent edits turn by turn"],
-  },
-  {
-    tier: "Pro", badge: "most popular", price: "$25", per: "/ month", bg: "var(--a3)",
-    border: "color-mix(in srgb, var(--a1) 40%, transparent)", tagColor: "var(--a1)", badgeColor: "var(--a1)",
-    priceColor: "var(--a1)", itemColor: "#243b32",
-    cta: "Go Pro", ctaBg: "var(--a1)", ctaColor: "#fff", ctaBorder: "var(--a1)", href: "/scripta",
-    items: ["13,000 credits / month", "All model families, unlimited review", "Research filters: Q1, A*, SJR, publisher", "Version history · export review as PDF"],
-  },
-  {
-    tier: "Loop", badge: "in build", price: "$50+", per: "/ month", bg: "#fdf8ef", border: "rgba(166,112,26,.4)",
-    tagColor: "#a6701a", badgeColor: "#a6701a", priceColor: "#a6701a", itemColor: "#3f454c",
-    cta: "Join the loop waitlist", ctaBg: "#fdf8ef", ctaColor: "#a6701a", ctaBorder: "rgba(166,112,26,.5)", href: "waitlist",
-    items: ["One prompt → verdict, autonomous passes", "Experiment agent runs the experiments", "Human checkpoints you configure", "Priced against the researcher months it saves"],
-  },
-];
+// The Loop tier is the only plan sold on this page. Free/Plus/Pro belong to
+// Scripta and live canonically at /pricing — one copy of those numbers in the
+// codebase, no drift between pages. (Trusted-by orgs are likewise shared from
+// components/landing/TrustedBy.)
+export const LOOP_TIER = {
+  tier: "Loop",
+  badge: "in build",
+  price: "$50+",
+  per: "/ month",
+  items: [
+    "One prompt → verdict, autonomous passes",
+    "Experiment agent runs the experiments",
+    "Human checkpoints you configure",
+    "Priced against the researcher months it saves",
+  ],
+};
 
 export const CALENDLY_URL = "https://calendly.com/research-ykrishna/30min";
 
