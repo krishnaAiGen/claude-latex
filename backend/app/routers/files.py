@@ -64,28 +64,123 @@ def _read_zip_entry(zf: "zipfile.ZipFile", entry: "zipfile.ZipInfo", cap: int) -
         return src.read(cap)
 
 
+# Text files whose upload must refresh any live collab Y.Text (matches the
+# read endpoint's text_extensions).
+_COLLAB_TEXT_EXTS = {".tex", ".bib", ".cls", ".sty", ".txt", ".md", ".csv", ".bst"}
+
+
+async def _refresh_collab_file(project_id: str, path: str, data: bytes) -> None:
+    """After an upload replaces a file's bytes in S3+cache, push the new text
+    into the live Y.Text (if one exists) so connected editors converge on the
+    uploaded content.
+
+    Without this, an editor whose buffer held the OLD text kept it in the
+    Y.Doc, and the next compile shipped that stale buffer as client_content —
+    overwriting the freshly uploaded file. Upload semantically replaces the
+    file, so a whole-document replace is the correct CRDT operation (peers
+    watch the uploaded content appear, like Overleaf).
+
+    Only refreshes entries that already exist in the Y.Map: files nobody has
+    opened this session are lazily seeded from S3 — which now holds the new
+    bytes — so creating entries here would only bloat the doc.
+    """
+    from app.services.collab_session import get_session
+    sess = get_session(project_id)
+    if sess is None or not sess.has_file(path):
+        return
+    if os.path.splitext(path)[1].lower() not in _COLLAB_TEXT_EXTS:
+        return
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return
+    try:
+        update = sess.replace_file_text(path, text)
+        if update:
+            await sess.broadcast_update(update)
+            sess.schedule_snapshot()
+    except Exception:
+        logger.warning(
+            "collab refresh after upload failed for %s in project %s",
+            path, project_id, exc_info=True,
+        )
+
+
+async def _broadcast_files_changed(project_id: str, path: str) -> None:
+    """Tell connected collaborators the file tree changed (uploads). Reuses
+    the file_created frame the FE already maps to a tree refresh."""
+    from app.services.collab_session import get_session
+    sess = get_session(project_id)
+    if sess is not None:
+        await sess.broadcast_json({"type": "file_created", "path": path})
+
+
+def _zip_smart_predelete_wanted(
+    entries: list[tuple[str, "zipfile.ZipInfo"]],
+    zf: "zipfile.ZipFile",
+    parent_path: str,
+) -> bool:
+    """Smart-delete rule for the default main.tex on ZIP upload.
+
+    Delete the existing root main.tex ONLY when all three hold:
+      (a) the ZIP is being extracted at the project root — a ZIP dropped
+          into a subfolder must never touch the root document;
+      (b) the ZIP does NOT itself contain a root main.tex — if it does,
+          extraction overwrites the old one anyway;
+      (c) the ZIP contains a .tex with a \\documentclass — i.e. it brings
+          its own document entry point. An assets-only ZIP (figures, .bib)
+          must never delete the user's document.
+
+    Rationale: without the delete, a leftover boilerplate main.tex wins
+    compile-target resolution unconditionally and the ZIP's real document
+    (e.g. paper.tex) never compiles.
+    """
+    if parent_path:
+        return False
+    if any(clean == "main.tex" for clean, _ in entries):
+        return False
+    for clean, entry in entries:
+        if not clean.lower().endswith(".tex"):
+            continue
+        if entry.file_size > MAX_PER_FILE_BYTES:
+            continue
+        try:
+            head = zf.open(entry, "r").read(65536)
+        except Exception:
+            continue
+        if b"\\documentclass" in head:
+            return True
+    return False
+
+
 def _sync_to_cache(owner_id: str, project_id: str, rel_path: str, data: bytes):
     """Write a file to local cache so it's available for compilation, and
     stamp the cache manifest with the same bytes' ETag so the next
     sync_to_cache sees "hash matched" instead of re-pulling bytes we
     already have on disk."""
-    from app.services.s3_store import set_manifest_entry, _etag_for_bytes
+    from app.services.s3_store import set_manifest_entry, _etag_for_bytes, cache_lock
     cache_dir = get_cache_dir(owner_id, project_id)
     local_path = os.path.join(cache_dir, rel_path)
-    os.makedirs(os.path.dirname(local_path), exist_ok=True)
-    with open(local_path, "wb") as f:
-        f.write(data)
-    set_manifest_entry(cache_dir, rel_path, _etag_for_bytes(data))
+    # Under the per-project cache lock so a concurrent compile's
+    # sync_to_cache can never observe a half-written file or a
+    # bytes/manifest mismatch (the lock is reentrant).
+    with cache_lock(cache_dir):
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        with open(local_path, "wb") as f:
+            f.write(data)
+        set_manifest_entry(cache_dir, rel_path, _etag_for_bytes(data))
 
 
 def _delete_from_cache(owner_id: str, project_id: str, rel_path: str):
     """Remove a file/folder from local cache."""
+    from app.services.s3_store import cache_lock
     cache_dir = get_cache_dir(owner_id, project_id)
     local_path = os.path.join(cache_dir, rel_path)
-    if os.path.isdir(local_path):
-        shutil.rmtree(local_path, ignore_errors=True)
-    elif os.path.exists(local_path):
-        os.remove(local_path)
+    with cache_lock(cache_dir):
+        if os.path.isdir(local_path):
+            shutil.rmtree(local_path, ignore_errors=True)
+        elif os.path.exists(local_path):
+            os.remove(local_path)
 
 
 # Strip anything that isn't filename-safe so the project name can be used as the
@@ -169,17 +264,60 @@ async def update_file(project_id: str, file_path: str, body: FileContentUpdate, 
         raise _invalid_file_op(e, "update")
 
 
+async def _purge_from_collab(project_id: str, owner_id: str, file_path: str) -> None:
+    """Remove a deleted file from the live Y.Doc AND its Postgres snapshot.
+
+    Deliberately hydrates a cold session: the CRDT snapshot in Postgres is a
+    third copy of the file, and if we only cleaned S3 + cache the snapshot
+    would re-materialize the file's text on the next session hydration (and
+    the next compile would write it straight back to S3). The eviction timer
+    reaps the hydrated session if nobody is connected. Failures are logged,
+    never fatal — S3 is already consistent at this point.
+    """
+    from app.services.collab_session import get_or_create_session
+    try:
+        session = await get_or_create_session(project_id, owner_id)
+        update = session.remove_file(file_path)
+        if update:
+            await session.broadcast_update(update)
+            await session.snapshot_now()
+    except Exception:
+        logger.warning(
+            "collab purge failed for %s in project %s", file_path, project_id,
+            exc_info=True,
+        )
+
+
 @router.delete("/projects/{project_id}/files/{file_path:path}")
 async def delete_file(project_id: str, file_path: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     owner_id = await _get_owner_id(db, project_id, user["id"])
     try:
         await file_store.adelete_path(owner_id, project_id, file_path)
         await asyncio.to_thread(_delete_from_cache, owner_id, project_id, file_path)
-        return {"deleted": file_path}
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="File not found")
     except ValueError as e:
         raise _invalid_file_op(e, "delete")
+
+    await _purge_from_collab(project_id, owner_id, file_path)
+
+    # Surviving primary .tex (None if the project now has no .tex at all) so
+    # clients pointing at the deleted path can retarget without guessing.
+    from app.services.document_store import resolve_primary_tex_path_or_none
+    primary_tex = await asyncio.to_thread(
+        resolve_primary_tex_path_or_none, owner_id, project_id
+    )
+
+    # Tell every connected collaborator (mirrors file_renamed) — their file
+    # trees refresh and anyone with the deleted file open retargets.
+    from app.services.collab_session import get_session
+    sess = get_session(project_id)
+    if sess is not None:
+        await sess.broadcast_json({
+            "type": "file_deleted", "path": file_path, "primary_tex": primary_tex,
+        })
+
+    return {"deleted": file_path, "primary_tex": primary_tex}
 
 
 @router.post("/projects/{project_id}/files/upload")
@@ -204,14 +342,6 @@ async def upload_files(
             paths = []
             print(f"[ZIP UPLOAD] Extracting {filename} for project {project_id}, owner {owner_id}")
 
-            # Delete existing main.tex before extracting ZIP to prevent old content persisting
-            try:
-                file_store.delete_file(owner_id, project_id, "main.tex")
-                _delete_from_cache(owner_id, project_id, "main.tex")
-                print("[ZIP UPLOAD] Deleted existing main.tex")
-            except (FileNotFoundError, Exception):
-                pass  # No existing main.tex — fine
-
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 infos = zf.infolist()
 
@@ -230,6 +360,9 @@ async def upload_files(
                         detail="Archive decompresses to too much data",
                     )
 
+                # Normalize + validate paths in one pre-pass so the smart
+                # pre-delete decision below sees the whole archive.
+                entries: list[tuple[str, zipfile.ZipInfo]] = []
                 for entry in infos:
                     # Skip directory entries and macOS metadata
                     if entry.filename.endswith("/") or "__MACOSX" in entry.filename:
@@ -259,6 +392,18 @@ async def upload_files(
                             status_code=400,
                             detail=f"Entry too large: {entry.filename}",
                         )
+                    entries.append((clean, entry))
+
+                # Decide (while the zip is open) whether the boilerplate root
+                # main.tex should be replaced by this archive's own document —
+                # see the helper docstring. The actual delete runs AFTER
+                # extraction so the surviving primary .tex can be resolved
+                # from the archive's freshly uploaded files.
+                smart_delete_maintex = await asyncio.to_thread(
+                    _zip_smart_predelete_wanted, entries, zf, parent_path
+                )
+
+                for clean, entry in entries:
 
                     # Per-entry compression-ratio cap — the 42.zip pattern (tiny
                     # compressed, gigantic declared file_size). Catches members that
@@ -296,14 +441,44 @@ async def upload_files(
                         entry_parent = zip_dir
                     path = await file_store.asave_upload(owner_id, project_id, zip_base, entry_parent, entry_data)
                     await asyncio.to_thread(_sync_to_cache, owner_id, project_id, path, entry_data)
+                    await _refresh_collab_file(project_id, path, entry_data)
                     paths.append(path)
                     if zip_base == "main.tex":
                         print(f"[ZIP UPLOAD] main.tex extracted: {len(entry_data)} bytes, first 100 chars: {entry_data[:100]}")
             print(f"[ZIP UPLOAD] Extracted {len(paths)} files: {paths}")
+
+            # Smart delete of the superseded boilerplate main.tex — the same
+            # authoritative path as DELETE /files (S3 + cache + live Y.Doc +
+            # snapshot + file_deleted broadcast). The broadcast retargets any
+            # client whose editor still has main.tex open; without it that
+            # client's next compile would ship its stale buffer under
+            # file_path=main.tex and resurrect the boilerplate.
+            if smart_delete_maintex:
+                try:
+                    await file_store.adelete_path(owner_id, project_id, "main.tex")
+                    await asyncio.to_thread(_delete_from_cache, owner_id, project_id, "main.tex")
+                    print("[ZIP UPLOAD] Deleted existing main.tex (superseded by archive document)")
+                except FileNotFoundError:
+                    pass  # No existing main.tex — fine
+                await _purge_from_collab(project_id, owner_id, "main.tex")
+                from app.services.document_store import resolve_primary_tex_path_or_none
+                primary_tex = await asyncio.to_thread(
+                    resolve_primary_tex_path_or_none, owner_id, project_id
+                )
+                from app.services.collab_session import get_session
+                sess = get_session(project_id)
+                if sess is not None:
+                    await sess.broadcast_json({
+                        "type": "file_deleted", "path": "main.tex", "primary_tex": primary_tex,
+                    })
+
+            await _broadcast_files_changed(project_id, parent_path or "")
             return {"path": parent_path or "", "extracted": len(paths)}
 
         path = await file_store.asave_upload(owner_id, project_id, filename, parent_path, data)
         await asyncio.to_thread(_sync_to_cache, owner_id, project_id, path, data)
+        await _refresh_collab_file(project_id, path, data)
+        await _broadcast_files_changed(project_id, path)
         return {"path": path}
 
     except zipfile.BadZipFile:

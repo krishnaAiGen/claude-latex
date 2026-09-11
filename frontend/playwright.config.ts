@@ -7,6 +7,9 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: false, // collaboration specs open multiple contexts; keep ordering sane
+  // All editor specs share ONE seeded project (E2E_PROJECT_URL) and reset it
+  // at test start — parallel workers would delete each other's files mid-test.
+  workers: 1,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? "github" : "list",
   use: {

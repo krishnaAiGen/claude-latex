@@ -2,7 +2,7 @@
 
 import { useCallback } from "react";
 import { useEditorStore } from "@/store/editorStore";
-import { editorViewRef } from "./useDocument";
+import { editorViewRef, editorBoundPathRef } from "./useDocument";
 import { activeWebSocket } from "./useWebSocket";
 
 export function useCompilation() {
@@ -22,11 +22,40 @@ export function useCompilation() {
     const pid = useEditorStore.getState().currentProjectId;
     if (!pid) return;
 
+    // Read {file_path, content} as ONE coherent snapshot. The buffer in
+    // editorViewRef belongs to whichever file the editor is BOUND to
+    // (editorBoundPathRef) — which can lag activeFilePath by a render (e.g.
+    // setActiveFile + compile in the same tick from FileEditReviewBanner).
+    // Sending file A's text under file B's path compiled the wrong content
+    // AND made the post-compile S3 writeback corrupt file B.
+    const filePath = useEditorStore.getState().activeFilePath;
+
+    if (!filePath) {
+      // No file open (the project's last .tex was deleted).
+      setCompilationStatus("error");
+      setCompilationErrors([
+        { line: null, message: "No .tex file to compile — create one first.", file: null },
+      ]);
+      return;
+    }
+
+    const isTexTarget = filePath.toLowerCase().endsWith(".tex");
+    const editorMatchesTarget =
+      editorBoundPathRef.current === filePath && editorViewRef.current !== null;
+    // Attach the live buffer ONLY when the mounted editor is showing the
+    // file we're about to compile. Otherwise let the server materialize the
+    // Y.Doc / S3 copy — that's always the right text for the target path.
+    const content =
+      isTexTarget && editorMatchesTarget
+        ? editorViewRef.current!.state.doc.toString()
+        : null;
+
     // Sync editor → store for non-collab consumers (DraftStatusChip,
     // OutlinePanel, SourceControlPanel). In collab mode this content is
     // already mirrored by Y.Doc; the call is harmless either way.
-    const content = editorViewRef.current?.state.doc.toString() ?? "";
-    useEditorStore.getState().setLatexContent(content);
+    if (content !== null) {
+      useEditorStore.getState().setLatexContent(content);
+    }
 
     setCompilationStatus("compiling");
     setCompilationErrors([]);
@@ -44,15 +73,13 @@ export function useCompilation() {
       ]);
       return;
     }
-    // Include the active file path so the backend compiles the file the
-    // user is actually editing (not always main.tex). Falls back to
-    // main.tex on the backend when omitted, for legacy compatibility.
-    const filePath = useEditorStore.getState().activeFilePath;
-    // Send the live editor buffer alongside the request. The backend treats it
-    // as the authoritative compile source — it's the only copy guaranteed to
-    // match what the user sees, even when the Yjs sync hasn't completed (so the
-    // server Y.Doc is stale). `content` is read straight from CodeMirror above.
-    ws.send(JSON.stringify({ type: "compile_request", file_path: filePath, content }));
+    // A media file (image/PDF) open in the viewer isn't a compile target —
+    // omit file_path so the backend resolves the project's primary .tex.
+    ws.send(JSON.stringify({
+      type: "compile_request",
+      file_path: isTexTarget ? filePath : null,
+      content,
+    }));
   }, [setCompilationStatus, setCompilationErrors]);
 
   const stopCompile = useCallback(() => {

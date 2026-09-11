@@ -21,7 +21,10 @@ def _flatten_tex_paths(nodes: list[dict]) -> list[tuple[str, int]]:
     return out
 
 
-def resolve_primary_tex_path(user_id: str, project_id: str, preferred: str | None = None) -> str:
+def resolve_primary_tex_path(
+    user_id: str, project_id: str, preferred: str | None = None,
+    _tex: list[tuple[str, int]] | None = None,
+) -> str:
     """Pick the project's primary .tex file. Mirrors the compiler's precedence so
     the agent and the compiler target the same file when main.tex was renamed:
 
@@ -29,8 +32,11 @@ def resolve_primary_tex_path(user_id: str, project_id: str, preferred: str | Non
       \\documentclass/\\begin{document} (largest first) > largest .tex.
 
     Falls back to "main.tex" only when the project has no .tex at all (the read
-    then raises FileNotFoundError, exactly as before)."""
-    tex = _flatten_tex_paths(list_files(user_id, project_id))
+    then raises FileNotFoundError, exactly as before).
+
+    `_tex` lets a caller that already listed the project reuse that listing
+    (each list_files is an S3 round trip)."""
+    tex = _tex if _tex is not None else _flatten_tex_paths(list_files(user_id, project_id))
     names = [p for p, _ in tex]
 
     if preferred and preferred.lower().endswith(".tex") and preferred in names:
@@ -49,6 +55,19 @@ def resolve_primary_tex_path(user_id: str, project_id: str, preferred: str | Non
         if "\\documentclass" in content or "\\begin{document}" in content:
             return path
     return max(tex, key=lambda x: x[1])[0]
+
+
+def resolve_primary_tex_path_or_none(
+    user_id: str, project_id: str, preferred: str | None = None
+) -> str | None:
+    """Like resolve_primary_tex_path, but returns None when the project has
+    no .tex files at all (instead of the literal "main.tex" fallback). Used
+    by the delete endpoint so the client can distinguish "retarget to this
+    file" from "nothing left to edit"."""
+    tex = _flatten_tex_paths(list_files(user_id, project_id))
+    if not tex:
+        return None
+    return resolve_primary_tex_path(user_id, project_id, preferred, _tex=tex)
 
 
 def read_primary_document(

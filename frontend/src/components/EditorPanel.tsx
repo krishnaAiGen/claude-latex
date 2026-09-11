@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useEffect } from "react";
 import { useEditorStore } from "@/store/editorStore";
-import { useDocument, editorViewRef } from "@/hooks/useDocument";
+import { useDocument, editorViewRef, editorBoundPathRef } from "@/hooks/useDocument";
 import { useCollab } from "@/hooks/useCollab";
 import { activeWebSocket } from "@/hooks/useWebSocket";
 import { readFile } from "@/lib/api";
@@ -254,6 +254,10 @@ export default function EditorPanel() {
   const prevFileRef = useRef(activeFilePath);
   const selectionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressNextUpdate = useRef(false);
+  // Doc text captured by the outgoing editor's cleanup right before a
+  // rebuild — consumed by the next build to preserve pre-sync keystrokes
+  // when the rebuild is the plain→collab handshake swap for the same file.
+  const preRebuildDocRef = useRef<{ path: string; doc: string } | null>(null);
 
   // Provision the shared Y.Doc + provider for this project. The provider
   // talks over the existing WebSocket via activeWebSocket; we don't open a
@@ -285,7 +289,10 @@ export default function EditorPanel() {
   // session. yCollab mirrors the insert into CodeMirror immediately, so the
   // user sees their content appear without an extra editor rebuild.
   useEffect(() => {
-    if (!currentProjectId) return;
+    // Empty activeFilePath = no file open (the project's last .tex was
+    // deleted). Don't fetch anything — falling back to main.tex here was
+    // one of the delete-resurrection paths.
+    if (!currentProjectId || !activeFilePath) return;
     // Media files (images, PDFs) are handled by MediaViewer below — don't
     // hit the text-file endpoint (it would 500 on binary content) and don't
     // create a phantom Y.Text for the binary path in the collab Y.Map.
@@ -332,13 +339,22 @@ export default function EditorPanel() {
   // CodeMirror can't swap doc/extensions cheaply, so a clean rebuild on the
   // collab handshake is the safe path.
   useEffect(() => {
-    if (reviewMode || !containerRef.current) return;
+    if (reviewMode || !containerRef.current || !activeFilePath) return;
 
     // Destroy merge view if exists
     if (mergeRef.current) {
       mergeRef.current.destroy();
       mergeRef.current = null;
     }
+
+    // Un-flushed text captured by the PREVIOUS editor instance's cleanup
+    // (see the return callback below). Only meaningful when this rebuild is
+    // for the SAME file — i.e. the collab handshake completed and we're
+    // swapping the plain editor for the Y.Doc-bound one. Keystrokes typed
+    // in the pre-sync window that missed the 1s autosave debounce live only
+    // in that captured doc; without this they were silently discarded.
+    const stash = preRebuildDocRef.current;
+    preRebuildDocRef.current = null;
 
     // `latexCollab` is hoisted at the top of this component — null until
     // the provider has received its first sync_step_2. Before that, we
@@ -348,6 +364,32 @@ export default function EditorPanel() {
     // in its dep array), rebuilding the editor bound to the correct
     // shared Y.Text.
     const fileYText = latexCollab ? latexCollab.getOrCreateFileText(activeFilePath) : null;
+
+    // Preserve pre-sync keystrokes across the plain→collab rebuild. Rules
+    // (documented, deliberately simple):
+    //   1. Y.Text empty → seed it with the captured doc (covers "typed
+    //      before anyone seeded the file this session").
+    //   2. Y.Text exactly matches the S3 seed (`latexContent`) and the
+    //      captured doc doesn't → no remote divergence, the only writer was
+    //      this user's pre-sync typing, so their text wins.
+    //   3. Anything else → remote edits exist; the Y.Text wins (CRDT is the
+    //      source of truth) and the captured doc is dropped.
+    if (
+      fileYText &&
+      stash &&
+      stash.path === activeFilePath &&
+      stash.doc !== null
+    ) {
+      if (fileYText.length === 0) {
+        if (stash.doc.length > 0) fileYText.insert(0, stash.doc);
+      } else {
+        const current = fileYText.toString();
+        if (current === latexContent && stash.doc !== latexContent) {
+          fileYText.delete(0, fileYText.length);
+          fileYText.insert(0, stash.doc);
+        }
+      }
+    }
     // UndoManager must be created before yCollab so it's wired in from the
     // first keystroke. Without it, yCollab has no undo history and Ctrl+Z
     // silently no-ops (the standalone `history()` extension is intentionally
@@ -487,12 +529,25 @@ export default function EditorPanel() {
     });
     viewRef.current = view;
     editorViewRef.current = view;
+    // Record which file this view's text belongs to — compile reads it to
+    // keep {content, file_path} coherent (see editorBoundPathRef docs).
+    editorBoundPathRef.current = activeFilePath;
+    const boundPathAtBuild = activeFilePath;
+    const wasCollabBound = latexCollab !== null;
 
     return () => {
+      // Capture the outgoing doc BEFORE destroying, so a same-file rebuild
+      // (the collab handshake) can preserve keystrokes that haven't hit the
+      // debounced save. Only from the plain (pre-collab) editor: a collab-
+      // bound view's text already lives in the Y.Doc.
+      preRebuildDocRef.current = wasCollabBound
+        ? null
+        : { path: boundPathAtBuild, doc: view.state.doc.toString() };
       view.destroy();
       undoManager?.destroy();
       viewRef.current = null;
       editorViewRef.current = null;
+      editorBoundPathRef.current = null;
     };
     // Recreate when reviewMode changes, when the collab binding flips on,
     // OR when the active file changes — each file binds to its own Y.Text
@@ -681,7 +736,7 @@ export default function EditorPanel() {
   }, [reviewMode, originalLatex !== null]);
 
   return (
-    <div className="h-full flex flex-col">
+    <div className="h-full flex flex-col" data-testid="editor-panel">
       <div
         className="flex items-center justify-between px-3 py-1 text-xs border-b"
         style={{
@@ -708,7 +763,17 @@ export default function EditorPanel() {
       <UnifiedReviewBanner />
       <ParaphraseReviewBanner />
 
-      {!reviewMode && currentProjectId && isPreviewableMedia(activeFilePath) ? (
+      {!activeFilePath ? (
+        // No file open (e.g. the project's last .tex was deleted). Explicit
+        // empty state instead of a silently dead editor bound to "".
+        <div
+          data-testid="editor-empty-state"
+          className="flex flex-1 items-center justify-center text-sm"
+          style={{ color: "var(--ink-3)" }}
+        >
+          No file open — create or select a file in the sidebar.
+        </div>
+      ) : !reviewMode && currentProjectId && isPreviewableMedia(activeFilePath) ? (
         // Read-only preview for images / PDFs. We still render this inside
         // EditorPanel so the surrounding chrome (header bar, ReviewBanner)
         // stays consistent, and so useCollab / Y.Doc lifecycle is unchanged
@@ -718,7 +783,7 @@ export default function EditorPanel() {
           <MediaViewer projectId={currentProjectId} filePath={activeFilePath} />
         </div>
       ) : (
-        <div ref={containerRef} className="cm-container" style={{ flex: 1, minHeight: 0, position: "relative" }} />
+        <div ref={containerRef} data-testid="editor-content" className="cm-container" style={{ flex: 1, minHeight: 0, position: "relative" }} />
       )}
 
       {!reviewMode && !isPreviewableMedia(activeFilePath) && <SelectionToolbar />}

@@ -401,6 +401,7 @@ interface EditorStore {
   toggleSidebar: () => void;
   setFileTree: (tree: FileNode[]) => void;
   setActiveFile: (path: string) => void;
+  retargetAfterDelete: (deletedPath: string, primaryTex: string | null) => void;
   toggleTheme: () => void; // kept for compat — cycles through themes
   setLatexContent: (content: string) => void;
   setSavedContent: (content: string) => void;
@@ -980,6 +981,24 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   setFileTree: (tree) => set({ fileTree: tree }),
 
   setActiveFile: (path) => set({ activeFilePath: path }),
+
+  // After a file/folder delete, move the editor off the ghost path. The
+  // backend supplies the surviving primary .tex (null when none is left);
+  // an empty activeFilePath means "no file open" and consumers (load
+  // effects, compile) must treat it as such rather than defaulting back to
+  // main.tex — that default was one of the resurrection paths.
+  retargetAfterDelete: (deletedPath, primaryTex) =>
+    set((state) => {
+      const active = state.activeFilePath;
+      const affected = active === deletedPath || active.startsWith(deletedPath + "/");
+      if (!affected) return {};
+      return {
+        activeFilePath: primaryTex ?? "",
+        latexContent: "",
+        savedContent: "",
+        isDirty: false,
+      };
+    }),
 
   setTheme: (next) => {
     if (typeof window !== "undefined") {

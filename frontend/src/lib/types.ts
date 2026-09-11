@@ -581,6 +581,7 @@ export type WSMessage =
   | { type: "research_papers_updated" }
   | { type: "file_created"; path: string }
   | { type: "file_renamed"; old_path: string; new_path: string }
+  | { type: "file_deleted"; path: string; primary_tex: string | null }
   // Unified editor agent (Claude-Code-style interleaved approval). A mutating
   // tool proposes a change and the run pauses on `edit_review` until the user
   // sends an `edit_decision`; the backend then applies it live and emits

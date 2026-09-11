@@ -24,17 +24,33 @@ npm run dev
 npm run test:e2e
 ```
 
-Set `E2E_BASE_URL` (default `http://localhost:3000`) and `E2E_PROJECT_URL`
-(a project's editor URL for a seeded test account) in the environment.
+Environment:
+
+- `E2E_BASE_URL` — default `http://localhost:3000`
+- `E2E_PROJECT_URL` — a project's editor URL for a seeded test account, e.g.
+  `/editor/<project-id>`. The three enabled specs **skip themselves** when
+  this is unset, so `npm run test:e2e` stays green without the stack.
+- `E2E_AUTH_TOKEN` — a JWT for the test account; injected into
+  `localStorage.academic_os_token` before page load (see `helpers.ts`), so
+  specs don't drive the login form. Get one via `POST /api/auth/login`.
+
+Example:
+
+```bash
+E2E_PROJECT_URL=/editor/<project-id> E2E_AUTH_TOKEN=<jwt> npm run test:e2e
+```
 
 ## Specs
 
-| Spec | Guards | Bug |
+| Spec | Guards | Status |
 |---|---|---|
-| `collaborate-then-ai-compile.spec.ts` | Collaborate → 2nd session → AI edit → PDF compiles; text identical across clients | 🐞 #1 |
-| `delete-maintex.spec.ts` | Delete `main.tex`, create `chapter1.tex`, no loop, compile works | 🐞 #2 |
-| `edit-accept-reject.spec.ts` | Accept / reject / delete-and-replace-in-place / Stop mid-run | 🐞 #3 |
+| `delete-maintex.spec.ts` | Delete `main.tex` → retarget, compile, **stays deleted after reload** | enabled (skips w/o env) |
+| `edit-then-compile-shows-in-pdf.spec.ts` | Typed edits appear in the PDF, twice in a row (staleness repro) | enabled (skips w/o env) |
+| `upload-zip-then-compile.spec.ts` | ZIP with own document → smart-delete boilerplate main.tex → compiles ZIP's doc + asset | enabled (skips w/o env) |
+| `collaborate-then-ai-compile.spec.ts` | Collaborate → 2nd session → AI edit → PDF compiles | scaffold (`test.fixme`, spends AI credits) |
+| `edit-accept-reject.spec.ts` | Accept / reject / Stop mid-run | scaffold (`test.fixme`, spends AI credits) |
 
-> These are scaffolds with the journeys and assertions written against
-> `data-testid` hooks. Fill in / adjust the selectors to match the actual DOM,
-> then remove the `test.fixme(...)` guard at the top of each spec.
+The `data-testid` hooks the enabled specs rely on ship in the app:
+`editor-panel`, `editor-content`, `compile-button`, `compile-status`,
+`file-tree-item-<path>`, `file-delete-<path>`, `new-file-button`,
+`pdf-preview`, `upload-errors`, `editor-empty-state`.

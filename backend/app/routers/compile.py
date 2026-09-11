@@ -26,6 +26,7 @@ from app.services.s3_store import (
     upload_from_dir as s3_upload,
     set_manifest_entry as s3_set_manifest_entry,
     _etag_for_bytes as s3_etag_for_bytes,
+    head_etag as s3_head_etag,
 )
 from app.services.collab_session import get_session
 from app.middleware.auth import get_current_user
@@ -81,30 +82,63 @@ def _bg_sync_to_s3(
     project_id: str,
     cache_dir: str,
     latex_content: str | None,
-    file_path: str | None = None,
+    tex_rel_path: str | None,
+    s3_etag_before: str | None = None,
 ):
     """Background task: sync the compiled .tex source and its .pdf back to S3.
 
-    When `file_path` is provided we sync that exact file (e.g. chapters/intro.tex
-    and chapters/intro.pdf). Without it we fall back to the project's main .tex.
+    `tex_rel_path` is the project-relative path of the file the compiler
+    ACTUALLY compiled (CompilationResult.tex_rel_path) — never re-resolved
+    here. Re-resolving after the fact used to default to main.tex and
+    silently resurrect it after a delete.
+
+    `s3_etag_before` is the target's S3 ETag as observed at compile start.
+    If the object's ETag has moved since (a concurrent autosave or upload
+    won the race with newer bytes), we skip the source write instead of
+    clobbering it — last-writer-wins was silently rolling back saves.
     """
+    if not tex_rel_path:
+        return
     try:
-        from app.services.compiler import _resolve_compile_target
-        tex_path = _resolve_compile_target(cache_dir, file_path)
-        # Relative path within the project (preserves subdirs for non-main files).
-        rel_tex = os.path.relpath(tex_path, cache_dir)
-        pdf_rel = os.path.splitext(rel_tex)[0] + ".pdf"
+        pdf_rel = os.path.splitext(tex_rel_path)[0] + ".pdf"
         if latex_content:
-            s3_write(owner_id, project_id, rel_tex, latex_content)
-            # Stamp the cache manifest with the bytes we just uploaded so
-            # the next sync_to_cache sees "hash matched" and skips this
-            # file. s3_upload below already does the same for the PDF.
-            s3_set_manifest_entry(
-                cache_dir, rel_tex, s3_etag_for_bytes(latex_content.encode("utf-8"))
-            )
+            current_etag = s3_head_etag(owner_id, project_id, tex_rel_path)
+            if current_etag != s3_etag_before:
+                logger.warning(
+                    "[compile-sync] skipping S3 write of %s for project %s: "
+                    "object changed during compile (etag %s -> %s)",
+                    tex_rel_path, project_id, s3_etag_before, current_etag,
+                )
+            else:
+                s3_write(owner_id, project_id, tex_rel_path, latex_content)
+                # Stamp the cache manifest with the bytes we just uploaded so
+                # the next sync_to_cache sees "hash matched" and skips this
+                # file. s3_upload below already does the same for the PDF.
+                s3_set_manifest_entry(
+                    cache_dir, tex_rel_path, s3_etag_for_bytes(latex_content.encode("utf-8"))
+                )
         s3_upload(owner_id, project_id, cache_dir, pdf_rel)
     except Exception:
-        pass  # S3 sync failure shouldn't break anything
+        logger.warning(
+            "[compile-sync] S3 writeback failed for project %s (%s)",
+            project_id, tex_rel_path, exc_info=True,
+        )
+
+
+# ─── Compile serialization ───────────────────────────────────────────────────
+# One asyncio.Lock per project so only one pdflatex touches a project's shared
+# cache dir at a time — regardless of whether the compile arrived via WS (warm
+# or cold session) or the REST endpoint. Previously the cold WS path used a
+# throwaway lock and the REST path took none, so concurrent compiles could
+# trample each other's working files. In-process only (single-worker deploy).
+_compile_locks: dict[str, asyncio.Lock] = {}
+
+
+def _get_compile_lock(project_id: str) -> asyncio.Lock:
+    lock = _compile_locks.get(project_id)
+    if lock is None:
+        lock = _compile_locks[project_id] = asyncio.Lock()
+    return lock
 
 
 # ─── Collaborative compile (WS-triggered, broadcast result to all clients) ───
@@ -125,7 +159,7 @@ async def run_collab_compile(
     on disk receives the live text before pdflatex runs. When omitted
     (legacy clients, S3-fallback path), the project's main.tex is used.
 
-    Compiles are serialized per-project via `CollabSession.compile_lock`. If a
+    Compiles are serialized per-project via `_get_compile_lock`. If a
     second compile arrives while one is already running, the queued one
     supersedes any older queued job — only the latest produces a PDF, and the
     losers are sent `compile_status: superseded` so the UI swallows them
@@ -195,12 +229,10 @@ async def run_collab_compile(
         await db.commit()
 
     # Acquire the per-project compile lock so only one pdflatex runs at a time.
-    lock = session.compile_lock if session is not None else None
-    if lock is None:
-        # Cold path: project has no active session. Use a throwaway lock.
-        lock = __import__("asyncio").Lock()
-
-    async with lock:
+    # Module-level registry: covers warm sessions, cold WS compiles, and the
+    # REST endpoint with the same lock (the old per-session lock left the cold
+    # and REST paths unserialized).
+    async with _get_compile_lock(project_id):
         # Mark running + announce
         async with AsyncSessionLocal() as db:
             await db.execute(
@@ -243,18 +275,12 @@ async def run_collab_compile(
         # AFTER the broadcast — see below. The compiled PDF is already in the local
         # cache that get_pdf serves, so the preview never has to wait on S3.
 
-        # PDF URL — include file_path so the GET /pdf endpoint serves the right
-        # output (e.g. chapters/intro.pdf for chapters/intro.tex). The FE's
-        # `refreshPdf()` already appends `?t=<ts>` for cache-busting; we use
-        # `&` here so the resulting URL is well-formed when `?t=` is appended.
-        if result.success:
-            if file_path:
-                from urllib.parse import quote
-                pdf_url = f"/api/projects/{project_id}/pdf?file_path={quote(file_path, safe='')}"
-            else:
-                pdf_url = f"/api/projects/{project_id}/pdf"
-        else:
-            pdf_url = None
+        # PDF URL — built from the target the compiler ACTUALLY compiled
+        # (result.tex_rel_path), not the requested file_path: the two differ
+        # when target resolution fell back (media file active, path outside
+        # cache, no explicit path). GET /pdf serves main.pdf without a
+        # file_path param, so main.tex needs none.
+        pdf_url = _pdf_url_for(project_id, result.tex_rel_path) if result.success else None
         new_status = "success" if result.success else "error"
 
         async with AsyncSessionLocal() as db:
@@ -291,8 +317,17 @@ async def run_collab_compile(
                 _bg_sync_to_s3,
                 owner_id, project_id,
                 get_cache_dir(owner_id, project_id),
-                latex_content, file_path,
+                latex_content, result.tex_rel_path, result.s3_etag_before,
             ))
+
+
+def _pdf_url_for(project_id: str, tex_rel_path: str | None) -> str:
+    """PDF endpoint URL for a compiled target. The FE appends `&t=<ts>` /
+    `?t=<ts>` for cache-busting, so the URL must be well-formed either way."""
+    if tex_rel_path and tex_rel_path != "main.tex":
+        from urllib.parse import quote
+        return f"/api/projects/{project_id}/pdf?file_path={quote(tex_rel_path, safe='')}"
+    return f"/api/projects/{project_id}/pdf"
 
 
 @router.post("/projects/{project_id}/compile")
@@ -307,22 +342,19 @@ async def compile_document(
     latex_content = body.latex_content if body else None
     file_path = body.file_path if body else None
 
-    result = await compile_latex(owner_id, project_id, latex_content, file_path=file_path)
+    # Same per-project lock as the WS path — REST compiles used to run
+    # unserialized against WS compiles in the shared cache dir.
+    async with _get_compile_lock(project_id):
+        result = await compile_latex(owner_id, project_id, latex_content, file_path=file_path)
 
     if result.success:
         cache_dir = get_cache_dir(owner_id, project_id)
         background_tasks.add_task(
-            _bg_sync_to_s3, owner_id, project_id, cache_dir, latex_content, file_path
+            _bg_sync_to_s3, owner_id, project_id, cache_dir,
+            latex_content, result.tex_rel_path, result.s3_etag_before,
         )
 
-    if result.success:
-        if file_path:
-            from urllib.parse import quote
-            pdf_url = f"/api/projects/{project_id}/pdf?file_path={quote(file_path, safe='')}"
-        else:
-            pdf_url = f"/api/projects/{project_id}/pdf"
-    else:
-        pdf_url = None
+    pdf_url = _pdf_url_for(project_id, result.tex_rel_path) if result.success else None
 
     return {
         "success": result.success,

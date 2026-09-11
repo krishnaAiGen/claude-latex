@@ -88,7 +88,6 @@ class CollabSession:
     ydoc: Doc
     kind: str = "latex"
     clients: list[CollabClient] = field(default_factory=list)
-    compile_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     # Snapshot debouncer state
     pending_updates: int = 0
@@ -163,6 +162,49 @@ class CollabSession:
                     ytext.insert(0, new_text)
             else:
                 files[file_path] = Text(new_text)
+        self.pending_updates += 1
+        return self.ydoc.get_update(state_before)
+
+    def has_file(self, path: str) -> bool:
+        """Whether the latex files Y.Map holds a live Y.Text for this path."""
+        if self.kind != "latex" or not path:
+            return False
+        return path in self.ydoc.get(LATEX_FILES_KEY, type=Map)
+
+    def remove_file(self, path: str) -> bytes | None:
+        """Remove a file (or a folder's whole subtree) from the latex files
+        Y.Map and return the CRDT update to broadcast, or None if nothing
+        was removed.
+
+        This is the collaborative half of an authoritative delete: DELETE
+        /files/{path} clears S3 and the compile cache, and this clears the
+        third copy — the live Y.Doc (and, once snapshotted, its Postgres
+        state). Without it the deleted file's Y.Text survived and every
+        subsequent compile/autosave resurrected the file.
+
+        Whole-entry removal deliberately trumps concurrent character edits:
+        a peer typing into the file at the exact moment it's deleted loses
+        those keystrokes, same as deleting a file out from under an editor
+        anywhere else.
+        """
+        if self.kind != "latex" or not path:
+            return None
+        files = self.ydoc.get(LATEX_FILES_KEY, type=Map)
+        doomed = [k for k in files.keys() if k == path or k.startswith(path + "/")]
+        # Legacy pre-per-file snapshots keep main.tex's text in a Y.Text under
+        # "source"; get_or_create_session migrates it back into
+        # files["main.tex"] on every cold hydration. Clear it too, or a
+        # deleted main.tex would resurrect on the next server restart.
+        legacy = self.ydoc.get(LATEX_ROOT_KEY, type=Text) if path == "main.tex" else None
+        legacy_len = len(str(legacy)) if legacy is not None else 0
+        if not doomed and not legacy_len:
+            return None
+        state_before = self.ydoc.get_state()
+        with self.ydoc.transaction():
+            for key in doomed:
+                del files[key]
+            if legacy is not None and legacy_len:
+                del legacy[0:legacy_len]
         self.pending_updates += 1
         return self.ydoc.get_update(state_before)
 
