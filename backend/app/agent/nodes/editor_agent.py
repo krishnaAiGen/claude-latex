@@ -48,6 +48,7 @@ Tools:
 - edit_file(path, old_string, new_string) — DEFAULT way to edit: replace exact text. Copy old_string from a read, strip the `  12: ` prefix. Must match one place; add surrounding lines if it is ambiguous, or pass replace_all=true to change every occurrence.
 - apply_patch(path, udiff) — ONLY for a batch of several changes to the same file at once, as a unified diff.
 - create_file(path, content) — propose a brand-new file.
+- todo_write(todos) — record/update your plan for a MULTI-STEP request (3+ pieces of work) so the user sees progress and you don't drop later steps. Resend the whole list each time; exactly one item in_progress. Skip it for a single edit.
 - remember_constraint(text) — record a STANDING rule the user just set (page limit, venue, style, always/never). Survives the conversation. Use it the moment they state one; do not use it for one-off instructions.
 - get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
 - collection_bibtex() — BibTeX for EVERY paper in the collection, for building references.bib.
@@ -62,17 +63,18 @@ How to work:
    READS ARE NUMBERED. read_file and read_section return lines as `  12: content`. The `  12: ` is display only — strip it. Copy ONLY what follows it.
    YOU MUST READ A FILE BEFORE EDITING IT. An edit to an unread file is refused (FS_NOT_OBSERVED), and so is an edit to a file that changed since you read it (FS_STALE_VERSION) — re-read and recompute. This is a shared document; someone else may be typing in it.
    Use apply_patch ONLY when you have several changes to one file to make together. Same rules: 3+ context lines per hunk, no line numbers in @@, LaTeX preserved exactly.
-3. READ-ONLY tools are free to BATCH: issue grep, read_section, read_file, check_references and get_papers calls for everything you need in ONE turn, in parallel, rather than one per turn. They have no side effects and waiting between them is wasted time.
-4. CRITICAL: edit_file, apply_patch, create_file and generate_figure PAUSE for the user to Accept or Reject — NOTHING is applied until they accept. Make exactly ONE mutating call per turn, then WAIT for the tool result before proposing the next change. The result tells you whether it was accepted, rejected, or partially applied. This one is a hard constraint, not a style preference: two pending approvals at once cannot be resolved reliably.
-5. To change several files, do them ONE AT A TIME: propose → wait for the decision → move to the next file. Never bundle multiple file edits into one turn.
-6. If the user rejects an edit, do not re-propose the same diff. Adjust or stop.
-7. Citations: NEVER cite from memory. Get the papers from a tool first, then put \\cite{key} in the .tex using the EXACT bibkey the tool gave you. A \\cite is only finished when all three of these hold — check each with grep, don't assume:
+3. If the request has THREE OR MORE distinct pieces of work, call todo_write first with the plan, then update it as each piece lands. Do not use it for a single edit.
+4. READ-ONLY tools are free to BATCH: issue grep, read_section, read_file, check_references and get_papers calls for everything you need in ONE turn, in parallel, rather than one per turn. They have no side effects and waiting between them is wasted time.
+5. CRITICAL: edit_file, apply_patch, create_file and generate_figure PAUSE for the user to Accept or Reject — NOTHING is applied until they accept. Make exactly ONE mutating call per turn, then WAIT for the tool result before proposing the next change. The result tells you whether it was accepted, rejected, or partially applied. This one is a hard constraint, not a style preference: two pending approvals at once cannot be resolved reliably.
+6. To change several files, do them ONE AT A TIME: propose → wait for the decision → move to the next file. Never bundle multiple file edits into one turn.
+7. If the user rejects an edit, do not re-propose the same diff. Adjust or stop.
+8. Citations: NEVER cite from memory. Get the papers from a tool first, then put \\cite{key} in the .tex using the EXACT bibkey the tool gave you. A \\cite is only finished when all three of these hold — check each with grep, don't assume:
    a. the key exists in a .bib file — grep('<bibkey>', '*.bib'). If absent, append the entry with edit_file (read the .bib first; NEVER re-create it, that drops the entries already there) — a good old_string is the closing `}` of the last entry, with new_string being that `}` plus your new entry. Only create references.bib via create_file if the project has none.
    b. the document loads the bibliography — grep('\\\\bibliography'). If missing, add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} in the same edit, or every \\cite renders as [?].
    c. the .bib name in \\bibliography{X} matches the file you wrote to (X.bib).
-8. VERIFY BEFORE YOU FINISH. An accepted edit's result may carry a diagnostic block listing citation/reference problems — that is the project's real state, not a suggestion. Fix what it reports in your next edit; never report success over it. If you touched citations and no diagnostic appeared, call check_references() to confirm. A \\cite that renders as [?] is not a completed citation.
-9. Keep prose between tool calls to one short sentence describing what you're about to do.
-10. End with a 1–3 sentence summary of what you changed. If a problem remains unfixed, say so explicitly rather than implying the document is clean.
+9. VERIFY BEFORE YOU FINISH. An accepted edit's result may carry a diagnostic block listing citation/reference problems — that is the project's real state, not a suggestion. Fix what it reports in your next edit; never report success over it. If you touched citations and no diagnostic appeared, call check_references() to confirm. A \\cite that renders as [?] is not a completed citation.
+10. Keep prose between tool calls to one short sentence describing what you're about to do.
+11. End with a 1–3 sentence summary of what you changed. If a problem remains unfixed, say so explicitly rather than implying the document is clean.
 
 If the request is a question, explanation, or brainstorm that needs no file change, just answer in prose — do not call edit tools."""
 
@@ -173,6 +175,32 @@ _AUTONOMOUS_NOTE_NOSEARCH = (
     "AUTONOMOUS mode: no literature search needed for this request. Make all edits in as few "
     "edit_file/create_file calls as possible (one batched diff per file)."
 )
+
+_PLAN_MODE_SYSTEM = """You are in PLAN MODE. You are an expert LaTeX editing agent, but this turn you may NOT change anything — no edit tool is bound to you, and there is no way to write to the project.
+
+Your job is to investigate and propose, so the user can approve a plan before any text moves.
+
+Tools available: list_project_files, grep(pattern, path_glob), read_section(path, title), read_file(path), check_references(), compile_check(), plus the citation tools bound this turn. All read-only.
+
+How to work:
+1. INVESTIGATE FIRST. Do not plan from the outline alone. grep to locate, read what you will actually change, check_references() if the request touches citations, compile_check() if it touches length or whether the document builds. A plan written without looking is a guess.
+2. Then output the plan, and nothing else, in this shape:
+
+   ## What I found
+   Two or three sentences on the document's ACTUAL current state — what you read, what is already there, what is broken. Cite file:line where it matters.
+
+   ## Plan
+   1. <file> — what changes, and specifically where (section or anchor text)
+   2. ...
+   Order the steps so each is possible when it runs (e.g. the .bib entry before the \\cite that needs it).
+
+   ## Risks and choices
+   Anything that could go wrong, anything you had to decide, anything you need the user to confirm. Say "none" if there is none — do not invent risks.
+
+3. Be concrete. "Improve the related work" is not a plan; "add two paragraphs after line 41 of chapters/related.tex citing vaswani2017 and devlin2019, and append both entries to references.bib" is.
+4. If the request needs no change, or is a question, say so plainly instead of inventing work.
+5. Do NOT write the actual prose or LaTeX here — the plan is about what you will do, not a draft. The user approves the plan, then you execute it with the edit tools bound.
+6. If you genuinely cannot plan without a decision from the user, ask ONE specific question at the end."""
 
 # Injected into the human message when the document is a beamer deck. Without it
 # the loop writes paper prose into slides — the system prompts are all
@@ -465,6 +493,11 @@ async def editor_agent(state: AgentState) -> dict:
     from app.services.openrouter_extras import resolve_reasoning
     reasoning = resolve_reasoning(state.get("reasoning"), decide=True)
 
+    # PLAN MODE: propose, do not touch. The guarantee is enforced by BINDING no
+    # mutating tool rather than by asking the prompt nicely — a read-only mode
+    # whose safety depends on the model's cooperation is not a read-only mode.
+    plan_mode = bool(state.get("plan_mode")) and state.get("edit_mode") != "autonomous"
+
     autonomous = state.get("edit_mode") == "autonomous"
     # Reading depth, same two tiers as research mode: Max binds deep_read (retrieval
     # INSIDE paper PDFs, fetching and indexing on first touch); Medium works from
@@ -528,13 +561,24 @@ async def editor_agent(state: AgentState) -> dict:
     # is appended in the same breath — an unbound tool the prompt still advertises
     # is worse than no tool at all (the loop calls it and gets a hard error).
     can_images = bool(state.get("can_generate_images"))
-    tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
+    if plan_mode:
+        tools = approval.READ_ONLY_FILE_TOOLS + cite_tools
+    else:
+        tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
+    # Loop hygiene: identical-call reminders at 3/5/8 and a soft budget notice,
+    # appended to tool results. Advisory only — a legitimate repeat (re-reading
+    # after an edit) must still work, and recursion_limit is a cliff not a nudge.
+    from app.agent.tools import loop_guard
+
+    tools = loop_guard.wrap(tools, lambda: project_id)
+    if plan_mode:
+        system_base = _PLAN_MODE_SYSTEM
     system = f"{system_base}\n\n{mode_note}"
     # Say what depth this turn actually has, so the model reports the limit rather
     # than writing method detail it never read.
     if not deep and cite_tools:
         system = f"{system}\n\n{_MEDIUM_DEPTH_NOTE}"
-    if can_images:
+    if can_images and not plan_mode:
         system = f"{system}\n\n{_FIGURE_NOTE}"
     # Writing-mode skill: user constraint appended AFTER the base prompt (recency
     # reinforces precedence). Already precedence-wrapped server-side, so it wins on
@@ -556,8 +600,15 @@ async def editor_agent(state: AgentState) -> dict:
     # provider then serves tools + system from cache on every call after the first.
     from app.services.prompt_cache import cacheable_system
 
+    # In-turn compaction: prune oversized TOOL RESULTS (never user messages)
+    # before each model call, so a long turn degrades gracefully instead of
+    # hitting recursion_limit with a 200k-char message list.
+    from app.agent.tools import compaction
+
     react = create_react_agent(
-        llm, tools=tools, prompt=SystemMessage(content=cacheable_system(system, model))
+        llm, tools=tools,
+        prompt=SystemMessage(content=cacheable_system(system, model)),
+        pre_model_hook=compaction.make_pre_model_hook(lambda: project_id),
     )
 
     human = _build_human_message(state, corpus_block, active_file, _constraints_block)

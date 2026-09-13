@@ -1018,9 +1018,22 @@ async def websocket_endpoint(
             # model streams — an inline await here starved compiles for the
             # duration of every AI run. One run at a time per connection.
             if agent_task is not None and not agent_task.done():
+                # STEERING: a message typed mid-run is QUEUED, not refused. The
+                # loop drains it at its next tool boundary (see
+                # compaction.make_pre_model_hook), which is the only safe point
+                # to change course — mid-tool would mean interrupting a pending
+                # approval or a compile. Refusing here was the "no mid-run
+                # steering" gap: the only way to redirect a turn was Stop and
+                # retype, and a live run showed a caller waiting forever on a
+                # response the server had already refused.
+                from app.agent.tools import steering as _steering
+
+                _queued, _reply = _steering.queue(project_id, data.get("content", ""))
                 await ws.send_text(json.dumps({
-                    "type": "error", "code": "agent_busy",
-                    "message": "The AI is still working on your previous request — wait or press Stop.",
+                    "type": "steering_queued" if _queued else "error",
+                    "code": None if _queued else "agent_busy",
+                    "message": _reply,
+                    "pending": _steering.pending(project_id),
                 }))
                 continue
 
@@ -1183,6 +1196,7 @@ async def websocket_endpoint(
                     "model": model,
                     # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
                     "edit_mode": data.get("edit_mode") or "manual",
+                    "plan_mode": bool(data.get("plan_mode")),
                     # Depth: "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound).
                     "effort": data.get("effort") or "medium",
                     "reasoning": data.get("reasoning") or "hybrid",

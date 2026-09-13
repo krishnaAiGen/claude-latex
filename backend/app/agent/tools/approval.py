@@ -175,7 +175,7 @@ def shape_read(
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {
     "list_project_files", "read_file", "read_section", "grep",
-    "check_references", "compile_check", "remember_constraint",
+    "check_references", "compile_check", "remember_constraint", "todo_write",
     "paper_search", "collection_search", "get_papers", "collection_bibtex",
 }
 MUTATING_TOOLS = {"edit_file", "apply_patch", "create_file", "generate_figure"}
@@ -201,6 +201,15 @@ def clear_resolved(project_id: str) -> None:
     _compile_attempts.pop(project_id, None)
     _observed.pop(project_id, None)
     _staleness_cleared.pop(project_id, None)
+
+    # Per-turn loop hygiene + plan state.
+    from app.agent.tools import loop_guard, steering, todo
+
+    loop_guard.clear(project_id)
+    todo.clear(project_id)
+    # Anything still queued belongs to the turn that just ended; carrying it
+    # into the next one would deliver a redirection out of context.
+    steering.clear(project_id)
     # The writing-mode turn boundary for deep_read's retrieval budget too. It has
     # to reset HERE and not in editor_agent: that node re-runs from the top on
     # every Accept/Reject resume, so resetting there would refill the budget on
@@ -975,6 +984,36 @@ async def compile_check() -> str:
 
 
 @tool
+async def todo_write(todos: list) -> str:
+    """Record or update your plan for a MULTI-STEP request, so the user can see
+    progress and you do not lose track of later steps.
+
+    Use it when the request has three or more distinct pieces of work (e.g. "add
+    a related work section, cite three papers, and fix the bibliography"), and
+    update it as you go. Skip it for a single edit — a one-item checklist is
+    noise.
+
+    Pass the WHOLE list every time, with each item's current status. Exactly one
+    item may be `in_progress`; mark an item `completed` as soon as it is done
+    rather than batching completions at the end.
+
+    Args:
+        todos: A list of {"task": str, "status": "pending"|"in_progress"|"completed"}.
+    """
+    from app.agent.tools import todo as _todo
+
+    project_id = _project_id_ctx.get(None)
+    items, err = _todo.set_items(project_id, todos)
+    if err:
+        return f"Could not update the todo list: {err}"
+    await _todo.emit(project_id, items)
+    done = sum(1 for i in items if i["status"] == "completed")
+    return (
+        f"Todo list updated ({done}/{len(items)} complete):\n{_todo.render(items)}"
+    )
+
+
+@tool
 async def remember_constraint(constraint: str) -> str:
     """Record a STANDING rule the user has set for this paper, so it survives
     the conversation and applies to every future turn and chat.
@@ -1428,11 +1467,16 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
 
 
 # File-editing toolset (citation search tools are added by editor_agent).
-FILE_TOOLS = [
+# The read-only half, shared by PLAN MODE and the answer path. Kept as its own
+# list so "read-only" is a property of the binding rather than of the prompt:
+# a mode whose safety depends on the model choosing not to call a bound edit
+# tool is not read-only.
+READ_ONLY_FILE_TOOLS = [
     list_project_files, grep, read_file, read_section,
-    check_references, compile_check, remember_constraint,
-    edit_file, apply_patch, create_file,
+    check_references, compile_check, remember_constraint, todo_write,
 ]
+
+FILE_TOOLS = READ_ONLY_FILE_TOOLS + [edit_file, apply_patch, create_file]
 
 # Appended only when the caller's plan includes image generation (see editor_agent).
 IMAGE_TOOLS = [generate_figure]

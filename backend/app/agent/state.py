@@ -15,6 +15,10 @@ class AgentState(TypedDict):
     project_id: str
     model: str | None
     edit_mode: str | None       # "manual" (vanilla ReAct, per-edit accept) | "autonomous" (ReWOO, auto-apply)
+    # PLAN MODE: investigate and propose, change nothing. Enforced by binding no
+    # mutating tool, not by prompt instruction. Ignored in autonomous mode (the
+    # two are contradictory). None/False → normal editing.
+    plan_mode: bool | None
     # Depth tier, mirroring research mode: "min" (pure chat — no tools, routed
     # straight to answer_question) | "medium" (abstracts only) | "max" (deep_read
     # bound — retrieval INSIDE paper PDFs). Every deep read costs seconds, so

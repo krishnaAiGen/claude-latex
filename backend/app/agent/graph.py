@@ -597,6 +597,10 @@ def route_after_analyze(state: AgentState) -> str:
     if settings.unified_agent:
         instruction = state.get("user_instruction", "")
         explicit = bool(state.get("collection_refs") or state.get("tool_shortcut"))
+        # PLAN MODE always needs the read-only toolset, whatever the phrasing —
+        # the classifier's verdict cannot change where it goes, so skip it.
+        if state.get("plan_mode"):
+            return "editor_agent"
         if explicit or _looks_like_edit(instruction) or _looks_like_lookup(instruction):
             # Autonomous mode still needs its one-shot gather first.
             if state.get("edit_mode") == "autonomous":

@@ -173,6 +173,7 @@ class ChatRunBody(BaseModel):
     model: str | None = None
     collection_refs: list[dict] | None = None
     edit_mode: str | None = None   # "manual" | "autonomous"
+    plan_mode: bool | None = None  # investigate-and-propose; binds no edit tools
     reasoning: str | None = None   # "on" | "off" | "hybrid"
     effort: str | None = None      # "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound)
 
@@ -323,6 +324,7 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "project_id": project_id,
         "model": model,
         "edit_mode": body.edit_mode or "manual",
+        "plan_mode": bool(body.plan_mode),
         "effort": body.effort or "medium",
         "reasoning": body.reasoning or "hybrid",
         "attachments": prepared_attachments,
