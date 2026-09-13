@@ -104,24 +104,33 @@ def main():
         print()
         if editor_turns:
             runs = [int(m["node_runs"]) for m in editor_turns]
-            accepts = [int(m["accepts"]) for m in editor_turns]
+            # A resume happens on REJECT as well as accept — the node body
+            # re-runs either way — so the invariant counts both decisions.
+            decided = [int(m["accepts"]) + int(m["rejects"]) for m in editor_turns]
             calls = [int(m["llm_calls"]) for m in editor_turns]
             ti = sum(int(m.get("tok_in", 0) or 0) for m in editor_turns)
             cr = sum(int(m.get("cache_read", 0) or 0) for m in editor_turns)
+            ok = sum(1 for r, d in zip(runs, decided) if r == d + 1)
             print(f"- editor-loop turns: **{len(editor_turns)}**")
-            print(f"- `node_runs == 1 + accepts` holds for "
-                  f"**{sum(1 for r, a in zip(runs, accepts) if r == a + 1)}/{len(runs)}** turns "
-                  f"→ the node body re-runs once per approval; the ReAct loop does not replay")
+            print(f"- `node_runs == 1 + (accepts + rejects)` holds for "
+                  f"**{ok}/{len(runs)}** turns → the node body re-runs exactly once "
+                  f"per approval decision; the ReAct loop does not replay")
             print(f"- LLM calls per turn: min {min(calls)}, max {max(calls)}, "
                   f"mean {sum(calls)/len(calls):.1f}")
             if ti:
                 print(f"- input tokens served from provider cache: **{100*cr//ti}%** "
                       f"({cr:,} / {ti:,})")
 
-        non_editor = len(metrics) - len(editor_turns)
-        if non_editor:
-            print(f"- {non_editor} turn(s) routed to the tool-free answer node "
-                  f"(`node_runs=0`; not instrumented for llm_calls — see gaps)")
+        answer_turns = [m for m in metrics if int(m.get("node_runs", 0)) == 0]
+        if answer_turns:
+            ac = sum(int(m.get("llm_calls", 0) or 0) for m in answer_turns)
+            ati = sum(int(m.get("tok_in", 0) or 0) for m in answer_turns)
+            print(f"- answer-path turns: **{len(answer_turns)}** "
+                  f"(`node_runs=0`), {ac} LLM call(s), {ati:,} input tokens — now "
+                  f"instrumented; these reported `llm_calls=0` before")
+            for m in answer_turns:
+                if m.get("tools"):
+                    print(f"  - tools: `{m['tools']}`")
 
     # ── Tool adoption ──
     tool_counts: dict[str, int] = {}

@@ -77,7 +77,7 @@ class TestMatching(GrepTestBase):
         """`\\cite{` raises re.error; without the fallback the agent's single most
         useful query would always fail."""
         out = await self._grep(pattern="\\cite{")
-        self.assertIn("matched as literal text", out)
+        self.assertIn("matched as literal", out)
         self.assertIn("main.tex:4:", out)
         self.assertIn("main.tex:5:", out)
 
@@ -180,6 +180,45 @@ class TestRegistration(unittest.TestCase):
 
         self.assertIn("grep", EDITOR_SYSTEM)
         self.assertIn("grep", AUTONOMOUS_SYSTEM)
+
+
+class TestOverEscapedPatterns(GrepTestBase):
+    """From a live run: the model wrote `\\cite\\{` — regex-escaping habit — and
+    the literal search hunted for a backslash before the brace that no document
+    contains. grep said "not there", the model distrusted it, and the turn
+    degraded into reading every file individually."""
+
+    async def test_over_escaped_latex_pattern_still_matches(self):
+        out = await self._grep(pattern="\\cite\\{")
+        self.assertIn("main.tex:4:", out)
+        self.assertIn("redundant escapes removed", out)
+
+    async def test_over_escaped_brace_pair(self):
+        out = await self._grep(pattern="\\cite\\{vaswani2017\\}")
+        self.assertIn("main.tex:4:", out)
+
+    async def test_genuine_absence_still_reports_absence(self):
+        """De-escaping must not invent matches."""
+        out = await self._grep(pattern="\\cite\\{nobody2099\\}")
+        self.assertIn("No match", out)
+        self.assertIn("do not fall back to reading every file", out)
+
+    async def test_no_match_lists_what_was_tried(self):
+        out = await self._grep(pattern="\\zzz\\{")
+        self.assertIn("Tried:", out)
+
+    def test_latex_command_letters_are_never_deescaped(self):
+        """Stripping `\\c` from `\\cite` would corrupt the pattern outright."""
+        from app.agent.tools.approval import _grep_candidates
+
+        sources = [c.pattern for c, _ in _grep_candidates("\\cite\\{", False)]
+        self.assertTrue(all("cite" in s for s in sources), sources)
+
+    def test_valid_regex_is_preferred_over_literal(self):
+        from app.agent.tools.approval import _grep_candidates
+
+        modes = [m for _, m in _grep_candidates("sec:[a-z]+", False)]
+        self.assertEqual(modes[0], "regex")
 
 
 class TestMatcherUnit(unittest.TestCase):

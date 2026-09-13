@@ -436,19 +436,64 @@ _GREP_MAX_RESULTS = 60
 _GREP_MAX_LINE_CHARS = 300
 
 
+# Regex metacharacters a model habitually backslash-escapes when it means them
+# literally. LaTeX command letters (\c in \cite, \s in \section, \l in \label)
+# are deliberately NOT here — stripping those would corrupt the pattern.
+_REDUNDANT_ESCAPE_RE = re.compile(r"\\([{}()\[\].*+?^$|])")
+
+
 def _grep_matcher(pattern: str, case_sensitive: bool):
     """Compile `pattern` as a regex, falling back to a literal search.
 
     The fallback is not a nicety: LaTeX search patterns are full of backslashes,
-    and `re.compile(r"\\cite{")` raises "bad escape \\c". Without this the single
-    most useful query the agent can make would always error. Returns
-    (compiled, mode) so the result can say which interpretation was used.
+    and `re.compile(r"\\cite{")` raises "bad escape \\c". Without it the single
+    most useful query the agent can make would always error.
+
+    Returns (compiled, mode) for the PRIMARY interpretation; `grep` consults
+    `_grep_candidates` for the rest.
     """
     flags = 0 if case_sensitive else re.IGNORECASE
     try:
         return re.compile(pattern, flags), "regex"
     except re.error:
         return re.compile(re.escape(pattern), flags), "literal"
+
+
+def _grep_candidates(pattern: str, case_sensitive: bool) -> list[tuple]:
+    """Interpretations of `pattern`, best-guess first, as (compiled, mode).
+
+    The third one earns its place from a live run: asked to find `\\cite{`, the
+    model sent `\\cite\\{` — regex-escaping habit — and the literal search then
+    hunted for a backslash before the brace that no document contains. It
+    reported "not there", the model distrusted the tool, and the turn degraded
+    into reading every file one by one. Stripping redundant escapes and
+    retrying costs nothing and removes a whole class of silent miss.
+    """
+    flags = 0 if case_sensitive else re.IGNORECASE
+    out: list[tuple] = []
+    seen: set[str] = set()
+
+    def _add(source: str, mode: str, *, literal: bool) -> None:
+        key = f"{mode}:{source}"
+        if not source or key in seen:
+            return
+        seen.add(key)
+        try:
+            out.append((re.compile(re.escape(source) if literal else source, flags), mode))
+        except re.error:
+            pass
+
+    try:
+        re.compile(pattern, flags)
+        _add(pattern, "regex", literal=False)
+    except re.error:
+        pass
+    _add(pattern, "literal", literal=True)
+
+    deescaped = _REDUNDANT_ESCAPE_RE.sub(r"\1", pattern or "")
+    if deescaped != pattern:
+        _add(deescaped, "literal (redundant escapes removed)", literal=True)
+    return out
 
 
 @tool
@@ -485,7 +530,9 @@ async def grep(
     project_id = _project_id_ctx.get()
     await _emit_status("Search", f"grep {pattern!r} in {path_glob}", "var(--accent-3)")
 
-    matcher, mode = _grep_matcher(pattern, case_sensitive)
+    candidates = _grep_candidates(pattern, case_sensitive) or [
+        _grep_matcher(pattern, case_sensitive)
+    ]
 
     try:
         files = await file_store.alist_files(owner_id, project_id)
@@ -511,9 +558,9 @@ async def grep(
             "to see what exists."
         )
 
-    hits: list[str] = []
-    searched = 0
-    truncated = False
+    # Read every candidate file ONCE, then try each pattern interpretation over
+    # the same text. Reading per-interpretation would triple the Y.Doc reads.
+    contents: list[tuple[str, str]] = []
     for p in sorted(paths):
         # Live Y.Doc first (same source as read_file / edit_file). Searching the
         # S3 copy would report lines that no longer exist, and miss ones that do.
@@ -521,24 +568,39 @@ async def grep(
             content = await _read_current_text(owner_id, project_id, p)
         except Exception:
             continue
-        if not content:
-            continue
-        searched += 1
-        for i, line in enumerate(content.split("\n"), 1):
-            if matcher.search(line):
-                shown = line if len(line) <= _GREP_MAX_LINE_CHARS else line[:_GREP_MAX_LINE_CHARS] + " …"
-                hits.append(f"{p}:{i}: {shown}")
-                if len(hits) >= max(1, max_results):
-                    truncated = True
-                    break
-        if truncated:
+        if content:
+            contents.append((p, content))
+    searched = len(contents)
+
+    hits: list[str] = []
+    truncated = False
+    mode = candidates[0][1]
+    for matcher, cand_mode in candidates:
+        hits, truncated = [], False
+        for p, content in contents:
+            for i, line in enumerate(content.split("\n"), 1):
+                if matcher.search(line):
+                    shown = (
+                        line if len(line) <= _GREP_MAX_LINE_CHARS
+                        else line[:_GREP_MAX_LINE_CHARS] + " …"
+                    )
+                    hits.append(f"{p}:{i}: {shown}")
+                    if len(hits) >= max(1, max_results):
+                        truncated = True
+                        break
+            if truncated:
+                break
+        if hits:
+            mode = cand_mode
             break
 
-    mode_note = "" if mode == "regex" else " (not valid regex — matched as literal text)"
+    mode_note = "" if mode == "regex" else f" (matched as {mode})"
     if not hits:
+        tried = ", ".join(sorted({m for _, m in candidates}))
         return (
-            f"No match for {pattern!r}{mode_note} in {searched} file(s) matching "
-            f"{path_glob!r}. It genuinely is not there — do not assume otherwise."
+            f"No match for {pattern!r} in {searched} file(s) matching "
+            f"{path_glob!r}. Tried: {tried}. It genuinely is not there — do not "
+            "assume otherwise, and do not fall back to reading every file."
         )
 
     header = f"{len(hits)} match(es) for {pattern!r}{mode_note} across {searched} file(s):"

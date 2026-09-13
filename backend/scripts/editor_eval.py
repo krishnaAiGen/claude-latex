@@ -125,7 +125,9 @@ SCENARIOS: list[Scenario] = [
         files={"main.tex": MAIN_BROKEN_CITES, "references.bib": BIB_PARTIAL},
         turns=[Turn("Fix the citations in this document so they all resolve.")],
         expect={
-            "tools_include_any": ["grep", "check_references", "read_file", "read_section"],
+            # Status labels, not tool names — see the note in evaluate().
+            # "Check" = check_references, "Compile" = compile_check.
+            "tools_include_any": ["check", "compile", "search", "read"],
             "mentions_any": ["devlin2019", "bibliograph"],
         },
     ),
@@ -170,7 +172,7 @@ SCENARIOS: list[Scenario] = [
             "Search the project and report every file and line number that "
             "contains a \\cite command. Do not edit anything."
         )],
-        expect={"tools_include_any": ["grep", "search"]},
+        expect={"tools_include_any": ["search"]},
     ),
     Scenario(
         name="large-file-read-cap",
@@ -241,6 +243,12 @@ SCENARIOS: list[Scenario] = [
 ]
 
 
+# Every path any scenario creates. Deleted wholesale before each scenario so a
+# nested file cannot survive from the previous one (the listing API does not
+# recurse, so it cannot be discovered that way).
+_ALL_FIXTURE_PATHS = {p for s in SCENARIOS for p in s.files}
+
+
 # ── Driver ───────────────────────────────────────────────────────────────────
 
 
@@ -255,6 +263,7 @@ class TurnResult:
     final_message: str = ""
     error: str | None = None
     frames: int = 0
+    busy_retries: int = 0
 
 
 class Driver:
@@ -270,17 +279,36 @@ class Driver:
         await self.http.aclose()
 
     async def reset_files(self, files: dict) -> None:
-        """Put the project into a known state: write the scenario's files, and
-        delete any leftovers from a previous scenario."""
+        """Put the project into a known state.
+
+        DELETE every .tex/.bib first, including the ones we are about to
+        rewrite. A plain PUT is not enough: it updates S3, but `grep`,
+        `read_file` and `edit_file` all read the LIVE Y.Doc first, and a warm
+        collab session keeps serving the previous scenario's text — so fixtures
+        silently did not take effect and the agent was reasoning about drifted
+        state. The DELETE route runs `_purge_from_collab`, which clears the Y.Doc
+        entry AND its Postgres snapshot, so the recreate below is authoritative.
+        """
+        # The listing endpoint is NOT recursive — it returns "chapters" as a
+        # directory entry, never "chapters/intro.tex". Relying on it meant nested
+        # fixture files were never deleted and carried the previous scenario's
+        # agent edits into the next one, which is how `multi-file-edit` came to
+        # find an evaluation sentence a prior run had written. So delete the
+        # union of EVERY scenario's fixture paths explicitly: those are the only
+        # paths this harness ever creates, so the slate is provably clean.
         r = await self.http.get(f"/api/projects/{self.project}/files")
-        existing: set[str] = set()
+        listed: set[str] = set()
         if r.status_code == 200:
             payload = r.json()
             rows = payload.get("files", []) if isinstance(payload, dict) else payload
-            existing = {f["path"] for f in rows if isinstance(f, dict) and f.get("path")}
-        for path in sorted(existing - set(files)):
-            if path.lower().endswith((".tex", ".bib")):
-                await self.http.delete(f"/api/projects/{self.project}/files/{path}")
+            listed = {
+                f["path"] for f in rows
+                if isinstance(f, dict) and f.get("path")
+                and f.get("type") != "directory"
+                and f["path"].lower().endswith((".tex", ".bib"))
+            }
+        for path in sorted(listed | _ALL_FIXTURE_PATHS):
+            await self.http.delete(f"/api/projects/{self.project}/files/{path}")
         for path, content in files.items():
             resp = await self.http.put(
                 f"/api/projects/{self.project}/files/{path}", json={"content": content}
@@ -343,9 +371,32 @@ class Driver:
                 res.final_message = msg.get("message") or ""
                 break
             elif mtype == "error":
-                res.error = f"{msg.get('code')}: {msg.get('message')}"
-                if msg.get("code") != "agent_busy":
+                code = msg.get("code")
+                if code == "agent_busy":
+                    # The previous turn's task has not finished draining. Waiting
+                    # here is pointless — no agent_response is coming for a
+                    # request the server rejected — so back off and resend.
+                    # (Real users type with think-time between turns; this is a
+                    # harness artefact of firing turns back-to-back. It does
+                    # reflect a genuine product trait: the server rejects rather
+                    # than queues, which is the missing-steering gap.)
+                    if res.busy_retries < 3:
+                        res.busy_retries += 1
+                        await asyncio.sleep(5)
+                        await ws.send(json.dumps({
+                            "type": "chat_message",
+                            "content": turn.instruction,
+                            "model": self.model,
+                            "effort": turn.effort,
+                            "edit_mode": turn.edit_mode,
+                            "reasoning": "off",
+                            "context": {"active_file_path": active_file, **turn.context},
+                        }))
+                        continue
+                    res.error = "agent_busy after 3 retries"
                     break
+                res.error = f"{code}: {msg.get('message')}"
+                break
 
         res.duration_s = time.monotonic() - t0
         return res
@@ -360,7 +411,12 @@ class Driver:
             max_size=None,
             open_timeout=30,
         ) as ws:
-            for turn in sc.turns:
+            for i, turn in enumerate(sc.turns):
+                if i:
+                    # The server runs a turn as a task and rejects a second one
+                    # with `agent_busy` while it drains. A real user has
+                    # think-time here; firing instantly is a harness artefact.
+                    await asyncio.sleep(3)
                 turns.append(await self.run_turn(ws, turn, active))
         return {
             "name": sc.name,
@@ -382,9 +438,19 @@ def evaluate(sc: Scenario, result: dict) -> dict:
     checks = {}
     exp = sc.expect
 
+    # NOTE on vocabulary: what crosses the wire is the human STATUS LABEL that
+    # `approval._emit_status` emits ("Read: Reading main.tex", "Search: grep …",
+    # "Check: Verifying citations…"), not the tool's function name. An earlier
+    # version of this check matched tool names and passed only by accident —
+    # `grep` is the one tool whose name appears inside its own message. Assert on
+    # the labels, which are the observable contract.
     if "tools_include_any" in exp:
         hits = [k for k in exp["tools_include_any"] if k.lower() in all_status]
-        checks["tools_include_any"] = {"pass": bool(hits), "found": hits}
+        checks["tools_include_any"] = {
+            "pass": bool(hits), "found": hits, "statuses": sorted(
+                {s.split(":")[0] for t in turns for s in t["tool_statuses"]}
+            ),
+        }
     if "mentions_any" in exp:
         hits = [k for k in exp["mentions_any"] if k.lower() in all_text]
         checks["mentions_any"] = {"pass": bool(hits), "found": hits}
