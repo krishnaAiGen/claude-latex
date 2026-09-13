@@ -83,15 +83,30 @@ def entries(text: str) -> list[str]:
     return lines
 
 
+# Injected when the file is empty. Silence was worse than a line of prompt: with
+# nothing injected the model had no signal about what is actually recorded, so on
+# a long thread it would answer "already noted" from CONVERSATION MEMORY while
+# CONSTRAINTS.md was in fact empty — observed live, a 1-call 18-token turn that
+# called no tool. Same failure class the observation policy fixes for files:
+# trusting memory over actual state. State the state.
+_NONE_RECORDED = (
+    "PROJECT CONSTRAINTS: none recorded yet — CONSTRAINTS.md is empty. Whatever "
+    "earlier turns in this conversation may say, NOTHING is currently saved. If "
+    "the user states a standing rule (a page limit, a venue, a citation style, an "
+    "always/never), call remember_constraint for it even if you believe you "
+    "already did — the file is the only record that counts."
+)
+
+
 def format_block(text: str) -> str:
-    """The prompt block, or "" when there are no constraints.
+    """The prompt block. Never empty — see `_NONE_RECORDED`.
 
     Phrased as binding rules rather than context: this is the one part of the
     prompt the user has explicitly asked to be permanent.
     """
     items = entries(text)
     if not items:
-        return ""
+        return _NONE_RECORDED
     body = "\n".join(f"- {i}" for i in items[:MAX_ENTRIES])
     return (
         "PROJECT CONSTRAINTS (standing rules the user set for this paper — they "

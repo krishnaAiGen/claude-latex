@@ -1039,9 +1039,9 @@ async def todo_write(todos: list[TodoItem]) -> str:
 
 
 @tool
-async def remember_constraint(constraint: str) -> str:
-    """Record a STANDING rule the user has set for this paper, so it survives
-    the conversation and applies to every future turn and chat.
+async def remember_constraint(constraints: list[str]) -> str:
+    """Record STANDING rules the user has set for this paper, so they survive
+    the conversation and apply to every future turn and chat.
 
     Use it the moment the user states a durable requirement — a page or word
     limit, a target venue, a citation style, a tone, something to always or
@@ -1049,25 +1049,45 @@ async def remember_constraint(constraint: str) -> str:
     for facts about the document, or for your own inferences: only for rules the
     user actually asked for.
 
-    ONE CALL PER RULE. If the user states two rules in one breath ("under 6
-    pages and IEEE style"), call this twice — once per rule. A combined line is
-    harder to follow later and impossible to remove individually.
-
-    Write each as one short imperative line, e.g. "Keep the whole paper under 6
-    pages" or "Use IEEE citation style" or "Never use em-dashes".
+    PASS EVERY RULE IN ONE CALL. "Keep it under 6 pages and use IEEE style" is
+    TWO rules, so pass a list of two — one per element, each a short imperative
+    line. Do not merge them into one string: a combined line is harder to follow
+    later and impossible to remove individually.
 
     Constraints live in CONSTRAINTS.md at the project root, which the user can
     read and edit like any other file. This writes immediately and needs no
     approval — nothing in the document changes.
+
+    Args:
+        constraints: One short imperative line per rule, e.g.
+            ["Keep the whole paper under 6 pages", "Use IEEE citation style"].
     """
     owner_id = _owner_id_ctx.get()
     project_id = _project_id_ctx.get()
     from app.services import constraints as _c
 
-    changed, message = await _c.append(owner_id, project_id, constraint)
-    if changed:
-        await _emit_status("Remember", f"Saved: {constraint[:60]}", "var(--ok)")
-    return message
+    # A list parameter rather than a single string because models reliably make
+    # ONE tool call for a compound statement: told "one call per rule", both
+    # deepseek-v4-flash and the prompt-strengthened retry still recorded only
+    # one of two rules stated together. Aligning the tool with how models
+    # actually behave beats nagging them into splitting the call.
+    # The typed schema rejects a bare string before we get here, so this guard
+    # is for direct callers only — without it a string would be iterated
+    # character by character.
+    items = [constraints] if isinstance(constraints, str) else list(constraints or [])
+    if not items:
+        return "Nothing to remember — no constraints were given."
+
+    saved, skipped = [], []
+    for raw in items:
+        changed, message = await _c.append(owner_id, project_id, str(raw))
+        (saved if changed else skipped).append(message)
+
+    if saved:
+        await _emit_status(
+            "Remember", f"Saved {len(saved)} rule(s)", "var(--ok)"
+        )
+    return "\n".join(saved + skipped)
 
 
 # ── Mutating tools (approval-gated) ───────────────────────────────────────────

@@ -63,9 +63,20 @@ class TestParsing(unittest.TestCase):
     def test_entries_accepts_plain_lines_without_bullets(self):
         self.assertEqual(c.entries("Keep it short"), ["Keep it short"])
 
-    def test_format_block_is_empty_when_there_are_none(self):
-        self.assertEqual(c.format_block(""), "")
-        self.assertEqual(c.format_block(c._HEADER), "")
+    def test_empty_file_states_that_nothing_is_recorded(self):
+        """Silence let the model answer "already noted" from conversation memory
+        while the file was empty — observed live as a 1-call, 18-token turn that
+        called no tool. The prompt must state the actual state."""
+        for empty in ("", c._HEADER, None):
+            block = c.format_block(empty)
+            self.assertIn("none recorded yet", block)
+            self.assertIn("NOTHING is currently saved", block)
+            self.assertIn("remember_constraint", block)
+
+    def test_empty_block_overrides_conversation_memory_explicitly(self):
+        block = c.format_block("")
+        self.assertIn("even if you believe you already did", block)
+        self.assertIn("only record that counts", block)
 
     def test_format_block_states_they_are_binding(self):
         block = c.format_block("- Keep under 6 pages")
@@ -150,10 +161,46 @@ class TestTool(ConstraintsBase):
 
     async def test_tool_records_and_confirms(self):
         out = await self.approval.remember_constraint.ainvoke(
-            {"constraint": "Keep the paper under 6 pages"}
+            {"constraints": ["Keep the paper under 6 pages"]}
         )
         self.assertIn("Recorded", out)
         self.assertIn("Keep the paper under 6 pages", self.store.files[c.CONSTRAINTS_PATH])
+
+    async def test_multiple_rules_in_ONE_call(self):
+        """The whole reason for the list parameter: models make one call for a
+        compound statement, so one call must be able to record both rules.
+        Told "one call per rule", deepseek-v4-flash recorded only one of two."""
+        out = await self.approval.remember_constraint.ainvoke({
+            "constraints": ["Keep the whole paper under 6 pages", "Use IEEE citation style"],
+        })
+        saved = self.store.files[c.CONSTRAINTS_PATH]
+        self.assertIn("6 pages", saved)
+        self.assertIn("IEEE", saved)
+        self.assertEqual(len(c.entries(saved)), 2)
+        self.assertIn("Recorded", out)
+
+    async def test_empty_list_is_reported_not_crashed(self):
+        out = await self.approval.remember_constraint.ainvoke({"constraints": []})
+        self.assertIn("Nothing to remember", out)
+
+    async def test_a_bare_string_is_rejected_by_the_schema(self):
+        """The typed schema is the guard, and it fires before the function runs —
+        so a model that sends a string gets a clear validation error rather than
+        having its rule iterated character by character. (The isinstance check
+        inside the tool still protects direct, non-tool callers.)"""
+        with self.assertRaises(Exception):
+            await self.approval.remember_constraint.ainvoke(
+                {"constraints": "Use IEEE citation style"}
+            )
+
+    async def test_partial_duplicates_report_both_outcomes(self):
+        await self.approval.remember_constraint.ainvoke({"constraints": ["Use IEEE style"]})
+        out = await self.approval.remember_constraint.ainvoke(
+            {"constraints": ["Use IEEE style", "Keep under 6 pages"]}
+        )
+        self.assertIn("Already recorded", out)
+        self.assertIn("Recorded", out)
+        self.assertEqual(len(c.entries(self.store.files[c.CONSTRAINTS_PATH])), 2)
 
     async def test_tool_is_read_only_classified(self):
         """It writes a meta file, not the document — no approval card, and it must
@@ -165,8 +212,8 @@ class TestTool(ConstraintsBase):
         self.assertIn("remember_constraint", [t.name for t in self.approval.FILE_TOOLS])
 
     async def test_duplicate_via_tool_is_reported(self):
-        await self.approval.remember_constraint.ainvoke({"constraint": "Use IEEE style"})
-        out = await self.approval.remember_constraint.ainvoke({"constraint": "Use IEEE style"})
+        await self.approval.remember_constraint.ainvoke({"constraints": ["Use IEEE style"]})
+        out = await self.approval.remember_constraint.ainvoke({"constraints": ["Use IEEE style"]})
         self.assertIn("Already recorded", out)
 
 
@@ -191,10 +238,18 @@ class TestRecencyInjection(unittest.TestCase):
             "recency: the rules must be the last thing before the ask",
         )
 
-    def test_no_constraints_means_no_block(self):
+    def test_empty_string_block_is_omitted_from_the_human_message(self):
+        """The caller decides whether to pass a block; the message builder just
+        renders what it is given. `format_block` no longer returns "" for an
+        empty file, but an explicit "" must still be skipped."""
         msg = _build_human_message(self._state(), "", "main.tex", "")
         self.assertNotIn("PROJECT CONSTRAINTS", msg)
         self.assertIn("Instruction:", msg)
+
+    def test_none_recorded_block_reaches_the_prompt(self):
+        msg = _build_human_message(self._state(), "", "main.tex", c.format_block(""))
+        self.assertIn("none recorded yet", msg)
+        self.assertLess(msg.index("none recorded yet"), msg.index("Instruction:"))
 
     def test_default_argument_keeps_prior_behaviour(self):
         msg = _build_human_message(self._state(), "", "main.tex")

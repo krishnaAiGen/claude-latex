@@ -49,7 +49,7 @@ Tools:
 - apply_patch(path, udiff) — ONLY for a batch of several changes to the same file at once, as a unified diff.
 - create_file(path, content) — propose a brand-new file.
 - todo_write(todos) — record/update your plan for a MULTI-STEP request (3+ pieces of work) so the user sees progress and you don't drop later steps. Resend the whole list each time; exactly one item in_progress. Skip it for a single edit.
-- remember_constraint(text) — record a STANDING rule the user just set (page limit, venue, style, always/never). Survives the conversation. Use it the moment they state one, ONE CALL PER RULE — "under 6 pages and IEEE style" is TWO calls. Not for one-off instructions.
+- remember_constraint(constraints) — record STANDING rules the user just set (page limit, venue, style, always/never). Survives the conversation. Pass a LIST with one entry per rule — "under 6 pages and IEEE style" is a list of two. Not for one-off instructions.
 - get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
 - collection_bibtex() — BibTeX for EVERY paper in the collection, for building references.bib.
 - deep_read(task, ids) — read INSIDE the collection's papers: real method, results and numbers, not just abstracts.
@@ -143,7 +143,7 @@ Tools:
 - check_references() — verify every \\cite resolves to a BibTeX entry, the bibliography is loaded, and no \\ref/\\label is broken. Free.
 - compile_check() — compile and get the real LaTeX errors plus the PAGE COUNT.
 - todo_write(todos) — REQUIRED when the request has THREE OR MORE distinct pieces of work: call it before your first edit and update it as each lands. The user cannot see your reasoning, so this is the only way they know what you are doing and what is left. Resend the whole list each time; exactly one item in_progress.
-- remember_constraint(text) — record a STANDING rule the user just set (page limit, venue, citation style, always/never). Survives the conversation. Use it the moment they state one, ONE CALL PER RULE — "under 6 pages and IEEE style" is TWO calls. Not for one-off instructions.
+- remember_constraint(constraints) — record STANDING rules the user just set (page limit, venue, style, always/never). Survives the conversation. Pass a LIST with one entry per rule — "under 6 pages and IEEE style" is a list of two. Not for one-off instructions.
 - generate_figure(prompt, path, caption) — render an illustration (only when it is bound this turn; see the image-generation rules below if so).
 
 How to work (AUTONOMOUS — batch everything):
@@ -188,7 +188,7 @@ _PLAN_MODE_SYSTEM = """You are in PLAN MODE. You are an expert LaTeX editing age
 
 Your job is to investigate and propose, so the user can approve a plan before any text moves.
 
-Tools available: list_project_files, grep(pattern, path_glob), read_section(path, title), read_file(path), check_references(), compile_check(), remember_constraint(text), plus the citation tools bound this turn. All read-only — none of them can change the document.
+Tools available: list_project_files, grep(pattern, path_glob), read_section(path, title), read_file(path), check_references(), compile_check(), remember_constraint(constraints), plus the citation tools bound this turn. All read-only — none of them can change the document.
 
 How to work:
 1. INVESTIGATE FIRST. Do not plan from the outline alone. grep to locate, read what you will actually change, check_references() if the request touches citations, compile_check() if it touches length or whether the document builds. A plan written without looking is a guess.
