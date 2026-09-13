@@ -731,6 +731,10 @@ async def websocket_endpoint(
                 # the user sees, regardless of Yjs sync state. Empty/missing
                 # falls back to the server Y.Doc / S3 (legacy clients).
                 req_content = data.get("content") or None
+                # Hard compile: discard the build cache and redownload from S3
+                # first. The client asks for this explicitly ("Recompile from
+                # scratch"); absent/false is the normal incremental build.
+                req_clean = bool(data.get("clean"))
                 # Import lazily to avoid a circular import (compile.py imports
                 # from collab_session, which is fine; but compile.py also wants
                 # broadcast_to_project from this module).
@@ -743,6 +747,7 @@ async def websocket_endpoint(
                         triggered_by_name=user_name,
                         file_path=req_file_path,
                         client_content=req_content,
+                        clean=req_clean,
                     )
                 )
                 continue
@@ -1212,7 +1217,8 @@ async def websocket_endpoint(
                     # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
                     "edit_mode": _edit_mode,
                     "plan_mode": bool(data.get("plan_mode")),
-                    # Depth: "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound).
+                    # Depth: "min" (chat + editing, no literature tools) | "medium"
+                    # (abstracts) | "max" (deep_read bound).
                     "effort": data.get("effort") or "medium",
                     "reasoning": data.get("reasoning") or "hybrid",
                     "attachments": prepared_attachments,
