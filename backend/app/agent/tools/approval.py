@@ -162,6 +162,7 @@ def shape_read(
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {
     "list_project_files", "read_file", "read_section", "grep",
+    "check_references", "compile_check",
     "paper_search", "collection_search", "get_papers", "collection_bibtex",
 }
 MUTATING_TOOLS = {"edit_file", "create_file", "generate_figure"}
@@ -184,6 +185,7 @@ def clear_resolved(project_id: str) -> None:
     _paraphrased_udiffs.pop(project_id, None)
     _rendered_images.pop(project_id, None)
     _render_attempts.pop(project_id, None)
+    _compile_attempts.pop(project_id, None)
     # The writing-mode turn boundary for deep_read's retrieval budget too. It has
     # to reset HERE and not in editor_agent: that node re-runs from the top on
     # every Accept/Reject resume, so resetting there would refill the budget on
@@ -549,6 +551,229 @@ async def grep(
     return f"{header}\n{body}"
 
 
+# ── Verification ──────────────────────────────────────────────────────────────
+#
+# The loop could edit but never check. Its edit results said "Applied the
+# accepted edit to main.tex." and nothing else, so it could not learn that the
+# \cite it just wrote has no BibTeX entry, that \bibliography is missing
+# entirely, or that a \ref points nowhere — all invisible in the .tex and
+# visible only as [?] and ?? in the compiled PDF.
+#
+# This is the LaTeX analogue of the LSP diagnostics opencode appends to its edit
+# tool output, and it is the difference between "I added the citations" and
+# citations that actually render.
+
+
+async def _project_text_files(owner_id: str, project_id: str) -> dict[str, str]:
+    """Every .tex/.bib in the project, read from the LIVE doc where open."""
+    try:
+        listed = await file_store.alist_files(owner_id, project_id)
+    except Exception:
+        return {}
+    out: dict[str, str] = {}
+    for f in listed:
+        p = f.get("path") if isinstance(f, dict) else None
+        if not p or not p.lower().endswith((".tex", ".bib")):
+            continue
+        try:
+            text = await _read_current_text(owner_id, project_id, p)
+        except Exception:
+            continue
+        if text:
+            out[p] = text
+    return out
+
+
+@tool
+async def check_references() -> str:
+    """Verify that every citation and cross-reference in the project actually
+    resolves. Run this after editing citations, and before you report that you
+    added them.
+
+    Checks the things that are silent in the editor and only show up as [?] or ??
+    in the compiled PDF:
+    - \\cite keys with no BibTeX entry in any .bib file
+    - a document that cites but never loads a bibliography
+    - \\bibliography{X} naming a file that does not exist
+    - \\ref with no matching \\label
+    - \\label defined more than once
+
+    Returns PASS, or a numbered list of problems each with its remedy. This reads
+    the project; it changes nothing and needs no approval.
+    """
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+    await _emit_status("Check", "Verifying citations and cross-references", "var(--accent-3)")
+
+    from app.services.citation_lint import analyze, format_report
+
+    files = await _project_text_files(owner_id, project_id)
+    if not files:
+        return "No .tex or .bib files found in the project, so there is nothing to check."
+    report = format_report(analyze(files))
+    await _emit_status(
+        "Check",
+        "References OK" if report.startswith("PASS") else "Reference problems found",
+        "var(--ok)" if report.startswith("PASS") else "var(--warn)",
+    )
+    return report
+
+
+async def _post_edit_diagnostics(owner_id: str, project_id: str, path: str) -> str:
+    """Citation/reference health AFTER an accepted edit, appended to the tool
+    result. This is the LaTeX analogue of the LSP block opencode appends to its
+    edit tool output, and it is what closes the loop: the agent previously got
+    back only "Applied the accepted edit to main.tex." and so could not discover
+    that the \\cite it had just written resolves to nothing.
+
+    Cheap and static — no compile. Silent when everything is fine, so a healthy
+    edit costs no tokens; only problems are reported.
+    """
+    # Only .tex/.bib edits can change citation health; skip anything else.
+    if not path.lower().endswith((".tex", ".bib")):
+        return ""
+    try:
+        from app.services.citation_lint import analyze, format_report
+
+        files = await _project_text_files(owner_id, project_id)
+        if not files:
+            return ""
+        report = analyze(files)
+        if report.ok:
+            return ""
+        # verbose=False keeps the healthy-but-noteworthy notes out; we only want
+        # the actionable problems here.
+        return "\n\n" + format_report(report)
+    except Exception:  # never let a diagnostic failure break an applied edit
+        logger.warning("post-edit diagnostics failed", exc_info=True)
+        return ""
+
+
+async def _flush_live_text_to_s3(owner_id: str, project_id: str) -> None:
+    """Persist every live .tex/.bib to S3 before compiling.
+
+    `_apply_edit_live` splices an accepted edit into the Y.Doc and only
+    *schedules* a debounced S3 snapshot, but `compile_latex` builds its cache
+    from S3. Without this flush compile_check would compile the text as it was
+    ~5 seconds ago and report errors the agent had already fixed — worse than no
+    diagnostics at all, because the model would chase phantoms.
+    """
+    sess = get_session(project_id)
+    if sess is None:
+        return  # nothing live; S3 is already authoritative
+    try:
+        listed = await file_store.alist_files(owner_id, project_id)
+    except Exception:
+        return
+    for f in listed:
+        p = f.get("path") if isinstance(f, dict) else None
+        if not p or not p.lower().endswith((".tex", ".bib")):
+            continue
+        live = sess.materialize_file_text(p)
+        if not live:
+            continue
+        try:
+            stored = await file_store.aread_file(owner_id, project_id, p)
+        except Exception:
+            stored = None
+        if stored != live:
+            try:
+                await file_store.awrite_file(owner_id, project_id, p, live)
+            except Exception:
+                logger.warning("compile_check: could not flush %s", p, exc_info=True)
+
+
+_COMPILE_MAX_ERRORS = 12
+
+# Compiles ATTEMPTED this turn, per project. A compile is seconds of server CPU,
+# and a loop that has decided compiling is the answer will do it after every
+# hunk. Counted here rather than trusting the prompt's "verify finished work"
+# guidance. Cleared by clear_resolved() at the turn boundary.
+_compile_attempts: dict[str, int] = {}
+COMPILE_MAX_PER_TURN = 4
+
+
+@tool
+async def compile_check() -> str:
+    """Compile the document and report what LaTeX itself says: real errors with
+    file and line, any citations or references it could not resolve, and the
+    PAGE COUNT.
+
+    Run it after a substantive edit and before telling the user you are done.
+    This is the only check that is authoritative — the .tex can look perfect and
+    still produce [?] citations or overflow a page limit.
+
+    Nothing is modified and no approval is needed. A compile takes a few seconds,
+    so use it to verify finished work rather than after every small hunk.
+    """
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+    active = _active_file_ctx.get() or "main.tex"
+
+    used = _compile_attempts.get(project_id or "", 0)
+    if used >= COMPILE_MAX_PER_TURN:
+        return (
+            f"Compile limit reached for this turn ({COMPILE_MAX_PER_TURN}). Do not "
+            "call compile_check again — finish from what the last compile told you, "
+            "or use check_references, which is free."
+        )
+    _compile_attempts[project_id or ""] = used + 1
+
+    await _emit_status(
+        "Compile", f"Compiling to check for errors ({used + 1}/{COMPILE_MAX_PER_TURN})",
+        "var(--accent-2)",
+    )
+
+    from app.services.compiler import compile_latex, parse_undefined
+
+    await _flush_live_text_to_s3(owner_id, project_id)
+    try:
+        result = await compile_latex(owner_id, project_id, file_path=active)
+    except Exception as e:
+        logger.error("compile_check failed", exc_info=True)
+        return f"Could not run the compile: {e}. Treat the document as unverified."
+
+    undef_cites, undef_refs = parse_undefined(result.log or "")
+    parts: list[str] = []
+
+    if result.success:
+        pages = f"{result.pages} page(s)" if result.pages is not None else "page count unknown"
+        parts.append(f"COMPILED OK — {pages}.")
+    else:
+        parts.append("COMPILE FAILED.")
+        shown = result.errors[:_COMPILE_MAX_ERRORS]
+        for e in shown:
+            loc = f"{e.file}:{e.line}" if e.file and e.line else (f"line {e.line}" if e.line else "")
+            parts.append(f"  ERROR {loc}: {e.message}" if loc else f"  ERROR: {e.message}")
+        if len(result.errors) > _COMPILE_MAX_ERRORS:
+            parts.append(f"  … and {len(result.errors) - _COMPILE_MAX_ERRORS} more error(s).")
+        parts.append("Fix the FIRST error before the others — later ones are often knock-on.")
+
+    # LaTeX's own verdict on linking, which beats any static check: these keys
+    # are literally what will render as [?] / ?? in the PDF.
+    if undef_cites:
+        parts.append(
+            f"UNDEFINED CITATIONS ({len(undef_cites)}) — these render as [?]: "
+            f"{', '.join(undef_cites[:20])}. Each needs a BibTeX entry with that exact "
+            "key, and the document must load the .bib. Use check_references for the "
+            "specific remedy."
+        )
+    if undef_refs:
+        parts.append(
+            f"UNDEFINED REFERENCES ({len(undef_refs)}) — these render as ??: "
+            f"{', '.join(undef_refs[:20])}. Each needs a matching \\label."
+        )
+    if result.success and not undef_cites and not undef_refs:
+        parts.append("No undefined citations or references.")
+
+    await _emit_status(
+        "Compile",
+        "Compiled OK" if result.success and not undef_cites else "Problems found",
+        "var(--ok)" if result.success and not undef_cites else "var(--warn)",
+    )
+    return "\n".join(parts)
+
+
 # ── Mutating tools (approval-gated) ───────────────────────────────────────────
 
 
@@ -618,11 +843,14 @@ async def edit_file(path: str, udiff: str) -> str:
     async def _apply():
         res = await _apply_edit_live(owner_id, project_id, path, udiff, original)
         if getattr(res, "failed", None):
-            return (
+            msg = (
                 f"Applied the accepted edit to {path}, but {len(res.failed)} hunk(s) "
                 "could not be anchored to the current text and were skipped."
             )
-        return f"Applied the accepted edit to {path}."
+        else:
+            msg = f"Applied the accepted edit to {path}."
+        # Tell the agent what the edit left broken, unprompted.
+        return msg + await _post_edit_diagnostics(owner_id, project_id, path)
 
     return await _gated(review, _apply)
 
@@ -672,7 +900,8 @@ async def create_file(path: str, content: str = "") -> str:
 
     async def _apply():
         await _create_file_live(owner_id, project_id, path, content)
-        return f"Created and accepted {path} ({len(content)} chars)."
+        msg = f"Created and accepted {path} ({len(content)} chars)."
+        return msg + await _post_edit_diagnostics(owner_id, project_id, path)
 
     return await _gated(review, _apply)
 
@@ -842,7 +1071,11 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
 
 
 # File-editing toolset (citation search tools are added by editor_agent).
-FILE_TOOLS = [list_project_files, grep, read_file, read_section, edit_file, create_file]
+FILE_TOOLS = [
+    list_project_files, grep, read_file, read_section,
+    check_references, compile_check,
+    edit_file, create_file,
+]
 
 # Appended only when the caller's plan includes image generation (see editor_agent).
 IMAGE_TOOLS = [generate_figure]

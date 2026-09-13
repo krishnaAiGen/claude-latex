@@ -43,6 +43,8 @@ Tools:
 - grep(pattern, path_glob) — find a pattern across the project; returns path:line: content. CHEAPEST way to locate anything. Use it before reading.
 - read_section(path, title) — read ONE section of a .tex file. Cheap; PREFER this for a targeted edit to a known section.
 - read_file(path) — read a WHOLE file. Use it for the preamble/packages, edits spanning multiple sections, or small/unstructured files.
+- check_references() — verify every \\cite resolves to a BibTeX entry, the bibliography is loaded, and no \\ref/\\label is broken. Free, read-only.
+- compile_check() — compile the document and get back the real LaTeX errors plus the PAGE COUNT (only when it is bound this turn).
 - edit_file(path, udiff) — propose a change to an EXISTING file as a unified diff.
 - create_file(path, content) — propose a brand-new file.
 - get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
@@ -71,8 +73,9 @@ How to work:
    a. the key exists in a .bib file — grep('<bibkey>', '*.bib'). If absent, append the entry via edit_file (read the .bib first; NEVER re-create it, that drops the entries already there), or create references.bib via create_file only if the project has none.
    b. the document loads the bibliography — grep('\\\\bibliography'). If missing, add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} in the same edit, or every \\cite renders as [?].
    c. the .bib name in \\bibliography{X} matches the file you wrote to (X.bib).
-7. Keep prose between tool calls to one short sentence describing what you're about to do.
-8. End with a 1–3 sentence summary of what you changed.
+7. VERIFY BEFORE YOU FINISH. An accepted edit's result may carry a diagnostic block listing citation/reference problems — that is the project's real state, not a suggestion. Fix what it reports in your next edit; never report success over it. If you touched citations and no diagnostic appeared, call check_references() to confirm. A \\cite that renders as [?] is not a completed citation.
+8. Keep prose between tool calls to one short sentence describing what you're about to do.
+9. End with a 1–3 sentence summary of what you changed. If a problem remains unfixed, say so explicitly rather than implying the document is clean.
 
 If the request is a question, explanation, or brainstorm that needs no file change, just answer in prose — do not call edit tools."""
 
@@ -146,7 +149,8 @@ How to work (AUTONOMOUS — batch everything):
 4. edit_file/create_file PAUSE for the user to Accept/Reject; you do NOT need to wait between files — propose each file's complete change.
 5. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
 6. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
-7. End with a 1–3 sentence summary of everything you changed.
+7. VERIFY: an accepted edit's result may carry a diagnostic block listing citation/reference problems. Fix what it reports rather than reporting success over it, and call check_references() to confirm if you touched citations.
+8. End with a 1–3 sentence summary of everything you changed, naming anything still broken.
 
 If the request needs no file change, just answer in prose."""
 
