@@ -875,13 +875,25 @@ export async function saveSnapshot(
   messageId: string,
   content: string,
   filePath = "main.tex",
+  /**
+   * {path: pre-edit content} for EVERY file the turn touched. Optional — the
+   * single-file args stay the fast path. Recorded because a turn now routinely
+   * edits two files (the .tex gets the \cite, the .bib gets the entry) and
+   * autonomous mode applies both with no review step, so a one-file undo leaves
+   * the document in a state the user never saw.
+   */
+  files?: Record<string, string>,
 ): Promise<void> {
   const res = await fetch(
     `${API_BASE}/api/projects/${projectId}/chat/messages/${messageId}/snapshot`,
     {
       method: "POST",
       headers: jsonAuthHeaders(),
-      body: JSON.stringify({ content, file_path: filePath }),
+      body: JSON.stringify({
+        content,
+        file_path: filePath,
+        ...(files && Object.keys(files).length > 1 ? { files } : {}),
+      }),
     },
   );
   check401(res);
@@ -891,7 +903,7 @@ export async function saveSnapshot(
 export async function getSnapshot(
   projectId: string,
   messageId: string,
-): Promise<{ content: string; file_path: string }> {
+): Promise<{ content: string; file_path: string; files?: Record<string, string> }> {
   const res = await fetch(
     `${API_BASE}/api/projects/${projectId}/chat/messages/${messageId}/snapshot`,
     { headers: authHeaders() },

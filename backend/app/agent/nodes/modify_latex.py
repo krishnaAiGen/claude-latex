@@ -145,7 +145,7 @@ async def modify_latex(state: AgentState) -> dict:
 
     from app.agent.graph import _build_conv_context
 
-    conversation_context = _build_conv_context(state, max_messages=5)
+    conversation_context = _build_conv_context(state)
     if conversation_context:
         conversation_context += "\n\n"
         msg_count = len(

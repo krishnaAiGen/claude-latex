@@ -250,6 +250,17 @@ class CollabSession:
         if new_text == current:
             return None, result
 
+        return self._splice_text(files, file_path, in_map, current, new_text), result
+
+    def _splice_text(
+        self, files: Map, file_path: str, in_map: bool, current: str, new_text: str
+    ) -> bytes | None:
+        """Write `new_text` over `current` as minimal localized CRDT splices.
+
+        Shared by `apply_udiff_to_file` and `apply_text_to_file` — the splice
+        mechanics are the CRDT-safety-critical part and must not diverge between
+        the two edit formats.
+        """
         state_before = self.ydoc.get_state()
         with self.ydoc.transaction():
             if in_map:
@@ -267,7 +278,31 @@ class CollabSession:
                 # Not live yet → no concurrent editors; seed the whole file.
                 files[file_path] = Text(new_text)
         self.pending_updates += 1
-        return self.ydoc.get_update(state_before), result
+        return self.ydoc.get_update(state_before)
+
+    def apply_text_to_file(
+        self, file_path: str, new_text: str, fallback_text: str = ""
+    ) -> bytes | None:
+        """Apply an already-computed full text as minimal localized splices.
+
+        The counterpart of `apply_udiff_to_file` for the str-replace edit path,
+        where the matcher has already produced the finished document. Same
+        locality guarantee — only changed spans are touched, so a collaborator's
+        concurrent edit elsewhere in the file merges instead of being swallowed.
+
+        It does NOT re-anchor: a str-replace edit is computed against the text
+        the tool read, and `minimal_char_edits` diffs against the CURRENT live
+        text, so drift shows up as a larger (but still minimal) splice set
+        rather than a clobber.
+        """
+        if self.kind != "latex" or not file_path:
+            return None
+        files = self.ydoc.get(LATEX_FILES_KEY, type=Map)
+        in_map = file_path in files
+        current = self.materialize_file_text(file_path) if in_map else (fallback_text or "")
+        if new_text == current:
+            return None
+        return self._splice_text(files, file_path, in_map, current, new_text)
 
     # ─── State sync (Yjs protocol step 1 / 2) ───────────────────────────
 

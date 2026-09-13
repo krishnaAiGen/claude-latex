@@ -23,6 +23,31 @@ _PAUSE_B_KEYWORDS = {"b", "continue", "keep searching", "more", "search more"}
 _CONTINUE_KEYWORDS = {"continue", "keep going", "go on", "resume", "finish it", "next"}
 
 
+def _record_metrics(state: AgentState, response, label: str) -> None:
+    """Fold a classifier call into the turn's METRICS line.
+
+    Counted as a tool call under its own label as well as an LLM call, so the
+    cost table shows how often the classifier ran at all and how often it needed
+    the expensive Sonnet retry. Never raises — a metrics miss must not fail a turn.
+    """
+    try:
+        from app.agent import turn_metrics
+        from app.services.prompt_cache import cache_stats
+
+        project_id = state.get("project_id") or ""
+        usage = getattr(response, "usage_metadata", None) or {}
+        cs = cache_stats(response)
+        turn_metrics.llm_call(
+            project_id,
+            tokens_in=int(usage.get("input_tokens") or 0),
+            tokens_out=int(usage.get("output_tokens") or 0),
+            cache_read=cs["cache_read"], cache_write=cs["cache_write"],
+        )
+        turn_metrics.tool_call(project_id, label)
+    except Exception:
+        pass
+
+
 async def _detect_mentioned_file(instruction: str, state: AgentState) -> str | None:
     """Return the project file whose path/basename is named in the instruction.
 
@@ -206,6 +231,7 @@ async def parse_instruction(state: AgentState) -> dict:
     # Track usage
     from app.services.usage_tracker import track_llm_response
     await track_llm_response("writing", "parse_instruction", settings.light_model, response)
+    _record_metrics(state, response, "parse_instruction")
 
     # Parse JSON
     classification = None
@@ -244,6 +270,10 @@ async def parse_instruction(state: AgentState) -> dict:
             raw = (response.content or "").strip()
             classification = _try_parse(raw)
             await track_llm_response("writing", "parse_instruction", settings.fallback_model, response)
+            # The expensive half of the classifier. A live run measured this
+            # retry at 5.26 credits against 0.63 for the first attempt — an 8x
+            # spike on a routing call — and it was invisible in METRICS.
+            _record_metrics(state, response, "parse_instruction_fallback")
         except Exception as e:
             print(f"[FALLBACK] Fallback also failed: {e}")
 

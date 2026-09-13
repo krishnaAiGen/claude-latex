@@ -27,6 +27,10 @@ class CompilationResult:
     log: str = ""
     errors: list[CompilationError] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Page count, parsed from the log's "Output written on ... (N pages" line.
+    # Read from the log rather than the PDF so it needs no extra dependency and
+    # no second process. None when the compile produced no PDF.
+    pages: int | None = None
     # Project-relative path of the .tex that was ACTUALLY compiled (after
     # target resolution). The S3 writeback must use this — re-resolving the
     # target after the fact is what used to resurrect deleted main.tex files.
@@ -35,6 +39,45 @@ class CompilationResult:
     # (None = object absent). Lets the writeback skip its S3 write when a
     # concurrent save changed the object mid-compile (compare-and-swap).
     s3_etag_before: str | None = None
+
+
+_PAGES_RE = re.compile(r"Output written on\s+\S+\s+\((\d+)\s+pages?", re.IGNORECASE)
+
+
+def parse_page_count(log: str) -> int | None:
+    """Pages in the produced PDF, from the log line pdflatex always emits:
+
+        Output written on main.pdf (7 pages, 123456 bytes).
+
+    The LAST match wins: latexmk runs pdflatex several times to settle
+    references, and only the final pass reflects the finished document.
+    """
+    matches = _PAGES_RE.findall(log or "")
+    if not matches:
+        return None
+    try:
+        return int(matches[-1])
+    except (TypeError, ValueError):  # pragma: no cover - defensive
+        return None
+
+
+# LaTeX's own verdict on whether references resolved. Authoritative in a way
+# static analysis cannot be: it is the engine reporting what it could not link.
+_UNDEF_CITATION_RE = re.compile(r"Citation [`'\"]([^'\"`]+)['\"`] on page \S+ undefined")
+_UNDEF_REFERENCE_RE = re.compile(r"Reference [`'\"]([^'\"`]+)['\"`] on page \S+ undefined")
+
+
+def parse_undefined(log: str) -> tuple[list[str], list[str]]:
+    """(undefined citation keys, undefined reference labels), de-duplicated."""
+    log = log or ""
+    cites, refs = [], []
+    for key in _UNDEF_CITATION_RE.findall(log):
+        if key not in cites:
+            cites.append(key)
+    for label in _UNDEF_REFERENCE_RE.findall(log):
+        if label not in refs:
+            refs.append(label)
+    return cites, refs
 
 
 def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
@@ -290,6 +333,7 @@ async def compile_latex(
                 log=log_text,
                 errors=errors,
                 warnings=warnings,
+                pages=parse_page_count(log_text),
                 tex_rel_path=rel_tex,
                 s3_etag_before=s3_etag_before,
             )

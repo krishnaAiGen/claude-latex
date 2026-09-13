@@ -160,7 +160,21 @@ async def _load_project_index(project_id: str, limit: int = 200) -> list[dict]:
     writing mode. Pinned papers first, then most-cited. Returns dicts in the shape
     `collection_search` / `_active_collection_ctx` expect (paper_id included so the
     agent can reference the stored row).
+
+    Memoized for the turn. editor_agent's Python body re-executes from the top on
+    every Accept/Reject resume, and this is the only DB query on that path — so
+    without the memo a three-approval turn runs it three times for a result that
+    cannot change in between.
     """
+    from app.agent.tools import turn_cache
+
+    return await turn_cache.cached_value(
+        project_id, "_load_project_index", {"limit": limit},
+        lambda: _load_project_index_uncached(project_id, limit),
+    )
+
+
+async def _load_project_index_uncached(project_id: str, limit: int = 200) -> list[dict]:
     from app.db import AsyncSessionLocal
     from app.models.research import ResearchPaper
     from sqlalchemy import select
@@ -281,6 +295,33 @@ async def paper_search(
         sort: "relevance" (default) or "citations".
         num_results: Max papers to return (default 10, max 100).
     """
+    from app.agent.tools import turn_cache
+
+    # Memoized for the turn — an interrupt resume replays the loop, and re-running
+    # this pays Semantic Scholar latency and rate limit for bytes we already had.
+    return await turn_cache.cached(
+        _index_project_id_ctx.get(),
+        "paper_search",
+        {
+            "query": query, "venue": venue, "min_year": min_year,
+            "max_year": max_year, "min_citations": min_citations,
+            "sort": sort, "num_results": num_results,
+        },
+        lambda: _paper_search_uncached(
+            query, venue, min_year, max_year, min_citations, sort, num_results
+        ),
+    )
+
+
+async def _paper_search_uncached(
+    query: str,
+    venue: str | None = None,
+    min_year: int | None = None,
+    max_year: int | None = None,
+    min_citations: int | None = None,
+    sort: str = "relevance",
+    num_results: int = 10,
+) -> str:
     print(f"\n{'─'*50}")
     print(f"[TOOL] 🔍 paper_search")
     print(f"[TOOL]   Query: {query}")
@@ -760,6 +801,20 @@ async def deep_read(task: str, ids: list[str] | None = None) -> str:
         ids: Collection IDs to restrict to (e.g. ["C1", "C4"]). Omit to let the
             relevant papers be picked from the collection automatically.
     """
+    from app.agent.tools import turn_cache
+
+    # Memoized for the turn: an interrupt resume replays this loop, and an
+    # un-cached deep_read would re-charge the passage budget on every approval
+    # until it was exhausted and the model gave up on reading. See turn_cache.
+    return await turn_cache.cached(
+        _index_project_id_ctx.get(),
+        "deep_read",
+        {"task": task, "ids": ids},
+        lambda: _deep_read_uncached(task, ids),
+    )
+
+
+async def _deep_read_uncached(task: str, ids: list[str] | None) -> str:
     from app.db import AsyncSessionLocal
     from app.models.research import ResearchPaper
     from app.services import deep_read as _dr
@@ -1089,7 +1144,7 @@ async def tool_agent(state: AgentState) -> dict:
     selected = state.get("selected_text") or ""
 
     from app.agent.graph import _build_conv_context
-    conv_ctx = _build_conv_context(state, max_messages=5)
+    conv_ctx = _build_conv_context(state)
     if conv_ctx:
         conv_ctx += "\n\n"
 

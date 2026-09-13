@@ -604,6 +604,15 @@ export type WSMessage =
   | { type: "edit_applied"; edit_id: string; file_path: string; auto?: boolean }
   | { type: "edit_rejected"; edit_id: string; file_path: string }
   | { type: "chat_status"; in_progress: boolean }
+  // The agent's plan for the current turn, resent whole on every change.
+  | {
+      type: "todo_update";
+      todos: { id: number; task: string; status: "pending" | "in_progress" | "completed" }[];
+      rendered?: string;
+    }
+  // A message the user typed mid-run: QUEUED server-side (rather than the old
+  // agent_busy rejection) and delivered at the agent's next tool boundary.
+  | { type: "steering_queued"; message: string; pending?: number }
   // Yjs collab — awareness (cursors / selections / colors) over JSON. Yjs
   // sync deltas themselves travel as binary frames and are handled outside
   // this discriminated union.

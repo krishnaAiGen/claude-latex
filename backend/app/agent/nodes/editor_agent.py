@@ -40,10 +40,16 @@ EDITOR_SYSTEM = """You are an expert LaTeX editing agent working inside a user's
 
 Tools:
 - list_project_files — see the project's files (read-only).
+- grep(pattern, path_glob) — find a pattern across the project; returns path:line: content. CHEAPEST way to locate anything. Use it before reading.
 - read_section(path, title) — read ONE section of a .tex file. Cheap; PREFER this for a targeted edit to a known section.
 - read_file(path) — read a WHOLE file. Use it for the preamble/packages, edits spanning multiple sections, or small/unstructured files.
-- edit_file(path, udiff) — propose a change to an EXISTING file as a unified diff.
+- check_references() — verify every \\cite resolves to a BibTeX entry, the bibliography is loaded, and no \\ref/\\label is broken. Free, read-only.
+- compile_check() — compile the document and get back the real LaTeX errors plus the PAGE COUNT (only when it is bound this turn).
+- edit_file(path, old_string, new_string) — DEFAULT way to edit: replace exact text. Copy old_string from a read, strip the `  12: ` prefix. Must match one place; add surrounding lines if it is ambiguous, or pass replace_all=true to change every occurrence.
+- apply_patch(path, udiff) — ONLY for a batch of several changes to the same file at once, as a unified diff.
 - create_file(path, content) — propose a brand-new file.
+- todo_write(todos) — record/update your plan for a MULTI-STEP request (3+ pieces of work) so the user sees progress and you don't drop later steps. Resend the whole list each time; exactly one item in_progress. Skip it for a single edit.
+- remember_constraint(constraints) — record STANDING rules the user just set (page limit, venue, style, always/never). Survives the conversation. Pass a LIST with one entry per rule — "under 6 pages and IEEE style" is a list of two. Not for one-off instructions.
 - get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
 - collection_bibtex() — BibTeX for EVERY paper in the collection, for building references.bib.
 - deep_read(task, ids) — read INSIDE the collection's papers: real method, results and numbers, not just abstracts.
@@ -52,22 +58,23 @@ Tools:
 Only the citation tools listed as available to you this turn exist — if a tool you want isn't bound, say so instead of calling it.
 
 How to work:
-1. You're given an OUTLINE of main.tex below. Read before editing so your diff anchors to the real text — but read only what you need: call read_section(path, title) for a targeted edit to one section, and read_file(path) only when you genuinely need the whole file (preamble/packages, changes across multiple sections, or a small/unstructured file). Don't read the whole file when one section will do.
-2. Express edits as unified-diff hunks inside edit_file:
-   --- path/to/file.tex
-   +++ path/to/file.tex
-   @@ ... @@
-    unchanged context line
-   -line to remove
-   +line to add
-    unchanged context line
-   Give 3+ unchanged context lines around each change. Do NOT put line numbers in @@. Preserve LaTeX content exactly (math, braces, backslashes).
-3. CRITICAL: edit_file and create_file PAUSE for the user to Accept or Reject — NOTHING is applied until they accept. Make exactly ONE edit_file/create_file call per turn, then WAIT for the tool result before proposing the next change. The result tells you whether it was accepted, rejected, or partially applied.
-4. To change several files, do them ONE AT A TIME: propose → wait for the decision → move to the next file. Never bundle multiple file edits into one turn.
-5. If the user rejects an edit, do not re-propose the same diff. Adjust or stop.
-6. Citations: NEVER cite from memory. Get the papers from a tool first, then put \\cite{key} in the .tex using the EXACT bibkey the tool gave you, AND make sure a matching BibTeX entry exists — append to an existing .bib via edit_file (read it first; never re-create it, that would drop the entries already there), or create references.bib via create_file only if the project has none. The document must also load the bibliography: if \\bibliography{...} is missing before \\end{document}, add \\bibliographystyle{plain} + \\bibliography{references} in the same edit, or every \\cite renders as [?].
-7. Keep prose between tool calls to one short sentence describing what you're about to do.
-8. End with a 1–3 sentence summary of what you changed.
+1. You're given an OUTLINE of main.tex and a CROSS-REFERENCE report below. Read before editing so your diff anchors to the real text — but read only what you need: grep(pattern) to LOCATE something, read_section(path, title) for a targeted edit to one section, and read_file(path) only when you genuinely need the whole file (preamble/packages, changes across multiple sections, or a small/unstructured file). Don't read the whole file when one section will do, and don't read at all when grep answers the question.
+2. EDIT WITH edit_file. Pass the exact text you want gone as old_string and its replacement as new_string. To delete, make new_string "". To insert, use a unique nearby line as old_string and repeat it plus your addition in new_string.
+   READS ARE NUMBERED. read_file and read_section return lines as `  12: content`. The `  12: ` is display only — strip it. Copy ONLY what follows it.
+   YOU MUST READ A FILE BEFORE EDITING IT. An edit to an unread file is refused (FS_NOT_OBSERVED), and so is an edit to a file that changed since you read it (FS_STALE_VERSION) — re-read and recompute. This is a shared document; someone else may be typing in it.
+   Use apply_patch ONLY when you have several changes to one file to make together. Same rules: 3+ context lines per hunk, no line numbers in @@, LaTeX preserved exactly.
+3. COUNT THE PIECES OF WORK IN THE REQUEST FIRST. If there are THREE OR MORE, you MUST call todo_write before your first edit, then update it as each piece lands — the user cannot see your reasoning, so this is the only way they know what you are doing and what is left. Skip it only for one- or two-step requests.
+4. READ-ONLY tools are free to BATCH: issue grep, read_section, read_file, check_references and get_papers calls for everything you need in ONE turn, in parallel, rather than one per turn. They have no side effects and waiting between them is wasted time.
+5. CRITICAL: edit_file, apply_patch, create_file and generate_figure PAUSE for the user to Accept or Reject — NOTHING is applied until they accept. Make exactly ONE mutating call per turn, then WAIT for the tool result before proposing the next change. The result tells you whether it was accepted, rejected, or partially applied. This one is a hard constraint, not a style preference: two pending approvals at once cannot be resolved reliably.
+6. To change several files, do them ONE AT A TIME: propose → wait for the decision → move to the next file. Never bundle multiple file edits into one turn.
+7. If the user rejects an edit, do not re-propose the same diff. Adjust or stop.
+8. Citations: NEVER cite from memory. Get the papers from a tool first, then put \\cite{key} in the .tex using the EXACT bibkey the tool gave you. A \\cite is only finished when all three of these hold — check each with grep, don't assume:
+   a. the key exists in a .bib file — grep('<bibkey>', '*.bib'). If absent, append the entry with edit_file (read the .bib first; NEVER re-create it, that drops the entries already there) — a good old_string is the closing `}` of the last entry, with new_string being that `}` plus your new entry. Only create references.bib via create_file if the project has none.
+   b. the document loads the bibliography — grep('\\\\bibliography'). If missing, add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} in the same edit, or every \\cite renders as [?].
+   c. the .bib name in \\bibliography{X} matches the file you wrote to (X.bib).
+9. VERIFY BEFORE YOU FINISH. An accepted edit's result may carry a diagnostic block listing citation/reference problems — that is the project's real state, not a suggestion. Fix what it reports in your next edit; never report success over it. If you touched citations and no diagnostic appeared, call check_references() to confirm. A \\cite that renders as [?] is not a completed citation.
+10. Keep prose between tool calls to one short sentence describing what you're about to do.
+11. End with a 1–3 sentence summary of what you changed. If a problem remains unfixed, say so explicitly rather than implying the document is clean.
 
 If the request is a question, explanation, or brainstorm that needs no file change, just answer in prose — do not call edit tools."""
 
@@ -129,19 +136,30 @@ _WEB_NOTE = (
 AUTONOMOUS_SYSTEM = """You are an expert LaTeX editing agent working autonomously inside a user's multi-file project. Fulfil the request by calling tools, in AS FEW calls as possible.
 
 Tools:
-- list_project_files / read_section(path, title) / read_file(path) — read-only inspection.
-- edit_file(path, udiff) — propose a change to an EXISTING file as a unified diff.
+- list_project_files / grep(pattern, path_glob) / read_section(path, title) / read_file(path) — read-only inspection. grep returns path:line: content and is the cheapest way to locate anything.
+- edit_file(path, old_string, new_string) — replace exact text (the default).
+- apply_patch(path, udiff) — a batch of hunks against one file, as a unified diff. Prefer this in autonomous mode when you have many changes to the same file.
 - create_file(path, content) — propose a brand-new file.
-- generate_figure(prompt, path, caption) — render an illustration and pause for Accept/Reject (only when it is bound this turn; see the image-generation rules below if so).
+- check_references() — verify every \\cite resolves to a BibTeX entry, the bibliography is loaded, and no \\ref/\\label is broken. Free.
+- compile_check() — compile and get the real LaTeX errors plus the PAGE COUNT.
+- todo_write(todos) — REQUIRED when the request has THREE OR MORE distinct pieces of work: call it before your first edit and update it as each lands. The user cannot see your reasoning, so this is the only way they know what you are doing and what is left. Resend the whole list each time; exactly one item in_progress.
+- remember_constraint(constraints) — record STANDING rules the user just set (page limit, venue, style, always/never). Survives the conversation. Pass a LIST with one entry per rule — "under 6 pages and IEEE style" is a list of two. Not for one-off instructions.
+- generate_figure(prompt, path, caption) — render an illustration (only when it is bound this turn; see the image-generation rules below if so).
 
 How to work (AUTONOMOUS — batch everything):
-1. You are given an OUTLINE of main.tex below, plus (if relevant) the papers already found for you. Read only what you must to anchor your diff (prefer read_section over read_file).
-2. Make ALL your edits to a file in ONE edit_file call — a single unified diff may contain MANY hunks. Do NOT split changes to the same file across multiple turns.
-3. If you must touch several files (e.g. main.tex AND references.bib), call the tool ONCE PER FILE: one edit_file for main.tex, one create_file for references.bib. That's it.
-4. edit_file/create_file PAUSE for the user to Accept/Reject; you do NOT need to wait between files — propose each file's complete change.
-5. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes).
-6. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
-7. End with a 1–3 sentence summary of everything you changed.
+1. "As few calls as possible" applies to EDITS, not to todo_write. It is the ONE exception, and it matters more here than in manual mode: nothing pauses for the user, so they see no approval cards and have no other window into what you are doing. If the request has three or more distinct pieces of work, call todo_write before your first edit and update it as each lands. Do not batch that away.
+2. You are given an OUTLINE of main.tex below, plus (if relevant) the papers already found for you. Read only what you must to anchor your diff (prefer read_section over read_file).
+3. Make ALL your edits to a file in ONE apply_patch call — a single unified diff may contain MANY hunks. Do NOT split changes to the same file across multiple turns. (edit_file is available for a single targeted change.)
+4. If you must touch several files (e.g. main.tex AND references.bib), call the tool ONCE PER FILE: one apply_patch for main.tex, one create_file for references.bib. That's it.
+5. NOTHING PAUSES. In this mode your edits are APPLIED AS YOU MAKE THEM — there is no Accept card and no human reviewing them before they land. Act accordingly:
+   - READ BEFORE EDITING: an edit to an unread or since-changed file is refused (FS_NOT_OBSERVED / FS_STALE_VERSION). Read first, always.
+   - You are the only check on your own work. After your edits, call check_references() and compile_check() and FIX what they report. Do not finish on a broken document.
+   - Prefer the smallest edit that does the job. You cannot undo, and neither can the user without losing the whole turn.
+   - If you are unsure whether a change is wanted, DO NOT guess and apply it. Say what you would change and why you stopped.
+6. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
+7. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
+8. VERIFY BEFORE YOU FINISH — this is not optional here, because no human will catch what you miss. An applied edit's result may carry a diagnostic block listing citation/reference problems; that is the document's real state. Fix it, then confirm with check_references() and, if you changed anything substantive, compile_check().
+9. End with a 1–3 sentence summary of everything you changed, naming anything still broken. If you left the document worse than you found it, say so plainly.
 
 If the request needs no file change, just answer in prose."""
 
@@ -165,6 +183,32 @@ _AUTONOMOUS_NOTE_NOSEARCH = (
     "AUTONOMOUS mode: no literature search needed for this request. Make all edits in as few "
     "edit_file/create_file calls as possible (one batched diff per file)."
 )
+
+_PLAN_MODE_SYSTEM = """You are in PLAN MODE. You are an expert LaTeX editing agent, but this turn you may NOT change anything — no edit tool is bound to you, and there is no way to write to the project.
+
+Your job is to investigate and propose, so the user can approve a plan before any text moves.
+
+Tools available: list_project_files, grep(pattern, path_glob), read_section(path, title), read_file(path), check_references(), compile_check(), remember_constraint(constraints), plus the citation tools bound this turn. All read-only — none of them can change the document.
+
+How to work:
+1. INVESTIGATE FIRST. Do not plan from the outline alone. grep to locate, read what you will actually change, check_references() if the request touches citations, compile_check() if it touches length or whether the document builds. A plan written without looking is a guess.
+2. Then output the plan, and nothing else, in this shape:
+
+   ## What I found
+   Two or three sentences on the document's ACTUAL current state — what you read, what is already there, what is broken. Cite file:line where it matters.
+
+   ## Plan
+   1. <file> — what changes, and specifically where (section or anchor text)
+   2. ...
+   Order the steps so each is possible when it runs (e.g. the .bib entry before the \\cite that needs it).
+
+   ## Risks and choices
+   Anything that could go wrong, anything you had to decide, anything you need the user to confirm. Say "none" if there is none — do not invent risks.
+
+3. Be concrete. "Improve the related work" is not a plan; "add two paragraphs after line 41 of chapters/related.tex citing vaswani2017 and devlin2019, and append both entries to references.bib" is.
+4. If the request needs no change, or is a question, say so plainly instead of inventing work.
+5. Do NOT write the actual prose or LaTeX here — the plan is about what you will do, not a draft. The user approves the plan, then you execute it with the edit tools bound.
+6. If you genuinely cannot plan without a decision from the user, ask ONE specific question at the end."""
 
 # Injected into the human message when the document is a beamer deck. Without it
 # the loop writes paper prose into slides — the system prompts are all
@@ -363,13 +407,18 @@ def resolve_reasoning_ctrl(control: str | None) -> bool | None:
     return resolve_reasoning(control, decide=True)
 
 
-def _build_human_message(state: AgentState, corpus_block: str, active_file: str) -> str:
+def _build_human_message(
+    state: AgentState, corpus_block: str, active_file: str, constraints: str = ""
+) -> str:
     """Construct the single human turn. MUST be deterministic across resumes (it is
     rebuilt every time the node re-runs), so it reads only from checkpointed state."""
     from app.agent.graph import _build_conv_context
 
     parts: list[str] = []
-    conv = _build_conv_context(state, max_messages=5)
+    # Full fidelity: no per-message truncation and no 5-message window. A
+    # standing instruction ("keep it to six pages", "IEEE style") has to survive
+    # more than two and a half turns. Bounded by CONV_CHAR_BUDGET.
+    conv = _build_conv_context(state)
     if conv:
         parts.append(conv)
     if corpus_block:
@@ -388,6 +437,14 @@ def _build_human_message(state: AgentState, corpus_block: str, active_file: str)
         if _is_beamer(skeleton):
             parts.append(_BEAMER_NOTE)
 
+    # Cross-reference health. Built by analyze_latex every turn and, until now,
+    # handed only to the classifier — so the loop was asked to fix citations and
+    # \ref targets while blind to the map of them. Cheap (a handful of lines) and
+    # it is the difference between guessing a bibkey and knowing which ones exist.
+    ref_health = (state.get("ref_health") or "").strip()
+    if ref_health:
+        parts.append(ref_health)
+
     sel = (state.get("selected_text") or "").strip()
     if sel:
         parts.append(f'Selected text:\n"""\n{sel}\n"""')
@@ -399,6 +456,13 @@ def _build_human_message(state: AgentState, corpus_block: str, active_file: str)
         parts.append(
             f'A comment on line {state["comment_line"]}: "{state.get("comment_text", "")}"'
         )
+
+    # RECENCY: the standing constraints are restated immediately before the
+    # instruction, not only at the top of the system prompt. A rule stated once
+    # in a long prefix is the rule most likely to be ignored, and this is the one
+    # part of the prompt the user explicitly asked to be permanent.
+    if constraints:
+        parts.append(constraints)
 
     parts.append(f"Instruction: {state.get('user_instruction', '')}")
 
@@ -436,6 +500,11 @@ async def editor_agent(state: AgentState) -> dict:
     # on/hybrid reason, off disables CoT for speed.
     from app.services.openrouter_extras import resolve_reasoning
     reasoning = resolve_reasoning(state.get("reasoning"), decide=True)
+
+    # PLAN MODE: propose, do not touch. The guarantee is enforced by BINDING no
+    # mutating tool rather than by asking the prompt nicely — a read-only mode
+    # whose safety depends on the model's cooperation is not a read-only mode.
+    plan_mode = bool(state.get("plan_mode")) and state.get("edit_mode") != "autonomous"
 
     autonomous = state.get("edit_mode") == "autonomous"
     # Reading depth, same two tiers as research mode: Max binds deep_read (retrieval
@@ -500,23 +569,63 @@ async def editor_agent(state: AgentState) -> dict:
     # is appended in the same breath — an unbound tool the prompt still advertises
     # is worse than no tool at all (the loop calls it and gets a hard error).
     can_images = bool(state.get("can_generate_images"))
-    tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
+    if plan_mode:
+        # todo_write is deliberately dropped: in plan mode the PLAN is the
+        # deliverable, so a parallel checklist competes with it. Everything else
+        # read-only stays, including remember_constraint — the user may state a
+        # standing rule while planning.
+        tools = [
+            t for t in approval.READ_ONLY_FILE_TOOLS if t.name != "todo_write"
+        ] + cite_tools
+    else:
+        tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
+    # Loop hygiene: identical-call reminders at 3/5/8 and a soft budget notice,
+    # appended to tool results. Advisory only — a legitimate repeat (re-reading
+    # after an edit) must still work, and recursion_limit is a cliff not a nudge.
+    from app.agent.tools import loop_guard
+
+    tools = loop_guard.wrap(tools, lambda: project_id)
+    if plan_mode:
+        system_base = _PLAN_MODE_SYSTEM
     system = f"{system_base}\n\n{mode_note}"
     # Say what depth this turn actually has, so the model reports the limit rather
     # than writing method detail it never read.
     if not deep and cite_tools:
         system = f"{system}\n\n{_MEDIUM_DEPTH_NOTE}"
-    if can_images:
+    if can_images and not plan_mode:
         system = f"{system}\n\n{_FIGURE_NOTE}"
     # Writing-mode skill: user constraint appended AFTER the base prompt (recency
     # reinforces precedence). Already precedence-wrapped server-side, so it wins on
     # style/content but never overrides the diff/approval/anti-hallucination invariants.
+    # Durable project constraints (CONSTRAINTS.md) — the user's standing rules.
+    # Injected here AND restated before the instruction; see _build_human_message.
+    from app.services import constraints as _constraints
+
+    _constraints_text = await _constraints.load(owner_id, project_id)
+    _constraints_block = _constraints.format_block(_constraints_text)
+    if _constraints_block:
+        system = f"{system}\n\n{_constraints_block}"
+
     _skill = state.get("active_skill_prompt")
     if _skill:
         system = f"{system}\n\n{_skill}"
-    react = create_react_agent(llm, tools=tools, prompt=SystemMessage(content=system))
+    # Everything above is static for the whole turn AND byte-identical across
+    # interrupt-resume replays, which makes it the right cache breakpoint: the
+    # provider then serves tools + system from cache on every call after the first.
+    from app.services.prompt_cache import cacheable_system
 
-    human = _build_human_message(state, corpus_block, active_file)
+    # In-turn compaction: prune oversized TOOL RESULTS (never user messages)
+    # before each model call, so a long turn degrades gracefully instead of
+    # hitting recursion_limit with a 200k-char message list.
+    from app.agent.tools import compaction
+
+    react = create_react_agent(
+        llm, tools=tools,
+        prompt=SystemMessage(content=cacheable_system(system, model)),
+        pre_model_hook=compaction.make_pre_model_hook(lambda: project_id),
+    )
+
+    human = _build_human_message(state, corpus_block, active_file, _constraints_block)
 
     # Seed the loop with a multimodal message when images are attached (text PDF
     # content is already folded into `human`). Same content shape ChatOpenAI already
@@ -531,7 +640,13 @@ async def editor_agent(state: AgentState) -> dict:
     # Unified per-project trace → logs/editor/{project_id}.log. The request-scoped
     # SessionLogger (owned by _drive_run) collects this node, its react input/messages,
     # tool calls, and any failure into ONE file alongside the accept/reject decision.
+    from app.agent import turn_metrics
     from app.agent.session_logger import get_session_logger
+
+    # Counts this node EXECUTION, not the turn. >1 means the loop was replayed
+    # from scratch to reach the next pending edit — the replay multiplier.
+    turn_metrics.node_run(project_id)
+
     elog = get_session_logger()
     elog.node("editor_agent")
     elog.log_react_input(system, human)
@@ -578,6 +693,7 @@ async def editor_agent(state: AgentState) -> dict:
     elog.log_react_messages(messages)
 
     # Bill every assistant message once (this pass holds the whole turn's history).
+    from app.services.prompt_cache import cache_stats
     from app.services.usage_tracker import track_llm_response
     for m in messages:
         if isinstance(m, AIMessage):
@@ -585,6 +701,18 @@ async def editor_agent(state: AgentState) -> dict:
                 await track_llm_response("writing", "editor_agent", model, m)
             except Exception:
                 logger.warning("track_llm_response failed", exc_info=True)
+            usage = getattr(m, "usage_metadata", None) or {}
+            cs = cache_stats(m)
+            turn_metrics.llm_call(
+                project_id,
+                tokens_in=int(usage.get("input_tokens") or 0),
+                tokens_out=int(usage.get("output_tokens") or 0),
+                cache_read=cs["cache_read"],
+                cache_write=cs["cache_write"],
+            )
+        for tc in (getattr(m, "tool_calls", None) or []):
+            if tc.get("name"):
+                turn_metrics.tool_call(project_id, tc["name"])
 
     # Final assistant text → user-facing summary.
     final_text = ""

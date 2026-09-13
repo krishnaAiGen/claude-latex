@@ -23,6 +23,12 @@ class SaveMessageRequest(BaseModel):
 class SnapshotRequest(BaseModel):
     content: str
     file_path: str = "main.tex"
+    # {path: pre-edit content} for every file the turn touched. Optional: the
+    # single-file fields above remain the fast path and the shape older clients
+    # send. When present, Rewind restores ALL of these — a turn that edits the
+    # .tex and the .bib must undo both, or the document lands in a state the
+    # user never saw.
+    files: dict[str, str] | None = None
 
 
 @router.get("/projects/{project_id}/chat/messages")
@@ -127,6 +133,7 @@ async def save_snapshot(
     if existing:
         existing.content = body.content
         existing.file_path = body.file_path
+        existing.files = body.files
     else:
         db.add(
             ChatSnapshot(
@@ -134,6 +141,7 @@ async def save_snapshot(
                 project_id=uuid.UUID(project_id),
                 content=body.content,
                 file_path=body.file_path,
+                files=body.files,
             )
         )
     await db.commit()
@@ -168,4 +176,10 @@ async def get_snapshot(
     )
     if not snap:
         raise HTTPException(status_code=404, detail="Snapshot not found")
-    return {"content": snap.content, "file_path": snap.file_path}
+    # `files` wins when present; the single-file fields stay in the response so
+    # an older client keeps working unchanged.
+    return {
+        "content": snap.content,
+        "file_path": snap.file_path,
+        "files": snap.files or {snap.file_path: snap.content},
+    }

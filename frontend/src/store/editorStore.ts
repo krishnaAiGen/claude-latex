@@ -369,10 +369,31 @@ interface EditorStore {
   // Default "hybrid". Persisted to localStorage.
   reasoningMode: "on" | "off" | "hybrid";
   setReasoningMode: (m: "on" | "off" | "hybrid") => void;
-  // Editor edit mode: manual (per-edit Accept/Reject) | autonomous (gather + batched
-  // edits, fewer/larger Accept cards). Sent with each chat_message. Default "manual".
+  // Editor edit mode: manual (per-edit Accept/Reject) | autonomous (NO human in
+  // the loop — edits are applied as they are produced, with no Accept card).
+  // Sent with each chat_message. DEFAULT IS "autonomous" (see the initialiser).
+  // That is a deliberate product choice: the mode used to mean "batched edits,
+  // still approve each" and now means "applied without review", so the default
+  // carries real weight — an auto-applied edit is announced in the tool timeline
+  // and undoable via Rewind on the turn's message.
   editMode: "manual" | "autonomous";
   setEditMode: (m: "manual" | "autonomous") => void;
+  // Plan mode: the agent investigates and proposes a plan, and cannot change
+  // anything (the server binds no edit tool). Sent with each chat_message.
+  // Contradictory with autonomous — the server ignores plan_mode there — so the
+  // UI keeps them from being on together.
+  planMode: boolean;
+  setPlanMode: (v: boolean) => void;
+  // The agent's todo list for the current turn (todo_update frames). Cleared at
+  // turn start. Per-turn and not persisted, matching the server.
+  agentTodos: { id: number; task: string; status: "pending" | "in_progress" | "completed" }[];
+  setAgentTodos: (t: { id: number; task: string; status: "pending" | "in_progress" | "completed" }[]) => void;
+  // Messages the user typed WHILE the agent was working, queued server-side and
+  // delivered at the agent's next tool boundary. Shown so the user knows it was
+  // received rather than dropped.
+  queuedSteering: string[];
+  addQueuedSteering: (m: string) => void;
+  clearQueuedSteering: () => void;
   // Writing-mode depth, mirroring research: "min" is plain chat (no tools, no
   // classifier — straight to the answer node); "medium" reads abstracts; "max"
   // binds deep_read, which retrieves INSIDE paper PDFs (fetching and indexing
@@ -938,15 +959,36 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (typeof window !== "undefined") localStorage.setItem("reasoningMode", m);
     set({ reasoningMode: m });
   },
-  // Editor edit mode — default "autonomous" (gather + batched edits, faster).
+  // Default "autonomous" — edits apply with NO review step. Kept as the default
+  // by product decision after the semantics changed; an explicit "manual"
+  // already in localStorage is respected, so anyone who chose review keeps it.
   editMode:
     (typeof window !== "undefined"
       ? (localStorage.getItem("editMode") as "manual" | "autonomous" | null)
       : null) || "autonomous",
   setEditMode: (m) => {
     if (typeof window !== "undefined") localStorage.setItem("editMode", m);
-    set({ editMode: m });
+    // Autonomous applies edits without review; plan mode changes nothing at all.
+    // Both on at once is contradictory, and the server resolves it by ignoring
+    // plan_mode — so turn it off here rather than let the UI lie about it.
+    set({ editMode: m, ...(m === "autonomous" ? { planMode: false } : {}) });
   },
+  planMode:
+    typeof window !== "undefined"
+      ? localStorage.getItem("planMode") === "1"
+      : false,
+  setPlanMode: (v) => {
+    if (typeof window !== "undefined") localStorage.setItem("planMode", v ? "1" : "0");
+    // Plan mode cannot coexist with autonomous (see the interface note).
+    set({ planMode: v, ...(v ? { editMode: "manual" as const } : {}) });
+    if (v && typeof window !== "undefined") localStorage.setItem("editMode", "manual");
+  },
+  agentTodos: [],
+  setAgentTodos: (t) => set({ agentTodos: t }),
+  queuedSteering: [],
+  addQueuedSteering: (m) =>
+    set((st) => ({ queuedSteering: [...st.queuedSteering, m] })),
+  clearQueuedSteering: () => set({ queuedSteering: [] }),
   // Reading depth — default "medium" (abstracts): the fast path.
   writingEffort:
     (typeof window !== "undefined"
