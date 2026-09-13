@@ -589,7 +589,8 @@ class TestDepthIsChosenNotInferred:
         import inspect
         from app.agent.nodes import editor_agent as ea
         src = inspect.getsource(ea.editor_agent)
-        assert 'deep = (state.get("effort") or "").lower() == "max"' in src
+        assert '_effort = (state.get("effort") or "").lower()' in src
+        assert 'deep = _effort == "max"' in src
         # deep_read must never be in an unconditional tool list any more.
         for line in src.splitlines():
             if "cite_tools = [" in line:

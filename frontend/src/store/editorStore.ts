@@ -394,9 +394,10 @@ interface EditorStore {
   queuedSteering: string[];
   addQueuedSteering: (m: string) => void;
   clearQueuedSteering: () => void;
-  // Writing-mode depth, mirroring research: "min" is plain chat (no tools, no
-  // classifier — straight to the answer node); "medium" reads abstracts; "max"
-  // binds deep_read, which retrieves INSIDE paper PDFs (fetching and indexing
+  // Writing-mode depth: "min" is chat + LaTeX editing with no literature tools
+  // at all (no classifier either — straight to the editing loop, which binds no
+  // paper search, no collection and no deep_read); "medium" reads abstracts;
+  // "max" binds deep_read, which retrieves INSIDE paper PDFs (fetching and indexing
   // on first touch). Every deep read costs seconds, so it's a choice, not a default.
   // Sent with each chat_message. Persisted to localStorage.
   writingEffort: "min" | "medium" | "max";
@@ -933,8 +934,17 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
 
   researchDataSource: "papers",
   setResearchDataSource: (src) => set({ researchDataSource: src }),
-  researchEffort: "medium",
-  setResearchEffort: (v) => set({ researchEffort: v }),
+  // Depth — default "medium" in BOTH modes, and persisted in both. This used to
+  // be session-only here while writingEffort persisted, so the same control
+  // remembered your choice in one mode and silently reset to medium in the other.
+  researchEffort:
+    (typeof window !== "undefined"
+      ? (localStorage.getItem("researchEffort") as "min" | "medium" | "max" | null)
+      : null) || "medium",
+  setResearchEffort: (v) => {
+    if (typeof window !== "undefined") localStorage.setItem("researchEffort", v);
+    set({ researchEffort: v });
+  },
 
   // AI Paraphraser — default OFF so out-of-the-box behavior is unchanged.
   paraphraserEnabled:

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale, FileText, Presentation } from "lucide-react";
+import { Play, Download, PanelLeft, LogOut, LayoutDashboard, Loader2, ChevronDown, Sparkles, Check, FlaskConical, Settings, Brain, Zap, Scale, FileText, Presentation, RotateCcw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { useCompilation } from "@/hooks/useCompilation";
@@ -463,10 +463,25 @@ export default function Toolbar() {
             {remoteCompilerName ? `${remoteCompilerName} is compiling…` : "Stop"}
           </button>
         ) : (
-          <button onClick={compile} data-testid="compile-button" data-compile-status={compilationStatus} className="btn accent sm">
-            <Play size={13} />
-            {isDeck ? "Build slides" : "Compile"}
-          </button>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <button onClick={() => compile()} data-testid="compile-button" data-compile-status={compilationStatus} className="btn accent sm">
+              <Play size={13} />
+              {isDeck ? "Build slides" : "Compile"}
+            </button>
+            {/* Hard compile. Separate control rather than an automatic retry: it
+                costs a full redownload and every pass from scratch, and the user
+                is the one who can tell "the PDF is wrong" from "my LaTeX is
+                wrong" — which is exactly when this is the fix. */}
+            <button
+              onClick={() => compile({ clean: true })}
+              data-testid="hard-compile-button"
+              className="btn ghost sm"
+              title="Recompile from scratch — clears the build cache and redownloads every file. Use this when an edit isn't showing up, the bibliography won't update, or a file that exists is reported missing."
+              aria-label="Recompile from scratch"
+            >
+              <RotateCcw size={13} />
+            </button>
+          </span>
         ))}
 
         {appMode === "writing" && (

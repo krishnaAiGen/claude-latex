@@ -74,6 +74,69 @@ class TestUndefinedParsing(unittest.TestCase):
         self.assertEqual(cites, ["smith2020"])
 
 
+class TestOnlyTheFinalPassCounts(unittest.TestCase):
+    """A latexmk run is pdflatex → bibtex → pdflatex → bibtex → pdflatex, and the
+    FIRST pass necessarily reports every citation undefined: bibtex has not run
+    yet, so no .bbl exists to link against. Reading the whole log is how a fully
+    resolved paper gets reported as "25 undefined citations" while its .bbl sits
+    next to it holding all 25 entries — which is exactly what was shipped.
+    """
+
+    LOG = """Latexmk: applying rule 'pdflatex'...
+Run number 1 of rule 'pdflatex'
+LaTeX Warning: Citation `vaswani2017' on page 1 undefined on input line 8.
+LaTeX Warning: Reference `fig:arch' on page 1 undefined on input line 9.
+Output written on paper.pdf (1 page, 26662 bytes).
+Latexmk: applying rule 'bibtex paper'...
+Latexmk: applying rule 'pdflatex'...
+Run number 2 of rule 'pdflatex'
+LaTeX Warning: Citation `vaswani2017' on page 1 undefined on input line 8.
+Output written on paper.pdf (1 page, 46511 bytes).
+Latexmk: applying rule 'bibtex paper'...
+Latexmk: applying rule 'pdflatex'...
+Run number 3 of rule 'pdflatex'
+Output written on paper.pdf (1 page, 36840 bytes).
+"""
+
+    def test_resolved_citations_are_not_reported(self):
+        self.assertEqual(parse_undefined(self.LOG), ([], []))
+
+    def test_a_genuinely_unresolved_key_still_surfaces(self):
+        """The guard must not simply silence the check."""
+        log = self.LOG + (
+            "LaTeX Warning: Citation `ghost2024' on page 1 undefined on input line 8.\n"
+        )
+        cites, _ = parse_undefined(log)
+        self.assertEqual(cites, ["ghost2024"])
+
+    def test_single_pass_logs_are_read_whole(self):
+        """The bare-pdflatex fallback has no latexmk pass markers."""
+        cites, refs = parse_undefined(LOG_OK)
+        self.assertEqual(cites, ["devlin2019"])
+        self.assertEqual(refs, ["fig:arch"])
+
+    def test_repeated_errors_are_reported_once(self):
+        """A source error reproduces on every pass; three copies of the same four
+        errors pushes the real ones past _COMPILE_MAX_ERRORS."""
+        from app.services.compiler import parse_latex_log
+
+        log = "\n".join([
+            "! Undefined control sequence.",
+            "main.tex:12: Missing $ inserted.",
+            "LaTeX Warning: Something is off.",
+        ] * 3)
+        errors, warnings = parse_latex_log(log)
+        self.assertEqual(len(errors), 2)
+        self.assertEqual(len(warnings), 1)
+
+    def test_distinct_errors_are_all_kept(self):
+        from app.services.compiler import parse_latex_log
+
+        log = "main.tex:12: Missing $ inserted.\nmain.tex:40: Missing $ inserted."
+        errors, _ = parse_latex_log(log)
+        self.assertEqual([e.line for e in errors], [12, 40])
+
+
 class _Result:
     def __init__(self, success=True, pages=3, errors=None, log=""):
         self.success = success
@@ -111,15 +174,18 @@ class CompileToolBase(unittest.IsolatedAsyncioTestCase):
     def _patch_compile(self, result):
         import app.services.compiler as compiler
 
-        async def fake(owner, project, latex_content=None, file_path=None):
+        self.compile_calls: list[dict] = []
+
+        async def fake(owner, project, latex_content=None, file_path=None, clean=False):
+            self.compile_calls.append({"file_path": file_path, "clean": clean})
             return result
 
         self._orig_compile = compiler.compile_latex
         compiler.compile_latex = fake
         self.addCleanup(lambda: setattr(compiler, "compile_latex", self._orig_compile))
 
-    async def _run(self):
-        return await self.approval.compile_check.ainvoke({})
+    async def _run(self, **kwargs):
+        return await self.approval.compile_check.ainvoke(kwargs)
 
 
 class TestCompileCheckOutput(CompileToolBase):
@@ -180,6 +246,39 @@ class TestCompileCheckOutput(CompileToolBase):
         out = await self._run()
         self.assertIn("Could not run the compile", out)
         self.assertIn("unverified", out)
+
+
+class TestHardCompile(CompileToolBase):
+    """The escape hatch for a build whose staleness lives in the CACHE rather
+    than in the source — an edit that never appears, a bibliography that will
+    not update, a file reported missing that plainly exists. Recompiling does
+    not fix any of those; discarding the cache does.
+    """
+
+    async def test_default_is_incremental(self):
+        self._patch_compile(_Result(pages=2, log="Output written on m.pdf (2 pages, 1 bytes)."))
+        await self._run()
+        self.assertEqual(self.compile_calls[0]["clean"], False)
+
+    async def test_clean_is_passed_through(self):
+        self._patch_compile(_Result(pages=2, log="Output written on m.pdf (2 pages, 1 bytes)."))
+        await self._run(clean=True)
+        self.assertEqual(self.compile_calls[0]["clean"], True)
+
+    async def test_a_hard_compile_costs_the_same_budget(self):
+        """It is strictly more expensive than a normal compile, so it must not be
+        a way around the per-turn cap."""
+        self._patch_compile(_Result(pages=2, log="Output written on m.pdf (2 pages, 1 bytes)."))
+        for _ in range(self.approval.COMPILE_MAX_PER_TURN):
+            await self._run(clean=True)
+        self.assertIn("Compile limit reached", await self._run())
+
+    def test_the_tool_tells_the_model_when_to_use_it(self):
+        # Normalized: the docstring is hard-wrapped, so phrases straddle newlines.
+        doc = " ".join(self.approval.compile_check.description.split())
+        self.assertIn("clean=true", doc)
+        for symptom in ("not in the PDF", "reported missing", "will not update"):
+            self.assertIn(symptom, doc, symptom)
 
 
 class TestCompileBudget(CompileToolBase):

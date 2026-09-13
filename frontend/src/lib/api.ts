@@ -85,11 +85,22 @@ export async function postChatRun(
   reasoning?: string | null,
   editMode?: string | null,
   effort?: string | null,
+  // Per-turn mode flags. These MUST be sent: the server defaults plan_mode to
+  // false and auto_accept to false, so omitting them doesn't mean "unchanged",
+  // it means the opposite of what the user selected — plan mode silently
+  // binding the edit tools, auto-accept silently asking.
+  planMode?: boolean,
+  autoAccept?: boolean,
 ): Promise<{ thread_id: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/run`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs, reasoning, edit_mode: editMode, effort }),
+    body: JSON.stringify({
+      content, context, model, collection_refs: collectionRefs, reasoning,
+      edit_mode: editMode, effort,
+      plan_mode: planMode === true,
+      auto_accept: autoAccept === true,
+    }),
   });
   check401(res);
   await check402(res);

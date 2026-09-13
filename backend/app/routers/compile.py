@@ -150,6 +150,7 @@ async def run_collab_compile(
     triggered_by_name: str,
     file_path: str | None = None,
     client_content: str | None = None,
+    clean: bool = False,
 ) -> None:
     """Materialize the live Y.Doc text for `file_path` and run pdflatex, then
     broadcast the result to every collaborator on this project.
@@ -158,6 +159,10 @@ async def run_collab_compile(
     selects which entry in the latex Y.Map gets materialized and which file
     on disk receives the live text before pdflatex runs. When omitted
     (legacy clients, S3-fallback path), the project's main.tex is used.
+
+    `clean` is the hard compile — see `compile_latex`. It throws the build cache
+    away first, so it is both slower and the only thing that fixes a build whose
+    staleness lives in the cache rather than in the source.
 
     Compiles are serialized per-project via `_get_compile_lock`. If a
     second compile arrives while one is already running, the queued one
@@ -269,7 +274,9 @@ async def run_collab_compile(
 
         # Persist the live text to S3 first so the compiler reads the right thing.
         # compile_latex() writes the target .tex into the local cache_dir itself.
-        result = await compile_latex(owner_id, project_id, latex_content, file_path=file_path)
+        result = await compile_latex(
+            owner_id, project_id, latex_content, file_path=file_path, clean=clean
+        )
         # NOTE: the S3 sync used to run inline here, blocking the event loop (and
         # every other request) on synchronous boto3 uploads. It now runs detached
         # AFTER the broadcast — see below. The compiled PDF is already in the local
@@ -341,11 +348,16 @@ async def compile_document(
     owner_id = await _assert_can_compile(db, project_id, user["id"])
     latex_content = body.latex_content if body else None
     file_path = body.file_path if body else None
+    clean = bool(body.clean) if body else False
 
     # Same per-project lock as the WS path — REST compiles used to run
-    # unserialized against WS compiles in the shared cache dir.
+    # unserialized against WS compiles in the shared cache dir. The lock matters
+    # more for a hard compile: it deletes the shared cache dir out from under
+    # anything else that might be reading it.
     async with _get_compile_lock(project_id):
-        result = await compile_latex(owner_id, project_id, latex_content, file_path=file_path)
+        result = await compile_latex(
+            owner_id, project_id, latex_content, file_path=file_path, clean=clean
+        )
 
     if result.success:
         cache_dir = get_cache_dir(owner_id, project_id)
@@ -414,9 +426,19 @@ async def synctex_lookup(
     cache_dir = get_cache_dir(owner_id, project_id)
     # _find_main_tex walks the dir and reads .tex files — run it off the loop.
     tex_path = await asyncio.to_thread(_find_main_tex, cache_dir)
-    stem = os.path.splitext(os.path.basename(tex_path))[0]
-    pdf_path = os.path.join(cache_dir, f"{stem}.pdf")
-    synctex_path = os.path.join(cache_dir, f"{stem}.synctex.gz")
+    # Outputs live NEXT TO the .tex (latexmk runs in its directory), so derive the
+    # PDF/synctex from tex_path itself rather than flattening onto cache_dir — for
+    # a document in a subfolder those are different places, and the flat one is
+    # where nothing has been written since the compiler started using the source's
+    # own directory. Fall back to the flat pair for pre-existing artifacts.
+    stem_path = os.path.splitext(tex_path)[0]
+    pdf_path = f"{stem_path}.pdf"
+    synctex_path = f"{stem_path}.synctex.gz"
+    if not os.path.exists(pdf_path):
+        flat_stem = os.path.join(cache_dir, os.path.basename(stem_path))
+        if os.path.exists(f"{flat_stem}.pdf"):
+            pdf_path = f"{flat_stem}.pdf"
+            synctex_path = f"{flat_stem}.synctex.gz"
 
     if not os.path.exists(pdf_path):
         raise HTTPException(status_code=404, detail="PDF not found. Compile first.")

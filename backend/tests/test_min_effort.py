@@ -1,10 +1,14 @@
-"""Min effort tier: pure chat, no tools.
+"""Min effort tier.
 
-"min" makes a chat turn behave like a plain claude.ai/deepseek.com conversation:
-no classifier, no ReAct loop, no collection, no retrieval — one streamed
-completion from model knowledge alone.
+The tier means different things in the two modes, and both are pinned here:
 
-The two properties worth pinning:
+* RESEARCH mode — pure chat. No classifier, no ReAct loop, no collection, no
+  retrieval: one streamed completion from model knowledge alone.
+* WRITING mode — chat PLUS LaTeX editing, with no literature tools. It still
+  skips the classifier, but routes to `editor_agent`, which binds the file tools
+  and NOT ONE citation tool (no paper_search, no collection, no deep_read).
+
+The properties worth pinning:
 
 1. Routing happens BEFORE anything expensive. Writing mode decides at
    `route_after_analyze` (skipping the classifier LLM call); research mode
@@ -13,6 +17,8 @@ The two properties worth pinning:
 2. The min answer path must produce an EMPTY citations map. The client resolves
    [n] clicks against it, so a min branch that leaks the loop's citation
    machinery (or a "prune" key) produces dead links.
+3. Writing-mode min must reach the editing loop with an EMPTY cite_tools list —
+   that binding, not the prompt, is what makes "no external paper search" true.
 
 Run:
     pytest backend/tests/test_min_effort.py
@@ -27,14 +33,31 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import app.agent.nodes.research_agent as ra  # noqa: E402
 from app.agent.graph import route_after_analyze  # noqa: E402
+from app.config import settings  # noqa: E402
+
+
+@pytest.fixture()
+def unified(monkeypatch):
+    monkeypatch.setattr(settings, "unified_agent", True, raising=False)
 
 
 class TestRouteAfterAnalyze:
-    def test_min_goes_straight_to_answer(self):
-        assert route_after_analyze({"effort": "min"}) == "answer_question"
+    def test_min_goes_to_the_editing_loop(self, unified):
+        assert route_after_analyze({"effort": "min"}) == "editor_agent"
 
-    def test_min_is_case_insensitive(self):
-        assert route_after_analyze({"effort": "MIN"}) == "answer_question"
+    def test_min_is_case_insensitive(self, unified):
+        assert route_after_analyze({"effort": "MIN"}) == "editor_agent"
+
+    def test_min_skips_the_autonomous_gather(self, unified):
+        """The gather node's whole job is searching, which min does not do."""
+        assert route_after_analyze(
+            {"effort": "min", "edit_mode": "autonomous"}
+        ) == "editor_agent"
+
+    def test_legacy_path_keeps_min_as_pure_chat(self, monkeypatch):
+        """Without the unified loop there is no node that both answers and edits."""
+        monkeypatch.setattr(settings, "unified_agent", False, raising=False)
+        assert route_after_analyze({"effort": "min"}) == "answer_question"
 
     @pytest.mark.parametrize("effort", ["medium", "max", "high", None, ""])
     def test_everything_else_takes_the_classifier(self, effort):
@@ -161,3 +184,116 @@ class TestMinAttachments:
         await ra.run_research_agent("p1", "just a question", model="m", effort="min")
         assert patched["user"] == "User question: just a question"
         assert patched["image_parts"] == []
+
+
+# ── Writing mode: chat + editing, no literature tools ────────────────────────
+
+
+class _FakeReact:
+    def __init__(self, captured: dict):
+        self._captured = captured
+
+    async def ainvoke(self, payload, *a, **k):
+        # The corpus/catalog rides in the HUMAN turn, not the system prompt, so
+        # both have to be captured to prove nothing leaked.
+        msg = payload["messages"][0]
+        self._captured["human"] = (
+            msg.content if isinstance(msg.content, str) else str(msg.content)
+        )
+        return {"messages": []}
+
+
+@pytest.fixture()
+def editor_run(monkeypatch):
+    """Run the real editor_agent node against a fake LLM/loop and capture what it
+    bound. Everything patched here is infrastructure (LLM, DB, constraints); the
+    tool selection under test is the node's own."""
+    import app.agent.nodes.editor_agent as ea
+    import app.agent.nodes.tool_agent as ta
+    from app.services import constraints as _constraints
+
+    captured: dict = {}
+
+    def fake_create_react_agent(llm, tools, prompt=None, **kwargs):
+        captured["tools"] = [t.name for t in tools]
+        captured["system"] = prompt.content if prompt is not None else ""
+        return _FakeReact(captured)
+
+    async def fake_index(project_id, limit=200):
+        # Deliberately NON-empty: at medium this becomes the catalog + get_papers,
+        # so a min run that leaks it would show up here.
+        captured["index_loaded"] = True
+        return [{"id": "C1", "title": "Attention Is All You Need", "year": 2017}]
+
+    async def fake_constraints_load(owner_id, project_id):
+        return ""
+
+    monkeypatch.setattr(ea, "create_react_agent", fake_create_react_agent)
+    monkeypatch.setattr(ea, "_build_llm", lambda model, **k: object())
+    monkeypatch.setattr(ta, "_load_project_index", fake_index)
+    monkeypatch.setattr(_constraints, "load", fake_constraints_load)
+
+    async def _run(**over):
+        state = {
+            "user_id": "u1", "project_id": "p1", "messages": [],
+            "user_instruction": "tighten the intro", "active_file_path": "main.tex",
+            "latex_content": "\\section{Intro}", "model": "m",
+            "effort": "min", "edit_mode": "manual",
+        }
+        state.update(over)
+        await ea.editor_agent(state)
+        return captured
+
+    return _run
+
+
+class TestWritingMinToolset:
+    _CITE_TOOLS = {"paper_search", "get_papers", "collection_bibtex", "deep_read"}
+
+    async def test_min_binds_no_literature_tool(self, editor_run):
+        cap = await editor_run()
+        assert set(cap["tools"]) & self._CITE_TOOLS == set()
+
+    async def test_min_keeps_the_editing_tools(self, editor_run):
+        """The point of the tier is that editing still works."""
+        cap = await editor_run()
+        for needed in ("edit_file", "apply_patch", "create_file", "read_file",
+                       "grep", "check_references", "compile_check"):
+            assert needed in cap["tools"], needed
+
+    async def test_min_never_loads_the_paper_index(self, editor_run):
+        """The catalog is the expensive half of the prompt — min must not pay for
+        a corpus it has no tool to query."""
+        cap = await editor_run()
+        assert "index_loaded" not in cap
+
+    async def test_a_collection_reference_does_not_reopen_the_corpus(self, editor_run):
+        cap = await editor_run(collection_refs=[{"project_id": "p2"}])
+        assert set(cap["tools"]) & self._CITE_TOOLS == set()
+        assert "COLLECTION CATALOG" not in cap["human"]
+
+    async def test_min_prompt_states_the_limit(self, editor_run):
+        cap = await editor_run()
+        assert "Depth: MIN" in cap["system"]
+        assert "never write a \\cite key or a BibTeX entry from your own memory" \
+            in cap["system"]
+
+    async def test_medium_still_binds_the_collection(self, editor_run):
+        """Guard rail on the branch above: the other tiers are untouched."""
+        cap = await editor_run(effort="medium")
+        assert "get_papers" in cap["tools"]
+        assert "deep_read" not in cap["tools"]  # abstracts only at medium
+
+    async def test_max_still_binds_deep_read(self, editor_run):
+        cap = await editor_run(effort="max")
+        assert "deep_read" in cap["tools"]
+
+    async def test_autonomous_min_gets_no_papers(self, editor_run):
+        """The gather node is skipped at min, so a stale corpus must not sneak in
+        through checkpointed state either."""
+        cap = await editor_run(
+            edit_mode="autonomous",
+            search_papers=[{"title": "Some Paper", "authors": "X", "year": 2020}],
+        )
+        assert "Some Paper" not in cap["human"]
+        assert "Depth: MIN" in cap["system"]
