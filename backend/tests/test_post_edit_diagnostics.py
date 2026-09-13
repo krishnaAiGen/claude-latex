@@ -55,6 +55,10 @@ class DiagBase(unittest.IsolatedAsyncioTestCase):
         self._orig = approval.file_store
         approval.file_store = _Store()
         approval.set_run_context("u1", "pd", "main.tex")
+        # These tests call the mutating tools directly rather than through the
+        # loop, so record the observation the read tools would have recorded.
+        for _p, _c in self.FILES.items():
+            approval._observe("pd", _p, _c)
 
     def tearDown(self):
         approval.file_store = self._orig
@@ -124,7 +128,7 @@ class TestReportsRealProblems(DiagBase):
 
 
 class TestWiredIntoEditTools(DiagBase):
-    async def test_edit_file_result_carries_the_diagnostic(self):
+    async def test_apply_patch_result_carries_the_diagnostic(self):
         """Full path: propose -> accept -> applied message + diagnostics."""
         udiff = (
             "--- main.tex\n+++ main.tex\n@@ @@\n"
@@ -143,7 +147,7 @@ class TestWiredIntoEditTools(DiagBase):
         orig = approval._gated
         approval._gated = fake_gated
         try:
-            out = await approval.edit_file.ainvoke({"path": "main.tex", "udiff": udiff})
+            out = await approval.apply_patch.ainvoke({"path": "main.tex", "udiff": udiff})
         finally:
             approval._gated = orig
 

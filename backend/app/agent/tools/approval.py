@@ -6,9 +6,22 @@ This is the toolbox for the single Claude-Code-style ReAct loop (see
 * READ-ONLY tools (`list_project_files`, `read_file`, and the citation search
   tools contributed by `tool_agent`) auto-run — they have no side effects, so
   the loop calls them freely.
-* MUTATING tools (`edit_file`, `create_file`) go through `_gated`, which SUSPENDS
-  the run via LangGraph `interrupt()` and surfaces a diff for inline Accept/Reject.
-  The loop only continues — to the next file/tool — after the user decides.
+* MUTATING tools (`edit_file`, `apply_patch`, `create_file`, `generate_figure`) go
+  through `_gated`, which SUSPENDS the run via LangGraph `interrupt()` and surfaces
+  a diff for inline Accept/Reject. The loop only continues — to the next file/tool
+  — after the user decides.
+
+Two edit formats, same split opencode uses:
+* `edit_file(path, old_string, new_string)` is the DEFAULT. Producing valid diff
+  syntax is a hard generation task, and `services/str_replace.py` absorbs model
+  sloppiness in the matcher instead of demanding precision in the format.
+* `apply_patch(path, udiff)` remains for a batch of hunks against one file.
+
+Both are gated by the read-before-edit observation policy (`_observe` /
+`_observation_error` / `_check_stale`), which is mechanical rather than a prompt
+request — this is a live CRDT document with other humans editing it, and an edit
+computed against text that has since moved is how an agent silently overwrites
+someone else's paragraph.
 
 Re-run safety (the one LangGraph caveat): on resume, the interrupted node
 re-executes from the top, so every line *before* `interrupt()` runs again. Each
@@ -162,10 +175,10 @@ def shape_read(
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {
     "list_project_files", "read_file", "read_section", "grep",
-    "check_references", "compile_check",
+    "check_references", "compile_check", "remember_constraint",
     "paper_search", "collection_search", "get_papers", "collection_bibtex",
 }
-MUTATING_TOOLS = {"edit_file", "create_file", "generate_figure"}
+MUTATING_TOOLS = {"edit_file", "apply_patch", "create_file", "generate_figure"}
 
 
 def set_run_context(owner_id: str, project_id: str, active_file_path: str | None = None,
@@ -186,6 +199,8 @@ def clear_resolved(project_id: str) -> None:
     _rendered_images.pop(project_id, None)
     _render_attempts.pop(project_id, None)
     _compile_attempts.pop(project_id, None)
+    _observed.pop(project_id, None)
+    _staleness_cleared.pop(project_id, None)
     # The writing-mode turn boundary for deep_read's retrieval budget too. It has
     # to reset HERE and not in editor_agent: that node re-runs from the top on
     # every Accept/Reject resume, so resetting there would refill the budget on
@@ -251,6 +266,122 @@ async def _apply_edit_live(owner_id: str, project_id: str, path: str, udiff: str
     if result.document != original:
         await file_store.awrite_file(owner_id, project_id, path, result.document)
     return result
+
+
+async def _replace_file_live(
+    owner_id: str, project_id: str, path: str, new_text: str, original: str
+):
+    """Apply an already-computed full text to the live doc as minimal splices.
+
+    The str-replace counterpart of `_apply_edit_live`. Deliberately NOT
+    `replace_file_text`: that is a whole-file delete+insert, which swallows a
+    collaborator's concurrent edit anywhere in the file.
+    """
+    sess = get_session(project_id)
+    if sess is not None:
+        update_bytes = sess.apply_text_to_file(path, new_text, fallback_text=original)
+        if update_bytes:
+            await sess.broadcast_update(update_bytes, exclude_ws=None)
+            sess.schedule_snapshot()
+        return
+    await file_store.awrite_file(owner_id, project_id, path, new_text)
+
+
+# ── Read-before-edit (the observation policy) ────────────────────────────────
+#
+# Ported in spirit from deepseek-harness's `fs-observation-policy`. Two rules,
+# both previously enforced only by asking the prompt nicely:
+#
+#   FS_NOT_OBSERVED  — you have not read this file this turn, so your idea of
+#                      its contents is a guess.
+#   FS_STALE_VERSION — you read it, but it has changed since (a collaborator
+#                      typed, or your own earlier edit landed).
+#
+# The second matters far more here than in a single-user CLI: this is a live
+# CRDT document with other humans in it. An edit computed against text that has
+# since moved is exactly how an agent silently overwrites someone's paragraph.
+#
+# Keyed by project, cleared at the turn boundary by clear_resolved(). Stores a
+# hash, not the text — the text can be megabytes.
+_observed: dict[str, dict[str, str]] = {}
+
+
+def _content_hash(text: str) -> str:
+    return hashlib.sha1((text or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _observe(project_id: str | None, path: str, content: str) -> None:
+    """Record that the agent has seen `path` at this content."""
+    if project_id:
+        _observed.setdefault(project_id, {})[path] = _content_hash(content)
+
+
+def _observation_error(project_id: str | None, path: str) -> str | None:
+    """The refusal message when `path` has not been read this turn, else None.
+
+    Only the not-observed half is checked synchronously here; the stale half
+    needs the current text and is checked by `_check_stale` inside the tool,
+    after the read it already performs.
+    """
+    if not project_id:
+        return None
+    if path in (_observed.get(project_id) or {}):
+        return None
+    return (
+        f"FS_NOT_OBSERVED: you have not read {path} in this turn, so you cannot "
+        f"know its current contents. Call read_section('{path}', '<section>') or "
+        f"read_file('{path}') first, then retry the edit with text copied from "
+        "what you read."
+    )
+
+
+# Edit-ids whose staleness gate has already passed, per project. See
+# `_check_stale` for why re-checking on an interrupt resume would be wrong.
+_staleness_cleared: dict[str, set[str]] = {}
+
+
+def _check_stale(
+    project_id: str | None, path: str, current: str, edit_id: str | None = None
+) -> str | None:
+    """The refusal message when `path` changed since it was read, else None.
+
+    Scoped to the PROPOSAL, not the apply, and this distinction is load-bearing.
+
+    The case worth refusing is: the agent read the file, the file then moved, and
+    the agent is now computing an edit against text that no longer exists. That
+    edit can land in the wrong place.
+
+    The case that must NOT be refused is a collaborator typing during the
+    review window. `apply_udiff_to_file` / `apply_text_to_file` re-anchor
+    against the CURRENT live text and splice only changed spans, so both edits
+    survive — that is a deliberate feature of the CRDT apply path, and there is
+    a test asserting it. But the node re-runs its whole pure prefix on every
+    interrupt resume, so a naive check here would see the collaborator's change
+    and refuse an edit the system can apply perfectly well.
+
+    Hence `edit_id`: once a proposal has cleared the gate, it stays cleared for
+    the rest of the turn.
+
+    The agent's own accepted edits never trip this, because `_observe` re-records
+    the hash when an edit applies.
+    """
+    if not project_id:
+        return None
+    if edit_id:
+        cleared = _staleness_cleared.setdefault(project_id, set())
+        if edit_id in cleared:
+            return None
+    seen = (_observed.get(project_id) or {}).get(path)
+    if seen is None or seen == _content_hash(current):
+        if edit_id:
+            _staleness_cleared.setdefault(project_id, set()).add(edit_id)
+        return None
+    return (
+        f"FS_STALE_VERSION: {path} has changed since you read it — either a "
+        "collaborator edited it or one of your own edits landed. Re-read it and "
+        "recompute the edit against the current text; applying this one could "
+        "land in the wrong place."
+    )
 
 
 async def _create_file_live(owner_id: str, project_id: str, path: str, content: str) -> None:
@@ -372,6 +503,9 @@ async def read_file(path: str) -> str:
         return f"Error reading {path}: {e}"
     if not text:
         return f"{path} is empty or could not be read."
+    # Record the observation: this is what makes the read-before-edit policy
+    # mechanical rather than a prompt request.
+    _observe(_project_id_ctx.get(None), path, text)
     return shape_read(text, path)
 
 
@@ -407,6 +541,10 @@ async def read_section(path: str, section_title: str) -> str:
         if target in title_l or title_l in target:
             start = max(1, sec.start_line - 2)  # 2 lines of leading context
             end = sec.end_line or structure.document_end or len(lines)
+            # A section read observes the WHOLE file: the edit tool diffs
+            # against full text, and requiring a full read to edit one section
+            # would defeat the point of read_section.
+            _observe(_project_id_ctx.get(None), path, content)
             # Numbered from the section's REAL first line, not 1 — a relative
             # number would be worse than none (it looks authoritative and is wrong).
             return shape_read("\n".join(lines[start - 1:end]), path, start=start)
@@ -836,21 +974,171 @@ async def compile_check() -> str:
     return "\n".join(parts)
 
 
+@tool
+async def remember_constraint(constraint: str) -> str:
+    """Record a STANDING rule the user has set for this paper, so it survives
+    the conversation and applies to every future turn and chat.
+
+    Use it the moment the user states a durable requirement — a page or word
+    limit, a target venue, a citation style, a tone, something to always or
+    never do. Do NOT use it for one-off instructions ("add a section here"),
+    for facts about the document, or for your own inferences: only for rules the
+    user actually asked for.
+
+    Write it as one short imperative line, e.g. "Keep the whole paper under 6
+    pages" or "Use IEEE citation style" or "Never use em-dashes".
+
+    Constraints live in CONSTRAINTS.md at the project root, which the user can
+    read and edit like any other file. This writes immediately and needs no
+    approval — nothing in the document changes.
+    """
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+    from app.services import constraints as _c
+
+    changed, message = await _c.append(owner_id, project_id, constraint)
+    if changed:
+        await _emit_status("Remember", f"Saved: {constraint[:60]}", "var(--ok)")
+    return message
+
+
 # ── Mutating tools (approval-gated) ───────────────────────────────────────────
 
 
 @tool
-async def edit_file(path: str, udiff: str) -> str:
+async def edit_file(
+    path: str, old_string: str, new_string: str, replace_all: bool = False
+) -> str:
+    """Replace exact text in an EXISTING file, then PAUSE for the user to Accept
+    or Reject. THIS IS THE DEFAULT WAY TO EDIT — prefer it over apply_patch.
+
+    `old_string` must be text that actually appears in the file. Read the file
+    first (read_section / read_file) and copy the text, WITHOUT the `  12: `
+    line-number prefix the read adds. Whitespace and indentation drift are
+    tolerated; inventing text is not.
+
+    `old_string` must identify ONE place in the file. If it appears more than
+    once you get an explicit error — include more surrounding lines to make it
+    unique, or set `replace_all=true` to change every occurrence (use that for
+    renaming a command or a bibkey throughout).
+
+    To DELETE text, pass the text as `old_string` and "" as `new_string`. To
+    INSERT, make `old_string` a unique nearby line and `new_string` that same
+    line plus your addition.
+
+    Args:
+        path: Project-relative file path, e.g. "main.tex" or "chapters/intro.tex".
+        old_string: The exact text to replace.
+        new_string: What to replace it with ("" deletes).
+        replace_all: Replace every occurrence instead of requiring uniqueness.
+    """
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+
+    stale = _observation_error(project_id, path)
+    if stale:
+        return stale
+
+    # ── PURE prefix (safe to re-run on interrupt resume) ──
+    original = await _read_current_text(owner_id, project_id, path)
+    if not original:
+        return (
+            f"{path} is empty or does not exist. Use create_file for a new file, "
+            "or list_project_files to check the path."
+        )
+    _eid = stable_edit_id(
+        "edit_file",
+        {"path": path, "old": old_string, "new": new_string, "all": replace_all},
+    )
+    stale = _check_stale(project_id, path, original, edit_id=_eid)
+    if stale:
+        return stale
+
+    from app.services import str_replace
+
+    # Mode 2 paraphrase applies to the ADDED prose, before anything downstream
+    # sees it, and is cached so an interrupt resume reproduces the same edit_id.
+    pp = _paraphrase_ctx.get()
+    if pp and pp.get("enabled") and new_string.strip():
+        from app.agent.nodes.paraphrase import paraphrase_text
+
+        key = stable_edit_id("edit_file.pp", {"path": path, "new": new_string})
+        cache = _paraphrased_udiffs.setdefault(project_id, {})
+        if key not in cache:
+            try:
+                cache[key] = await paraphrase_text(
+                    new_string, None, pp.get("params") or {}, pp.get("model")
+                )
+            except Exception as e:
+                logger.warning("edit_file paraphrase skipped: %s", e)
+                cache[key] = new_string
+        new_string = cache[key]
+
+    try:
+        proposed, strategy = str_replace.replace(
+            original, old_string, new_string, replace_all
+        )
+    except str_replace.ReplaceError as e:
+        # Distinct, actionable failures: "not found" and "ambiguous" need
+        # opposite responses, and the old udiff path collapsed both into a
+        # vague "that produced no change".
+        return f"Could not edit {path}: {e}"
+
+    if proposed == original:
+        return f"That replacement leaves {path} unchanged — nothing to review."
+
+    # No `await` may precede interrupt() (see the note in apply_patch).
+    review = {
+        "kind": "edit_review",
+        "tool": "edit_file",
+        "edit_id": stable_edit_id(
+            "edit_file",
+            {"path": path, "old": old_string, "new": new_string, "all": replace_all},
+        ),
+        "file_path": path,
+        "udiff": None,
+        "diff": compute_diff(original, proposed),
+        "original": original,
+        "proposed": proposed,
+        "is_new": False,
+        "failed_hunks": None,
+    }
+
+    async def _apply():
+        await _replace_file_live(owner_id, project_id, path, proposed, original)
+        _observe(project_id, path, proposed)
+        note = "" if strategy == "simple" else (
+            f" (matched by `{strategy}` — your old_string was not byte-exact, so "
+            "re-read before the next edit to that file)"
+        )
+        return (
+            f"Applied the accepted edit to {path}.{note}"
+            + await _post_edit_diagnostics(owner_id, project_id, path)
+        )
+
+    return await _gated(review, _apply)
+
+
+@tool
+async def apply_patch(path: str, udiff: str) -> str:
     """Propose an edit to an EXISTING file as a unified diff, then PAUSE for the
     user to Accept or Reject before anything is applied.
+
+    Use this ONLY for a batch of several changes to the SAME file in one go — a
+    single diff may carry many hunks. For one targeted change, `edit_file` is
+    easier to get right and gives better errors.
 
     `udiff` must be a standard unified diff with `--- <path>` / `+++ <path>`
     headers and `@@ ... @@` hunks (omit line numbers — they're ignored). Provide a
     few unchanged context lines around each change so it anchors. Call read_file
-    first. Edit ONE file per turn and wait for the result before the next edit.
+    first.
     """
     owner_id = _owner_id_ctx.get()
     project_id = _project_id_ctx.get()
+
+    stale = _observation_error(project_id, path)
+    if stale:
+        return stale
 
     # ── Mode 2: paraphrase the added (`+`) prose of the diff (precise second pass)
     #    BEFORE anything downstream uses it, so the previewed AND applied change are
@@ -860,7 +1148,7 @@ async def edit_file(path: str, udiff: str) -> str:
     if pp and pp.get("enabled"):
         from app.agent.nodes.paraphrase import paraphrase_udiff_additions
 
-        orig_key = stable_edit_id("edit_file", {"path": path, "udiff": udiff})
+        orig_key = stable_edit_id("apply_patch", {"path": path, "udiff": udiff})
         cache = _paraphrased_udiffs.setdefault(project_id, {})
         if orig_key not in cache:
             try:
@@ -868,12 +1156,18 @@ async def edit_file(path: str, udiff: str) -> str:
                     udiff, pp.get("params") or {}, pp.get("model")
                 )
             except Exception as e:
-                logger.warning("edit_file paraphrase skipped: %s", e)
+                logger.warning("apply_patch paraphrase skipped: %s", e)
                 cache[orig_key] = udiff
         udiff = cache[orig_key]
 
     # ── PURE prefix (safe to re-run on resume) ──
     original = await _read_current_text(owner_id, project_id, path)
+    stale = _check_stale(
+        project_id, path, original,
+        edit_id=stable_edit_id("apply_patch", {"path": path, "udiff": udiff}),
+    )
+    if stale:
+        return stale
     from app.agent.nodes.modify_latex import apply_response
 
     result, _hunks = apply_response(original, udiff)
@@ -891,8 +1185,8 @@ async def edit_file(path: str, udiff: str) -> str:
     # tool's pre-interrupt prefix fully synchronous; the review card is the signal.
     review = {
         "kind": "edit_review",
-        "tool": "edit_file",
-        "edit_id": stable_edit_id("edit_file", {"path": path, "udiff": udiff}),
+        "tool": "apply_patch",
+        "edit_id": stable_edit_id("apply_patch", {"path": path, "udiff": udiff}),
         "file_path": path,
         "udiff": udiff,
         "diff": compute_diff(original, proposed),
@@ -911,6 +1205,7 @@ async def edit_file(path: str, udiff: str) -> str:
             )
         else:
             msg = f"Applied the accepted edit to {path}."
+        _observe(project_id, path, getattr(res, "document", None) or "")
         # Tell the agent what the edit left broken, unprompted.
         return msg + await _post_edit_diagnostics(owner_id, project_id, path)
 
@@ -1135,8 +1430,8 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
 # File-editing toolset (citation search tools are added by editor_agent).
 FILE_TOOLS = [
     list_project_files, grep, read_file, read_section,
-    check_references, compile_check,
-    edit_file, create_file,
+    check_references, compile_check, remember_constraint,
+    edit_file, apply_patch, create_file,
 ]
 
 # Appended only when the caller's plan includes image generation (see editor_agent).

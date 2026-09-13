@@ -55,14 +55,23 @@ class _ScriptedModel(BaseChatModel):
         return self
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        has_tool_result = any(isinstance(m, ToolMessage) for m in messages)
-        if has_tool_result:
-            msg = AIMessage(content="Added a citation to the intro.")
-        else:
+        # Three steps: read, then edit, then summarise. The read is required —
+        # the observation policy refuses an edit to a file the agent has not
+        # read this turn (FS_NOT_OBSERVED) — and it mirrors what a real model
+        # does anyway.
+        tool_results = [m for m in messages if isinstance(m, ToolMessage)]
+        if not tool_results:
+            msg = AIMessage(
+                content="Reading main.tex.",
+                tool_calls=[{"name": "read_file", "args": {"path": "main.tex"}, "id": "r1"}],
+            )
+        elif len(tool_results) == 1:
             msg = AIMessage(
                 content="I will cite the intro.",
-                tool_calls=[{"name": "edit_file", "args": {"path": "main.tex", "udiff": _UDIFF}, "id": "c1"}],
+                tool_calls=[{"name": "apply_patch", "args": {"path": "main.tex", "udiff": _UDIFF}, "id": "c1"}],
             )
+        else:
+            msg = AIMessage(content="Added a citation to the intro.")
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
@@ -156,7 +165,7 @@ class TestEditorAgentInterrupt(unittest.TestCase):
             self.assertTrue(st.interrupts)
             self.assertEqual(st.next, ("editor_agent",))
             iv = st.interrupts[0].value
-            self.assertEqual(iv["tool"], "edit_file")
+            self.assertEqual(iv["tool"], "apply_patch")
             self.assertEqual(iv["file_path"], "main.tex")
             self.assertFalse(iv["is_new"])
             self.assertNotIn("cite{vaswani2017}", str(self._files()["main.tex"]))
@@ -209,13 +218,20 @@ class _MultiEditModel(BaseChatModel):
         return self
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        # Read once (required by the observation policy), then two sequential
+        # edits, then the summary.
         n_tool = sum(1 for m in messages if isinstance(m, ToolMessage))
         if n_tool == 0:
-            udiff = "--- main.tex\n+++ main.tex\n@@ @@\n \\section{Intro}\n-Line A original.\n+Line A edited."
-            msg = AIMessage(content="Editing A.", tool_calls=[{"name": "edit_file", "args": {"path": "main.tex", "udiff": udiff}, "id": "a"}])
+            msg = AIMessage(
+                content="Reading.",
+                tool_calls=[{"name": "read_file", "args": {"path": "main.tex"}, "id": "r"}],
+            )
         elif n_tool == 1:
+            udiff = "--- main.tex\n+++ main.tex\n@@ @@\n \\section{Intro}\n-Line A original.\n+Line A edited."
+            msg = AIMessage(content="Editing A.", tool_calls=[{"name": "apply_patch", "args": {"path": "main.tex", "udiff": udiff}, "id": "a"}])
+        elif n_tool == 2:
             udiff = "--- main.tex\n+++ main.tex\n@@ @@\n+Line B edited.\n-Line B original.\n \\end{document}"
-            msg = AIMessage(content="Editing B.", tool_calls=[{"name": "edit_file", "args": {"path": "main.tex", "udiff": udiff}, "id": "b"}])
+            msg = AIMessage(content="Editing B.", tool_calls=[{"name": "apply_patch", "args": {"path": "main.tex", "udiff": udiff}, "id": "b"}])
         else:
             msg = AIMessage(content="Done: edited A and B.")
         return ChatResult(generations=[ChatGeneration(message=msg)])

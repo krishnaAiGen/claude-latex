@@ -155,7 +155,7 @@ class TestLookupToolset(unittest.TestCase):
 
     def test_no_edit_tools_leak_in(self):
         names = {t.name for t in g._answer_lookup_tools()}
-        for forbidden in ("edit_file", "create_file", "generate_figure"):
+        for forbidden in ("edit_file", "apply_patch", "create_file", "generate_figure"):
             self.assertNotIn(forbidden, names)
 
 
