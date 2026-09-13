@@ -160,7 +160,21 @@ async def _load_project_index(project_id: str, limit: int = 200) -> list[dict]:
     writing mode. Pinned papers first, then most-cited. Returns dicts in the shape
     `collection_search` / `_active_collection_ctx` expect (paper_id included so the
     agent can reference the stored row).
+
+    Memoized for the turn. editor_agent's Python body re-executes from the top on
+    every Accept/Reject resume, and this is the only DB query on that path — so
+    without the memo a three-approval turn runs it three times for a result that
+    cannot change in between.
     """
+    from app.agent.tools import turn_cache
+
+    return await turn_cache.cached_value(
+        project_id, "_load_project_index", {"limit": limit},
+        lambda: _load_project_index_uncached(project_id, limit),
+    )
+
+
+async def _load_project_index_uncached(project_id: str, limit: int = 200) -> list[dict]:
     from app.db import AsyncSessionLocal
     from app.models.research import ResearchPaper
     from sqlalchemy import select

@@ -309,13 +309,75 @@ async def handle_clarification(state: AgentState) -> dict:
     }
 
 
+# Instructions that begin with one of these are unambiguously edit requests, and
+# on the unified path the classifier's answer changes nothing about where they go.
+#
+# The gate is deliberately ASYMMETRIC: a match skips ahead to editor_agent, and
+# nothing here can ever skip to answer_question. Misrouting a question to
+# editor_agent is harmless — its prompt says to answer in prose when no file
+# change is needed — whereas misrouting an edit to the tool-free answer node
+# produces "I can't edit your document", which is a real failure. So the cheap
+# heuristic is only ever allowed to choose the more capable path.
+_EDIT_IMPERATIVES = (
+    "add", "append", "insert", "write", "draft", "create", "make",
+    "fix", "correct", "repair", "change", "update", "edit", "modify",
+    "rewrite", "revise", "reword", "rephrase", "paraphrase",
+    "remove", "delete", "drop", "strip", "cut",
+    "expand", "extend", "elaborate", "shorten", "condense", "trim", "tighten",
+    "cite", "reference", "link",
+    "replace", "swap", "move", "merge", "split", "reorder", "restructure",
+    "format", "reformat", "indent", "align", "renumber",
+    "translate", "convert", "turn",
+    "polish", "proofread", "improve", "clean",
+)
+
+
+def _looks_like_edit(instruction: str) -> bool:
+    """Whether the instruction opens with an edit imperative.
+
+    First word only, and only when it is not itself hedged into a question
+    ("can you add", "should I remove" still go to the classifier — they may be
+    asking rather than instructing, and the classifier is better at that).
+    """
+    text = (instruction or "").strip().lower()
+    if not text:
+        return False
+    if text.endswith("?"):
+        return False
+    first = text.split()[0].strip("`\"'*,.:;!")
+    # "please add ..." is an instruction; skip the politeness prefix.
+    if first == "please" and len(text.split()) > 1:
+        first = text.split()[1].strip("`\"'*,.:;!")
+    return first in _EDIT_IMPERATIVES
+
+
 def route_after_analyze(state: AgentState) -> str:
-    """Min effort = pure chat: skip the classifier LLM call and every tool-bound
+    """Route straight out of analyze when classification cannot change the answer.
+
+    Min effort = pure chat: skip the classifier LLM call and every tool-bound
     route, going straight to the tool-free answer node. Collection refs, tool
     shortcuts, and edit intents are ignored at min by design — the helper text in
-    the client says so. All other efforts take the pre-existing classifier path."""
+    the client says so.
+
+    On the unified path, three cases reach editor_agent regardless of what the
+    classifier says, so paying for that LLM call is pure latency:
+      * a /research/... collection reference (route_after_parse line 1),
+      * an @tool shortcut (same),
+      * an instruction opening with an edit imperative (see _looks_like_edit).
+    Everything else — questions, ambiguous phrasing, anything hedged — still goes
+    through the classifier, which is genuinely better at those.
+    """
     if (state.get("effort") or "").lower() == "min":
         return "answer_question"
+
+    if settings.unified_agent:
+        explicit = bool(state.get("collection_refs") or state.get("tool_shortcut"))
+        if explicit or _looks_like_edit(state.get("user_instruction", "")):
+            # Autonomous mode still needs its one-shot gather first.
+            if state.get("edit_mode") == "autonomous":
+                return "autonomous_gather"
+            return "editor_agent"
+
     return "parse_instruction"
 
 
@@ -452,6 +514,9 @@ def build_graph() -> StateGraph:
         {
             "parse_instruction": "parse_instruction",
             "answer_question": "answer_question",
+            # Classifier bypass for unambiguous edit intents (unified path only).
+            "editor_agent": "editor_agent",
+            "autonomous_gather": "autonomous_gather",
         },
     )
 

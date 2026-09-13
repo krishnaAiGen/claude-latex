@@ -51,6 +51,7 @@ def clear(project_id: str | None) -> None:
     """Drop a project's cache. Called at the turn boundary."""
     if project_id is not None:
         _results.pop(project_id, None)
+        _values.pop(project_id, None)
 
 
 def peek(project_id: str | None, tool_name: str, args: dict) -> str | None:
@@ -100,3 +101,47 @@ def stats(project_id: str | None) -> dict:
     if not project_id:
         return {"entries": 0}
     return {"entries": len(_results.get(project_id, {}))}
+
+
+# ── Non-string payloads ───────────────────────────────────────────────────────
+#
+# The store above holds tool RESULT STRINGS. Some per-turn work produces a Python
+# value instead — `_load_project_index` returns a list of dicts and runs a DB
+# query. The editor_agent node re-executes from its top on every Accept (its
+# Python body does; the inner ReAct loop is checkpointed by LangGraph and does
+# not), so that query fires once per approval for a result that cannot change
+# within the turn.
+
+_values: dict[str, dict[str, object]] = {}
+
+
+def clear_values(project_id: str | None) -> None:
+    if project_id is not None:
+        _values.pop(project_id, None)
+
+
+async def cached_value(
+    project_id: str | None,
+    name: str,
+    args: dict,
+    compute: Callable[[], Awaitable[object]],
+) -> object:
+    """Memoize a non-string per-turn computation. Same turn lifetime as `cached`.
+
+    A `None` result is cached too (via a sentinel), so a legitimately-empty
+    lookup is not recomputed on every resume.
+    """
+    if not project_id:
+        return await compute()
+    bucket = _values.setdefault(project_id, {})
+    key = call_key(name, args)
+    if key in bucket:
+        logger.info("turn_cache VALUE HIT %s project=%s", name, project_id)
+        from app.agent import turn_metrics
+
+        turn_metrics.turn_cache_hit(project_id)
+        return bucket[key]
+    result = await compute()
+    if len(bucket) < _MAX_ENTRIES:
+        bucket[key] = result
+    return result
