@@ -130,12 +130,19 @@ async def _run_segment(
     reservation_id: str | None,
     stream_input,
     config: dict,
+    auto_accept: bool = False,
 ) -> None:
     """Drive ONE graph segment — an initial run or a resume — to its next stop
     (completion or an interrupt), publishing events to the broker. Mirrors the
     ws.py chat handler's drive→(suspend | finalize), but transport-decoupled and
     surviving a dropped client. Runs as its own task so its ContextVars (ws_ctx
-    shim + usage attribution) are isolated to this segment."""
+    shim + usage attribution) are isolated to this segment.
+
+    `auto_accept` MUST be threaded through from the caller. It is the entire
+    mechanism behind "no human in the loop": the mutating tools always
+    `interrupt()`, and it is the driver — not the tool — that decides whether a
+    human is asked. Dropping it here does not disable autonomous mode, it makes
+    autonomous mode ASK, which is the one thing it exists not to do."""
     shim = _PublisherWS(thread_id)
     ws_ctx.set(shim)
     usage_user_id_ctx.set(user_id)
@@ -143,7 +150,9 @@ async def _run_segment(
     usage_billed_user_id_ctx.set(billed_uid)
     graph = agent_module.agent_graph
     try:
-        suspended, final_state = await _drive_run(shim, graph, stream_input, config, project_id)
+        suspended, final_state = await _drive_run(
+            shim, graph, stream_input, config, project_id, auto_accept=auto_accept
+        )
         if suspended is not None:
             # Park awaiting Accept/Reject — surface the card and release the
             # concurrency reservation during the (possibly long) human review.
@@ -173,6 +182,10 @@ class ChatRunBody(BaseModel):
     model: str | None = None
     collection_refs: list[dict] | None = None
     edit_mode: str | None = None   # "manual" | "autonomous"
+    plan_mode: bool | None = None  # investigate-and-propose; binds no edit tools
+    # Explicit "apply without asking" for a MANUAL-mode caller (the auto-accept
+    # toggle). Autonomous implies it on its own — see `_auto_apply` in chat_run.
+    auto_accept: bool | None = None
     reasoning: str | None = None   # "on" | "off" | "hybrid"
     effort: str | None = None      # "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound)
 
@@ -323,6 +336,7 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "project_id": project_id,
         "model": model,
         "edit_mode": body.edit_mode or "manual",
+        "plan_mode": bool(body.plan_mode),
         "effort": body.effort or "medium",
         "reasoning": body.reasoning or "hybrid",
         "attachments": prepared_attachments,
@@ -333,6 +347,7 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "classification": None,
         "skeleton": None,
         "ref_map_summary": None,
+        "ref_health": None,
         "modified_latex": None,
         "raw_patches": None,
         "diff": None,
@@ -349,8 +364,19 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
     if prev is not None and not prev.done():
         prev.cancel()
 
+    # Autonomous mode is no-human-in-the-loop: it IMPLIES auto-apply. Computed
+    # identically to ws.py — the two transports must agree on this or the same
+    # toggle means different things depending on a flag the user cannot see.
+    # Plan mode can never auto-apply: it binds no mutating tool at all.
+    _auto_apply = (
+        bool(body.auto_accept) or (body.edit_mode or "manual") == "autonomous"
+    ) and not bool(body.plan_mode)
+
     task = asyncio.create_task(
-        _run_segment(thread_id, project_id, user_id, billed_uid, reservation_id, initial_state, config)
+        _run_segment(
+            thread_id, project_id, user_id, billed_uid, reservation_id,
+            initial_state, config, auto_accept=_auto_apply,
+        )
     )
     _run_tasks[thread_id] = task
     return {"thread_id": thread_id}
@@ -382,14 +408,24 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
         return JSONResponse({"type": "error", "code": "stale_edit",
                              "message": "That edit is no longer pending."}, status_code=409)
 
+    # "Accept all" accepts THIS edit and every later one in the same turn — the
+    # rest of the turn runs with no human in the loop. It used to be downgraded
+    # to a plain accept here ("a frontend concern"), but no frontend can
+    # implement it: the decision that matters is whether the driver re-suspends,
+    # and that happens server-side. The client was left re-answering a card per
+    # edit after asking not to be asked.
     decision = body.decision
-    if decision == "accept_all":
-        decision = "accept"  # auto-accept of subsequent edits is a frontend concern for SSE v1
+    auto_accept = decision == "accept_all"
+    if auto_accept:
+        decision = "accept"
 
     resume = Command(resume={"decision": decision, "edit_id": body.edit_id})
     # Resume billed separately; no new reservation for the (cheap) apply — mirrors ws.py.
     task = asyncio.create_task(
-        _run_segment(thread_id, project_id, user_id, None, None, resume, config)
+        _run_segment(
+            thread_id, project_id, user_id, None, None, resume, config,
+            auto_accept=auto_accept,
+        )
     )
     _run_tasks[thread_id] = task
     return {"ok": True, "decision": decision, "edit_id": body.edit_id}

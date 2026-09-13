@@ -85,11 +85,22 @@ export async function postChatRun(
   reasoning?: string | null,
   editMode?: string | null,
   effort?: string | null,
+  // Per-turn mode flags. These MUST be sent: the server defaults plan_mode to
+  // false and auto_accept to false, so omitting them doesn't mean "unchanged",
+  // it means the opposite of what the user selected — plan mode silently
+  // binding the edit tools, auto-accept silently asking.
+  planMode?: boolean,
+  autoAccept?: boolean,
 ): Promise<{ thread_id: string }> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/run`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ content, context, model, collection_refs: collectionRefs, reasoning, edit_mode: editMode, effort }),
+    body: JSON.stringify({
+      content, context, model, collection_refs: collectionRefs, reasoning,
+      edit_mode: editMode, effort,
+      plan_mode: planMode === true,
+      auto_accept: autoAccept === true,
+    }),
   });
   check401(res);
   await check402(res);
@@ -875,13 +886,25 @@ export async function saveSnapshot(
   messageId: string,
   content: string,
   filePath = "main.tex",
+  /**
+   * {path: pre-edit content} for EVERY file the turn touched. Optional — the
+   * single-file args stay the fast path. Recorded because a turn now routinely
+   * edits two files (the .tex gets the \cite, the .bib gets the entry) and
+   * autonomous mode applies both with no review step, so a one-file undo leaves
+   * the document in a state the user never saw.
+   */
+  files?: Record<string, string>,
 ): Promise<void> {
   const res = await fetch(
     `${API_BASE}/api/projects/${projectId}/chat/messages/${messageId}/snapshot`,
     {
       method: "POST",
       headers: jsonAuthHeaders(),
-      body: JSON.stringify({ content, file_path: filePath }),
+      body: JSON.stringify({
+        content,
+        file_path: filePath,
+        ...(files && Object.keys(files).length > 1 ? { files } : {}),
+      }),
     },
   );
   check401(res);
@@ -891,7 +914,7 @@ export async function saveSnapshot(
 export async function getSnapshot(
   projectId: string,
   messageId: string,
-): Promise<{ content: string; file_path: string }> {
+): Promise<{ content: string; file_path: string; files?: Record<string, string> }> {
   const res = await fetch(
     `${API_BASE}/api/projects/${projectId}/chat/messages/${messageId}/snapshot`,
     { headers: authHeaders() },

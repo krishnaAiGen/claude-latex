@@ -8,6 +8,7 @@ import { useEntitlements } from "@/hooks/useEntitlements";
 import ChatMessage from "./ChatMessage";
 import ChatInput from "./ChatInput";
 import ToolTimeline, { ScholarStatus } from "./ToolTimeline";
+import AgentTodoList from "./AgentTodoList";
 import { getSnapshot } from "@/lib/api";
 import * as Y from "yjs";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
@@ -20,7 +21,7 @@ const SUGGESTIONS = [
 ];
 
 export default function ChatPanel() {
-  const { messages, isAgentProcessing, streamingContent, toolSteps, selectedModel, currentProjectId, messageServerIds, startReview } = useEditorStore();
+  const { messages, isAgentProcessing, streamingContent, toolSteps, selectedModel, currentProjectId, messageServerIds, startReview, agentTodos, queuedSteering } = useEditorStore();
   const { sendMessage, stopStream } = useChat();
   // canUseAI = role allows AI AND owner pays (paid plan). aiTooltip is the
   // user-facing reason — populated only when canUseAI is false, so we wire
@@ -40,14 +41,38 @@ export default function ChatPanel() {
     const serverId = messageServerIds[clientMsgId] ?? clientMsgId;
     try {
       const snap = await getSnapshot(currentProjectId, serverId);
+      const active = useEditorStore.getState().activeFilePath;
       let currentContent: string | undefined;
       const provider = activeCollabProviders.latex;
       if (provider) {
         const filesMap = provider.doc.getMap<Y.Text>(DOC_FILES_KEY);
-        const ytext = filesMap.get(useEditorStore.getState().activeFilePath);
+        const ytext = filesMap.get(active);
         if (ytext) currentContent = ytext.toString();
       }
-      startReview(snap.content, null, currentContent, true);
+
+      // A turn can touch several files (the .tex gets the \cite, the .bib gets
+      // the entry), and autonomous mode applies them with no review step. The
+      // review banner is single-file, so restore the ACTIVE file through it —
+      // the user sees that diff — and name the others explicitly rather than
+      // half-undoing in silence, which would leave the document in a state the
+      // user never saw. Restoring them needs the banner to go multi-file.
+      const others = Object.keys(snap.files ?? {}).filter((f) => f !== active);
+      // Prefer the snapshot's own copy of the active file when it has one.
+      const activeBaseline = snap.files?.[active] ?? snap.content;
+      startReview(activeBaseline, null, currentContent, true);
+      if (others.length) {
+        // Surfaced in the chat rather than a toast: there is no shared toast
+        // store, and this belongs next to the turn it describes anyway.
+        useEditorStore.getState().addMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          content:
+            `Rewind restored **${active}**. This turn also edited ` +
+            `${others.map((f) => `\`${f}\``).join(", ")} — those are unchanged. ` +
+            `Open each one and rewind from there if you want the whole turn undone.`,
+          timestamp: new Date(),
+        });
+      }
     } catch {
       console.error("Failed to load snapshot for message", serverId);
     }
@@ -158,6 +183,36 @@ export default function ChatPanel() {
             onRewind={canRewind ? handleRewind : undefined}
           />
         ))}
+
+        {/* The agent's plan for this turn, above the tool chatter — it answers
+            "is this on track?", which the tool list does not. */}
+        {isAgentProcessing && agentTodos.length > 0 && (
+          <div className="px-4 pt-3 animate-fadeIn" style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+            <div className="w-6 h-6 flex-shrink-0" />
+            <div style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)" }}>
+              <AgentTodoList todos={agentTodos} />
+            </div>
+          </div>
+        )}
+
+        {/* Mid-run steering: the server queued what the user typed and will hand
+            it to the agent at its next tool boundary. Shown so a queued message
+            does not look dropped. */}
+        {queuedSteering.length > 0 && (
+          <div className="px-4 pt-2 animate-fadeIn" style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
+            <div className="w-6 h-6 flex-shrink-0" />
+            <div style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)" }}>
+              <div style={{ padding: "7px 10px", borderRadius: 8, background: "color-mix(in oklab, var(--accent) 8%, var(--paper))", border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))", fontSize: 11.5, color: "var(--ink-2)", lineHeight: 1.45 }}>
+                <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--ink-3)", marginBottom: 3 }}>
+                  queued · delivered at the agent&apos;s next step
+                </div>
+                {queuedSteering.map((m, i) => (
+                  <div key={i}>{m}</div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Tool progress timeline — left-aligned card, sits inside the assistant column */}
         {isAgentProcessing && toolSteps.length > 0 && (

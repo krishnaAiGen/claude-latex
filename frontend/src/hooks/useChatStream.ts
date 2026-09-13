@@ -280,7 +280,14 @@ export async function sendChatMessageSSE(
   store.clearStreamingContent();
   seedTurnBaseline();
   try {
-    await postChatRun(projectId, content, context, model, collectionRefs, store.reasoningMode, store.editMode, store.writingEffort);
+    // planMode is sent per-turn; autoAcceptEdits deliberately is NOT. That toggle
+    // lives on the review card and says "the rest of this run", so it takes
+    // effect through accept_all on the decision that follows it — sending it here
+    // would silently promote it to "never ask me", which is not what it offers.
+    await postChatRun(
+      projectId, content, context, model, collectionRefs,
+      store.reasoningMode, store.editMode, store.writingEffort, store.planMode,
+    );
   } catch (e) {
     // 402 redirects inside postChatRun; other failures surface as an error bubble.
     store.setAgentProcessing(false);
@@ -301,7 +308,10 @@ export async function decideChatSSE(
   store.setUnifiedReview(null);
   store.setAgentProcessing(true);
   try {
-    await postChatDecision(projectId, editId, decision === "accept_all" ? "accept" : decision);
+    // Forward accept_all VERBATIM. Collapsing it to "accept" here threw away the
+    // only signal that tells the server to stop suspending for the rest of the
+    // turn, so the user kept being asked after asking not to be.
+    await postChatDecision(projectId, editId, decision);
   } catch {
     /* benign — the run may have already moved on; stream events reconcile */
   }

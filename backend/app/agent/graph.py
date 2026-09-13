@@ -1,5 +1,7 @@
+import asyncio
+
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, SystemMessage
 from langgraph.graph import StateGraph, END
 
 from app.agent.attachments import format_attachment_blocks, image_content_parts
@@ -15,17 +17,60 @@ from app.agent.nodes.editor_agent import editor_agent, autonomous_gather
 from app.config import settings
 
 
+def _message_text(m) -> str:
+    """Plain text of a message. Multimodal content arrives as a list of parts;
+    `len(m.content)` on that is a part COUNT, which used to make a long image
+    message look 2 characters wide and slip past every truncation check."""
+    content = getattr(m, "content", "") or ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out = []
+        for part in content:
+            if isinstance(part, dict):
+                if part.get("type") == "text":
+                    out.append(part.get("text") or "")
+                elif part.get("type") in ("image_url", "image"):
+                    out.append("[image attachment]")
+            elif isinstance(part, str):
+                out.append(part)
+        return "\n".join(p for p in out if p)
+    return str(content)
+
+
+# Characters of verbatim conversation history carried into a prompt. ~4 chars per
+# token, so 40k chars ≈ 10k tokens — a rounding error against a 200k+ window and
+# roughly 5x what the old scheme allowed.
+#
+# It replaces a 5-message window with each message cut at 1500 chars. Since a
+# turn is one human + one AI message, five messages was TWO AND A HALF TURNS:
+# anything said three turns ago was simply gone, which is precisely the "I tell
+# it to keep the paper to six pages and it forgets by turn three" report. The
+# 1500-char cut made it worse by dropping instructions that were still inside the
+# window but buried in a long message.
+CONV_CHAR_BUDGET = 40_000
+
+# Safety rail only — the budget above is what normally binds. Stops a
+# thousand-turn thread from building a huge list just to discard it.
+CONV_MAX_MESSAGES = 80
+
+
 def _build_conv_context(
     state: dict,
-    max_messages: int = 10,
-    truncate_chars: int = 1500,
+    max_messages: int = CONV_MAX_MESSAGES,
+    char_budget: int = CONV_CHAR_BUDGET,
+    truncate_chars: int | None = None,
 ) -> str:
     """Build conversation context from summary + recent messages.
 
-    `truncate_chars` caps each message's content. Default 1500 preserves the
-    behaviour for substantive nodes (modify_latex, answer_question). Routing/
-    classifier nodes (parse_instruction) can pass a smaller value (e.g. 400)
-    since they only need the gist for follow-up resolution.
+    Messages are carried VERBATIM, newest-first, until `char_budget` is spent.
+    Nothing is cut mid-message: a message that does not fit is dropped whole and
+    reported in an elision note, so the model can tell "older turns exist and I
+    cannot see them" from "that never happened".
+
+    `truncate_chars` is accepted for the classifier call sites that still want a
+    cheap gist (parse_instruction passes 400). When set it caps each message as
+    before; leave it None for the full-fidelity path.
     """
     parts = []
     summary = state.get("conversation_summary")
@@ -34,17 +79,47 @@ def _build_conv_context(
 
     messages = state.get("messages", [])
     chat_history = [m for m in messages if hasattr(m, "type") and m.type in ("human", "ai")]
-    recent = chat_history[-(max_messages + 1):-1] if len(chat_history) > 1 else []
-    if recent:
-        msg_parts = []
-        for m in recent:
+    # Exclude the final message: it is the instruction for THIS turn, which every
+    # caller renders separately.
+    history = chat_history[:-1] if len(chat_history) > 1 else []
+
+    # Messages the count rail removes before the budget is even consulted. Counted
+    # so they land in the elision note too — a silent drop here would recreate the
+    # original bug on a long thread, just further out.
+    dropped = 0
+    if max_messages > 0 and len(history) > max_messages:
+        dropped = len(history) - max_messages
+        history = history[-max_messages:]
+
+    if history:
+        kept: list[str] = []
+        spent = 0
+        # Walk backwards so the most recent turns survive. Index-based, not
+        # `history.index(m)` — that matches by equality and would report the wrong
+        # count as soon as two messages have identical content.
+        for i in range(len(history) - 1, -1, -1):
+            m = history[i]
             role = "User" if m.type == "human" else "AI"
-            content = (
-                m.content if len(m.content) <= truncate_chars
-                else m.content[:truncate_chars] + "..."
+            text = _message_text(m)
+            if truncate_chars is not None and len(text) > truncate_chars:
+                text = text[:truncate_chars] + "..."
+            line = f"{role}: {text}"
+            # `and kept` keeps one oversized message rather than returning nothing.
+            if spent + len(line) > char_budget and kept:
+                dropped += i + 1
+                break
+            kept.append(line)
+            spent += len(line)
+        kept.reverse()
+
+        block = "Recent messages:\n" + "\n".join(kept)
+        if dropped:
+            note = (
+                f"[{dropped} earlier message(s) omitted for length"
+                + (" — see the conversation summary above]" if summary else "]")
             )
-            msg_parts.append(f"{role}: {content}")
-        parts.append("Recent messages:\n" + "\n".join(msg_parts))
+            block = f"{note}\n{block}"
+        parts.append(block)
 
     return "\n\n".join(parts) if parts else ""
 
@@ -58,6 +133,170 @@ _MIN_ANSWER_SYSTEM_PROMPT = (
     "suggest switching Depth to Medium or Max. "
     "Use $...$ for inline and $$...$$ for display math."
 )
+
+# The fabrication guard.
+#
+# This node is given ONE file — the primary .tex — and nothing else. Asked
+# "which files cite X?" on a multi-file project it used to answer anyway, and a
+# live run caught it inventing three `file:line` locations: two past the end of
+# the file and one naming a bibkey that appears in no source at all. Precise,
+# confident, wrong. A question it cannot answer must be declined, not guessed —
+# the correct reflex is to say what is not visible and (when tools are bound) to
+# go look.
+_VISIBILITY_NOTE = (
+    "WHAT YOU CAN SEE: the document below is ONE file — the project's primary "
+    ".tex. A project may contain other .tex files, .bib files and figures that "
+    "are NOT shown to you.\n"
+    "NEVER state a fact about a file you have not read. Never invent a file path, "
+    "a line number, or a citation key. If the question is about content you "
+    "cannot see, say exactly which part you cannot see rather than answering "
+    "from the shape of the question."
+)
+
+_LOOKUP_NOTE = (
+    "LOOKING THINGS UP: you have read-only tools and should use them whenever the "
+    "answer is not fully visible in the document below:\n"
+    "- grep(pattern, path_glob) — find text across the WHOLE project; returns "
+    "path:line: content. This is how you answer any 'which file / where / how "
+    "many' question. `\\cite{` and similar LaTeX patterns work as literal text.\n"
+    "- read_file(path) / read_section(path, title) — read another file, or one "
+    "section of a large one.\n"
+    "- list_project_files() — see what the project actually contains.\n"
+    "- check_references() — verify every \\cite resolves and no \\ref is broken.\n"
+    "- remember_constraint(constraints) — record STANDING rules the user just "
+    "stated (page limit, venue, style, always/never), so they survive this "
+    "conversation. Pass a LIST, one entry per rule.\n"
+    "- compile_check() — compile and get real LaTeX errors plus the PAGE COUNT. "
+    "Use it for any question about length or whether the document builds.\n"
+    "- read_pdf(pages, question) — LOOK at the compiled pages. Use it for any "
+    "question about how the document APPEARS: whether a figure fits, how a table "
+    "came out, what page something falls on, whether citations print as [?]. "
+    "Compile first; it reads the PDF that compile produced.\n"
+    "Prefer grep over reading whole files. You CANNOT edit anything this turn — "
+    "if the user wants a change made, say so and stop."
+)
+
+
+def _answer_lookup_tools() -> list:
+    """The read-only toolset for the answer path.
+
+    Strictly a subset of the editor's tools and deliberately excludes every
+    mutating one — a question must never edit. `compile_check` is included
+    despite costing real seconds because "is this under six pages?" and "does it
+    build?" are core questions for this product and nothing else can answer
+    them; it carries its own per-turn cap.
+    """
+    from app.agent.tools import approval
+
+    return [
+        approval.grep,
+        approval.list_project_files,
+        approval.read_file,
+        approval.read_section,
+        approval.check_references,
+        approval.compile_check,
+        # "Is this under six pages?" and "does the figure fit?" are the same kind
+        # of question — neither is answerable from the source.
+        approval.read_pdf,
+        # A standing rule stated during a question ("by the way, keep it to six
+        # pages") must still be recorded — otherwise whether the constraint
+        # sticks depends on how the turn happened to be routed.
+        approval.remember_constraint,
+    ]
+
+
+async def _answer_with_lookup(
+    state: AgentState, model: str, system_prompt: str, human_msg, tools: list
+) -> dict:
+    """Answer via a read-only ReAct loop, so the model can look up what the
+    prompt's single file does not contain.
+
+    Nested inside this node rather than routed to `editor_agent` on purpose: that
+    node binds the mutating tools and carries the whole approval machinery, none
+    of which a question needs. Streaming still reaches the client because
+    `ws._is_user_facing` matches the OUTER checkpoint-namespace segment, which is
+    `answer_question` here.
+    """
+    from langchain_core.messages import AIMessage
+    from langgraph.prebuilt import create_react_agent
+
+    from app.agent import turn_metrics
+    from app.agent.nodes.modify_latex import _build_llm
+    from app.agent.tools import approval
+    from app.services.prompt_cache import cache_stats, cacheable_system
+    from app.services.usage_tracker import track_llm_response
+
+    project_id = state.get("project_id") or ""
+    # Read-only tools still need owner/project bound; there is no paraphrase or
+    # active-file mutation concern on this path.
+    approval.set_run_context(
+        state.get("user_id") or "", project_id,
+        state.get("active_file_path") or "main.tex",
+    )
+
+    from app.services.openrouter_extras import resolve_reasoning
+
+    llm = _build_llm(model, reasoning=resolve_reasoning(state.get("reasoning"), decide=True))
+    react = create_react_agent(
+        llm, tools=tools,
+        prompt=SystemMessage(content=cacheable_system(system_prompt, model)),
+    )
+
+    try:
+        result = await react.ainvoke({"messages": [human_msg]}, config={"recursion_limit": 25})
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        print(f"[ANSWER] lookup loop failed: {e} — falling back to a tool-free answer")
+        # Degrade to the plain path rather than failing the turn: re-enter with
+        # min semantics so the caller gets an answer from the document it has.
+        return await answer_question({**state, "effort": "min"})
+
+    messages = result.get("messages", [])
+    for m in messages:
+        if isinstance(m, AIMessage):
+            try:
+                await track_llm_response("writing", "answer_question", model, m)
+            except Exception:
+                pass
+            usage = getattr(m, "usage_metadata", None) or {}
+            cs = cache_stats(m)
+            turn_metrics.llm_call(
+                project_id,
+                tokens_in=int(usage.get("input_tokens") or 0),
+                tokens_out=int(usage.get("output_tokens") or 0),
+                cache_read=cs["cache_read"], cache_write=cs["cache_write"],
+            )
+        for tc in (getattr(m, "tool_calls", None) or []):
+            if tc.get("name"):
+                turn_metrics.tool_call(project_id, tc["name"])
+
+    answer = ""
+    for m in reversed(messages):
+        if isinstance(m, AIMessage) and (m.content or "").strip():
+            answer = str(m.content)
+            break
+    if not answer:
+        answer = "I could not determine an answer from the project."
+
+    print(f"[ANSWER] lookup loop: {len(messages)} messages")
+    answer = await _maybe_paraphrase(state, answer, model)
+    return {"response_message": answer, "messages": [AIMessage(content=answer)]}
+
+
+async def _maybe_paraphrase(state: AgentState, answer: str, model: str) -> str:
+    """Mode 2 second pass, shared by both answer paths."""
+    pp = state.get("paraphrase") or {}
+    if not (pp.get("enabled") and isinstance(answer, str) and answer.strip()):
+        return answer
+    from app.agent.nodes.paraphrase import paraphrase_text
+
+    print(f"[ANSWER] Mode 2 paraphrase second pass (model={model})")
+    try:
+        return await paraphrase_text(answer, None, pp.get("params") or {}, model)
+    except Exception as e:
+        print(f"[ANSWER] paraphrase second pass skipped: {e}")
+        return answer
 
 
 async def answer_question(state: AgentState) -> dict:
@@ -79,7 +318,7 @@ async def answer_question(state: AgentState) -> dict:
         **llm_kwargs,
     )
     # Build conversation context from summary + recent full messages
-    conv_ctx = _build_conv_context(state, max_messages=5)
+    conv_ctx = _build_conv_context(state)
     if conv_ctx:
         conv_ctx += "\n\n"
 
@@ -90,7 +329,8 @@ async def answer_question(state: AgentState) -> dict:
     # Min effort = plain chat: same node, but the prompt drops the LaTeX-expert
     # framing and tells the model it has no tools this turn. The selection-focused
     # variant below still wins when the user highlighted a passage.
-    if (state.get("effort") or "").lower() == "min":
+    is_min = (state.get("effort") or "").lower() == "min"
+    if is_min:
         system_prompt = _MIN_ANSWER_SYSTEM_PROMPT
     else:
         system_prompt = (
@@ -148,6 +388,18 @@ async def answer_question(state: AgentState) -> dict:
     else:
         human_msg = HumanMessage(content=user_text)
 
+    # Visibility honesty goes in for EVERY variant including min: the node only
+    # ever receives the primary .tex, and guessing about the rest is the failure
+    # we are closing. The lookup note is added only when tools are actually bound.
+    system_prompt = f"{system_prompt}\n\n{_VISIBILITY_NOTE}"
+
+    # Read-only lookup tools, so the honest answer is also a useful one. Min
+    # effort stays deliberately tool-free — that is the documented contract for
+    # the tier and the client's helper text says so.
+    lookup_tools = [] if is_min else _answer_lookup_tools()
+    if lookup_tools:
+        system_prompt = f"{system_prompt}\n\n{_LOOKUP_NOTE}"
+
     # Writing-mode skill (precedence-wrapped server-side) — appended so it shapes
     # Q&A style/content too. None → unchanged behaviour.
     _skill = state.get("active_skill_prompt")
@@ -158,6 +410,9 @@ async def answer_question(state: AgentState) -> dict:
         SystemMessage(content=system_prompt),
         human_msg,
     ]
+
+    if lookup_tools:
+        return await _answer_with_lookup(state, model, system_prompt, human_msg, lookup_tools)
 
     # stream_with_tracking accumulates chunks and writes a TokenUsage row in
     # finally — so a CancelledError (client clicked Stop / disconnected) still
@@ -184,18 +439,24 @@ async def answer_question(state: AgentState) -> dict:
     usage = getattr(response, "usage_metadata", None) or {}
     print(f"[ANSWER] Tokens: in={usage.get('input_tokens', '?')} out={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}")
 
-    answer = response.content
+    # Instrumented so the METRICS line reflects the answer path too. It used to
+    # report llm_calls=0 for a turn that made real calls, which made this route
+    # look free in the cost table.
+    from app.agent import turn_metrics
+    from app.services.prompt_cache import cache_stats
+
+    _cs = cache_stats(response)
+    turn_metrics.llm_call(
+        state.get("project_id") or "",
+        tokens_in=int(usage.get("input_tokens") or 0),
+        tokens_out=int(usage.get("output_tokens") or 0),
+        cache_read=_cs["cache_read"], cache_write=_cs["cache_write"],
+    )
+
     # Mode 2: when the AI Paraphraser toggle is on, run the generated prose through
     # the paraphraser as a precise second pass. `agent_response` on the client
     # replaces the streamed draft with this final message. Disabled → bypassed.
-    pp = state.get("paraphrase") or {}
-    if pp.get("enabled") and isinstance(answer, str) and answer.strip():
-        from app.agent.nodes.paraphrase import paraphrase_text
-        print(f"[ANSWER] Mode 2 paraphrase second pass (model={model})")
-        try:
-            answer = await paraphrase_text(answer, None, pp.get("params") or {}, model)
-        except Exception as e:
-            print(f"[ANSWER] paraphrase second pass skipped: {e}")
+    answer = await _maybe_paraphrase(state, response.content, model)
 
     return {
         "response_message": answer,
@@ -236,13 +497,141 @@ async def handle_clarification(state: AgentState) -> dict:
     }
 
 
+# Instructions that begin with one of these are unambiguously edit requests, and
+# on the unified path the classifier's answer changes nothing about where they go.
+#
+# The gate is deliberately ASYMMETRIC: a match skips ahead to editor_agent, and
+# nothing here can ever skip to answer_question. Misrouting a question to
+# editor_agent is harmless — its prompt says to answer in prose when no file
+# change is needed — whereas misrouting an edit to the tool-free answer node
+# produces "I can't edit your document", which is a real failure. So the cheap
+# heuristic is only ever allowed to choose the more capable path.
+_EDIT_IMPERATIVES = (
+    "add", "append", "insert", "write", "draft", "create", "make",
+    "fix", "correct", "repair", "change", "update", "edit", "modify",
+    "rewrite", "revise", "reword", "rephrase", "paraphrase",
+    "remove", "delete", "drop", "strip", "cut",
+    "expand", "extend", "elaborate", "shorten", "condense", "trim", "tighten",
+    "cite", "reference", "link",
+    "replace", "swap", "move", "merge", "split", "reorder", "restructure",
+    "format", "reformat", "indent", "align", "renumber",
+    "translate", "convert", "turn",
+    "polish", "proofread", "improve", "clean",
+)
+
+# Instructions that need to LOOK at the project rather than change it. They earn
+# the bypass for the same reason edits do: the classifier's verdict does not
+# change where they should go, and it labels them "question", which routes them
+# to a node that cannot search.
+#
+# A live run caught the cost of getting this wrong: "Search the project and
+# report every file and line that contains a \cite command" was classified as a
+# question, sent to the tool-free answer node, and answered with three invented
+# file:line locations. The tools to answer it correctly were one grep away on
+# the other route.
+_LOOKUP_IMPERATIVES = (
+    "search", "find", "locate", "grep", "look",
+    "list", "show", "count", "report",
+    "check", "verify", "validate", "confirm", "audit", "inspect", "review",
+    "compile", "build",
+    # Recording a standing rule. Neither editing nor inspecting, but it needs
+    # the editor loop because that is where remember_constraint is bound — a
+    # live probe sent "Remember for this whole project: ..." and it fell through
+    # to the classifier, landed on the answer node, and was silently forgotten.
+    "remember", "note", "keep",
+)
+
+# Multi-word openings that read as instructions to inspect the project. Matched
+# on the first two words, because the leading verb alone ("make sure", "tell me")
+# is either ambiguous or matches nothing.
+_LOOKUP_PHRASES = (
+    "make sure", "tell me", "work out", "figure out", "point out",
+)
+
+
+def _first_words(text: str, n: int = 2) -> list[str]:
+    return [w.strip("`\"'*,.:;!") for w in text.split()[:n]]
+
+
+def _looks_like_edit(instruction: str) -> bool:
+    """Whether the instruction opens with an edit imperative.
+
+    First word only, and only when it is not itself hedged into a question
+    ("can you add", "should I remove" still go to the classifier — they may be
+    asking rather than instructing, and the classifier is better at that).
+    """
+    text = (instruction or "").strip().lower()
+    if not text or text.endswith("?"):
+        return False
+    words = _first_words(text)
+    if not words:
+        return False
+    first = words[0]
+    # "please add ..." is an instruction; skip the politeness prefix.
+    if first == "please" and len(words) > 1:
+        first = words[1]
+    return first in _EDIT_IMPERATIVES
+
+
+def _looks_like_lookup(instruction: str) -> bool:
+    """Whether the instruction asks for the project to be INSPECTED.
+
+    Same hedging rule as `_looks_like_edit`: a trailing question mark or a modal
+    opener defers to the classifier.
+    """
+    text = (instruction or "").strip().lower()
+    if not text or text.endswith("?"):
+        return False
+    words = _first_words(text)
+    if not words:
+        return False
+    first = words[0]
+    if first == "please" and len(words) > 1:
+        words = words[1:]
+        first = words[0]
+    if first in _LOOKUP_IMPERATIVES:
+        return True
+    return " ".join(words[:2]) in _LOOKUP_PHRASES
+
+
 def route_after_analyze(state: AgentState) -> str:
-    """Min effort = pure chat: skip the classifier LLM call and every tool-bound
-    route, going straight to the tool-free answer node. Collection refs, tool
-    shortcuts, and edit intents are ignored at min by design — the helper text in
-    the client says so. All other efforts take the pre-existing classifier path."""
+    """Route straight out of analyze when classification cannot change the answer.
+
+    Min effort = chat plus LaTeX editing, with NO literature tools: it goes
+    straight to editor_agent, which binds the file tools but no paper search,
+    no collection and no deep_read (see editor_agent's `minimal` branch). The
+    classifier is skipped either way — the loop answers questions in prose and
+    edits when asked, so the classification cannot change the destination.
+    Autonomous skips its gather node too: gathering IS searching. A /research/...
+    reference cannot resolve at this depth and the prompt says so rather than
+    inventing what the collection held.
+
+    On the unified path, three cases reach editor_agent regardless of what the
+    classifier says, so paying for that LLM call is pure latency:
+      * a /research/... collection reference (route_after_parse line 1),
+      * an @tool shortcut (same),
+      * an instruction opening with an edit imperative (see _looks_like_edit).
+    Everything else — questions, ambiguous phrasing, anything hedged — still goes
+    through the classifier, which is genuinely better at those.
+    """
     if (state.get("effort") or "").lower() == "min":
-        return "answer_question"
+        # Legacy (unified_agent off) has no single loop that both answers and
+        # edits, so min stays pure chat there.
+        return "editor_agent" if settings.unified_agent else "answer_question"
+
+    if settings.unified_agent:
+        instruction = state.get("user_instruction", "")
+        explicit = bool(state.get("collection_refs") or state.get("tool_shortcut"))
+        # PLAN MODE always needs the read-only toolset, whatever the phrasing —
+        # the classifier's verdict cannot change where it goes, so skip it.
+        if state.get("plan_mode"):
+            return "editor_agent"
+        if explicit or _looks_like_edit(instruction) or _looks_like_lookup(instruction):
+            # Autonomous mode still needs its one-shot gather first.
+            if state.get("edit_mode") == "autonomous":
+                return "autonomous_gather"
+            return "editor_agent"
+
     return "parse_instruction"
 
 
@@ -379,6 +768,9 @@ def build_graph() -> StateGraph:
         {
             "parse_instruction": "parse_instruction",
             "answer_question": "answer_question",
+            # Classifier bypass for unambiguous edit intents (unified path only).
+            "editor_agent": "editor_agent",
+            "autonomous_gather": "autonomous_gather",
         },
     )
 

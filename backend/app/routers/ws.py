@@ -176,6 +176,7 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
     # file spans the run AND every accept/reject resume — both transports (WS + SSE)
     # and both new-turn and resume route through _drive_run. Set the ContextVar +
     # point paper_search's tool logger at it so node + tool events land in one file.
+    from app.agent import turn_metrics
     from app.agent.session_logger import SessionLogger, session_log_ctx
     from app.services.paper_search import set_tool_logger
     slog = SessionLogger("editor", project_id or "unknown")
@@ -185,8 +186,12 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
     if _resume:
         _rv = getattr(stream_input, "resume", None) or {}
         slog.decision(_rv.get("decision", "?"), _rv.get("edit_id"))
+        turn_metrics.decision(project_id, _rv.get("decision", ""))
     elif isinstance(stream_input, dict):
         slog.turn_start("TURN", model=stream_input.get("model") or "", query=stream_input.get("user_instruction", ""))
+        # New instruction → new turn. A resume continues the turn already running,
+        # so its counters must NOT be reset here.
+        turn_metrics.start(project_id)
     _completed = False
     try:
         while True:
@@ -208,12 +213,21 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
             print(f"[DRIVE] stream={_t1 - _t0:.2f}s aget_state={_t2 - _t1:.2f}s interrupt={bool(interrupts)}")
             if interrupts:
                 payload = getattr(interrupts[0], "value", None) or {}
+                # Time-to-first-review-card is the latency the user actually feels
+                # (only the first is recorded; see turn_metrics.review_card).
+                turn_metrics.review_card(project_id)
                 if auto_accept:
                     await broadcast_to_project(project_id, {
                         "type": "edit_applied", "edit_id": payload.get("edit_id"),
                         "file_path": payload.get("file_path"), "auto": True,
                     })
                     slog.decision("accept", payload.get("edit_id"))
+                    # Count it here too: the auto path resumes INSIDE this loop
+                    # and never re-enters _drive_run with a Command, so the
+                    # decision() call at the top never fires. Without this an
+                    # autonomous turn reports accepts=0 while applying edits,
+                    # which makes node_runs == 1 + decisions look violated.
+                    turn_metrics.decision(project_id, "accept")
                     stream_input = Command(resume={"decision": "accept", "edit_id": payload.get("edit_id")})
                     continue
                 return payload, None
@@ -221,7 +235,14 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
             return None, (dict(snap.values) if snap else {})
     finally:
         if _completed:
-            slog.turn_end()
+            # Read the counters, emit, THEN end the turn. clear_resolved (in the
+            # node) deliberately leaves them alone so they survive to this point.
+            _m = turn_metrics.get(project_id)
+            _summary = _m.summary() if _m else ""
+            slog.turn_end(_summary)
+            if _summary:
+                print(f"[METRICS] project={project_id} {_summary}")
+            turn_metrics.clear(project_id)
         slog.close()
 
 
@@ -262,10 +283,15 @@ async def _finalize_unified(ws: WebSocket, graph, project_id: str, user_id: str,
             snap = await graph.aget_state(config)
             if snap and snap.values:
                 res = await summarize_memory(dict(snap.values))
-                if res.get("conversation_summary"):
+                # Persist WHATEVER the node returned. Below the summarize trigger it
+                # returns only the incremented {"turn_count": n} — gating this write on
+                # `conversation_summary` meant that increment was never written back, so
+                # turn_count sat at 0 forever, the trigger never fired, and the rolling
+                # summary was dead code. See test_memory_summary.py.
+                if res:
                     await graph.aupdate_state(config, res)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[MEMORY] Background summarization failed: {e}")
 
     asyncio.create_task(_bg_summarize())
 
@@ -705,6 +731,10 @@ async def websocket_endpoint(
                 # the user sees, regardless of Yjs sync state. Empty/missing
                 # falls back to the server Y.Doc / S3 (legacy clients).
                 req_content = data.get("content") or None
+                # Hard compile: discard the build cache and redownload from S3
+                # first. The client asks for this explicitly ("Recompile from
+                # scratch"); absent/false is the normal incremental build.
+                req_clean = bool(data.get("clean"))
                 # Import lazily to avoid a circular import (compile.py imports
                 # from collab_session, which is fine; but compile.py also wants
                 # broadcast_to_project from this module).
@@ -717,6 +747,7 @@ async def websocket_endpoint(
                         triggered_by_name=user_name,
                         file_path=req_file_path,
                         client_content=req_content,
+                        clean=req_clean,
                     )
                 )
                 continue
@@ -998,9 +1029,22 @@ async def websocket_endpoint(
             # model streams — an inline await here starved compiles for the
             # duration of every AI run. One run at a time per connection.
             if agent_task is not None and not agent_task.done():
+                # STEERING: a message typed mid-run is QUEUED, not refused. The
+                # loop drains it at its next tool boundary (see
+                # compaction.make_pre_model_hook), which is the only safe point
+                # to change course — mid-tool would mean interrupting a pending
+                # approval or a compile. Refusing here was the "no mid-run
+                # steering" gap: the only way to redirect a turn was Stop and
+                # retype, and a live run showed a caller waiting forever on a
+                # response the server had already refused.
+                from app.agent.tools import steering as _steering
+
+                _queued, _reply = _steering.queue(project_id, data.get("content", ""))
                 await ws.send_text(json.dumps({
-                    "type": "error", "code": "agent_busy",
-                    "message": "The AI is still working on your previous request — wait or press Stop.",
+                    "type": "steering_queued" if _queued else "error",
+                    "code": None if _queued else "agent_busy",
+                    "message": _reply,
+                    "pending": _steering.pending(project_id),
                 }))
                 continue
 
@@ -1108,6 +1152,15 @@ async def websocket_endpoint(
                 )
                 print(f"[DOC] Loaded {primary_path} ({len(latex_content)} chars)")
 
+                # Autonomous mode is no-human-in-the-loop: it implies auto-apply.
+                # `auto_accept` remains as an explicit override for a manual-mode
+                # caller that wants the same thing. Plan mode can never auto-apply
+                # because it binds no mutating tool at all.
+                _edit_mode = data.get("edit_mode") or "manual"
+                _auto_apply = (
+                    bool(data.get("auto_accept")) or _edit_mode == "autonomous"
+                ) and not bool(data.get("plan_mode"))
+
                 # Broadcast ai_thinking to all project members
                 await broadcast_to_project(project_id, {
                     "type": "ai_thinking",
@@ -1162,8 +1215,10 @@ async def websocket_endpoint(
                     "project_id": project_id,
                     "model": model,
                     # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
-                    "edit_mode": data.get("edit_mode") or "manual",
-                    # Depth: "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound).
+                    "edit_mode": _edit_mode,
+                    "plan_mode": bool(data.get("plan_mode")),
+                    # Depth: "min" (chat + editing, no literature tools) | "medium"
+                    # (abstracts) | "max" (deep_read bound).
                     "effort": data.get("effort") or "medium",
                     "reasoning": data.get("reasoning") or "hybrid",
                     "attachments": prepared_attachments,
@@ -1175,6 +1230,7 @@ async def websocket_endpoint(
                     "classification": None,
                     "skeleton": None,
                     "ref_map_summary": None,
+                    "ref_health": None,
                     "modified_latex": None,
                     "raw_patches": None,
                     "diff": None,
@@ -1235,10 +1291,22 @@ async def websocket_endpoint(
                     try:
                         suspended, final_state = await _drive_run(
                             ws, graph, initial_state, config, project_id,
-                            # Autonomous mode batches edits but still proposes them via the normal
-                            # edit_file → Accept card (one/two cards instead of five) — so it is NOT
-                            # auto-accepted; only the explicit auto_accept flag forces no-review.
-                            auto_accept=bool(data.get("auto_accept")),
+                            # AUTONOMOUS = no human in the loop. The mode used to batch
+                            # edits but still raise an Accept card for each, which made it
+                            # "fewer approvals" rather than autonomous. It now implies
+                            # auto-accept: every proposal is applied as it is produced.
+                            #
+                            # What replaces human review:
+                            #   * the Sprint 1 verification loop — every accepted edit
+                            #     returns its citation/reference diagnostics, and the
+                            #     prompt requires check_references / compile_check before
+                            #     the agent may report success;
+                            #   * the rewind snapshot — `edit_applied` (broadcast on the
+                            #     auto path too) marks the turn, so agent_response still
+                            #     saves an undo point to before the turn;
+                            #   * the per-turn caps — 4 compiles, image_gen_max_per_turn
+                            #     renders — so an unsupervised loop cannot run away on cost.
+                            auto_accept=_auto_apply,
                         )
                     except WebSocketDisconnect:
                         await void_reservation(reservation_id)
@@ -1266,7 +1334,7 @@ async def websocket_endpoint(
                             "reservation_id": None,
                             "edit_id": suspended.get("edit_id"),
                             "file_path": suspended.get("file_path"),
-                            "auto_accept": bool(data.get("auto_accept")),
+                            "auto_accept": _auto_apply,
                         }
                         await _send_edit_review(ws, suspended)
                         return
@@ -1468,10 +1536,13 @@ async def websocket_endpoint(
                             if state_snapshot and state_snapshot.values:
                                 current_state = dict(state_snapshot.values)
                                 result = await summarize_memory(current_state)
-                                if result.get("conversation_summary"):
-                                    # Update the checkpointed state with the new summary
+                                # Persist whatever came back — below the trigger that is
+                                # just the incremented turn_count, and dropping it is what
+                                # kept the counter pinned at 0 (see _finalize_unified).
+                                if result:
                                     await graph.aupdate_state(config, result)
-                                    print(f"[MEMORY] Background summary saved")
+                                    if result.get("conversation_summary"):
+                                        print(f"[MEMORY] Background summary saved")
                         except Exception as e:
                             print(f"[MEMORY] Background summarization failed: {e}")
                     asyncio.create_task(_bg_summarize())

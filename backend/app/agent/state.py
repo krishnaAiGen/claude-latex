@@ -15,17 +15,26 @@ class AgentState(TypedDict):
     project_id: str
     model: str | None
     edit_mode: str | None       # "manual" (vanilla ReAct, per-edit accept) | "autonomous" (ReWOO, auto-apply)
-    # Depth tier, mirroring research mode: "min" (pure chat — no tools, routed
-    # straight to answer_question) | "medium" (abstracts only) | "max" (deep_read
-    # bound — retrieval INSIDE paper PDFs). Every deep read costs seconds, so
-    # depth is chosen rather than inferred. None → medium.
+    # PLAN MODE: investigate and propose, change nothing. Enforced by binding no
+    # mutating tool, not by prompt instruction. Ignored in autonomous mode (the
+    # two are contradictory). None/False → normal editing.
+    plan_mode: bool | None
+    # Depth tier. In WRITING mode: "min" (chat + LaTeX editing, routed straight to
+    # editor_agent with NO literature tool bound) | "medium" (abstracts only) |
+    # "max" (deep_read bound — retrieval INSIDE paper PDFs). Research mode's "min"
+    # is stricter still: pure chat, no loop at all. Every deep read costs seconds,
+    # so depth is chosen rather than inferred. None → medium.
     effort: str | None
     reasoning: str | None        # 3-state reasoning control: "on" | "off" | "hybrid" (default hybrid)
 
     # Stage 1 classification result
     classification: dict | None  # {actions, confidence, clarification}
     skeleton: str | None         # document structure summary
-    ref_map_summary: str | None  # reference dependency summary
+    ref_map_summary: str | None  # reference dependency summary (verbose; classifier)
+    # Compact issues-first cross-reference report (cite keys in use, dangling
+    # \ref, unreferenced \label) built by analyze_latex and injected into the
+    # editing loop's prompt. None → omitted, prior behaviour.
+    ref_health: str | None
 
     # Comment-targeted context
     comment_line: int | None

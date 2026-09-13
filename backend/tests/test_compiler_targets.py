@@ -67,16 +67,20 @@ class TestResolveCompileTarget:
 
 @pytest.fixture
 def fake_pdflatex(monkeypatch):
-    """Replace _run_pdflatex with a recorder that 'produces' a flat PDF the
-    way latexmk -outdir does, and can emit a Rerun log on the first call."""
+    """Replace _run_pdflatex with a recorder that 'produces' the PDF where the
+    real one does — NEXT TO THE SOURCE, since latexmk runs in the target's own
+    directory — and can emit a Rerun log on the first call."""
     calls = []
-    state = {"logs": ["ok"]}
+    state = {"logs": ["ok"], "flat": False}
 
     async def _fake(work_dir, tex_file=None):
         calls.append(tex_file)
         if tex_file:
-            stem = os.path.splitext(os.path.basename(tex_file))[0]
-            with open(os.path.join(work_dir, stem + ".pdf"), "wb") as f:
+            stem = os.path.splitext(tex_file)[0]
+            # `flat` reproduces the OLD layout, for the back-compat test below.
+            if state["flat"]:
+                stem = os.path.join(work_dir, os.path.basename(stem))
+            with open(stem + ".pdf", "wb") as f:
                 f.write(b"%PDF-fake")
         log = state["logs"].pop(0) if state["logs"] else "ok"
         return 0, log
@@ -126,3 +130,115 @@ class TestCompileLatex:
         result = await compile_latex(OWNER, PROJECT, None)
         assert not result.success
         assert any("No .tex file" in e.message for e in result.errors)
+
+    async def test_legacy_flat_output_is_still_picked_up(self, seeded_project, fake_pdflatex):
+        """A compile that produced the OLD flat layout must still be served."""
+        seeded_project["s3"].seed(project_key("chapters/intro.tex"), "\\begin{document}i")
+        fake_pdflatex["state"]["flat"] = True
+
+        result = await compile_latex(OWNER, PROJECT, None, file_path="chapters/intro.tex")
+
+        assert result.success
+        cache = os.path.join(str(seeded_project["storage"]), "cache", OWNER, PROJECT)
+        assert os.path.exists(os.path.join(cache, "chapters", "intro.pdf"))
+
+
+class TestHardCompile:
+    """`clean=True` exists for the failure that recompiling cannot fix: the
+    staleness lives in the cache, not the source. Wiping the directory (manifest
+    included) is what forces the next sync to be a full download rather than a
+    diff against bookkeeping that may itself be the thing that is wrong.
+    """
+
+    async def test_clean_discards_stale_cache_artifacts(self, seeded_project, fake_pdflatex):
+        cache = os.path.join(str(seeded_project["storage"]), "cache", OWNER, PROJECT)
+        await compile_latex(OWNER, PROJECT, None, file_path="main.tex")
+        # Junk that a wedged incremental build would keep believing in.
+        _write(cache, "main.fdb_latexmk", "stale bookkeeping")
+        _write(cache, "main.bbl", "stale bibliography")
+        _write(cache, "ghost.tex", "a file no longer in S3")
+
+        await compile_latex(OWNER, PROJECT, None, file_path="main.tex", clean=True)
+
+        assert not os.path.exists(os.path.join(cache, "main.fdb_latexmk"))
+        assert not os.path.exists(os.path.join(cache, "main.bbl"))
+        assert not os.path.exists(os.path.join(cache, "ghost.tex"))
+        # ...and the real project came back from S3.
+        assert os.path.exists(os.path.join(cache, "main.tex"))
+
+    async def test_clean_still_produces_the_pdf(self, seeded_project, fake_pdflatex):
+        result = await compile_latex(OWNER, PROJECT, None, file_path="main.tex", clean=True)
+        assert result.success
+        assert result.tex_rel_path == "main.tex"
+
+    async def test_the_default_keeps_the_cache(self, seeded_project, fake_pdflatex):
+        """The incremental path must stay incremental — a hard compile on every
+        build would mean a full S3 download every time."""
+        cache = os.path.join(str(seeded_project["storage"]), "cache", OWNER, PROJECT)
+        await compile_latex(OWNER, PROJECT, None, file_path="main.tex")
+        _write(cache, "main.fdb_latexmk", "bookkeeping")
+
+        await compile_latex(OWNER, PROJECT, None, file_path="main.tex")
+
+        assert os.path.exists(os.path.join(cache, "main.fdb_latexmk"))
+
+
+class TestRunDirectory:
+    """The .tex's own directory is the resolution base for \\bibliography,
+    \\includegraphics and \\input — compiling a subfolder document from the
+    project root reported every citation undefined and every figure missing,
+    with the files sitting right next to the .tex.
+    """
+
+    @pytest.fixture
+    def spawned(self, monkeypatch):
+        captured = {}
+
+        class _Proc:
+            returncode = 0
+
+            async def communicate(self):
+                return b"ok", b""
+
+        async def _fake_exec(*argv, **kwargs):
+            captured["argv"] = argv
+            captured["cwd"] = kwargs.get("cwd")
+            captured["env"] = kwargs.get("env")
+            return _Proc()
+
+        monkeypatch.setattr(compiler.asyncio, "create_subprocess_exec", _fake_exec)
+        monkeypatch.setattr(compiler.shutil, "which", lambda name: f"/usr/bin/{name}")
+        return captured
+
+    async def test_runs_in_the_tex_files_own_directory(self, spawned, tmp_path):
+        tex = _write(tmp_path, "ICC v2/paper.tex", "\\begin{document}x")
+
+        await compiler._run_pdflatex(str(tmp_path), tex)
+
+        assert spawned["cwd"] == os.path.join(str(tmp_path), "ICC v2")
+        assert f"-outdir={os.path.join(str(tmp_path), 'ICC v2')}" in spawned["argv"]
+        # The target is passed as a bare basename, resolved against that cwd.
+        assert spawned["argv"][-1] == "paper.tex"
+
+    async def test_project_root_stays_on_the_search_path(self, spawned, tmp_path):
+        """A subdir document referencing a shared root-level figures/ or .bib
+        resolved under the old root-cwd behaviour and must keep working."""
+        tex = _write(tmp_path, "ICC v2/paper.tex", "\\begin{document}x")
+
+        await compiler._run_pdflatex(str(tmp_path), tex)
+
+        env = spawned["env"]
+        for var in ("TEXINPUTS", "BIBINPUTS", "BSTINPUTS"):
+            assert str(tmp_path) in env[var], var
+            # Trailing separator = "and the built-in defaults here". Without it
+            # the run loses every system .sty/.bst.
+            assert env[var].endswith(os.pathsep), var
+
+    async def test_root_level_target_is_unchanged(self, spawned, tmp_path):
+        """No subdirectory, no behaviour change — and no env override at all."""
+        tex = _write(tmp_path, "main.tex", "\\begin{document}x")
+
+        await compiler._run_pdflatex(str(tmp_path), tex)
+
+        assert spawned["cwd"] == str(tmp_path)
+        assert spawned["env"] is None

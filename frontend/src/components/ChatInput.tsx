@@ -96,7 +96,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
   const [skillNotice, setSkillNotice] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode, writingEffort, setWritingEffort,
+  const { selectedText, selectionRange, isAgentProcessing, setSelectedText, currentProjectId, reasoningMode, setReasoningMode, editMode, setEditMode, planMode, setPlanMode, writingEffort, setWritingEffort,
     activeSkill, applyActiveSkill, refreshActiveSkill, skillError, setSkillError } =
     useEditorStore();
 
@@ -1151,10 +1151,33 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
             >
               <ConfigSection label="Edit mode">
                 <Segmented
-                  options={[{ v: "manual", label: "Manual" }, { v: "autonomous", label: "Autonomous", badge: "beta" }]}
-                  value={editMode}
-                  onChange={(v) => setEditMode(v as "manual" | "autonomous")}
+                  options={[
+                    { v: "manual", label: "Manual" },
+                    { v: "plan", label: "Plan" },
+                    { v: "autonomous", label: "Auto", badge: "beta" },
+                  ]}
+                  value={planMode ? "plan" : editMode}
+                  onChange={(v) => {
+                    // One control for three mutually exclusive behaviours, because
+                    // they ARE mutually exclusive: plan mode binds no edit tool,
+                    // autonomous applies without asking, manual asks each time.
+                    // Two independent toggles would let the user express
+                    // "plan + autonomous", which the server has to silently
+                    // resolve — better not to offer it.
+                    if (v === "plan") setPlanMode(true);
+                    else {
+                      setPlanMode(false);
+                      setEditMode(v as "manual" | "autonomous");
+                    }
+                  }}
                 />
+                <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, lineHeight: 1.4 }}>
+                  {planMode
+                    ? "Investigates and proposes a plan. Changes nothing — no edit tools are given to the AI."
+                    : editMode === "autonomous"
+                      ? "Applies its edits with NO review step. Faster, but nothing pauses for you — use Rewind on the message to undo the whole turn."
+                      : "Proposes each edit and waits for you to Accept or Reject it."}
+                </div>
               </ConfigSection>
               <ConfigSection label="Reasoning">
                 <Segmented
@@ -1173,7 +1196,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
                   {writingEffort === "max"
                     ? "Reads inside your papers' PDFs — real method, results and numbers. Slower on first read of each paper."
                     : writingEffort === "min"
-                      ? "Plain chat — answers from the model's own knowledge. No edits, no paper search, no document tools."
+                      ? "Chat and LaTeX editing only. No paper search and no collection — it can cite only keys already in your .bib."
                       : "Cites from abstracts (default). Switch to Max when you need method or results detail."}
                 </div>
               </ConfigSection>

@@ -88,3 +88,73 @@ def reference_map_summary(refs: dict[str, RefEntry]) -> str:
             lines.append(f"  {label}: {loc} (unreferenced)")
 
     return "\n".join(lines)
+
+
+# ── Compact, issues-first view (what the editing agent actually needs) ────────
+# `reference_map_summary` above enumerates every label × every reference site,
+# which is fine for a classifier but token-heavy for the editing loop and buries
+# the actionable part. This one leads with what is BROKEN and caps every list, so
+# it stays a handful of lines on a thesis-sized document.
+
+_MAX_LISTED = 12
+
+
+def _fmt_list(items: list[str]) -> str:
+    if len(items) <= _MAX_LISTED:
+        return ", ".join(items)
+    head = ", ".join(items[:_MAX_LISTED])
+    return f"{head}, … (+{len(items) - _MAX_LISTED} more)"
+
+
+def cite_keys(refs: dict[str, RefEntry]) -> list[str]:
+    """Every bibkey the document cites, in first-seen order."""
+    return [label[len("cite:"):] for label in refs if label.startswith("cite:")]
+
+
+def dangling_refs(refs: dict[str, RefEntry]) -> list[tuple[str, int | None]]:
+    """`\\ref{x}` with no `\\label{x}` anywhere — renders as ?? in the PDF.
+    Returns (label, first referencing line)."""
+    out: list[tuple[str, int | None]] = []
+    for label, e in refs.items():
+        if label.startswith("cite:") or e.defined_at is not None or not e.referenced_at:
+            continue
+        out.append((label, e.referenced_at[0].get("line")))
+    return out
+
+
+def unreferenced_labels(refs: dict[str, RefEntry]) -> list[str]:
+    """`\\label{x}` nothing points at. Not an error — often just a section anchor —
+    so it is reported last and never as a problem to fix unprompted."""
+    return [
+        label for label, e in refs.items()
+        if not label.startswith("cite:") and e.defined_at is not None and not e.referenced_at
+    ]
+
+
+def reference_health(refs: dict[str, RefEntry], *, file_label: str = "main.tex") -> str:
+    """Compact cross-reference health report for the editing agent's prompt.
+
+    Document-INTERNAL only: it cannot see .bib files, so it reports which keys are
+    cited, not whether each has a BibTeX entry. The `check_references` tool does
+    the cross-file half.
+    """
+    if not refs:
+        return f"Cross-references in {file_label}: none (no \\label, \\ref or \\cite)."
+
+    keys = cite_keys(refs)
+    dangling = dangling_refs(refs)
+    unused = unreferenced_labels(refs)
+
+    lines = [f"Cross-references in {file_label}:"]
+    if keys:
+        lines.append(f"  \\cite keys used ({len(keys)}): {_fmt_list(keys)}")
+    else:
+        lines.append("  \\cite keys used: none")
+    if dangling:
+        shown = [f"{lbl} (line {ln})" if ln else lbl for lbl, ln in dangling]
+        lines.append(
+            f"  BROKEN — \\ref with no matching \\label ({len(dangling)}): {_fmt_list(shown)}"
+        )
+    if unused:
+        lines.append(f"  \\label never referenced ({len(unused)}): {_fmt_list(unused)}")
+    return "\n".join(lines)

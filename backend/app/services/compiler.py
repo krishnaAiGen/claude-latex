@@ -27,6 +27,10 @@ class CompilationResult:
     log: str = ""
     errors: list[CompilationError] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Page count, parsed from the log's "Output written on ... (N pages" line.
+    # Read from the log rather than the PDF so it needs no extra dependency and
+    # no second process. None when the compile produced no PDF.
+    pages: int | None = None
     # Project-relative path of the .tex that was ACTUALLY compiled (after
     # target resolution). The S3 writeback must use this — re-resolving the
     # target after the fact is what used to resurrect deleted main.tex files.
@@ -37,29 +41,110 @@ class CompilationResult:
     s3_etag_before: str | None = None
 
 
+_PAGES_RE = re.compile(r"Output written on\s+\S+\s+\((\d+)\s+pages?", re.IGNORECASE)
+
+
+def parse_page_count(log: str) -> int | None:
+    """Pages in the produced PDF, from the log line pdflatex always emits:
+
+        Output written on main.pdf (7 pages, 123456 bytes).
+
+    The LAST match wins: latexmk runs pdflatex several times to settle
+    references, and only the final pass reflects the finished document.
+    """
+    matches = _PAGES_RE.findall(log or "")
+    if not matches:
+        return None
+    try:
+        return int(matches[-1])
+    except (TypeError, ValueError):  # pragma: no cover - defensive
+        return None
+
+
+# LaTeX's own verdict on whether references resolved. Authoritative in a way
+# static analysis cannot be: it is the engine reporting what it could not link.
+_UNDEF_CITATION_RE = re.compile(r"Citation [`'\"]([^'\"`]+)['\"`] on page \S+ undefined")
+_UNDEF_REFERENCE_RE = re.compile(r"Reference [`'\"]([^'\"`]+)['\"`] on page \S+ undefined")
+
+# Start of one pdflatex run inside a latexmk log.
+_PASS_BOUNDARY_RE = re.compile(r"^Latexmk: applying rule '(?:pdf|lua|xe)?latex", re.MULTILINE)
+
+
+def final_pass(log: str) -> str:
+    """The LAST pdflatex run's slice of a latexmk log (the whole log when there
+    are no pass markers, e.g. the bare-pdflatex fallback).
+
+    Everything about reference resolution is only true of the final pass. A
+    latexmk run is pdflatex → bibtex → pdflatex → bibtex → pdflatex, and the
+    FIRST pass necessarily reports every citation undefined — bibtex has not run
+    yet, so there is no .bbl to link against. Reading those early warnings as the
+    document's state is how a fully-resolved paper gets reported as "25 undefined
+    citations" with a .bbl sitting right there holding all 25 entries.
+    """
+    if not log:
+        return ""
+    starts = [m.start() for m in _PASS_BOUNDARY_RE.finditer(log)]
+    return log[starts[-1]:] if starts else log
+
+
+def parse_undefined(log: str) -> tuple[list[str], list[str]]:
+    """(undefined citation keys, undefined reference labels), de-duplicated.
+
+    Read from the FINAL pass only — see `final_pass`. These are what will
+    actually render as [?] and ?? in the PDF the user gets.
+    """
+    log = final_pass(log or "")
+    cites, refs = [], []
+    for key in _UNDEF_CITATION_RE.findall(log):
+        if key not in cites:
+            cites.append(key)
+    for label in _UNDEF_REFERENCE_RE.findall(log):
+        if label not in refs:
+            refs.append(label)
+    return cites, refs
+
+
 def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
+    """Errors and warnings from a compile log, DE-DUPLICATED.
+
+    latexmk runs pdflatex up to three times and a source error reproduces on
+    every one of them, so an undeduplicated list reports the same four errors
+    twelve times — and `_COMPILE_MAX_ERRORS` then truncates the report to the
+    first pass's worth, hiding the rest behind "and 8 more".
+    """
     errors: list[CompilationError] = []
     warnings: list[str] = []
+    seen_errors: set[tuple] = set()
+    seen_warnings: set[str] = set()
 
     for line in log.split("\n"):
         error_match = re.match(r"^!\s+(.+)", line)
         if error_match:
-            errors.append(CompilationError(line=None, message=error_match.group(1)))
+            err = CompilationError(line=None, message=error_match.group(1))
+            key = (err.file, err.line, err.message)
+            if key not in seen_errors:
+                seen_errors.add(key)
+                errors.append(err)
             continue
 
         line_error = re.match(r"^(.+):(\d+):\s+(.+)", line)
         if line_error:
-            errors.append(
-                CompilationError(
-                    file=line_error.group(1),
-                    line=int(line_error.group(2)),
-                    message=line_error.group(3),
-                )
+            err = CompilationError(
+                file=line_error.group(1),
+                line=int(line_error.group(2)),
+                message=line_error.group(3),
             )
+            key = (err.file, err.line, err.message)
+            if key not in seen_errors:
+                seen_errors.add(key)
+                errors.append(err)
             continue
 
         if "Warning:" in line:
-            warnings.append(line.strip())
+            w = line.strip()
+            if w not in seen_warnings:
+                seen_warnings.add(w)
+                warnings.append(w)
 
     return errors, warnings
 
@@ -82,9 +167,12 @@ def get_cache_dir(user_id: str, project_id: str) -> str:
 
 
 def _relocate_outputs(flat_pdf_path: str, pdf_path: str) -> None:
-    """Copy a subdir target's flat latexmk outputs (PDF + synctex) to their
+    """Copy a subdir target's FLAT latexmk outputs (PDF + synctex) to their
     project-relative locations. Copy, not move: the flat copy keeps latexmk's
-    up-to-date bookkeeping intact for the next run."""
+    up-to-date bookkeeping intact for the next run.
+
+    Legacy path. latexmk now writes into the target's own directory, so this only
+    fires for artifacts left by the old flat -outdir layout."""
     os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
     shutil.copyfile(flat_pdf_path, pdf_path)
     flat_synctex = os.path.splitext(flat_pdf_path)[0] + ".synctex.gz"
@@ -139,11 +227,57 @@ def _find_main_tex(work_dir: str) -> str:
     return main_path  # will fail with "not found" — expected
 
 
+def _search_path_env(run_dir: str, project_root: str) -> dict[str, str] | None:
+    """Environment that keeps the PROJECT ROOT on kpathsea's search path when the
+    compile runs in a subdirectory.
+
+    Returns None for a root-level target — nothing to add, so the child just
+    inherits the parent environment.
+
+    Each variable is set to "<cwd>:<project root>:", and the trailing separator is
+    load-bearing: to kpathsea an empty element means "and the built-in defaults
+    here". Without it the run would lose every system .sty/.bst and fail far worse
+    than the missing-figure bug this is guarding.
+    """
+    if os.path.abspath(run_dir) == os.path.abspath(project_root):
+        return None
+    env = dict(os.environ)
+    prefix = os.pathsep.join([".", os.path.abspath(project_root)])
+    # TEXINPUTS: \input, \usepackage, \includegraphics. BIBINPUTS: .bib.
+    # BSTINPUTS: .bst styles (a project-local IEEEtran.bst is common).
+    for var in ("TEXINPUTS", "BIBINPUTS", "BSTINPUTS"):
+        prev = env.get(var, "")
+        env[var] = f"{prefix}{os.pathsep}{prev}" if prev else f"{prefix}{os.pathsep}"
+    return env
+
+
 async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int, str]:
-    """Run latexmk (like Overleaf) to compile LaTeX with automatic multi-pass."""
+    """Run latexmk (like Overleaf) to compile LaTeX with automatic multi-pass.
+
+    The run happens IN THE TARGET .TEX'S OWN DIRECTORY, not the project root.
+    Every path inside a .tex — \\bibliography{icc_ref}, \\includegraphics{fig.pdf},
+    \\input{...} — is resolved by kpathsea relative to the CURRENT WORKING
+    DIRECTORY. Compiling `ICC v2/paper.tex` from the project root therefore could
+    not see `ICC v2/icc_ref.bib` or `ICC v2/fig_*.pdf`, and the compile reported
+    every citation undefined and every figure missing — files that were sitting
+    right next to the .tex the whole time. That is the same reason Overleaf makes
+    you designate a root file: the document's directory IS its resolution base.
+
+    `-outdir` follows the cwd, so aux/bbl/log/pdf land next to the source, which is
+    also where bibtex must find the .bib and where `compile_latex` expects the PDF.
+
+    The project root stays on the search path via TEXINPUTS/BIBINPUTS, so a subdir
+    document that references a shared root-level `figures/` or `references.bib`
+    (which DID resolve under the old root-cwd behaviour) keeps working. Nearest
+    wins: the document's own directory is searched first.
+    """
     abs_dir = os.path.abspath(work_dir)
     # _find_main_tex walks the dir and reads .tex files — off the loop (short-circuits if tex_file given).
     target = tex_file or await asyncio.to_thread(_find_main_tex, abs_dir)
+    # For a root-level target this is exactly the old behaviour (run_dir == abs_dir).
+    run_dir = os.path.dirname(os.path.abspath(target)) or abs_dir
+    target = os.path.basename(target)
+    env = _search_path_env(run_dir, abs_dir)
     latexmk_bin = shutil.which("latexmk")
 
     # `-no-shell-escape` is the safe default: `\write18{cmd}` becomes a TeX error
@@ -160,11 +294,12 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
             "-interaction=nonstopmode",
             "-no-shell-escape",
             "-synctex=1",
-            "-outdir=" + abs_dir,
+            "-outdir=" + run_dir,
             target,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=abs_dir,
+            cwd=run_dir,
+            env=env,
         )
     else:
         pdflatex_bin = shutil.which("pdflatex") or "/usr/bin/pdflatex"
@@ -173,11 +308,12 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
             "-interaction=nonstopmode",
             "-no-shell-escape",
             "-synctex=1",
-            "-output-directory", abs_dir,
+            "-output-directory", run_dir,
             target,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=abs_dir,
+            cwd=run_dir,
+            env=env,
         )
 
     try:
@@ -217,7 +353,27 @@ async def compile_latex(
     project_id: str,
     latex_content: str | None = None,
     file_path: str | None = None,
+    clean: bool = False,
 ) -> CompilationResult:
+    """Compile a project's .tex to PDF.
+
+    `clean=True` is the HARD COMPILE: throw the whole cache directory away first,
+    so the run redownloads every file from S3 and starts with no .aux, .bbl,
+    .fdb_latexmk or previous .pdf. It exists because an incremental build has
+    several ways to be quietly wrong that no amount of recompiling fixes —
+    latexmk's bookkeeping deciding nothing changed, a .bbl left from when the
+    bibliography lived elsewhere, an .aux still naming a file that has since
+    moved, or a deleted file surviving in the cache. The evidence for all of
+    those looks identical to the user: "I edited it and the PDF didn't change."
+    Slower (a full download plus every pass from scratch), so it is a choice.
+    """
+    if clean:
+        # Blow away the cache dir ENTIRELY, including .manifest.json — that is
+        # what makes the next sync a full download rather than a diff against a
+        # manifest that may itself be the thing that is wrong. S3 is the
+        # authoritative store; anything only in the cache was derived.
+        logger.info("[compile] hard compile: clearing cache for project %s", project_id)
+        await asyncio.to_thread(clear_cache, user_id, project_id)
     cache_dir = get_cache_dir(user_id, project_id)
 
     # Sync project files from S3 to cache (manifest-based: only downloads changed/new files).
@@ -230,13 +386,15 @@ async def compile_latex(
         tex_path = _resolve_compile_target(cache_dir, file_path)
         rel_tex = os.path.relpath(tex_path, cache_dir)
         s3_etag_before = s3_state.get(rel_tex)
-        # latexmk runs with a flat -outdir=<cache_dir>, so the PDF always
-        # lands at <cache_dir>/<basename>.pdf regardless of the target's
-        # subdirectory. For subdir targets we copy it to the project-relative
-        # location after the run, because GET /pdf and the S3 sync both
-        # address PDFs by the .tex file's relative path.
-        flat_pdf_path = os.path.join(cache_dir, os.path.basename(rel_tex).rsplit(".", 1)[0] + ".pdf")
+        # latexmk now runs IN the target's own directory (see _run_pdflatex), so
+        # its outputs land next to the .tex — which is exactly the project-relative
+        # path GET /pdf and the S3 sync address PDFs by.
         pdf_path = os.path.join(cache_dir, os.path.splitext(rel_tex)[0] + ".pdf")
+        # The OLD layout: a flat -outdir=<cache_dir> put every PDF at
+        # <cache_dir>/<basename>.pdf. Kept as a read-only fallback so a project
+        # whose last successful compile predates this change still has its PDF
+        # found; nothing writes here for subdir targets any more.
+        flat_pdf_path = os.path.join(cache_dir, os.path.basename(rel_tex).rsplit(".", 1)[0] + ".pdf")
 
         # Write content to the resolved target file. For non-main targets the
         # parent directory may not exist in cache (sync_to_cache only creates
@@ -278,9 +436,15 @@ async def compile_latex(
 
         errors, warnings = parse_latex_log(log_text)
 
-        # Relocate flat outputs to the project-relative location for subdir
-        # targets, so GET /pdf and the S3 sync find them where they expect.
-        if os.path.dirname(rel_tex) and os.path.exists(flat_pdf_path):
+        # Back-compat only: a compile that still produced flat outputs (the bare
+        # `pdflatex` fallback with an older cache, or a stale pre-change artifact)
+        # gets copied to the project-relative location. Guarded on pdf_path being
+        # absent so a fresh in-directory PDF is never overwritten by an old one.
+        if (
+            os.path.dirname(rel_tex)
+            and not os.path.exists(pdf_path)
+            and os.path.exists(flat_pdf_path)
+        ):
             await asyncio.to_thread(_relocate_outputs, flat_pdf_path, pdf_path)
 
         if os.path.exists(pdf_path):
@@ -290,6 +454,7 @@ async def compile_latex(
                 log=log_text,
                 errors=errors,
                 warnings=warnings,
+                pages=parse_page_count(log_text),
                 tex_rel_path=rel_tex,
                 s3_etag_before=s3_etag_before,
             )

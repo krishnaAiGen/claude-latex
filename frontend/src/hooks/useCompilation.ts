@@ -17,8 +17,13 @@ export function useCompilation() {
    * pdflatex, and broadcasts the result to every collaborator — so we
    * don't await a response here. The PDF URL and any errors arrive
    * later via `compile_status` messages handled in useWebSocket.ts.
+   *
+   * `clean` is the hard compile: the server discards the whole build cache and
+   * redownloads every file before compiling. It's the answer to the class of
+   * problem where recompiling changes nothing — an edit that never shows up, a
+   * bibliography that won't update, a file reported missing that plainly exists.
    */
-  const compile = useCallback(() => {
+  const compile = useCallback((opts?: { clean?: boolean }) => {
     const pid = useEditorStore.getState().currentProjectId;
     if (!pid) return;
 
@@ -79,6 +84,7 @@ export function useCompilation() {
       type: "compile_request",
       file_path: isTexTarget ? filePath : null,
       content,
+      clean: opts?.clean === true,
     }));
   }, [setCompilationStatus, setCompilationErrors]);
 
