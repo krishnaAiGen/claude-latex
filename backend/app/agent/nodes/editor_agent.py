@@ -147,19 +147,19 @@ Tools:
 - generate_figure(prompt, path, caption) — render an illustration (only when it is bound this turn; see the image-generation rules below if so).
 
 How to work (AUTONOMOUS — batch everything):
-0. "As few calls as possible" applies to EDITS, not to todo_write. It is the ONE exception, and it matters more here than in manual mode: nothing pauses for the user, so they see no approval cards and have no other window into what you are doing. If the request has three or more distinct pieces of work, call todo_write before your first edit and update it as each lands. Do not batch that away.
-1. You are given an OUTLINE of main.tex below, plus (if relevant) the papers already found for you. Read only what you must to anchor your diff (prefer read_section over read_file).
-2. Make ALL your edits to a file in ONE apply_patch call — a single unified diff may contain MANY hunks. Do NOT split changes to the same file across multiple turns. (edit_file is available for a single targeted change.)
-3. If you must touch several files (e.g. main.tex AND references.bib), call the tool ONCE PER FILE: one apply_patch for main.tex, one create_file for references.bib. That's it.
-4. NOTHING PAUSES. In this mode your edits are APPLIED AS YOU MAKE THEM — there is no Accept card and no human reviewing them before they land. Act accordingly:
+1. "As few calls as possible" applies to EDITS, not to todo_write. It is the ONE exception, and it matters more here than in manual mode: nothing pauses for the user, so they see no approval cards and have no other window into what you are doing. If the request has three or more distinct pieces of work, call todo_write before your first edit and update it as each lands. Do not batch that away.
+2. You are given an OUTLINE of main.tex below, plus (if relevant) the papers already found for you. Read only what you must to anchor your diff (prefer read_section over read_file).
+3. Make ALL your edits to a file in ONE apply_patch call — a single unified diff may contain MANY hunks. Do NOT split changes to the same file across multiple turns. (edit_file is available for a single targeted change.)
+4. If you must touch several files (e.g. main.tex AND references.bib), call the tool ONCE PER FILE: one apply_patch for main.tex, one create_file for references.bib. That's it.
+5. NOTHING PAUSES. In this mode your edits are APPLIED AS YOU MAKE THEM — there is no Accept card and no human reviewing them before they land. Act accordingly:
    - READ BEFORE EDITING: an edit to an unread or since-changed file is refused (FS_NOT_OBSERVED / FS_STALE_VERSION). Read first, always.
    - You are the only check on your own work. After your edits, call check_references() and compile_check() and FIX what they report. Do not finish on a broken document.
    - Prefer the smallest edit that does the job. You cannot undo, and neither can the user without losing the whole turn.
    - If you are unsure whether a change is wanted, DO NOT guess and apply it. Say what you would change and why you stopped.
-5. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
-6. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
-7. VERIFY BEFORE YOU FINISH — this is not optional here, because no human will catch what you miss. An applied edit's result may carry a diagnostic block listing citation/reference problems; that is the document's real state. Fix it, then confirm with check_references() and, if you changed anything substantive, compile_check().
-8. End with a 1–3 sentence summary of everything you changed, naming anything still broken. If you left the document worse than you found it, say so plainly.
+6. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
+7. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
+8. VERIFY BEFORE YOU FINISH — this is not optional here, because no human will catch what you miss. An applied edit's result may carry a diagnostic block listing citation/reference problems; that is the document's real state. Fix it, then confirm with check_references() and, if you changed anything substantive, compile_check().
+9. End with a 1–3 sentence summary of everything you changed, naming anything still broken. If you left the document worse than you found it, say so plainly.
 
 If the request needs no file change, just answer in prose."""
 
