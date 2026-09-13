@@ -222,6 +222,12 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
                         "file_path": payload.get("file_path"), "auto": True,
                     })
                     slog.decision("accept", payload.get("edit_id"))
+                    # Count it here too: the auto path resumes INSIDE this loop
+                    # and never re-enters _drive_run with a Command, so the
+                    # decision() call at the top never fires. Without this an
+                    # autonomous turn reports accepts=0 while applying edits,
+                    # which makes node_runs == 1 + decisions look violated.
+                    turn_metrics.decision(project_id, "accept")
                     stream_input = Command(resume={"decision": "accept", "edit_id": payload.get("edit_id")})
                     continue
                 return payload, None
@@ -1141,6 +1147,15 @@ async def websocket_endpoint(
                 )
                 print(f"[DOC] Loaded {primary_path} ({len(latex_content)} chars)")
 
+                # Autonomous mode is no-human-in-the-loop: it implies auto-apply.
+                # `auto_accept` remains as an explicit override for a manual-mode
+                # caller that wants the same thing. Plan mode can never auto-apply
+                # because it binds no mutating tool at all.
+                _edit_mode = data.get("edit_mode") or "manual"
+                _auto_apply = (
+                    bool(data.get("auto_accept")) or _edit_mode == "autonomous"
+                ) and not bool(data.get("plan_mode"))
+
                 # Broadcast ai_thinking to all project members
                 await broadcast_to_project(project_id, {
                     "type": "ai_thinking",
@@ -1195,7 +1210,7 @@ async def websocket_endpoint(
                     "project_id": project_id,
                     "model": model,
                     # Edit mode (manual | autonomous) + 3-state reasoning control (on|off|hybrid).
-                    "edit_mode": data.get("edit_mode") or "manual",
+                    "edit_mode": _edit_mode,
                     "plan_mode": bool(data.get("plan_mode")),
                     # Depth: "min" (pure chat, no tools) | "medium" (abstracts) | "max" (deep_read bound).
                     "effort": data.get("effort") or "medium",
@@ -1270,10 +1285,22 @@ async def websocket_endpoint(
                     try:
                         suspended, final_state = await _drive_run(
                             ws, graph, initial_state, config, project_id,
-                            # Autonomous mode batches edits but still proposes them via the normal
-                            # edit_file → Accept card (one/two cards instead of five) — so it is NOT
-                            # auto-accepted; only the explicit auto_accept flag forces no-review.
-                            auto_accept=bool(data.get("auto_accept")),
+                            # AUTONOMOUS = no human in the loop. The mode used to batch
+                            # edits but still raise an Accept card for each, which made it
+                            # "fewer approvals" rather than autonomous. It now implies
+                            # auto-accept: every proposal is applied as it is produced.
+                            #
+                            # What replaces human review:
+                            #   * the Sprint 1 verification loop — every accepted edit
+                            #     returns its citation/reference diagnostics, and the
+                            #     prompt requires check_references / compile_check before
+                            #     the agent may report success;
+                            #   * the rewind snapshot — `edit_applied` (broadcast on the
+                            #     auto path too) marks the turn, so agent_response still
+                            #     saves an undo point to before the turn;
+                            #   * the per-turn caps — 4 compiles, image_gen_max_per_turn
+                            #     renders — so an unsupervised loop cannot run away on cost.
+                            auto_accept=_auto_apply,
                         )
                     except WebSocketDisconnect:
                         await void_reservation(reservation_id)
@@ -1301,7 +1328,7 @@ async def websocket_endpoint(
                             "reservation_id": None,
                             "edit_id": suspended.get("edit_id"),
                             "file_path": suspended.get("file_path"),
-                            "auto_accept": bool(data.get("auto_accept")),
+                            "auto_accept": _auto_apply,
                         }
                         await _send_edit_review(ws, suspended)
                         return

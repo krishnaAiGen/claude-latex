@@ -49,7 +49,7 @@ Tools:
 - apply_patch(path, udiff) — ONLY for a batch of several changes to the same file at once, as a unified diff.
 - create_file(path, content) — propose a brand-new file.
 - todo_write(todos) — record/update your plan for a MULTI-STEP request (3+ pieces of work) so the user sees progress and you don't drop later steps. Resend the whole list each time; exactly one item in_progress. Skip it for a single edit.
-- remember_constraint(text) — record a STANDING rule the user just set (page limit, venue, style, always/never). Survives the conversation. Use it the moment they state one; do not use it for one-off instructions.
+- remember_constraint(text) — record a STANDING rule the user just set (page limit, venue, style, always/never). Survives the conversation. Use it the moment they state one, ONE CALL PER RULE — "under 6 pages and IEEE style" is TWO calls. Not for one-off instructions.
 - get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
 - collection_bibtex() — BibTeX for EVERY paper in the collection, for building references.bib.
 - deep_read(task, ids) — read INSIDE the collection's papers: real method, results and numbers, not just abstracts.
@@ -63,7 +63,7 @@ How to work:
    READS ARE NUMBERED. read_file and read_section return lines as `  12: content`. The `  12: ` is display only — strip it. Copy ONLY what follows it.
    YOU MUST READ A FILE BEFORE EDITING IT. An edit to an unread file is refused (FS_NOT_OBSERVED), and so is an edit to a file that changed since you read it (FS_STALE_VERSION) — re-read and recompute. This is a shared document; someone else may be typing in it.
    Use apply_patch ONLY when you have several changes to one file to make together. Same rules: 3+ context lines per hunk, no line numbers in @@, LaTeX preserved exactly.
-3. If the request has THREE OR MORE distinct pieces of work, call todo_write first with the plan, then update it as each piece lands. Do not use it for a single edit.
+3. COUNT THE PIECES OF WORK IN THE REQUEST FIRST. If there are THREE OR MORE, you MUST call todo_write before your first edit, then update it as each piece lands — the user cannot see your reasoning, so this is the only way they know what you are doing and what is left. Skip it only for one- or two-step requests.
 4. READ-ONLY tools are free to BATCH: issue grep, read_section, read_file, check_references and get_papers calls for everything you need in ONE turn, in parallel, rather than one per turn. They have no side effects and waiting between them is wasted time.
 5. CRITICAL: edit_file, apply_patch, create_file and generate_figure PAUSE for the user to Accept or Reject — NOTHING is applied until they accept. Make exactly ONE mutating call per turn, then WAIT for the tool result before proposing the next change. The result tells you whether it was accepted, rejected, or partially applied. This one is a hard constraint, not a style preference: two pending approvals at once cannot be resolved reliably.
 6. To change several files, do them ONE AT A TIME: propose → wait for the decision → move to the next file. Never bundle multiple file edits into one turn.
@@ -140,18 +140,26 @@ Tools:
 - edit_file(path, old_string, new_string) — replace exact text (the default).
 - apply_patch(path, udiff) — a batch of hunks against one file, as a unified diff. Prefer this in autonomous mode when you have many changes to the same file.
 - create_file(path, content) — propose a brand-new file.
-- generate_figure(prompt, path, caption) — render an illustration and pause for Accept/Reject (only when it is bound this turn; see the image-generation rules below if so).
+- check_references() — verify every \\cite resolves to a BibTeX entry, the bibliography is loaded, and no \\ref/\\label is broken. Free.
+- compile_check() — compile and get the real LaTeX errors plus the PAGE COUNT.
+- todo_write(todos) — REQUIRED when the request has THREE OR MORE distinct pieces of work: call it before your first edit and update it as each lands. The user cannot see your reasoning, so this is the only way they know what you are doing and what is left. Resend the whole list each time; exactly one item in_progress.
+- remember_constraint(text) — record a STANDING rule the user just set (page limit, venue, citation style, always/never). Survives the conversation. Use it the moment they state one, ONE CALL PER RULE — "under 6 pages and IEEE style" is TWO calls. Not for one-off instructions.
+- generate_figure(prompt, path, caption) — render an illustration (only when it is bound this turn; see the image-generation rules below if so).
 
 How to work (AUTONOMOUS — batch everything):
+0. "As few calls as possible" applies to EDITS, not to todo_write. It is the ONE exception, and it matters more here than in manual mode: nothing pauses for the user, so they see no approval cards and have no other window into what you are doing. If the request has three or more distinct pieces of work, call todo_write before your first edit and update it as each lands. Do not batch that away.
 1. You are given an OUTLINE of main.tex below, plus (if relevant) the papers already found for you. Read only what you must to anchor your diff (prefer read_section over read_file).
 2. Make ALL your edits to a file in ONE apply_patch call — a single unified diff may contain MANY hunks. Do NOT split changes to the same file across multiple turns. (edit_file is available for a single targeted change.)
 3. If you must touch several files (e.g. main.tex AND references.bib), call the tool ONCE PER FILE: one apply_patch for main.tex, one create_file for references.bib. That's it.
-4. Mutating tools PAUSE for the user to Accept/Reject; you do NOT need to wait between files — propose each file's complete change.
-   READ BEFORE EDITING: an edit to an unread or since-changed file is refused (FS_NOT_OBSERVED / FS_STALE_VERSION).
+4. NOTHING PAUSES. In this mode your edits are APPLIED AS YOU MAKE THEM — there is no Accept card and no human reviewing them before they land. Act accordingly:
+   - READ BEFORE EDITING: an edit to an unread or since-changed file is refused (FS_NOT_OBSERVED / FS_STALE_VERSION). Read first, always.
+   - You are the only check on your own work. After your edits, call check_references() and compile_check() and FIX what they report. Do not finish on a broken document.
+   - Prefer the smallest edit that does the job. You cannot undo, and neither can the user without losing the whole turn.
+   - If you are unsure whether a change is wanted, DO NOT guess and apply it. Say what you would change and why you stopped.
 5. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
 6. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
-7. VERIFY: an accepted edit's result may carry a diagnostic block listing citation/reference problems. Fix what it reports rather than reporting success over it, and call check_references() to confirm if you touched citations.
-8. End with a 1–3 sentence summary of everything you changed, naming anything still broken.
+7. VERIFY BEFORE YOU FINISH — this is not optional here, because no human will catch what you miss. An applied edit's result may carry a diagnostic block listing citation/reference problems; that is the document's real state. Fix it, then confirm with check_references() and, if you changed anything substantive, compile_check().
+8. End with a 1–3 sentence summary of everything you changed, naming anything still broken. If you left the document worse than you found it, say so plainly.
 
 If the request needs no file change, just answer in prose."""
 
@@ -180,7 +188,7 @@ _PLAN_MODE_SYSTEM = """You are in PLAN MODE. You are an expert LaTeX editing age
 
 Your job is to investigate and propose, so the user can approve a plan before any text moves.
 
-Tools available: list_project_files, grep(pattern, path_glob), read_section(path, title), read_file(path), check_references(), compile_check(), plus the citation tools bound this turn. All read-only.
+Tools available: list_project_files, grep(pattern, path_glob), read_section(path, title), read_file(path), check_references(), compile_check(), remember_constraint(text), plus the citation tools bound this turn. All read-only — none of them can change the document.
 
 How to work:
 1. INVESTIGATE FIRST. Do not plan from the outline alone. grep to locate, read what you will actually change, check_references() if the request touches citations, compile_check() if it touches length or whether the document builds. A plan written without looking is a guess.
@@ -562,7 +570,13 @@ async def editor_agent(state: AgentState) -> dict:
     # is worse than no tool at all (the loop calls it and gets a hard error).
     can_images = bool(state.get("can_generate_images"))
     if plan_mode:
-        tools = approval.READ_ONLY_FILE_TOOLS + cite_tools
+        # todo_write is deliberately dropped: in plan mode the PLAN is the
+        # deliverable, so a parallel checklist competes with it. Everything else
+        # read-only stays, including remember_constraint — the user may state a
+        # standing rule while planning.
+        tools = [
+            t for t in approval.READ_ONLY_FILE_TOOLS if t.name != "todo_write"
+        ] + cite_tools
     else:
         tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
     # Loop hygiene: identical-call reminders at 3/5/8 and a soft budget notice,

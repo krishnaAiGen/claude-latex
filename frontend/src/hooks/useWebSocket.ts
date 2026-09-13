@@ -78,6 +78,12 @@ export function useWebSocket() {
   // snapshot so Rewind restores the doc to before the turn (undo), not after.
   // `locked` marks that the first edit's original has been captured.
   const editTurnBaselineRef = useRef<{ content: string; filePath: string; locked: boolean } | null>(null);
+  // Pre-edit content of EVERY file this turn touched, {path: content}, first
+  // write wins per path. The single baseline above is the active file and drives
+  // the rewind diff; this is what makes a two-file turn undoable as a unit —
+  // the citation flow edits the .tex and the .bib together, and autonomous mode
+  // applies both with no review step.
+  const editTurnFilesRef = useRef<Record<string, string>>({});
   // The project this socket is bound to. Subscribed (not getState) so the
   // connect effect re-fires when the id becomes available / changes. The hook is
   // owned by a stable provider mounted just above the editor tree; gating connect
@@ -271,6 +277,10 @@ export function useWebSocket() {
           } else {
             store.setAgentProcessing(true);
             store.clearToolSteps();
+            // Per-turn agent state: the todo list and any steering messages
+            // belong to the turn that just ended, not this one.
+            store.setAgentTodos([]);
+            store.clearQueuedSteering();
             // New editor turn — reset the per-turn edit flag that gates the
             // rewind snapshot saved when this turn finishes.
             editAppliedThisTurnRef.current = false;
@@ -278,12 +288,18 @@ export function useWebSocket() {
             // (fallback for edits that apply without a review card, e.g. Auto).
             // The first edit_review refines this to the exact edited file below.
             editTurnBaselineRef.current = null;
+            editTurnFilesRef.current = {};
             {
               const provider = activeCollabProviders.latex;
               if (provider) {
                 const ap = store.activeFilePath;
                 const yt = provider.doc.getMap<Y.Text>(DOC_FILES_KEY).get(ap);
-                if (yt) editTurnBaselineRef.current = { content: yt.toString(), filePath: ap, locked: false };
+                if (yt) {
+                  editTurnBaselineRef.current = { content: yt.toString(), filePath: ap, locked: false };
+                  // Autonomous turns emit no edit_review, so this turn-start
+                  // capture is the only baseline they get for the active file.
+                  editTurnFilesRef.current[ap] = yt.toString();
+                }
               }
             }
           }
@@ -353,6 +369,7 @@ export function useWebSocket() {
             // time saveChatMessage returns.
             const didEdit = editAppliedThisTurnRef.current;
             const baseline = editTurnBaselineRef.current;
+            const touched = { ...editTurnFilesRef.current };
             editAppliedThisTurnRef.current = false;
             saveChatMessage(pid, "assistant", data.message)
               .then(({ id: serverMsgId }) => {
@@ -362,7 +379,7 @@ export function useWebSocket() {
                 // restores the doc to before the turn's edits (undo) — not after.
                 // Only when the turn actually applied an edit (pure Q&A → no button).
                 if (didEdit && baseline) {
-                  saveSnapshot(pid, serverMsgId, baseline.content, baseline.filePath)
+                  saveSnapshot(pid, serverMsgId, baseline.content, baseline.filePath, touched)
                     .then(() => store.markMessageHasSnapshot(assistantMsg.id))
                     .catch(console.error);
                 }
@@ -679,6 +696,11 @@ export function useWebSocket() {
               locked: true,
             };
           }
+          // First-write-wins per path, so the recorded state is genuinely
+          // "before the turn" even when a file is edited more than once.
+          if (data.file_path && !(data.file_path in editTurnFilesRef.current)) {
+            editTurnFilesRef.current[data.file_path] = data.original || "";
+          }
           store.setUnifiedReview({
             editId: data.edit_id,
             tool: data.tool,
@@ -709,6 +731,19 @@ export function useWebSocket() {
               store.setActiveFile(data.file_path);
             }
           }
+          break;
+
+        case "todo_update":
+          // The agent's plan for this turn, ticking over as work lands. Makes a
+          // long multi-step turn legible instead of a spinner.
+          store.setAgentTodos(Array.isArray(data.todos) ? data.todos : []);
+          break;
+
+        case "steering_queued":
+          // The user typed while the agent was working. The server QUEUED it
+          // (rather than the old agent_busy rejection) and will deliver it at the
+          // agent's next tool boundary — show that it was received.
+          if (typeof data.message === "string") store.addQueuedSteering(data.message);
           break;
 
         case "chat_status":
@@ -862,6 +897,9 @@ export function useWebSocket() {
         model: selectedModel,
         reasoning: useEditorStore.getState().reasoningMode,
         edit_mode: useEditorStore.getState().editMode,
+        // Plan mode: the server binds no edit tool, so the agent investigates
+        // and proposes instead of changing anything.
+        plan_mode: useEditorStore.getState().planMode,
         // Reading depth: "medium" (abstracts) | "max" (deep_read bound).
         effort: useEditorStore.getState().writingEffort,
       };

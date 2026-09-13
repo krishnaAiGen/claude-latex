@@ -163,6 +163,8 @@ _LOOKUP_NOTE = (
     "section of a large one.\n"
     "- list_project_files() — see what the project actually contains.\n"
     "- check_references() — verify every \\cite resolves and no \\ref is broken.\n"
+    "- remember_constraint(text) — record a STANDING rule the user just stated "
+    "(page limit, venue, style, always/never), so it survives this conversation.\n"
     "- compile_check() — compile and get real LaTeX errors plus the PAGE COUNT. "
     "Use it for any question about length or whether the document builds.\n"
     "Prefer grep over reading whole files. You CANNOT edit anything this turn — "
@@ -188,6 +190,10 @@ def _answer_lookup_tools() -> list:
         approval.read_section,
         approval.check_references,
         approval.compile_check,
+        # A standing rule stated during a question ("by the way, keep it to six
+        # pages") must still be recorded — otherwise whether the constraint
+        # sticks depends on how the turn happened to be routed.
+        approval.remember_constraint,
     ]
 
 
@@ -520,6 +526,11 @@ _LOOKUP_IMPERATIVES = (
     "list", "show", "count", "report",
     "check", "verify", "validate", "confirm", "audit", "inspect", "review",
     "compile", "build",
+    # Recording a standing rule. Neither editing nor inspecting, but it needs
+    # the editor loop because that is where remember_constraint is bound — a
+    # live probe sent "Remember for this whole project: ..." and it fell through
+    # to the classifier, landed on the answer node, and was silently forgotten.
+    "remember", "note", "keep",
 )
 
 # Multi-word openings that read as instructions to inspect the project. Matched

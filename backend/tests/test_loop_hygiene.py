@@ -246,6 +246,108 @@ class TestTodoTool(unittest.IsolatedAsyncioTestCase):
         self.assertIn("THREE OR MORE", EDITOR_SYSTEM)
 
 
+class TestToolSchemasAreUsable(unittest.TestCase):
+    """A tool whose schema the model cannot interpret is not a tool.
+
+    `todo_write(todos: list)` produced `{"items": {}}` — an array with no item
+    schema. Both deepseek-v4-flash AND claude-sonnet-5 silently declined to call
+    it, which looked exactly like a model-capability problem and was not. An
+    untyped collection parameter is unusable, not lenient.
+    """
+
+    def _array_props(self, tool):
+        schema = tool.args_schema.model_json_schema()
+        return [
+            (name, spec)
+            for name, spec in (schema.get("properties") or {}).items()
+            if spec.get("type") == "array"
+        ]
+
+    def test_no_array_parameter_is_untyped(self):
+        from app.agent.tools import approval
+
+        bad = []
+        for t in approval.FILE_TOOLS + approval.IMAGE_TOOLS:
+            for name, spec in self._array_props(t):
+                items = spec.get("items")
+                if not items:  # {} or missing
+                    bad.append(f"{t.name}.{name}")
+        self.assertEqual(bad, [], f"untyped array params: {bad}")
+
+    def test_todo_write_items_reference_a_typed_model(self):
+        from app.agent.tools import approval
+
+        props = dict(self._array_props(approval.todo_write))
+        self.assertIn("$ref", props["todos"]["items"])
+
+    def test_todo_item_declares_its_statuses(self):
+        from app.agent.tools.approval import TodoItem
+
+        field = TodoItem.model_json_schema()["properties"]["status"]
+        blob = str(field)
+        for st in ("pending", "in_progress", "completed"):
+            self.assertIn(st, blob)
+
+
+class TestEveryBoundToolIsAdvertised(unittest.TestCase):
+    """The durable fix for a real live failure.
+
+    `todo_write` and `remember_constraint` were bound in BOTH modes but listed
+    only in EDITOR_SYSTEM. AUTONOMOUS_SYSTEM keeps its own tool list, so in
+    autonomous mode the model never learned they existed and never called them —
+    two live probes failed on exactly that. A tool that is bound but unmentioned
+    is a tool that does not exist in practice, so assert the two stay in sync
+    rather than relying on remembering to edit both lists.
+    """
+
+    # Bound conditionally, so absence from a prompt is not a bug.
+    CONDITIONAL = {"generate_figure", "paper_search", "collection_search",
+                   "get_papers", "collection_bibtex", "deep_read"}
+
+    def _missing(self, prompt: str, tools) -> list[str]:
+        return [
+            t.name for t in tools
+            if t.name not in self.CONDITIONAL and t.name not in prompt
+        ]
+
+    def test_editor_prompt_advertises_every_bound_tool(self):
+        from app.agent.nodes.editor_agent import EDITOR_SYSTEM
+        from app.agent.tools import approval
+
+        self.assertEqual(self._missing(EDITOR_SYSTEM, approval.FILE_TOOLS), [])
+
+    def test_autonomous_prompt_advertises_every_bound_tool(self):
+        from app.agent.nodes.editor_agent import AUTONOMOUS_SYSTEM
+        from app.agent.tools import approval
+
+        self.assertEqual(self._missing(AUTONOMOUS_SYSTEM, approval.FILE_TOOLS), [])
+
+    def test_plan_prompt_advertises_its_read_only_tools(self):
+        """todo_write is excluded from plan mode's binding on purpose — the plan
+        is the deliverable, so a parallel checklist competes with it."""
+        from app.agent.nodes.editor_agent import _PLAN_MODE_SYSTEM
+        from app.agent.tools import approval
+
+        bound = [t for t in approval.READ_ONLY_FILE_TOOLS if t.name != "todo_write"]
+        self.assertEqual(self._missing(_PLAN_MODE_SYSTEM, bound), [])
+
+    def test_plan_mode_does_not_bind_todo_write(self):
+        import inspect
+
+        from app.agent.nodes import editor_agent
+
+        src = inspect.getsource(editor_agent.editor_agent)
+        self.assertIn('t.name != "todo_write"', src)
+
+    def test_no_prompt_advertises_an_unbound_edit_tool(self):
+        """The inverse failure: advertising a tool that is not bound makes the
+        model call it and get a hard error."""
+        from app.agent.nodes.editor_agent import _PLAN_MODE_SYSTEM
+
+        for mutating in ("edit_file(", "apply_patch(", "create_file("):
+            self.assertNotIn(mutating, _PLAN_MODE_SYSTEM, mutating)
+
+
 # ── S4.5 in-turn compaction ──────────────────────────────────────────────────
 
 

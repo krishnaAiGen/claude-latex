@@ -44,6 +44,8 @@ import re
 
 from langchain_core.tools import tool
 from langgraph.types import interrupt
+from pydantic import BaseModel, Field
+from typing import Literal
 
 from app.config import settings
 from app.services import file_store
@@ -983,8 +985,25 @@ async def compile_check() -> str:
     return "\n".join(parts)
 
 
+class TodoItem(BaseModel):
+    """One item on the agent's plan.
+
+    Typed explicitly because `todos: list` generated `{"items": {}}` — an array
+    with no item schema. That gives the model nothing to go on and strict
+    function-calling validators reject it, so BOTH deepseek-v4-flash and
+    claude-sonnet-5 silently declined to call the tool at all. An untyped
+    collection parameter is an unusable tool, not a lenient one.
+    """
+
+    task: str = Field(description="What to do, one short imperative phrase.")
+    status: Literal["pending", "in_progress", "completed"] = Field(
+        default="pending",
+        description="pending | in_progress | completed. Exactly one item may be in_progress.",
+    )
+
+
 @tool
-async def todo_write(todos: list) -> str:
+async def todo_write(todos: list[TodoItem]) -> str:
     """Record or update your plan for a MULTI-STEP request, so the user can see
     progress and you do not lose track of later steps.
 
@@ -1003,7 +1022,13 @@ async def todo_write(todos: list) -> str:
     from app.agent.tools import todo as _todo
 
     project_id = _project_id_ctx.get(None)
-    items, err = _todo.set_items(project_id, todos)
+    # The tool may hand us TodoItem models or plain dicts depending on how the
+    # provider serialised the call; normalise before validating.
+    raw = [
+        t.model_dump() if isinstance(t, BaseModel) else t
+        for t in (todos or [])
+    ]
+    items, err = _todo.set_items(project_id, raw)
     if err:
         return f"Could not update the todo list: {err}"
     await _todo.emit(project_id, items)
@@ -1024,7 +1049,11 @@ async def remember_constraint(constraint: str) -> str:
     for facts about the document, or for your own inferences: only for rules the
     user actually asked for.
 
-    Write it as one short imperative line, e.g. "Keep the whole paper under 6
+    ONE CALL PER RULE. If the user states two rules in one breath ("under 6
+    pages and IEEE style"), call this twice — once per rule. A combined line is
+    harder to follow later and impossible to remove individually.
+
+    Write each as one short imperative line, e.g. "Keep the whole paper under 6
     pages" or "Use IEEE citation style" or "Never use em-dashes".
 
     Constraints live in CONSTRAINTS.md at the project root, which the user can
