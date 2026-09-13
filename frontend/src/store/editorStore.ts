@@ -371,7 +371,11 @@ interface EditorStore {
   setReasoningMode: (m: "on" | "off" | "hybrid") => void;
   // Editor edit mode: manual (per-edit Accept/Reject) | autonomous (NO human in
   // the loop — edits are applied as they are produced, with no Accept card).
-  // Sent with each chat_message. Default "manual".
+  // Sent with each chat_message. DEFAULT IS "autonomous" (see the initialiser).
+  // That is a deliberate product choice: the mode used to mean "batched edits,
+  // still approve each" and now means "applied without review", so the default
+  // carries real weight — an auto-applied edit is announced in the tool timeline
+  // and undoable via Rewind on the turn's message.
   editMode: "manual" | "autonomous";
   setEditMode: (m: "manual" | "autonomous") => void;
   // Plan mode: the agent investigates and proposes a plan, and cannot change
@@ -955,7 +959,9 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     if (typeof window !== "undefined") localStorage.setItem("reasoningMode", m);
     set({ reasoningMode: m });
   },
-  // Editor edit mode — default "autonomous" (gather + batched edits, faster).
+  // Default "autonomous" — edits apply with NO review step. Kept as the default
+  // by product decision after the semantics changed; an explicit "manual"
+  // already in localStorage is respected, so anyone who chose review keeps it.
   editMode:
     (typeof window !== "undefined"
       ? (localStorage.getItem("editMode") as "manual" | "autonomous" | null)

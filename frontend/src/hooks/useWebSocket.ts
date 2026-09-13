@@ -727,6 +727,18 @@ export function useWebSocket() {
             // Mark the turn as having applied an edit so agent_response saves a
             // rewind snapshot against the final assistant message.
             editAppliedThisTurnRef.current = true;
+            // AUTO-APPLIED edits have no Accept card, so without this the change
+            // lands silently — the user never clicked anything and sees nothing.
+            // Autonomous is the default mode, so "silent" would be the common
+            // case. Manual accepts already showed the card, so only announce the
+            // automatic ones.
+            if (data.auto) {
+              store.addToolStep({
+                label: "Applied",
+                message: `${data.file_path} — no review (Auto mode)`,
+                color: "var(--ok, var(--accent-3))",
+              });
+            }
             if (data.file_path?.toLowerCase().endsWith(".tex")) {
               store.setActiveFile(data.file_path);
             }
