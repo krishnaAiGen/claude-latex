@@ -35,6 +35,7 @@ and the "N files → N sequential approvals" behaviour intact.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextvars
 import hashlib
@@ -177,7 +178,7 @@ def shape_read(
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {
     "list_project_files", "read_file", "read_section", "grep",
-    "check_references", "compile_check", "remember_constraint", "todo_write",
+    "check_references", "compile_check", "read_pdf", "remember_constraint", "todo_write",
     "paper_search", "collection_search", "get_papers", "collection_bibtex",
 }
 MUTATING_TOOLS = {"edit_file", "apply_patch", "create_file", "generate_figure"}
@@ -201,6 +202,8 @@ def clear_resolved(project_id: str) -> None:
     _rendered_images.pop(project_id, None)
     _render_attempts.pop(project_id, None)
     _compile_attempts.pop(project_id, None)
+    _compiled_this_turn.discard(project_id)
+    _pdf_looks.pop(project_id, None)
     _observed.pop(project_id, None)
     _staleness_cleared.pop(project_id, None)
 
@@ -903,9 +906,20 @@ _COMPILE_MAX_ERRORS = 12
 _compile_attempts: dict[str, int] = {}
 COMPILE_MAX_PER_TURN = 4
 
+# Projects that produced a PDF THIS turn. read_pdf reads whatever PDF is on disk,
+# which may be from a previous turn and therefore predate the edits just applied —
+# looking at a stale page and "fixing" what it shows is worse than not looking.
+# Cleared by clear_resolved() at the turn boundary, like _compile_attempts.
+_compiled_this_turn: set[str] = set()
+
+# Vision passes per turn. Each one renders pages and calls a vision model, so it
+# is the most expensive read-only tool in the box.
+_pdf_looks: dict[str, int] = {}
+READ_PDF_MAX_PER_TURN = 3
+
 
 @tool
-async def compile_check() -> str:
+async def compile_check(clean: bool = False) -> str:
     """Compile the document and report what LaTeX itself says: real errors with
     file and line, any citations or references it could not resolve, and the
     PAGE COUNT.
@@ -913,6 +927,12 @@ async def compile_check() -> str:
     Run it after a substantive edit and before telling the user you are done.
     This is the only check that is authoritative — the .tex can look perfect and
     still produce [?] citations or overflow a page limit.
+
+    Set clean=true for a HARD COMPILE: the build cache is thrown away and every
+    file redownloaded before compiling. Use it when the result contradicts the
+    source — an edit you made is not in the PDF, a file that exists is reported
+    missing, the bibliography will not update, or the page count never changes.
+    Do not use it routinely; it is markedly slower.
 
     Nothing is modified and no approval is needed. A compile takes a few seconds,
     so use it to verify finished work rather than after every small hunk.
@@ -931,7 +951,9 @@ async def compile_check() -> str:
     _compile_attempts[project_id or ""] = used + 1
 
     await _emit_status(
-        "Compile", f"Compiling to check for errors ({used + 1}/{COMPILE_MAX_PER_TURN})",
+        "Compile",
+        (f"Recompiling from scratch ({used + 1}/{COMPILE_MAX_PER_TURN})" if clean
+         else f"Compiling to check for errors ({used + 1}/{COMPILE_MAX_PER_TURN})"),
         "var(--accent-2)",
     )
 
@@ -939,10 +961,13 @@ async def compile_check() -> str:
 
     await _flush_live_text_to_s3(owner_id, project_id)
     try:
-        result = await compile_latex(owner_id, project_id, file_path=active)
+        result = await compile_latex(owner_id, project_id, file_path=active, clean=bool(clean))
     except Exception as e:
         logger.error("compile_check failed", exc_info=True)
         return f"Could not run the compile: {e}. Treat the document as unverified."
+    # read_pdf needs to know whether the PDF on disk predates this turn's edits.
+    if result.success:
+        _compiled_this_turn.add(project_id or "")
 
     undef_cites, undef_refs = parse_undefined(result.log or "")
     parts: list[str] = []
@@ -982,7 +1007,122 @@ async def compile_check() -> str:
         "Compiled OK" if result.success and not undef_cites else "Problems found",
         "var(--ok)" if result.success and not undef_cites else "var(--warn)",
     )
+    if result.success:
+        parts.append(
+            "The PDF is now on disk — call read_pdf() to check how the pages "
+            "actually came out."
+        )
     return "\n".join(parts)
+
+
+async def _load_compiled_pdf(owner_id: str, project_id: str, active: str) -> bytes | None:
+    """Bytes of the PDF for `active`, from the compile cache, falling back to S3
+    (the cache is empty after a restart or on a fresh replica)."""
+    import os
+
+    from app.services.compiler import get_cache_dir
+
+    rel_pdf = os.path.splitext(active)[0] + ".pdf"
+    local = os.path.join(get_cache_dir(owner_id, project_id), rel_pdf)
+    if os.path.exists(local):
+        return await asyncio.to_thread(_read_bytes, local)
+    try:
+        from app.services.s3_store import read_file as s3_read_file
+
+        return await asyncio.to_thread(s3_read_file, owner_id, project_id, rel_pdf)
+    except Exception:
+        return None
+
+
+def _read_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+@tool
+async def read_pdf(pages: list[int] | None = None, question: str | None = None) -> str:
+    """LOOK at the compiled PDF — the pages a reader or reviewer will see.
+
+    This is the only check that sees the OUTPUT rather than the source. It reports
+    two different kinds of thing, and the distinction matters:
+    - EXACT findings read off the rendered page: citations printed as a literal
+      [?], \\refs printed as ??, blank pages, content crossing the page edge.
+    - A VISUAL CHECK where a vision model looks at the page images: figures
+      overflowing or out of scale, tables running off the column, overlapping
+      text, a caption stranded from its float, math that rendered wrong. Treat
+      this half as a lead to verify, not as fact.
+
+    Call it AFTER compile_check succeeds — it reads the PDF that compile produced,
+    and will tell you if the file on disk predates this turn's edits. Use it when
+    the request concerns how the document LOOKS (layout, figures, tables, a page
+    limit), when compile_check passed but something still seems off, and before
+    reporting that a visual problem is fixed.
+
+    `pages` selects 1-based page numbers; omit it to let the tool pick (pages with
+    detected problems first, then from the front). `question` aims the visual
+    check at something specific, e.g. "does Figure 2 fit inside the column?".
+
+    Read-only: it changes nothing and needs no approval.
+    """
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+    active = _active_file_ctx.get() or "main.tex"
+    if not active.lower().endswith(".tex"):
+        active = "main.tex"
+
+    used = _pdf_looks.get(project_id or "", 0)
+    if used >= READ_PDF_MAX_PER_TURN:
+        return (
+            f"read_pdf limit reached for this turn ({READ_PDF_MAX_PER_TURN}). Work from "
+            "what the previous look told you, or say what you would still need to see."
+        )
+    _pdf_looks[project_id or ""] = used + 1
+
+    await _emit_status("Look", "Looking at the compiled PDF", "var(--accent-3)")
+
+    pdf_bytes = await _load_compiled_pdf(owner_id, project_id, active)
+    if not pdf_bytes:
+        return (
+            f"There is no compiled PDF for {active} to look at. Run compile_check() "
+            "first; if it fails, fix the errors it reports — a document that does not "
+            "compile has no pages to inspect."
+        )
+
+    from app.services import pdf_inspect
+
+    try:
+        report = await asyncio.to_thread(pdf_inspect.analyze, pdf_bytes)
+    except Exception as e:
+        logger.error("read_pdf: analysis failed", exc_info=True)
+        return f"Could not read the PDF ({e}). Treat its appearance as unverified."
+
+    # Honesty about WHAT is being looked at. Without this the loop happily
+    # inspects last turn's PDF and reports the edits it just made as unapplied.
+    stale = ""
+    if (project_id or "") not in _compiled_this_turn:
+        stale = (
+            "NOTE: this PDF is from an earlier compile, so it does NOT include any "
+            "edit made this turn. Run compile_check() and look again before drawing "
+            "conclusions about your own changes."
+        )
+
+    chosen = pdf_inspect.select_pages(report, pages)
+    visual = ""
+    if chosen:
+        try:
+            images = await asyncio.to_thread(pdf_inspect.render_pages, pdf_bytes, chosen)
+            visual = await pdf_inspect.visual_review(images, chosen, question)
+        except Exception as e:
+            logger.warning("read_pdf: visual review failed", exc_info=True)
+            visual = f"(The visual check could not run: {e}. The exact findings above still hold.)"
+
+    out = pdf_inspect.format_report(report, chosen, visual, staleness_note=stale)
+    await _emit_status(
+        "Look",
+        f"Read {len(chosen)} page(s) of the PDF",
+        "var(--ok)" if not report.problem_pages else "var(--warn)",
+    )
+    return out
 
 
 class TodoItem(BaseModel):
@@ -1522,7 +1662,7 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
 # tool is not read-only.
 READ_ONLY_FILE_TOOLS = [
     list_project_files, grep, read_file, read_section,
-    check_references, compile_check, remember_constraint, todo_write,
+    check_references, compile_check, read_pdf, remember_constraint, todo_write,
 ]
 
 FILE_TOOLS = READ_ONLY_FILE_TOOLS + [edit_file, apply_patch, create_file]

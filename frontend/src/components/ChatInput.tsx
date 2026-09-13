@@ -1196,7 +1196,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
                   {writingEffort === "max"
                     ? "Reads inside your papers' PDFs — real method, results and numbers. Slower on first read of each paper."
                     : writingEffort === "min"
-                      ? "Plain chat — answers from the model's own knowledge. No edits, no paper search, no document tools."
+                      ? "Chat and LaTeX editing only. No paper search and no collection — it can cite only keys already in your .bib."
                       : "Cites from abstracts (default). Switch to Max when you need method or results detail."}
                 </div>
               </ConfigSection>

@@ -168,6 +168,10 @@ _LOOKUP_NOTE = (
     "conversation. Pass a LIST, one entry per rule.\n"
     "- compile_check() — compile and get real LaTeX errors plus the PAGE COUNT. "
     "Use it for any question about length or whether the document builds.\n"
+    "- read_pdf(pages, question) — LOOK at the compiled pages. Use it for any "
+    "question about how the document APPEARS: whether a figure fits, how a table "
+    "came out, what page something falls on, whether citations print as [?]. "
+    "Compile first; it reads the PDF that compile produced.\n"
     "Prefer grep over reading whole files. You CANNOT edit anything this turn — "
     "if the user wants a change made, say so and stop."
 )
@@ -191,6 +195,9 @@ def _answer_lookup_tools() -> list:
         approval.read_section,
         approval.check_references,
         approval.compile_check,
+        # "Is this under six pages?" and "does the figure fit?" are the same kind
+        # of question — neither is answerable from the source.
+        approval.read_pdf,
         # A standing rule stated during a question ("by the way, keep it to six
         # pages") must still be recorded — otherwise whether the constraint
         # sticks depends on how the turn happened to be routed.
@@ -590,10 +597,14 @@ def _looks_like_lookup(instruction: str) -> bool:
 def route_after_analyze(state: AgentState) -> str:
     """Route straight out of analyze when classification cannot change the answer.
 
-    Min effort = pure chat: skip the classifier LLM call and every tool-bound
-    route, going straight to the tool-free answer node. Collection refs, tool
-    shortcuts, and edit intents are ignored at min by design — the helper text in
-    the client says so.
+    Min effort = chat plus LaTeX editing, with NO literature tools: it goes
+    straight to editor_agent, which binds the file tools but no paper search,
+    no collection and no deep_read (see editor_agent's `minimal` branch). The
+    classifier is skipped either way — the loop answers questions in prose and
+    edits when asked, so the classification cannot change the destination.
+    Autonomous skips its gather node too: gathering IS searching. A /research/...
+    reference cannot resolve at this depth and the prompt says so rather than
+    inventing what the collection held.
 
     On the unified path, three cases reach editor_agent regardless of what the
     classifier says, so paying for that LLM call is pure latency:
@@ -604,7 +615,9 @@ def route_after_analyze(state: AgentState) -> str:
     through the classifier, which is genuinely better at those.
     """
     if (state.get("effort") or "").lower() == "min":
-        return "answer_question"
+        # Legacy (unified_agent off) has no single loop that both answers and
+        # edits, so min stays pure chat there.
+        return "editor_agent" if settings.unified_agent else "answer_question"
 
     if settings.unified_agent:
         instruction = state.get("user_instruction", "")

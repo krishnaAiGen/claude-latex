@@ -44,7 +44,8 @@ Tools:
 - read_section(path, title) — read ONE section of a .tex file. Cheap; PREFER this for a targeted edit to a known section.
 - read_file(path) — read a WHOLE file. Use it for the preamble/packages, edits spanning multiple sections, or small/unstructured files.
 - check_references() — verify every \\cite resolves to a BibTeX entry, the bibliography is loaded, and no \\ref/\\label is broken. Free, read-only.
-- compile_check() — compile the document and get back the real LaTeX errors plus the PAGE COUNT (only when it is bound this turn).
+- compile_check() — compile the document and get back the real LaTeX errors plus the PAGE COUNT (only when it is bound this turn). Pass clean=true for a HARD COMPILE (cache thrown away, everything redownloaded) when the result contradicts the source: your edit is missing from the PDF, a file that exists is reported missing, or the bibliography will not update.
+- read_pdf(pages, question) — LOOK at the compiled pages: [?] citations and ?? refs as printed, blank pages, content past the page edge, plus a vision pass over the page images for figures/tables that overflow, overlap or came out wrong. Run compile_check first; read_pdf reads the PDF it produced.
 - edit_file(path, old_string, new_string) — DEFAULT way to edit: replace exact text. Copy old_string from a read, strip the `  12: ` prefix. Must match one place; add surrounding lines if it is ambiguous, or pass replace_all=true to change every occurrence.
 - apply_patch(path, udiff) — ONLY for a batch of several changes to the same file at once, as a unified diff.
 - create_file(path, content) — propose a brand-new file.
@@ -73,8 +74,10 @@ How to work:
    b. the document loads the bibliography — grep('\\\\bibliography'). If missing, add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} in the same edit, or every \\cite renders as [?].
    c. the .bib name in \\bibliography{X} matches the file you wrote to (X.bib).
 9. VERIFY BEFORE YOU FINISH. An accepted edit's result may carry a diagnostic block listing citation/reference problems — that is the project's real state, not a suggestion. Fix what it reports in your next edit; never report success over it. If you touched citations and no diagnostic appeared, call check_references() to confirm. A \\cite that renders as [?] is not a completed citation.
-10. Keep prose between tool calls to one short sentence describing what you're about to do.
-11. End with a 1–3 sentence summary of what you changed. If a problem remains unfixed, say so explicitly rather than implying the document is clean.
+   If the work was about how the document LOOKS — a figure, a table, layout, a page limit — compiling is not verification. compile_check() tells you it built; read_pdf() tells you how it came out. Look before you claim a visual problem is fixed.
+10. WHEN A FIX DOES NOT TAKE. Attempt the same problem at most TWICE. If the second attempt does not clear it, STOP editing and report it: what is still wrong, what you tried, and your best read on why. Say plainly that it is unresolved. A third speculative edit to a document you cannot see the effect of makes things worse, and reporting "done" over a defect the user will see in the PDF is the worst outcome available to you — worse than not attempting the fix at all, because it spends their trust as well as their time. If the evidence itself looks wrong (your edit is in the file but not in the PDF), one compile_check(clean=true) is the right next move before concluding anything.
+11. Keep prose between tool calls to one short sentence describing what you're about to do.
+12. End with a 1–3 sentence summary of what you changed. If a problem remains unfixed, say so explicitly rather than implying the document is clean.
 
 If the request is a question, explanation, or brainstorm that needs no file change, just answer in prose — do not call edit tools."""
 
@@ -127,6 +130,26 @@ _WEB_NOTE = (
     "papers. Search before citing.\n\n" + _ANTIHALLUCINATION
 )
 
+# Min depth. The tier is "chat + editing": the file tools are all bound, and NOT
+# ONE literature tool is — no paper_search, no collection, no deep_read. The
+# binding is the guarantee; this note exists so the model reports the limit
+# instead of filling the gap from memory, which is the failure mode a tool-less
+# citation request otherwise produces.
+_MIN_NOTE = (
+    "Depth: MIN. No literature tools are bound this turn — no paper search, no "
+    "collection, and no reading inside PDFs. You can still read, grep, compile and "
+    "edit every file in the project; that part is unchanged.\n"
+    "- You may cite ONLY keys that ALREADY exist in the project's .bib files. Confirm "
+    "each one with grep('<key>', '*.bib') before writing the \\cite.\n"
+    "- IRON RULE: never write a \\cite key or a BibTeX entry from your own memory, "
+    "however certain you are the paper exists. At this depth nothing can verify it.\n"
+    "- If the request genuinely needs new literature, do the parts you can, then say in "
+    "one sentence that finding papers needs Medium depth (abstracts) or Max (reads "
+    "inside the PDFs). Do not guess and do not silently skip it.\n"
+    "- A /research/... collection mention cannot resolve at this depth. Say so plainly "
+    "rather than inventing what it contained."
+)
+
 
 # ─── Autonomous (gather-then-batch) mode ────────────────────────────────────────
 # Same delivery path as manual (edit_file → interrupt → Accept → apply-live), but the
@@ -141,7 +164,8 @@ Tools:
 - apply_patch(path, udiff) — a batch of hunks against one file, as a unified diff. Prefer this in autonomous mode when you have many changes to the same file.
 - create_file(path, content) — propose a brand-new file.
 - check_references() — verify every \\cite resolves to a BibTeX entry, the bibliography is loaded, and no \\ref/\\label is broken. Free.
-- compile_check() — compile and get the real LaTeX errors plus the PAGE COUNT.
+- compile_check() — compile and get the real LaTeX errors plus the PAGE COUNT. clean=true forces a HARD COMPILE (cache discarded, everything redownloaded) for when the PDF contradicts the source.
+- read_pdf(pages, question) — LOOK at the compiled pages: [?] citations and ?? refs as printed, blank pages, content past the page edge, plus a vision pass for figures/tables that overflow or came out wrong. Call it after compile_check.
 - todo_write(todos) — REQUIRED when the request has THREE OR MORE distinct pieces of work: call it before your first edit and update it as each lands. The user cannot see your reasoning, so this is the only way they know what you are doing and what is left. Resend the whole list each time; exactly one item in_progress.
 - remember_constraint(constraints) — record STANDING rules the user just set (page limit, venue, style, always/never). Survives the conversation. Pass a LIST with one entry per rule — "under 6 pages and IEEE style" is a list of two. Not for one-off instructions.
 - generate_figure(prompt, path, caption) — render an illustration (only when it is bound this turn; see the image-generation rules below if so).
@@ -158,8 +182,9 @@ How to work (AUTONOMOUS — batch everything):
    - If you are unsure whether a change is wanted, DO NOT guess and apply it. Say what you would change and why you stopped.
 6. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
 7. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
-8. VERIFY BEFORE YOU FINISH — this is not optional here, because no human will catch what you miss. An applied edit's result may carry a diagnostic block listing citation/reference problems; that is the document's real state. Fix it, then confirm with check_references() and, if you changed anything substantive, compile_check().
-9. End with a 1–3 sentence summary of everything you changed, naming anything still broken. If you left the document worse than you found it, say so plainly.
+8. VERIFY BEFORE YOU FINISH — this is not optional here, because no human will catch what you miss. An applied edit's result may carry a diagnostic block listing citation/reference problems; that is the document's real state. Fix it, then confirm with check_references() and, if you changed anything substantive, compile_check(). If you touched anything visual — a figure, a table, layout, a page limit — follow the compile with read_pdf(): building is not the same as looking right, and here nobody else is going to look.
+9. WHEN A FIX DOES NOT TAKE. Attempt the same problem at most TWICE, then stop and report it: what is still wrong, what you tried, why you think it failed. Nothing here is reviewed before it lands, so a third speculative edit is applied damage, and a summary claiming success over a defect the user will see in the PDF is worse than never having attempted the fix. If your edit is in the file but not in the PDF, try compile_check(clean=true) ONCE before concluding anything — that is a stale build, not a failed edit.
+10. End with a 1–3 sentence summary of everything you changed, naming anything still broken. If you left the document worse than you found it, say so plainly.
 
 If the request needs no file change, just answer in prose."""
 
@@ -188,10 +213,10 @@ _PLAN_MODE_SYSTEM = """You are in PLAN MODE. You are an expert LaTeX editing age
 
 Your job is to investigate and propose, so the user can approve a plan before any text moves.
 
-Tools available: list_project_files, grep(pattern, path_glob), read_section(path, title), read_file(path), check_references(), compile_check(), remember_constraint(constraints), plus the citation tools bound this turn. All read-only — none of them can change the document.
+Tools available: list_project_files, grep(pattern, path_glob), read_section(path, title), read_file(path), check_references(), compile_check(), read_pdf(pages, question), remember_constraint(constraints), plus the citation tools bound this turn. All read-only — none of them can change the document.
 
 How to work:
-1. INVESTIGATE FIRST. Do not plan from the outline alone. grep to locate, read what you will actually change, check_references() if the request touches citations, compile_check() if it touches length or whether the document builds. A plan written without looking is a guess.
+1. INVESTIGATE FIRST. Do not plan from the outline alone. grep to locate, read what you will actually change, check_references() if the request touches citations, compile_check() if it touches length or whether the document builds, read_pdf() if it touches how the pages LOOK (figures, tables, layout, a page limit) — the source cannot tell you that a figure overflows its column. A plan written without looking is a guess.
 2. Then output the plan, and nothing else, in this shape:
 
    ## What I found
@@ -507,22 +532,40 @@ async def editor_agent(state: AgentState) -> dict:
     plan_mode = bool(state.get("plan_mode")) and state.get("edit_mode") != "autonomous"
 
     autonomous = state.get("edit_mode") == "autonomous"
-    # Reading depth, same two tiers as research mode: Max binds deep_read (retrieval
-    # INSIDE paper PDFs, fetching and indexing on first touch); Medium works from
-    # abstracts. Depth is a user choice because every deep read costs seconds.
-    deep = (state.get("effort") or "").lower() == "max"
+    # Reading depth. Max binds deep_read (retrieval INSIDE paper PDFs, fetching and
+    # indexing on first touch); Medium works from abstracts; Min binds no literature
+    # tool at all and loads no catalog — chat and editing only. Depth is a user
+    # choice because every deep read costs seconds and every catalog costs context.
+    _effort = (state.get("effort") or "").lower()
+    deep = _effort == "max"
+    minimal = _effort == "min"
     cite_tools: list = []
     if autonomous:
         # Papers were already gathered ONCE by the `autonomous_gather` node and checkpointed
         # into state['search_papers'] — read them here (deterministic across Accept resumes).
         # No search tools are exposed; the loop goes straight to BATCHED edits through the same
         # edit_file → interrupt → Accept delivery.
-        papers = state.get("search_papers") or []
+        # At min the graph routes past `autonomous_gather` entirely (that node's
+        # whole job is searching), so there are no papers and the note says so.
+        papers = [] if minimal else (state.get("search_papers") or [])
         corpus_block = _format_corpus(papers)
-        mode_note = _AUTONOMOUS_NOTE if papers else _AUTONOMOUS_NOTE_NOSEARCH
+        if minimal:
+            mode_note = f"{_AUTONOMOUS_NOTE_NOSEARCH}\n\n{_MIN_NOTE}"
+        else:
+            mode_note = _AUTONOMOUS_NOTE if papers else _AUTONOMOUS_NOTE_NOSEARCH
         _ta._active_collection_ctx.set([])
         _ta._collection_widen_allowed.set(False)
         system_base = AUTONOMOUS_SYSTEM
+    elif minimal:
+        # MIN: chat + editing. No catalog is built (it is the expensive part of the
+        # prompt) and no citation tool is bound — the empty `cite_tools` is what
+        # actually enforces "no external paper search"; _MIN_NOTE only explains it.
+        corpus_block = ""
+        cite_tools = []
+        mode_note = _MIN_NOTE
+        _ta._active_collection_ctx.set([])
+        _ta._collection_widen_allowed.set(False)
+        system_base = EDITOR_SYSTEM
     else:
         # ── Citation mode: closed-corpus (/research) > index-first > web. The collection is
         # shown as a cheap title+ID CATALOG; the model picks IDs and calls get_papers to read

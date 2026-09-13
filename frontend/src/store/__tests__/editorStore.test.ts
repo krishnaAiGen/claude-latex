@@ -211,7 +211,7 @@ describe("edit-mode + auto-accept flags (Area C)", () => {
   });
 });
 
-describe("effort tiers (min = pure chat)", () => {
+describe("effort tiers", () => {
   it("defaults both modes to medium", () => {
     expect(s().writingEffort).toBe("medium");
     expect(s().researchEffort).toBe("medium");
@@ -223,9 +223,18 @@ describe("effort tiers (min = pure chat)", () => {
     expect(localStorage.getItem("writingEffort")).toBe("min");
   });
 
-  it("setResearchEffort('min') updates state (session-only, no localStorage)", () => {
+  it("setResearchEffort('min') updates state and persists to localStorage", () => {
     s().setResearchEffort("min");
     expect(s().researchEffort).toBe("min");
-    expect(localStorage.getItem("researchEffort")).toBeNull();
+    expect(localStorage.getItem("researchEffort")).toBe("min");
+  });
+
+  it("persists both depths under distinct keys", () => {
+    /** One control, one behaviour: a depth chosen in either mode must survive a
+     * reload, and neither mode may overwrite the other's choice. */
+    s().setWritingEffort("max");
+    s().setResearchEffort("min");
+    expect(localStorage.getItem("writingEffort")).toBe("max");
+    expect(localStorage.getItem("researchEffort")).toBe("min");
   });
 });

@@ -124,15 +124,16 @@ class TestRouting(unittest.TestCase):
             "parse_instruction",
         )
 
-    def test_min_effort_still_wins_over_everything(self):
-        """Min effort is pure chat and must never reach a tool-bound node, even
-        for an explicit edit imperative."""
+    def test_min_effort_routes_on_depth_alone(self):
+        """Min is chat + editing: it reaches the loop without the classifier, and
+        a /research/... reference does NOT pull the collection in — the node binds
+        no citation tool at this depth (see test_min_effort.py)."""
         self.assertEqual(
             route_after_analyze(_state(
                 user_instruction="add a section", effort="min",
                 collection_refs=[{"project_id": "p"}],
             )),
-            "answer_question",
+            "editor_agent",
         )
 
     def test_bypass_is_disabled_when_unified_agent_is_off(self):

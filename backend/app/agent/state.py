@@ -19,10 +19,11 @@ class AgentState(TypedDict):
     # mutating tool, not by prompt instruction. Ignored in autonomous mode (the
     # two are contradictory). None/False → normal editing.
     plan_mode: bool | None
-    # Depth tier, mirroring research mode: "min" (pure chat — no tools, routed
-    # straight to answer_question) | "medium" (abstracts only) | "max" (deep_read
-    # bound — retrieval INSIDE paper PDFs). Every deep read costs seconds, so
-    # depth is chosen rather than inferred. None → medium.
+    # Depth tier. In WRITING mode: "min" (chat + LaTeX editing, routed straight to
+    # editor_agent with NO literature tool bound) | "medium" (abstracts only) |
+    # "max" (deep_read bound — retrieval INSIDE paper PDFs). Research mode's "min"
+    # is stricter still: pure chat, no loop at all. Every deep read costs seconds,
+    # so depth is chosen rather than inferred. None → medium.
     effort: str | None
     reasoning: str | None        # 3-state reasoning control: "on" | "off" | "hybrid" (default hybrid)
 

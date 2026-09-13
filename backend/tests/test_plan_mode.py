@@ -104,10 +104,11 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(route_after_analyze(self._state()), "parse_instruction")
 
     def test_min_effort_still_wins(self):
-        """Min effort is tool-free chat; plan mode must not smuggle tools in."""
+        """Min routes on depth, not on plan mode — both land on the same node, and
+        min's empty cite_tools still applies there (see test_min_effort.py)."""
         self.assertEqual(
             route_after_analyze(self._state(plan_mode=True, effort="min")),
-            "answer_question",
+            "editor_agent",
         )
 
 
@@ -147,12 +148,25 @@ class TestStateThreading(unittest.TestCase):
         self.assertIn("plan_mode", AgentState.__annotations__)
 
     def test_both_transports_pass_it(self):
+        """Both transports must put plan_mode into the graph's initial state.
+
+        This used to assert only that the string appeared SOMEWHERE in each
+        module — which it did, in chat_stream's request model, while the client
+        never sent the field and the server's False default won. Plan mode was
+        inert on the live transport and this test was green. Assert on the state
+        the graph actually reads; the client half is covered in
+        tests/test_transport_parity.py.
+        """
         import inspect
 
         from app.routers import chat_stream, ws
 
-        self.assertIn("plan_mode", inspect.getsource(ws))
-        self.assertIn("plan_mode", inspect.getsource(chat_stream))
+        for mod in (ws, chat_stream):
+            src = " ".join(inspect.getsource(mod).split())
+            self.assertIn(
+                '"plan_mode": bool(', src,
+                f"{mod.__name__} must set plan_mode in initial_state",
+            )
 
 
 if __name__ == "__main__":

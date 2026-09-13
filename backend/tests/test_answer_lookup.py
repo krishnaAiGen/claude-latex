@@ -93,11 +93,13 @@ class TestLookupRouting(unittest.TestCase):
             "editor_agent",
         )
 
-    def test_min_effort_still_wins(self):
+    def test_min_effort_reaches_the_loop_without_the_classifier(self):
+        """Min has file tools too, so a lookup is answerable — what it loses is
+        the literature tools, which editor_agent drops at this depth."""
         self.assertEqual(
             g.route_after_analyze(_state(
                 user_instruction="search the project", effort="min")),
-            "answer_question",
+            "editor_agent",
         )
 
     def test_autonomous_still_gathers_first(self):
