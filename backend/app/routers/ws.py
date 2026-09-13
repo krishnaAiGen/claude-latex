@@ -176,6 +176,7 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
     # file spans the run AND every accept/reject resume — both transports (WS + SSE)
     # and both new-turn and resume route through _drive_run. Set the ContextVar +
     # point paper_search's tool logger at it so node + tool events land in one file.
+    from app.agent import turn_metrics
     from app.agent.session_logger import SessionLogger, session_log_ctx
     from app.services.paper_search import set_tool_logger
     slog = SessionLogger("editor", project_id or "unknown")
@@ -185,8 +186,12 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
     if _resume:
         _rv = getattr(stream_input, "resume", None) or {}
         slog.decision(_rv.get("decision", "?"), _rv.get("edit_id"))
+        turn_metrics.decision(project_id, _rv.get("decision", ""))
     elif isinstance(stream_input, dict):
         slog.turn_start("TURN", model=stream_input.get("model") or "", query=stream_input.get("user_instruction", ""))
+        # New instruction → new turn. A resume continues the turn already running,
+        # so its counters must NOT be reset here.
+        turn_metrics.start(project_id)
     _completed = False
     try:
         while True:
@@ -208,6 +213,9 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
             print(f"[DRIVE] stream={_t1 - _t0:.2f}s aget_state={_t2 - _t1:.2f}s interrupt={bool(interrupts)}")
             if interrupts:
                 payload = getattr(interrupts[0], "value", None) or {}
+                # Time-to-first-review-card is the latency the user actually feels
+                # (only the first is recorded; see turn_metrics.review_card).
+                turn_metrics.review_card(project_id)
                 if auto_accept:
                     await broadcast_to_project(project_id, {
                         "type": "edit_applied", "edit_id": payload.get("edit_id"),
@@ -221,7 +229,14 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
             return None, (dict(snap.values) if snap else {})
     finally:
         if _completed:
-            slog.turn_end()
+            # Read the counters, emit, THEN end the turn. clear_resolved (in the
+            # node) deliberately leaves them alone so they survive to this point.
+            _m = turn_metrics.get(project_id)
+            _summary = _m.summary() if _m else ""
+            slog.turn_end(_summary)
+            if _summary:
+                print(f"[METRICS] project={project_id} {_summary}")
+            turn_metrics.clear(project_id)
         slog.close()
 
 
@@ -262,10 +277,15 @@ async def _finalize_unified(ws: WebSocket, graph, project_id: str, user_id: str,
             snap = await graph.aget_state(config)
             if snap and snap.values:
                 res = await summarize_memory(dict(snap.values))
-                if res.get("conversation_summary"):
+                # Persist WHATEVER the node returned. Below the summarize trigger it
+                # returns only the incremented {"turn_count": n} — gating this write on
+                # `conversation_summary` meant that increment was never written back, so
+                # turn_count sat at 0 forever, the trigger never fired, and the rolling
+                # summary was dead code. See test_memory_summary.py.
+                if res:
                     await graph.aupdate_state(config, res)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[MEMORY] Background summarization failed: {e}")
 
     asyncio.create_task(_bg_summarize())
 
@@ -1175,6 +1195,7 @@ async def websocket_endpoint(
                     "classification": None,
                     "skeleton": None,
                     "ref_map_summary": None,
+                    "ref_health": None,
                     "modified_latex": None,
                     "raw_patches": None,
                     "diff": None,
@@ -1468,10 +1489,13 @@ async def websocket_endpoint(
                             if state_snapshot and state_snapshot.values:
                                 current_state = dict(state_snapshot.values)
                                 result = await summarize_memory(current_state)
-                                if result.get("conversation_summary"):
-                                    # Update the checkpointed state with the new summary
+                                # Persist whatever came back — below the trigger that is
+                                # just the incremented turn_count, and dropping it is what
+                                # kept the counter pinned at 0 (see _finalize_unified).
+                                if result:
                                     await graph.aupdate_state(config, result)
-                                    print(f"[MEMORY] Background summary saved")
+                                    if result.get("conversation_summary"):
+                                        print(f"[MEMORY] Background summary saved")
                         except Exception as e:
                             print(f"[MEMORY] Background summarization failed: {e}")
                     asyncio.create_task(_bg_summarize())

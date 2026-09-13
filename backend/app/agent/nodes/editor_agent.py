@@ -40,6 +40,7 @@ EDITOR_SYSTEM = """You are an expert LaTeX editing agent working inside a user's
 
 Tools:
 - list_project_files — see the project's files (read-only).
+- grep(pattern, path_glob) — find a pattern across the project; returns path:line: content. CHEAPEST way to locate anything. Use it before reading.
 - read_section(path, title) — read ONE section of a .tex file. Cheap; PREFER this for a targeted edit to a known section.
 - read_file(path) — read a WHOLE file. Use it for the preamble/packages, edits spanning multiple sections, or small/unstructured files.
 - edit_file(path, udiff) — propose a change to an EXISTING file as a unified diff.
@@ -52,7 +53,7 @@ Tools:
 Only the citation tools listed as available to you this turn exist — if a tool you want isn't bound, say so instead of calling it.
 
 How to work:
-1. You're given an OUTLINE of main.tex below. Read before editing so your diff anchors to the real text — but read only what you need: call read_section(path, title) for a targeted edit to one section, and read_file(path) only when you genuinely need the whole file (preamble/packages, changes across multiple sections, or a small/unstructured file). Don't read the whole file when one section will do.
+1. You're given an OUTLINE of main.tex and a CROSS-REFERENCE report below. Read before editing so your diff anchors to the real text — but read only what you need: grep(pattern) to LOCATE something, read_section(path, title) for a targeted edit to one section, and read_file(path) only when you genuinely need the whole file (preamble/packages, changes across multiple sections, or a small/unstructured file). Don't read the whole file when one section will do, and don't read at all when grep answers the question.
 2. Express edits as unified-diff hunks inside edit_file:
    --- path/to/file.tex
    +++ path/to/file.tex
@@ -62,10 +63,14 @@ How to work:
    +line to add
     unchanged context line
    Give 3+ unchanged context lines around each change. Do NOT put line numbers in @@. Preserve LaTeX content exactly (math, braces, backslashes).
+   READS ARE NUMBERED. read_file and read_section return lines as `  12: content`. The `  12: ` is display only — strip it. Put ONLY what follows it in your diff; a hunk carrying line-number prefixes cannot anchor.
 3. CRITICAL: edit_file and create_file PAUSE for the user to Accept or Reject — NOTHING is applied until they accept. Make exactly ONE edit_file/create_file call per turn, then WAIT for the tool result before proposing the next change. The result tells you whether it was accepted, rejected, or partially applied.
 4. To change several files, do them ONE AT A TIME: propose → wait for the decision → move to the next file. Never bundle multiple file edits into one turn.
 5. If the user rejects an edit, do not re-propose the same diff. Adjust or stop.
-6. Citations: NEVER cite from memory. Get the papers from a tool first, then put \\cite{key} in the .tex using the EXACT bibkey the tool gave you, AND make sure a matching BibTeX entry exists — append to an existing .bib via edit_file (read it first; never re-create it, that would drop the entries already there), or create references.bib via create_file only if the project has none. The document must also load the bibliography: if \\bibliography{...} is missing before \\end{document}, add \\bibliographystyle{plain} + \\bibliography{references} in the same edit, or every \\cite renders as [?].
+6. Citations: NEVER cite from memory. Get the papers from a tool first, then put \\cite{key} in the .tex using the EXACT bibkey the tool gave you. A \\cite is only finished when all three of these hold — check each with grep, don't assume:
+   a. the key exists in a .bib file — grep('<bibkey>', '*.bib'). If absent, append the entry via edit_file (read the .bib first; NEVER re-create it, that drops the entries already there), or create references.bib via create_file only if the project has none.
+   b. the document loads the bibliography — grep('\\\\bibliography'). If missing, add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} in the same edit, or every \\cite renders as [?].
+   c. the .bib name in \\bibliography{X} matches the file you wrote to (X.bib).
 7. Keep prose between tool calls to one short sentence describing what you're about to do.
 8. End with a 1–3 sentence summary of what you changed.
 
@@ -129,7 +134,7 @@ _WEB_NOTE = (
 AUTONOMOUS_SYSTEM = """You are an expert LaTeX editing agent working autonomously inside a user's multi-file project. Fulfil the request by calling tools, in AS FEW calls as possible.
 
 Tools:
-- list_project_files / read_section(path, title) / read_file(path) — read-only inspection.
+- list_project_files / grep(pattern, path_glob) / read_section(path, title) / read_file(path) — read-only inspection. grep returns path:line: content and is the cheapest way to locate anything.
 - edit_file(path, udiff) — propose a change to an EXISTING file as a unified diff.
 - create_file(path, content) — propose a brand-new file.
 - generate_figure(prompt, path, caption) — render an illustration and pause for Accept/Reject (only when it is bound this turn; see the image-generation rules below if so).
@@ -139,7 +144,7 @@ How to work (AUTONOMOUS — batch everything):
 2. Make ALL your edits to a file in ONE edit_file call — a single unified diff may contain MANY hunks. Do NOT split changes to the same file across multiple turns.
 3. If you must touch several files (e.g. main.tex AND references.bib), call the tool ONCE PER FILE: one edit_file for main.tex, one create_file for references.bib. That's it.
 4. edit_file/create_file PAUSE for the user to Accept/Reject; you do NOT need to wait between files — propose each file's complete change.
-5. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes).
+5. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
 6. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
 7. End with a 1–3 sentence summary of everything you changed.
 
@@ -369,7 +374,10 @@ def _build_human_message(state: AgentState, corpus_block: str, active_file: str)
     from app.agent.graph import _build_conv_context
 
     parts: list[str] = []
-    conv = _build_conv_context(state, max_messages=5)
+    # Full fidelity: no per-message truncation and no 5-message window. A
+    # standing instruction ("keep it to six pages", "IEEE style") has to survive
+    # more than two and a half turns. Bounded by CONV_CHAR_BUDGET.
+    conv = _build_conv_context(state)
     if conv:
         parts.append(conv)
     if corpus_block:
@@ -387,6 +395,14 @@ def _build_human_message(state: AgentState, corpus_block: str, active_file: str)
         )
         if _is_beamer(skeleton):
             parts.append(_BEAMER_NOTE)
+
+    # Cross-reference health. Built by analyze_latex every turn and, until now,
+    # handed only to the classifier — so the loop was asked to fix citations and
+    # \ref targets while blind to the map of them. Cheap (a handful of lines) and
+    # it is the difference between guessing a bibkey and knowing which ones exist.
+    ref_health = (state.get("ref_health") or "").strip()
+    if ref_health:
+        parts.append(ref_health)
 
     sel = (state.get("selected_text") or "").strip()
     if sel:
@@ -514,7 +530,14 @@ async def editor_agent(state: AgentState) -> dict:
     _skill = state.get("active_skill_prompt")
     if _skill:
         system = f"{system}\n\n{_skill}"
-    react = create_react_agent(llm, tools=tools, prompt=SystemMessage(content=system))
+    # Everything above is static for the whole turn AND byte-identical across
+    # interrupt-resume replays, which makes it the right cache breakpoint: the
+    # provider then serves tools + system from cache on every call after the first.
+    from app.services.prompt_cache import cacheable_system
+
+    react = create_react_agent(
+        llm, tools=tools, prompt=SystemMessage(content=cacheable_system(system, model))
+    )
 
     human = _build_human_message(state, corpus_block, active_file)
 
@@ -531,7 +554,13 @@ async def editor_agent(state: AgentState) -> dict:
     # Unified per-project trace → logs/editor/{project_id}.log. The request-scoped
     # SessionLogger (owned by _drive_run) collects this node, its react input/messages,
     # tool calls, and any failure into ONE file alongside the accept/reject decision.
+    from app.agent import turn_metrics
     from app.agent.session_logger import get_session_logger
+
+    # Counts this node EXECUTION, not the turn. >1 means the loop was replayed
+    # from scratch to reach the next pending edit — the replay multiplier.
+    turn_metrics.node_run(project_id)
+
     elog = get_session_logger()
     elog.node("editor_agent")
     elog.log_react_input(system, human)
@@ -578,6 +607,7 @@ async def editor_agent(state: AgentState) -> dict:
     elog.log_react_messages(messages)
 
     # Bill every assistant message once (this pass holds the whole turn's history).
+    from app.services.prompt_cache import cache_stats
     from app.services.usage_tracker import track_llm_response
     for m in messages:
         if isinstance(m, AIMessage):
@@ -585,6 +615,18 @@ async def editor_agent(state: AgentState) -> dict:
                 await track_llm_response("writing", "editor_agent", model, m)
             except Exception:
                 logger.warning("track_llm_response failed", exc_info=True)
+            usage = getattr(m, "usage_metadata", None) or {}
+            cs = cache_stats(m)
+            turn_metrics.llm_call(
+                project_id,
+                tokens_in=int(usage.get("input_tokens") or 0),
+                tokens_out=int(usage.get("output_tokens") or 0),
+                cache_read=cs["cache_read"],
+                cache_write=cs["cache_write"],
+            )
+        for tc in (getattr(m, "tool_calls", None) or []):
+            if tc.get("name"):
+                turn_metrics.tool_call(project_id, tc["name"])
 
     # Final assistant text → user-facing summary.
     final_text = ""

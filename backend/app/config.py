@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # legacy modify_latex / tool_agent / file_editor_agent routing is used.
     unified_agent: bool = False
 
+    # Mark the static system prefix with an Anthropic `cache_control` breakpoint so
+    # the provider caches `tools + system` across the many LLM calls a ReAct turn
+    # makes (and across interrupt-resume replays). No-op for non-Anthropic models,
+    # which do their own implicit caching. Set false to send the prior request shape.
+    prompt_caching: bool = True
+
     # Hybrid transport rollout — when True, writing-mode AI chat runs over HTTP+SSE
     # with the agent run decoupled from the connection (see app/routers/chat_stream.py),
     # and the WebSocket carries only collaboration/presence. When False, chat stays on

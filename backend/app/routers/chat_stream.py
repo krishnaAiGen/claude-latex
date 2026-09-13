@@ -333,6 +333,7 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "classification": None,
         "skeleton": None,
         "ref_map_summary": None,
+        "ref_health": None,
         "modified_latex": None,
         "raw_patches": None,
         "diff": None,

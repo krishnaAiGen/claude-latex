@@ -84,7 +84,10 @@ class _ParentState(TypedDict):
 
 
 def _fake_llm_factory():
-    def fake_llm(model, max_tokens=32768):
+    # Signature must stay permissive: _build_llm grew a `reasoning` kwarg (and may
+    # grow more), and a stub that rejects them fails the whole suite for no
+    # product reason.
+    def fake_llm(model, max_tokens=32768, **kwargs):
         return _ScriptedModel()
     return fake_llm
 
@@ -247,7 +250,7 @@ class TestMultiEditResume(unittest.TestCase):
             return []
 
         ta._load_project_index = _no_index
-        ea._build_llm = lambda model, max_tokens=32768: _MultiEditModel()
+        ea._build_llm = lambda model, max_tokens=32768, **kwargs: _MultiEditModel()
         approval._resolved_edits.clear()
 
         self.doc = Doc()

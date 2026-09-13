@@ -1,8 +1,14 @@
 """Tolerant unified-diff parser and applier for LaTeX edits.
 
-The 4-tier cascade absorbs whitespace drift from cheap models (DeepSeek V4 Flash,
+The cascade absorbs whitespace drift from cheap models (DeepSeek V4 Flash,
 Gemini Flash) so they can be used as the primary editor model. When the cascade
 refuses a hunk, the caller (modify_latex.py) escalates to Sonnet for regeneration.
+
+Five tiers: four match on content (exact → whitespace-normalized →
+indent-flexible → fuzzy), then a last one that strips `N: ` line-number prefixes
+the model copied out of a numbered `read_file` and retries the content tiers.
+That one runs last precisely so it cannot mis-fire on a real line that begins
+with digits and a colon — such a line anchors at tier 1.
 
 The parser intentionally ignores `@@ -X,Y +X,Y @@` line numbers — models hallucinate
 them, and the context-line anchoring makes them unnecessary.
@@ -10,6 +16,7 @@ them, and the context-line anchoring makes them unnecessary.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
@@ -336,13 +343,63 @@ def _try_fuzzy(
     return _splice_lines(doc, best_pos, best_count, post_lines)
 
 
+# --- Tier 5: line-number prefixes copied out of a numbered read ---------------
+#
+# `read_file` / `read_section` return `   12: content` so the model can reason
+# about positions. The cost is that it sometimes copies the prefix into a hunk,
+# and such a hunk can never anchor — the document has no "12: " in it.
+#
+# This runs LAST, only after all four content tiers have refused, so it cannot
+# mis-fire on a legitimate line that happens to start with digits and a colon
+# (a tabular row, an enumerate label): such a line would have matched at tier 1.
+
+_LINE_NO_RE = re.compile(r"^\s{0,8}\d{1,6}:\s?")
+
+
+def _strip_line_numbers(lines: list[str]) -> tuple[list[str], int]:
+    """Remove a leading `N: ` from each line. Returns (stripped, how_many_hit)."""
+    out: list[str] = []
+    hits = 0
+    for line in lines:
+        stripped = _LINE_NO_RE.sub("", line, count=1)
+        if stripped != line:
+            hits += 1
+        out.append(stripped)
+    return out, hits
+
+
+def _try_denumbered(doc: str, pre_lines: list[str], post_lines: list[str]) -> str | None:
+    pre_clean, pre_hits = _strip_line_numbers(pre_lines)
+    if not pre_hits:
+        return None  # nothing numbered — this tier has no opinion
+    post_clean, _ = _strip_line_numbers(post_lines)
+    # Give the CLEANED hunk the full cascade, fuzzy included: once the prefixes
+    # are gone, a fuzzy match is matching real content again.
+    for _name, fn in (*_STRICT_TIERS, ("fuzzy", _try_fuzzy)):
+        out = fn(doc, pre_clean, post_clean)
+        if out is not None:
+            return out
+    return None
+
+
 # --- Top-level apply ----------------------------------------------------------
 
-
-_TIERS = (
+# Strict tiers first: they compare real content and cannot match a hunk whose
+# lines carry `N: ` prefixes, so a LEGITIMATE line that begins with digits and a
+# colon (a tabular row, an enumerate label) anchors here and never reaches the
+# de-numbering step.
+_STRICT_TIERS = (
     ("exact", _try_exact),
     ("ws_normalized", _try_ws_normalized),
     ("indent_flexible", _try_indent_flexible),
+)
+
+# `denumbered` MUST precede `fuzzy`. Fuzzy at threshold 0.80 will happily match a
+# numbered hunk against the unnumbered document — and then splice the numbered
+# `+` lines in, writing "  2: text" into the .tex. Stripping a prefix we can
+# identify exactly beats approximating over it.
+_TIERS = _STRICT_TIERS + (
+    ("denumbered", _try_denumbered),
     ("fuzzy", _try_fuzzy),
 )
 

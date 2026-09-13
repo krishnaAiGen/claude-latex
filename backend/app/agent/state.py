@@ -25,7 +25,11 @@ class AgentState(TypedDict):
     # Stage 1 classification result
     classification: dict | None  # {actions, confidence, clarification}
     skeleton: str | None         # document structure summary
-    ref_map_summary: str | None  # reference dependency summary
+    ref_map_summary: str | None  # reference dependency summary (verbose; classifier)
+    # Compact issues-first cross-reference report (cite keys in use, dangling
+    # \ref, unreferenced \label) built by analyze_latex and injected into the
+    # editing loop's prompt. None → omitted, prior behaviour.
+    ref_health: str | None
 
     # Comment-targeted context
     comment_line: int | None

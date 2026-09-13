@@ -15,17 +15,60 @@ from app.agent.nodes.editor_agent import editor_agent, autonomous_gather
 from app.config import settings
 
 
+def _message_text(m) -> str:
+    """Plain text of a message. Multimodal content arrives as a list of parts;
+    `len(m.content)` on that is a part COUNT, which used to make a long image
+    message look 2 characters wide and slip past every truncation check."""
+    content = getattr(m, "content", "") or ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out = []
+        for part in content:
+            if isinstance(part, dict):
+                if part.get("type") == "text":
+                    out.append(part.get("text") or "")
+                elif part.get("type") in ("image_url", "image"):
+                    out.append("[image attachment]")
+            elif isinstance(part, str):
+                out.append(part)
+        return "\n".join(p for p in out if p)
+    return str(content)
+
+
+# Characters of verbatim conversation history carried into a prompt. ~4 chars per
+# token, so 40k chars ≈ 10k tokens — a rounding error against a 200k+ window and
+# roughly 5x what the old scheme allowed.
+#
+# It replaces a 5-message window with each message cut at 1500 chars. Since a
+# turn is one human + one AI message, five messages was TWO AND A HALF TURNS:
+# anything said three turns ago was simply gone, which is precisely the "I tell
+# it to keep the paper to six pages and it forgets by turn three" report. The
+# 1500-char cut made it worse by dropping instructions that were still inside the
+# window but buried in a long message.
+CONV_CHAR_BUDGET = 40_000
+
+# Safety rail only — the budget above is what normally binds. Stops a
+# thousand-turn thread from building a huge list just to discard it.
+CONV_MAX_MESSAGES = 80
+
+
 def _build_conv_context(
     state: dict,
-    max_messages: int = 10,
-    truncate_chars: int = 1500,
+    max_messages: int = CONV_MAX_MESSAGES,
+    char_budget: int = CONV_CHAR_BUDGET,
+    truncate_chars: int | None = None,
 ) -> str:
     """Build conversation context from summary + recent messages.
 
-    `truncate_chars` caps each message's content. Default 1500 preserves the
-    behaviour for substantive nodes (modify_latex, answer_question). Routing/
-    classifier nodes (parse_instruction) can pass a smaller value (e.g. 400)
-    since they only need the gist for follow-up resolution.
+    Messages are carried VERBATIM, newest-first, until `char_budget` is spent.
+    Nothing is cut mid-message: a message that does not fit is dropped whole and
+    reported in an elision note, so the model can tell "older turns exist and I
+    cannot see them" from "that never happened".
+
+    `truncate_chars` is accepted for the classifier call sites that still want a
+    cheap gist (parse_instruction passes 400). When set it caps each message as
+    before; leave it None for the full-fidelity path.
     """
     parts = []
     summary = state.get("conversation_summary")
@@ -34,17 +77,47 @@ def _build_conv_context(
 
     messages = state.get("messages", [])
     chat_history = [m for m in messages if hasattr(m, "type") and m.type in ("human", "ai")]
-    recent = chat_history[-(max_messages + 1):-1] if len(chat_history) > 1 else []
-    if recent:
-        msg_parts = []
-        for m in recent:
+    # Exclude the final message: it is the instruction for THIS turn, which every
+    # caller renders separately.
+    history = chat_history[:-1] if len(chat_history) > 1 else []
+
+    # Messages the count rail removes before the budget is even consulted. Counted
+    # so they land in the elision note too — a silent drop here would recreate the
+    # original bug on a long thread, just further out.
+    dropped = 0
+    if max_messages > 0 and len(history) > max_messages:
+        dropped = len(history) - max_messages
+        history = history[-max_messages:]
+
+    if history:
+        kept: list[str] = []
+        spent = 0
+        # Walk backwards so the most recent turns survive. Index-based, not
+        # `history.index(m)` — that matches by equality and would report the wrong
+        # count as soon as two messages have identical content.
+        for i in range(len(history) - 1, -1, -1):
+            m = history[i]
             role = "User" if m.type == "human" else "AI"
-            content = (
-                m.content if len(m.content) <= truncate_chars
-                else m.content[:truncate_chars] + "..."
+            text = _message_text(m)
+            if truncate_chars is not None and len(text) > truncate_chars:
+                text = text[:truncate_chars] + "..."
+            line = f"{role}: {text}"
+            # `and kept` keeps one oversized message rather than returning nothing.
+            if spent + len(line) > char_budget and kept:
+                dropped += i + 1
+                break
+            kept.append(line)
+            spent += len(line)
+        kept.reverse()
+
+        block = "Recent messages:\n" + "\n".join(kept)
+        if dropped:
+            note = (
+                f"[{dropped} earlier message(s) omitted for length"
+                + (" — see the conversation summary above]" if summary else "]")
             )
-            msg_parts.append(f"{role}: {content}")
-        parts.append("Recent messages:\n" + "\n".join(msg_parts))
+            block = f"{note}\n{block}"
+        parts.append(block)
 
     return "\n\n".join(parts) if parts else ""
 
@@ -79,7 +152,7 @@ async def answer_question(state: AgentState) -> dict:
         **llm_kwargs,
     )
     # Build conversation context from summary + recent full messages
-    conv_ctx = _build_conv_context(state, max_messages=5)
+    conv_ctx = _build_conv_context(state)
     if conv_ctx:
         conv_ctx += "\n\n"
 

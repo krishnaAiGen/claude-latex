@@ -27,6 +27,7 @@ import contextvars
 import hashlib
 import json
 import logging
+import re
 
 from langchain_core.tools import tool
 from langgraph.types import interrupt
@@ -83,9 +84,84 @@ _rendered_images: dict[str, dict[str, object]] = {}
 _render_attempts: dict[str, int] = {}
 
 
+# ── Read output shaping ───────────────────────────────────────────────────────
+#
+# Two problems with returning a file's raw text, both of which every mature
+# harness solves the same way (opencode's read.txt / truncate.ts, dsh's `view`):
+#
+# 1. No positions. The model cannot say "line 212" or reason about ordering, and
+#    it cannot tell whether the section it wants is above or below what it got.
+# 2. No ceiling. One read_file on a thesis main.tex is a context bomb: it evicts
+#    the conversation history (so standing instructions are forgotten) and is
+#    re-sent on every subsequent LLM call in the loop.
+#
+# So reads are numbered `N: text` and capped. The cap is a HEAD slice with an
+# explicit continuation hint rather than a silent truncation — a model that does
+# not know it was cut writes confidently about content it never saw.
+READ_MAX_LINES = 2000
+READ_MAX_CHARS = 50_000
+
+# The numbering costs something: the model may copy the `212: ` prefix into a
+# unified diff, and that hunk will not anchor. It is warned in the tool
+# descriptions and the system prompt, and `udiff._try_denumbered` catches the
+# cases where it does it anyway.
+_LINE_NO_WIDTH_HINT = 6
+
+
+def number_lines(text: str, *, start: int = 1) -> str:
+    """Prefix each line with its 1-based number, `N: content` (opencode's format).
+
+    Right-aligned to a small width so the content column stays stable and the
+    model can strip the prefix by eye as reliably as by rule.
+    """
+    out = []
+    for i, line in enumerate(text.split("\n"), start):
+        out.append(f"{str(i).rjust(_LINE_NO_WIDTH_HINT)}: {line}")
+    return "\n".join(out)
+
+
+def shape_read(
+    text: str,
+    path: str,
+    *,
+    start: int = 1,
+    max_lines: int = READ_MAX_LINES,
+    max_chars: int = READ_MAX_CHARS,
+) -> str:
+    """Number and cap a file read. Returns the text the model sees."""
+    lines = text.split("\n")
+    total = len(lines)
+    truncated_by = None
+
+    if total > max_lines:
+        lines = lines[:max_lines]
+        truncated_by = "lines"
+    body = "\n".join(lines)
+    if len(body) > max_chars:
+        body = body[:max_chars]
+        # Drop the trailing partial line so every numbered line is whole.
+        if "\n" in body:
+            body = body[: body.rindex("\n")]
+        truncated_by = "chars"
+
+    shown = len(body.split("\n"))
+    numbered = number_lines(body, start=start)
+    if truncated_by is None:
+        return numbered
+
+    next_line = start + shown
+    return (
+        f"{numbered}\n\n[TRUNCATED] Showed lines {start}-{next_line - 1} of {total} "
+        f"in {path} (limit: {max_lines} lines / {max_chars} chars). This is NOT the "
+        f"whole file — do not assume the rest is absent. Use grep(pattern, "
+        f"path_glob='{path}') to find what you need, or read_section(path, title) "
+        f"for one section."
+    )
+
+
 # Tool name classes — used by the system prompt + ws.py status labelling.
 READ_ONLY_TOOLS = {
-    "list_project_files", "read_file", "read_section",
+    "list_project_files", "read_file", "read_section", "grep",
     "paper_search", "collection_search", "get_papers", "collection_bibtex",
 }
 MUTATING_TOOLS = {"edit_file", "create_file", "generate_figure"}
@@ -115,6 +191,18 @@ def clear_resolved(project_id: str) -> None:
     from app.services.deep_read import reset_turn_budget
 
     reset_turn_budget(project_id)
+
+    # Same boundary, same reasoning: the per-turn tool-result cache that keeps a
+    # replayed deep_read / paper_search from re-charging the budget or re-hitting
+    # the network. Clearing it in the node would defeat it entirely.
+    from app.agent.tools import turn_cache
+
+    turn_cache.clear(project_id)
+
+    # NOTE: turn_metrics is deliberately NOT cleared here. This function runs at
+    # the end of the editor_agent NODE, which is before _drive_run's `finally`
+    # reads the counters to emit the METRICS line — clearing here would blank the
+    # summary. The transport owns that teardown.
 
 
 def stable_edit_id(tool_name: str, args: dict) -> str:
@@ -262,23 +350,42 @@ async def list_project_files() -> str:
 
 @tool
 async def read_file(path: str) -> str:
-    """Read the FULL current text of a project file. Use this for the preamble,
-    edits spanning multiple sections, or small / unstructured files. For a
-    targeted edit to one known section of a large file, prefer read_section."""
+    """Read a project file. Use this for the preamble, edits spanning multiple
+    sections, or small / unstructured files. For a targeted edit to one known
+    section of a large file, prefer read_section. To find something in a large
+    file, prefer grep.
+
+    Lines come back numbered as `<line>: <content>`. The number and the `: ` are
+    DISPLAY ONLY — never copy them into a unified diff, or the hunk will not
+    anchor. Everything after the `: ` is the real file content.
+
+    Long files are truncated to the first 2000 lines / 50000 chars and say so
+    explicitly; a truncated read is not evidence that the rest of the file is
+    empty.
+    """
     await _emit_status("Read", f"Reading {path}", "var(--accent-3)")
     try:
-        return await _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
+        text = await _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
     except Exception as e:  # pragma: no cover - defensive
         return f"Error reading {path}: {e}"
+    if not text:
+        return f"{path} is empty or could not be read."
+    return shape_read(text, path)
 
 
 @tool
 async def read_section(path: str, section_title: str) -> str:
     """Read just ONE section of a .tex file (cheaper than read_file for a targeted
-    edit to a large document). Returns the verbatim section text — copy its lines
-    into your unified diff so it anchors. `section_title` is matched
-    case-insensitively against the document outline; on a miss you get the list of
-    available sections so you can retry or fall back to read_file."""
+    edit to a large document).
+
+    Lines come back numbered as `<line>: <content>`, numbered by their real
+    position in the file. The number and the `: ` are DISPLAY ONLY — copy only
+    what follows them into your unified diff, or the hunk will not anchor.
+
+    `section_title` is matched case-insensitively against the document outline; on
+    a miss you get the list of available sections so you can retry or fall back to
+    read_file.
+    """
     await _emit_status("Read", f"Reading section “{section_title}” of {path}", "var(--accent-3)")
     try:
         content = await _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
@@ -298,13 +405,148 @@ async def read_section(path: str, section_title: str) -> str:
         if target in title_l or title_l in target:
             start = max(1, sec.start_line - 2)  # 2 lines of leading context
             end = sec.end_line or structure.document_end or len(lines)
-            return "\n".join(lines[start - 1:end])
+            # Numbered from the section's REAL first line, not 1 — a relative
+            # number would be worse than none (it looks authoritative and is wrong).
+            return shape_read("\n".join(lines[start - 1:end]), path, start=start)
 
     titles = ", ".join(s.title for s in structure.sections) or "(no \\section{} found)"
     return (
         f"Section '{section_title}' not found in {path}. Available sections: {titles}. "
         f"Call read_file('{path}') to read the whole file instead."
     )
+
+
+# ── Search ────────────────────────────────────────────────────────────────────
+#
+# The toolbox had no way to search: only list / read-whole-file / read-one-section.
+# That forced the loop to pull entire files into context and eyeball them, which
+# is slow, expensive, and simply fails on a large document. Every citation task
+# is a search task — "does references.bib already have smith2020", "where is
+# \bibliography", "which \ref has no \label" — so this is the tool that most
+# changes what the agent can actually finish.
+
+# Never searched: binary, and a match inside one is meaningless anyway.
+_GREP_SKIP_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".eps", ".ps",
+    ".zip", ".gz", ".tar", ".ttf", ".otf", ".woff", ".woff2", ".synctex",
+}
+_GREP_MAX_RESULTS = 60
+_GREP_MAX_LINE_CHARS = 300
+
+
+def _grep_matcher(pattern: str, case_sensitive: bool):
+    """Compile `pattern` as a regex, falling back to a literal search.
+
+    The fallback is not a nicety: LaTeX search patterns are full of backslashes,
+    and `re.compile(r"\\cite{")` raises "bad escape \\c". Without this the single
+    most useful query the agent can make would always error. Returns
+    (compiled, mode) so the result can say which interpretation was used.
+    """
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        return re.compile(pattern, flags), "regex"
+    except re.error:
+        return re.compile(re.escape(pattern), flags), "literal"
+
+
+@tool
+async def grep(
+    pattern: str,
+    path_glob: str = "*",
+    case_sensitive: bool = False,
+    max_results: int = _GREP_MAX_RESULTS,
+) -> str:
+    """Search the project's text files for a pattern. Returns `path:line: content`
+    for each match — the fast way to locate something without reading whole files.
+
+    Use it constantly, and especially before citing or fixing references:
+    - `grep('\\\\cite{')` — every citation in the project
+    - `grep('smith2020', 'references.bib')` — does this bibkey already exist?
+    - `grep('\\\\bibliography')` — is the bibliography loaded at all?
+    - `grep('\\\\label{fig:')` — every figure label
+    - `grep('\\\\section')` — section headings across files
+
+    `pattern` is tried as a regular expression and, if that is not valid regex,
+    as a literal string — so LaTeX patterns like `\\cite{` just work. The result
+    says which interpretation was used.
+
+    Args:
+        pattern: Regex or literal text to find.
+        path_glob: Shell glob over project-relative paths ("*" = all text files,
+            "*.tex", "chapters/*.tex", "references.bib").
+        case_sensitive: Default False.
+        max_results: Matches to return before truncating (default 60).
+    """
+    import fnmatch
+
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+    await _emit_status("Search", f"grep {pattern!r} in {path_glob}", "var(--accent-3)")
+
+    matcher, mode = _grep_matcher(pattern, case_sensitive)
+
+    try:
+        files = await file_store.alist_files(owner_id, project_id)
+    except Exception as e:  # pragma: no cover - defensive
+        return f"Could not list project files: {e}"
+
+    paths = []
+    for f in files:
+        p = f.get("path") if isinstance(f, dict) else None
+        if not p:
+            continue
+        if any(p.lower().endswith(ext) for ext in _GREP_SKIP_EXTS):
+            continue
+        # Match the glob against the full path and the basename, so "*.tex"
+        # finds chapters/intro.tex the way a user would expect.
+        base = p.rsplit("/", 1)[-1]
+        if path_glob in ("*", "") or fnmatch.fnmatch(p, path_glob) or fnmatch.fnmatch(base, path_glob):
+            paths.append(p)
+
+    if not paths:
+        return (
+            f"No text files matched path_glob={path_glob!r}. Call list_project_files "
+            "to see what exists."
+        )
+
+    hits: list[str] = []
+    searched = 0
+    truncated = False
+    for p in sorted(paths):
+        # Live Y.Doc first (same source as read_file / edit_file). Searching the
+        # S3 copy would report lines that no longer exist, and miss ones that do.
+        try:
+            content = await _read_current_text(owner_id, project_id, p)
+        except Exception:
+            continue
+        if not content:
+            continue
+        searched += 1
+        for i, line in enumerate(content.split("\n"), 1):
+            if matcher.search(line):
+                shown = line if len(line) <= _GREP_MAX_LINE_CHARS else line[:_GREP_MAX_LINE_CHARS] + " …"
+                hits.append(f"{p}:{i}: {shown}")
+                if len(hits) >= max(1, max_results):
+                    truncated = True
+                    break
+        if truncated:
+            break
+
+    mode_note = "" if mode == "regex" else " (not valid regex — matched as literal text)"
+    if not hits:
+        return (
+            f"No match for {pattern!r}{mode_note} in {searched} file(s) matching "
+            f"{path_glob!r}. It genuinely is not there — do not assume otherwise."
+        )
+
+    header = f"{len(hits)} match(es) for {pattern!r}{mode_note} across {searched} file(s):"
+    body = "\n".join(hits)
+    if truncated:
+        body += (
+            f"\n\n[TRUNCATED at {max_results} matches] Narrow the pattern or "
+            "path_glob to see the rest."
+        )
+    return f"{header}\n{body}"
 
 
 # ── Mutating tools (approval-gated) ───────────────────────────────────────────
@@ -600,7 +842,7 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
 
 
 # File-editing toolset (citation search tools are added by editor_agent).
-FILE_TOOLS = [list_project_files, read_file, read_section, edit_file, create_file]
+FILE_TOOLS = [list_project_files, grep, read_file, read_section, edit_file, create_file]
 
 # Appended only when the caller's plan includes image generation (see editor_agent).
 IMAGE_TOOLS = [generate_figure]

@@ -127,10 +127,15 @@ class SessionLogger:
             self._w(f"Query   : {query}")
         self._w(_SEP)
 
-    def turn_end(self) -> None:
+    def turn_end(self, metrics: str = "") -> None:
         elapsed = time.monotonic() - self._turn_start_t
         self._w(f"\n{_SEP}")
         self._w(f"TURN COMPLETE — {elapsed:.2f}s")
+        # One grep-able key=value line per completed turn. This is the baseline
+        # the harness work is measured against; `node_runs` in particular is the
+        # replay multiplier (1 = no replay).
+        if metrics:
+            self._w(f"METRICS {metrics}")
         self._w(f"{_SEP}\n")
 
     def node(self, name: str) -> None:
