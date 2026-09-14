@@ -5,14 +5,16 @@ Two guards, both ported in spirit from deepseek-harness
 
 1. REPEAT GUARD. A model that has decided a tool is the answer will call it with
    identical arguments over and over, each time re-reading a result that has not
-   changed. The loop's only ceiling today is `recursion_limit: 50`, which is a
+   changed. The run's hard ceiling (`settings.editor_recursion_limit*`) is a
    cliff rather than a nudge: nothing tells the model it is stuck until the run
    dies. Reminders fire at 3, 5 and 8 identical calls — advisory, never blocking,
    because a legitimate repeat does exist (re-reading a file after an edit) and
    refusing it outright would be worse than the loop.
 
 2. TURN CALL CEILING. A cheap backstop that reports how much budget is left, so
-   the model can wind down deliberately instead of hitting recursion_limit.
+   the model can wind down deliberately instead of hitting the cliff. This is the
+   real pacing mechanism: the hard limit exists to stop a runaway, not to shape a
+   normal turn, so the wind-down is derived from it rather than fixed.
 
 Keyed by project and cleared at the turn boundary, like the rest of the per-turn
 state in `approval`.
@@ -32,16 +34,36 @@ REMINDER_AT = (3, 5, 8)
 # Tools exempt from the repeat guard: repeating them is normal and the reminder
 # would be noise. `remember_constraint` is idempotent; the approval-gated tools
 # re-execute by design on an interrupt resume.
-_EXEMPT = {"remember_constraint", "edit_file", "apply_patch", "create_file", "generate_figure"}
+_EXEMPT = {"remember_constraint", "edit_file", "apply_patch", "create_file", "generate_figure", "create_diagram"}
 
 # project_id -> {call_signature: count}
 _calls: dict[str, dict[str, int]] = {}
 # project_id -> total tool calls this turn
 _totals: dict[str, int] = {}
 
-# Advisory soft ceiling. Below `recursion_limit: 50` so the model is warned while
-# it still has room to finish cleanly rather than being cut off mid-edit.
+# Advisory soft ceiling, in TOOL CALLS. Must sit below the run's real ceiling so
+# the model is warned while it still has room to finish cleanly rather than being
+# cut off mid-edit. The default matches `recursion_limit: 50` (≈25 tool-calling
+# turns); autonomous runs with a much higher ceiling and calls `set_ceiling()` at
+# node entry so the warning tracks it — a notice fixed at 30 while the real limit
+# is 80 would have the model winding down with two thirds of its budget unspent.
 SOFT_CALL_CEILING = 30
+
+# project_id -> soft ceiling for this run (absent → SOFT_CALL_CEILING)
+_ceilings: dict[str, int] = {}
+
+# Fraction of the hard step ceiling at which to start winding down. Two steps per
+# tool call, so 0.75 of the tool-call budget leaves roughly a quarter of the run
+# to finish the edit in hand, verify it, and write the summary.
+_WIND_DOWN_FRACTION = 0.75
+
+
+def set_ceiling(project_id: str | None, recursion_limit: int) -> None:
+    """Derive this run's soft ceiling from its hard step limit. Called at node
+    entry, so a resumed segment re-derives the same number."""
+    if not project_id:
+        return
+    _ceilings[project_id] = max(10, int((recursion_limit / 2) * _WIND_DOWN_FRACTION))
 
 
 def _signature(tool_name: str, args: dict) -> str:
@@ -53,6 +75,7 @@ def clear(project_id: str | None) -> None:
     if project_id is not None:
         _calls.pop(project_id, None)
         _totals.pop(project_id, None)
+        _ceilings.pop(project_id, None)
 
 
 def note_call(project_id: str | None, tool_name: str, args: dict) -> str:
@@ -81,12 +104,24 @@ def note_call(project_id: str | None, tool_name: str, args: dict) -> str:
                 "approach or finish and report what you found."
             )
 
-    if total == SOFT_CALL_CEILING:
+    ceiling = _ceilings.get(project_id, SOFT_CALL_CEILING)
+    if total == ceiling:
         notes.append(
             f"[BUDGET NOTICE] {total} tool calls so far this turn. Start wrapping "
             "up: make the edit you have enough information for, or summarise what "
             "you found and what is still unresolved. The run is stopped "
             "automatically not far beyond this point."
+        )
+    # Second, sharper warning once the wind-down notice has plainly not landed.
+    # The cliff stops the run outright, so the last useful thing we can do is get
+    # the model to spend its remaining calls finishing rather than exploring.
+    elif total == ceiling + max(3, ceiling // 6):
+        notes.append(
+            "[FINAL NOTICE] You are nearly at this turn's hard limit. Do not start "
+            "anything new. Finish or abandon the change in hand, then write your "
+            "summary — name what you completed and what you did not. If the run is "
+            "cut off before you do, the user is left with applied edits and no "
+            "account of them."
         )
 
     return ("\n\n" + "\n".join(notes)) if notes else ""

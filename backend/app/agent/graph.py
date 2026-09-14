@@ -13,7 +13,7 @@ from app.agent.nodes.validate_latex import validate_latex
 from app.agent.nodes.compile_pdf import compile_pdf
 from app.agent.nodes.tool_agent import tool_agent
 from app.agent.nodes.file_editor_agent import file_editor_agent
-from app.agent.nodes.editor_agent import editor_agent, autonomous_gather
+from app.agent.nodes.editor_agent import editor_agent, autonomous_gather, autonomous_verify
 from app.config import settings
 
 
@@ -724,6 +724,32 @@ async def answer_then_modify(state: AgentState) -> dict:
     }
 
 
+def route_after_editor(state: AgentState) -> str:
+    """Autonomous turns go on to the mechanical verification; manual ends.
+
+    The asymmetry is the whole point of the node: in manual the user approved
+    every edit and can press Compile, so a forced compile is cost with no
+    information. In autonomous nobody looked, so the only way the turn can make an
+    honest claim about the document is to build it.
+    """
+    if state.get("edit_mode") == "autonomous":
+        return "autonomous_verify"
+    return END
+
+
+def route_after_verify(state: AgentState) -> str:
+    """One repair pass, then the turn ends whatever the state.
+
+    `verify_feedback` is set ONLY when the check found the document broken and a
+    repair is still owed (see autonomous_verify, which counts the attempts). So
+    this cannot cycle: the second visit either has no feedback or has spent the
+    budget, and in both cases the node writes an honest report instead.
+    """
+    if state.get("verify_feedback"):
+        return "editor_agent"
+    return END
+
+
 def route_validation(state: AgentState) -> str:
     """After validation, retry modify if errors exist and retries < 2."""
     retry_count = state.get("retry_count", 0)
@@ -758,6 +784,7 @@ def build_graph() -> StateGraph:
     graph.add_node("file_editor_agent", file_editor_agent)
     graph.add_node("editor_agent", editor_agent)
     graph.add_node("autonomous_gather", autonomous_gather)
+    graph.add_node("autonomous_verify", autonomous_verify)
 
     # Entry: analyze first (build skeleton + ref map), then classify — except at
     # min effort, which jumps straight to the tool-free answer node (pure chat).
@@ -827,7 +854,27 @@ def build_graph() -> StateGraph:
     # editor_agent (unified): tools apply edits live on Accept; the node either
     # completes (→ END) or suspends mid-run on an interrupt, which the ws.py
     # driver surfaces as an edit-review card and resumes via Command(resume=...).
-    graph.add_edge("editor_agent", END)
+    #
+    # In AUTONOMOUS mode a completed loop goes on to `autonomous_verify` — the
+    # mechanical compile that nobody else is there to run. Manual ends here: the
+    # user reviewed every edit and has a Compile button.
+    graph.add_conditional_edges(
+        "editor_agent",
+        route_after_editor,
+        {
+            "autonomous_verify": "autonomous_verify",
+            END: END,
+        },
+    )
+    # Verification either ends the turn or hands the loop ONE repair pass.
+    graph.add_conditional_edges(
+        "autonomous_verify",
+        route_after_verify,
+        {
+            "editor_agent": "editor_agent",
+            END: END,
+        },
+    )
 
     return graph
 

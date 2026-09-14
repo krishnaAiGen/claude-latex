@@ -324,6 +324,26 @@ class Settings(BaseSettings):
     # cascade for the same reason; this is the equivalent for images.
     image_gen_max_per_turn: int = 5
 
+    # ── Editing-loop ceilings ────────────────────────────────────────────────
+    # LangGraph counts SUPER-STEPS, and one ReAct cycle (model call + tool
+    # execution) is two of them — so the usable number of tool-calling turns is
+    # roughly half these values.
+    #
+    # MANUAL pauses at every mutating tool, so a long task is naturally split
+    # across several segments and the old 50 (≈25 turns) is ample.
+    #
+    # AUTONOMOUS never pauses: reads, every edit, the verification pass
+    # (check_references / compile_check / read_pdf) and the fixes that follow all
+    # have to fit in ONE run. The same 50 meant a genuinely large request —
+    # "add a related-work section citing eight papers, fix the broken refs, make
+    # it compile" — could die mid-way with its edits already applied. Not
+    # unlimited, though: this mode spends the user's credits with nobody
+    # watching, so a stuck loop with no ceiling is an open-ended bill. The
+    # ceiling is a backstop; `loop_guard` does the actual pacing by telling the
+    # model how much room is left while it still has room to finish cleanly.
+    editor_recursion_limit: int = 50
+    editor_recursion_limit_autonomous: int = 160
+
     # Firecrawl — page scraping. Google Patents results from SerpAPI carry only a
     # truncated snippet, so the full abstract is read off the patent page itself.
     # Unset key → the fetch tool reports "not configured" instead of failing a run.
