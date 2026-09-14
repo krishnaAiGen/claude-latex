@@ -137,6 +137,76 @@ Output written on paper.pdf (1 page, 36840 bytes).
         self.assertEqual([e.line for e in errors], [12, 40])
 
 
+class TestOverfullBoxes(unittest.TestCase):
+    """The document compiles, and part of it is off the text block.
+
+    This is how a paper reaches its reader visibly broken while passing every
+    other check here — observed live: three tables whose last column had spilled
+    out of the page, in a run where the compile was reported clean. Nothing else
+    can see it. It is not an error, so it lands in `warnings`, which no caller
+    reads; and it overflows the text MARGIN without crossing the paper EDGE, so
+    pdf_inspect's geometric check misses it too. TeX measures it for us, in
+    points, and that measurement was simply being discarded.
+    """
+
+    # Verbatim from a real latexmk run of a 6-column table in an 11pt article.
+    REAL = (
+        "Latexmk: applying rule 'pdflatex'...\n"
+        "LaTeX Warning: Reference `eq:nonexistent' on page 1 undefined on input line 5.\n"
+        "Overfull \\hbox (124.96762pt too wide) in paragraph at lines 9--17\n"
+        "Output written on t.pdf (1 page, 1 bytes).\n"
+    )
+
+    def test_a_table_wider_than_the_page_is_reported_with_its_size(self):
+        from app.services.compiler import parse_overfull
+
+        found = parse_overfull(self.REAL)
+        self.assertEqual(len(found), 1)
+        pt, where = found[0]
+        self.assertAlmostEqual(pt, 124.97, places=1)
+        self.assertIn("9--17", where)
+
+    def test_ordinary_typography_is_not_reported(self):
+        """Every justified document has dozens of these; reporting them would
+        bury the one that matters."""
+        from app.services.compiler import parse_overfull
+
+        noise = "\n".join(
+            f"Overfull \\hbox ({pt}pt too wide) in paragraph at lines {i}--{i+1}"
+            for i, pt in enumerate([1.2, 3.4, 7.9, 15.0])
+        )
+        self.assertEqual(parse_overfull(noise), [])
+
+    def test_the_threshold_is_adjustable(self):
+        from app.services.compiler import parse_overfull
+
+        log = "Overfull \\hbox (9.0pt too wide) in paragraph at lines 1--2"
+        self.assertEqual(parse_overfull(log), [])
+        self.assertEqual(len(parse_overfull(log, min_pt=5)), 1)
+
+    def test_widest_first(self):
+        from app.services.compiler import parse_overfull
+
+        log = (
+            "Overfull \\hbox (30.0pt too wide) in paragraph at lines 1--2\n"
+            "Overfull \\hbox (90.0pt too wide) in alignment at lines 5--9\n"
+        )
+        self.assertEqual([round(pt) for pt, _ in parse_overfull(log)], [90, 30])
+
+    def test_duplicates_across_passes_are_collapsed(self):
+        from app.services.compiler import parse_overfull
+
+        one = "Overfull \\hbox (50.0pt too wide) in paragraph at lines 1--2"
+        self.assertEqual(len(parse_overfull(one + "\n" + one)), 1)
+
+    def test_empty_and_clean_logs_are_safe(self):
+        from app.services.compiler import parse_overfull
+
+        self.assertEqual(parse_overfull(""), [])
+        self.assertEqual(parse_overfull(None), [])
+        self.assertEqual(parse_overfull("Output written on main.pdf (3 pages, 1 bytes)."), [])
+
+
 class _Result:
     def __init__(self, success=True, pages=3, errors=None, log=""):
         self.success = success
@@ -246,6 +316,25 @@ class TestCompileCheckOutput(CompileToolBase):
         out = await self._run()
         self.assertIn("Could not run the compile", out)
         self.assertIn("unverified", out)
+
+
+class TestCompileCheckReportsOverflow(CompileToolBase):
+    async def test_a_clean_build_that_overflows_still_says_so(self):
+        """"COMPILED OK" over a table sitting in the margin is a false all-clear."""
+        self._patch_compile(_Result(
+            pages=13,
+            log="Overfull \\hbox (124.96762pt too wide) in paragraph at lines 9--17",
+        ))
+        out = await self._run()
+        self.assertIn("COMPILED OK", out)
+        self.assertIn("TOO WIDE FOR THE PAGE", out)
+        self.assertIn("125pt", out)
+        self.assertIn("table", out.lower(), "must name the usual cause")
+
+    async def test_a_tidy_document_says_nothing_about_overflow(self):
+        self._patch_compile(_Result(pages=3, log="Output written on m.pdf (3 pages, 1 bytes)."))
+        out = await self._run()
+        self.assertNotIn("TOO WIDE", out)
 
 
 class TestHardCompile(CompileToolBase):

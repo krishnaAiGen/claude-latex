@@ -151,6 +151,43 @@ class TestCleanDocument(VerifyBase):
         self.assertTrue(frame["pdf_url"])
 
 
+class TestOverflowIsReportedNotRepaired(VerifyBase):
+    """A table in the margin is a real defect the user must hear about — but the
+    turn gets exactly ONE repair pass, and it belongs to a document that does not
+    build or prints [?]. Spending it on typography is the wrong trade."""
+
+    OVERFULL = "Overfull \\hbox (124.96762pt too wide) in paragraph at lines 9--17"
+
+    async def test_a_building_document_that_overflows_is_reported(self):
+        self._patch_compile(_Result(pages=13, log=self.OVERFULL))
+        out = await ea.autonomous_verify(self._state())
+        msg = out["response_message"]
+        self.assertIn("compiles (13 page(s))", msg)
+        self.assertIn("check the layout", msg)
+        self.assertIn("125pt", msg)
+
+    async def test_it_does_not_spend_the_repair_pass(self):
+        self._patch_compile(_Result(pages=13, log=self.OVERFULL))
+        out = await ea.autonomous_verify(self._state())
+        self.assertIsNone(out["verify_feedback"])
+        self.assertNotIn("verify_attempts", out)
+
+    async def test_but_it_rides_along_when_the_document_IS_broken(self):
+        """If a repair is happening anyway, the loop may as well see it."""
+        self._patch_compile(_Result(
+            success=False, errors=[_Err("Undefined control sequence", 23, "main.tex")],
+            log=self.OVERFULL,
+        ))
+        out = await ea.autonomous_verify(self._state())
+        self.assertIn("overflow the text block", out["verify_feedback"])
+        self.assertIn("Undefined control sequence", out["verify_feedback"])
+
+    async def test_a_tidy_document_gets_a_plain_verdict(self):
+        self._patch_compile(_Result(pages=4))
+        out = await ea.autonomous_verify(self._state())
+        self.assertNotIn("check the layout", out["response_message"])
+
+
 class TestNothingApplied(VerifyBase):
     async def test_a_turn_that_changed_nothing_is_not_compiled(self):
         """A question or a refusal — no bytes changed, so a compile buys nothing."""
