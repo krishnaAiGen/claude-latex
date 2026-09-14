@@ -67,6 +67,12 @@ _active_file_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
 _paraphrase_ctx: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "_appr_paraphrase", default=None
 )
+# The model driving THIS run. Tools that make their own LLM call (create_diagram
+# writing TikZ) use it so a turn does not silently mix two models — and so the
+# quality of a generated diagram tracks the model the user chose.
+_run_model_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "_appr_run_model", default=""
+)
 
 # Edit-ids already resolved (accepted or rejected) for a run, keyed by project_id.
 # MODULE-LEVEL on purpose: the editor_agent node re-executes from its top on every
@@ -181,17 +187,18 @@ READ_ONLY_TOOLS = {
     "check_references", "compile_check", "read_pdf", "remember_constraint", "todo_write",
     "paper_search", "collection_search", "get_papers", "collection_bibtex",
 }
-MUTATING_TOOLS = {"edit_file", "apply_patch", "create_file", "generate_figure"}
+MUTATING_TOOLS = {"edit_file", "apply_patch", "create_file", "generate_figure", "create_diagram"}
 
 
 def set_run_context(owner_id: str, project_id: str, active_file_path: str | None = None,
-                    paraphrase: dict | None = None) -> None:
+                    paraphrase: dict | None = None, model: str | None = None) -> None:
     """Bind per-run context for the editing tools. Call at the TOP of the agent
     node so it re-binds on every resume."""
     _owner_id_ctx.set(owner_id)
     _project_id_ctx.set(project_id)
     _active_file_ctx.set(active_file_path or "")
     _paraphrase_ctx.set(paraphrase)
+    _run_model_ctx.set(model or "")
 
 
 def clear_resolved(project_id: str) -> None:
@@ -201,9 +208,12 @@ def clear_resolved(project_id: str) -> None:
     _paraphrased_udiffs.pop(project_id, None)
     _rendered_images.pop(project_id, None)
     _render_attempts.pop(project_id, None)
+    _rendered_diagrams.pop(project_id, None)
+    _diagram_attempts.pop(project_id, None)
     _compile_attempts.pop(project_id, None)
     _compiled_this_turn.discard(project_id)
     _pdf_looks.pop(project_id, None)
+    _applied_paths.pop(project_id, None)
     _observed.pop(project_id, None)
     _staleness_cleared.pop(project_id, None)
 
@@ -265,6 +275,7 @@ async def _apply_edit_live(owner_id: str, project_id: str, path: str, udiff: str
     """Apply an accepted udiff to the live doc as minimal, re-anchored splices
     (CRDT-safe) and broadcast. Falls back to S3 when no session is live. Returns
     the udiff ApplyResult so the caller can report unanchorable hunks."""
+    _note_applied(project_id, path)
     sess = get_session(project_id)
     if sess is not None:
         update_bytes, result = sess.apply_udiff_to_file(path, udiff, fallback_text=original)
@@ -291,6 +302,7 @@ async def _replace_file_live(
     `replace_file_text`: that is a whole-file delete+insert, which swallows a
     collaborator's concurrent edit anywhere in the file.
     """
+    _note_applied(project_id, path)
     sess = get_session(project_id)
     if sess is not None:
         update_bytes = sess.apply_text_to_file(path, new_text, fallback_text=original)
@@ -401,6 +413,7 @@ def _check_stale(
 async def _create_file_live(owner_id: str, project_id: str, path: str, content: str) -> None:
     """Create a new file on Accept: write S3 (durable + file tree), insert into the
     live Y.Map, and notify peers so the tree refreshes."""
+    _note_applied(project_id, path)
     await file_store.awrite_file(owner_id, project_id, path, content)
     sess = get_session(project_id)
     if sess is not None:
@@ -412,7 +425,8 @@ async def _create_file_live(owner_id: str, project_id: str, path: str, content: 
 
 
 async def _create_binary_file_live(owner_id: str, project_id: str, path: str, data: bytes) -> None:
-    """Create a BINARY project file (an image) on Accept.
+    """Create a BINARY project file (an image) on Accept. Records the path — see
+    `_note_applied`.
 
     Deliberately not `_create_file_live`: that seeds a Y.Text so collaborators can
     edit the new file, which is meaningless for a PNG — and the frontend refuses to
@@ -421,6 +435,7 @@ async def _create_binary_file_live(owner_id: str, project_id: str, path: str, da
     refresh, and stops there. The compile path picks it up on its own: sync_to_cache
     copies the whole S3 prefix byte-for-byte, so \\includegraphics resolves.
     """
+    _note_applied(project_id, path)
     await file_store.awrite_file_bytes(owner_id, project_id, path, data)
     sess = get_session(project_id)
     if sess is not None:
@@ -916,6 +931,23 @@ _compiled_this_turn: set[str] = set()
 # is the most expensive read-only tool in the box.
 _pdf_looks: dict[str, int] = {}
 READ_PDF_MAX_PER_TURN = 3
+
+# Files this turn actually WROTE, recorded at the live-apply choke points rather
+# than from the model's account of itself. Needed because a run can end without
+# the model getting to speak — the step ceiling kills it mid-loop with its edits
+# already applied — and "here is what changed" then has to come from somewhere
+# trustworthy. Cleared at the turn boundary with the rest of the per-turn state.
+_applied_paths: dict[str, set[str]] = {}
+
+
+def _note_applied(project_id: str | None, path: str) -> None:
+    if project_id and path:
+        _applied_paths.setdefault(project_id, set()).add(path)
+
+
+def applied_paths(project_id: str | None) -> set[str]:
+    """Paths written this turn. A copy — callers must not mutate the record."""
+    return set(_applied_paths.get(project_id or "", set()))
 
 
 @tool
@@ -1519,6 +1551,81 @@ def _normalize_figure_path(path: str) -> str:
     return path
 
 
+# ── TikZ diagrams ─────────────────────────────────────────────────────────────
+
+_DIAGRAM_SYSTEM = """You write TikZ figures for academic papers. Output ONLY a LaTeX tikzpicture environment — no document, no preamble, no ```latex fence, no commentary. Your entire reply is pasted into a paper.
+
+Requirements:
+- Start with \\begin{tikzpicture} and end with \\end{tikzpicture}.
+- Declare every tikz library you rely on with \\usetikzlibrary{...} on the lines BEFORE \\begin{tikzpicture}.
+- Define styles once in the [ ... ] options of tikzpicture and reuse them; do not repeat a long option list on every node.
+- Use \\node[...] (name) {Label}; and connect with \\draw[->] (a) -- (b);. Every node you reference in a \\draw MUST have been defined above it — an undefined node name is the single most common way one of these fails to compile.
+- Position with the positioning library (right=of a, below=1.2cm of b), never by guessing absolute coordinates.
+- Keep labels SHORT and real. Escape LaTeX specials (& % # _) in label text.
+- Greyscale-legible: distinguish by shape, line style and position, not colour alone. If you use colour, keep it restrained and light.
+- Sized for one column of a two-column paper unless told otherwise: roughly 8cm wide, so favour vertical stacking over a wide row of boxes.
+- NEVER invent data. No axes, no measured values, no results. This draws STRUCTURE — boxes, stages, flow, grouping, hierarchy.
+
+Diagram kinds you may be asked for:
+- architecture: system or model blocks with labelled data flow; group sub-modules in a \\node[fit=...] box.
+- pipeline: input → stage → stage → output, left to right or top to bottom.
+- flow: a process with decisions; diamonds for branches, labelled edges for outcomes.
+- taxonomy: a tree from one root topic into named categories.
+- comparison: two or three approaches side by side with identical structure, so the difference is what stands out.
+- timeline: ordered phases along an axis of time (no numeric scale unless given).
+"""
+
+_CHART_SYSTEM = """You write pgfplots charts for academic papers. Output ONLY a LaTeX tikzpicture containing an axis environment — no document, no preamble, no ```latex fence, no commentary. Your entire reply is pasted into a paper.
+
+THE DATA IS GIVEN TO YOU AND IT IS THE ONLY DATA THAT EXISTS.
+- Plot it by reading the file: \\addplot table[x=<col>, y=<col>, col sep=comma] {<the exact path you were given>};
+- Use the COLUMN NAMES exactly as they appear in the header shown to you. A column that is not in that header does not exist.
+- NEVER type numeric values into the chart. No coordinates, no hand-copied series, no "representative" points, no filling a gap you think the data has. If the data cannot support the chart that was asked for, say so in one sentence instead of drawing it.
+- Do not extend, smooth, extrapolate or average the data. Plot what is in the file.
+
+Requirements:
+- \\begin{tikzpicture} ... \\begin{axis}[...] ... \\end{axis} ... \\end{tikzpicture}.
+- Always label both axes, with units where the column names imply them. Add a legend only when there is more than one series.
+- Size for one column of a two-column paper unless told otherwise: width=\\linewidth, height≈5cm.
+- Legible in greyscale and when printed: distinguish series by MARK and line style (mark=*, mark=square*, mark=triangle*, dashed, dotted), not by colour alone.
+- grid=major for anything read quantitatively; ymin/ymax only if the data genuinely warrants clipping, and never in a way that exaggerates a difference.
+- Pick the axis type the data deserves: ordinary axis, semilogyaxis for values spanning orders of magnitude, ybar for categorical comparison.
+- Escape LaTeX specials in labels (& % # _)."""
+
+_DIAGRAM_REPAIR = """The TikZ you produced does not compile. The LaTeX engine reported:
+
+{errors}
+
+Return a corrected tikzpicture. Same rules as before, ONLY the tikzpicture (plus any \\usetikzlibrary lines it needs). Fix the actual cause — a node referenced before it is defined, a style key that was never declared, a missing library, an unescaped special character — rather than deleting the part that failed."""
+
+# Diagram generations per turn. Each is an LLM call plus up to two LaTeX compiles.
+_diagram_attempts: dict[str, int] = {}
+DIAGRAM_MAX_PER_TURN = 4
+
+
+def _strip_fences(text: str) -> str:
+    """Models fence code even when told not to."""
+    t = (text or "").strip()
+    t = re.sub(r"^```(?:latex|tex)?\s*", "", t)
+    t = re.sub(r"\s*```$", "", t)
+    return t.strip()
+
+
+def _normalize_diagram_path(path: str) -> str:
+    """Coerce whatever the model passed into a safe .tex path under figures/."""
+    path = (path or "").strip().strip("/").replace("\\", "/")
+    path = "/".join(p for p in path.split("/") if p not in ("", ".", ".."))
+    if not path:
+        path = "diagram"
+    if path.lower().endswith((".png", ".jpg", ".jpeg", ".pdf")):
+        path = path.rsplit(".", 1)[0]
+    if not path.lower().endswith(".tex"):
+        path = f"{path}.tex"
+    if "/" not in path:
+        path = f"{_DEFAULT_FIGURE_DIR}/{path}"
+    return path
+
+
 async def _bill_render(gen) -> None:
     """Charge a render against the run's billing context.
 
@@ -1655,6 +1762,259 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
     return await _gated(review, _apply)
 
 
+# Diagram source cached per edit_id, for the same reason renders are: this tool
+# re-executes from the top on every interrupt resume, and regenerating would pay
+# for another LLM call and two compiles to produce DIFFERENT TikZ than the one
+# the user is looking at on the card.
+_rendered_diagrams: dict[str, dict[str, dict]] = {}
+
+
+_DATA_SUFFIXES = (".csv", ".tsv", ".dat", ".txt")
+# Rows of the data file shown to the model. Enough to get the column names and
+# the shape right; not so much that a large results file floods the prompt.
+_DATA_PREVIEW_ROWS = 15
+
+
+@tool
+async def create_diagram(
+    spec: str,
+    path: str,
+    kind: str = "architecture",
+    caption: str = "",
+    data_path: str = "",
+) -> str:
+    """Draw a diagram as TikZ — vector, editable, real text — and PAUSE for the
+    user to Accept or Reject it. Nothing is saved until they accept.
+
+    THIS is the tool for a diagram that belongs in a paper: an architecture, a
+    proposed pipeline, a process flow, a taxonomy of related work, a side-by-side
+    comparison, a timeline. The output is LaTeX source, so it stays sharp in
+    print, sets its labels in the document's own font, and the author can edit it
+    afterwards. It is compiled and CHECKED before you are shown it — if it does
+    not build, you get the error instead of a broken document.
+
+    Prefer it over generate_figure for anything structural. generate_figure calls
+    an image model: use that only when the value is in illustrative artwork
+    rather than exact structure, and never for anything with data in it.
+
+    CHARTS: pass kind='chart' WITH data_path pointing at a data file in the
+    project (.csv/.tsv/.dat), and it writes a pgfplots chart that READS that file.
+    The numbers stay in the file, so the chart cannot disagree with them. You may
+    not chart numbers that are not in a project file — if the user gave you values
+    in the conversation, write them to a .csv with create_file first, so what is
+    plotted is something they can see and check. A chart is evidence; inventing
+    one datapoint is fabricating a result.
+
+    `spec` is a full description of what to draw: for a diagram, the boxes and
+    their labels, what connects to what and in which direction, any grouping, the
+    order of stages — "encoder block containing self-attention and feed-forward,
+    arrow from embeddings, residual arrow around each sub-layer" beats "draw the
+    transformer". For a chart, which columns go on which axis, the chart type, and
+    what the reader should be able to see. `kind` is one of architecture |
+    pipeline | flow | taxonomy | comparison | timeline | chart. `path` is where the
+    source goes, e.g. 'figures/architecture.tex'. `caption` is the caption you
+    intend to use.
+
+    On Accept the .tex is written; you then \\input it inside a figure environment
+    in a LATER turn, and the result tells you exactly which preamble lines the
+    document needs.
+    """
+    owner_id = _owner_id_ctx.get()
+    project_id = _project_id_ctx.get()
+    path = _normalize_diagram_path(path)
+    is_chart = (kind or "").strip().lower() == "chart"
+    data_path = (data_path or "").strip().strip("/")
+    edit_id = stable_edit_id(
+        "create_diagram", {"spec": spec, "path": path, "kind": kind, "data": data_path}
+    )
+
+    cache = _rendered_diagrams.setdefault(project_id or "", {})
+    resolved = _resolved_edits.get(project_id or "") or set()
+    entry = cache.get(edit_id)
+
+    # PURE prefix — reach the cache (or the resolved short-circuit) BEFORE paying
+    # for generation again. Same ordering rule as generate_figure; see the module
+    # docstring on re-run safety.
+    if entry is None:
+        if edit_id in resolved:
+            return f"The diagram {path} was already handled earlier in this turn."
+
+        used = _diagram_attempts.get(project_id or "", 0)
+        if used >= DIAGRAM_MAX_PER_TURN:
+            return (
+                f"Diagram limit reached for this turn ({DIAGRAM_MAX_PER_TURN}). Do not "
+                "call create_diagram again — finish with the diagrams you have, or say "
+                "what else you would have drawn."
+            )
+        # ── Chart: the data has to EXIST before anything is drawn. ──
+        # Checked here rather than asked for in the prompt, because this is the
+        # one property of a chart that cannot be walked back: a reader treats a
+        # plotted line as a measurement. If the numbers are not in a file the
+        # user can open, the chart is not evidence of anything.
+        data_files: dict[str, str] = {}
+        data_preview = ""
+        if is_chart:
+            if not data_path:
+                return (
+                    "A chart needs its numbers to come from a file in the project — pass "
+                    "data_path (.csv/.tsv/.dat). If the user gave you the values in the "
+                    "conversation, write them to a .csv with create_file FIRST, then chart "
+                    "that file. Never plot numbers that exist only in this conversation."
+                )
+            if not data_path.lower().endswith(_DATA_SUFFIXES):
+                return (
+                    f"{data_path} is not a data file. Point data_path at a .csv/.tsv/.dat "
+                    "file containing the numbers to plot."
+                )
+            try:
+                raw = await file_store.aread_file(owner_id, project_id, data_path)
+            except Exception:
+                raw = ""
+            if not (raw or "").strip():
+                return (
+                    f"{data_path} does not exist in the project (or is empty), so there is "
+                    "nothing to plot. Create it with the real numbers first, or check the "
+                    "path with list_project_files."
+                )
+            data_files[data_path] = raw
+            rows = raw.strip().splitlines()
+            head = "\n".join(rows[:_DATA_PREVIEW_ROWS])
+            more = "" if len(rows) <= _DATA_PREVIEW_ROWS else f"\n… ({len(rows) - _DATA_PREVIEW_ROWS} more rows)"
+            data_preview = (
+                f"\n\nTHE DATA — file `{data_path}`, {len(rows)} line(s). Read it with "
+                f"\\addplot table using this exact path, and use these column names:\n"
+                f"{head}{more}"
+            )
+
+        _diagram_attempts[project_id or ""] = used + 1
+
+        await _emit_status(
+            "Diagram",
+            f"{'Plotting' if is_chart else 'Drawing'} {path} ({used + 1}/{DIAGRAM_MAX_PER_TURN})",
+            "var(--accent-2)",
+        )
+
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        from app.agent.nodes.modify_latex import _build_llm
+        from app.services import tikz
+        from app.services.usage_tracker import track_llm_response
+
+        model = _run_model_ctx.get() or settings.heavy_model
+        llm = _build_llm(model, reasoning=None)
+        system_prompt = _CHART_SYSTEM if is_chart else _DIAGRAM_SYSTEM
+        ask = (
+            f"Chart from `{data_path}`.\n\nWhat to plot:\n{spec}{data_preview}"
+            if is_chart else
+            f"Diagram kind: {kind}\n\nDraw this:\n{spec}"
+        )
+
+        body = ""
+        render = None
+        # One generation, then ONE repair fed the engine's actual error. A second
+        # repair is rarely a different answer and doubles the cost of a tool the
+        # model may call several times a turn.
+        for attempt in range(2):
+            try:
+                messages = [SystemMessage(content=system_prompt), HumanMessage(content=ask)]
+                resp = await llm.ainvoke(messages)
+                await track_llm_response("writing", "create_diagram", model, resp)
+                body = _strip_fences(getattr(resp, "content", "") or "")
+            except Exception as e:
+                logger.error("create_diagram generation failed", exc_info=True)
+                return f"Could not generate the diagram ({e}). Write the figure another way or try again."
+
+            if "\\begin{tikzpicture}" not in body:
+                ask = (
+                    f"{ask}\n\nYour previous reply was not a tikzpicture. Return ONLY the "
+                    "tikzpicture environment."
+                )
+                continue
+
+            # The chart is validated against the REAL data file, at the same
+            # relative path it will use in the document. A chart that compiles
+            # against a stand-in and then meets a column that isn't there has not
+            # been validated.
+            render = await tikz.render(body, data_files=data_files or None)
+            if render.ok:
+                break
+            if attempt == 0:
+                await _emit_status("Diagram", "Fixing a LaTeX error in the diagram", "var(--warn)")
+                ask = f"{ask}\n\n" + _DIAGRAM_REPAIR.format(
+                    errors="\n".join(f"- {e}" for e in render.errors[:5])
+                )
+
+        if render is None or not render.ok:
+            detail = render.first_error if render else "it was not valid TikZ"
+            what = "chart" if is_chart else "diagram"
+            return (
+                f"I could not produce a {what} that compiles. LaTeX reported: {detail}. "
+                "Nothing was written to the project — the document is untouched. Describe "
+                "the figure differently, simplify it, or write it by hand with edit_file."
+            )
+
+        entry = {
+            "body": render.body,
+            "png": render.png,
+            "preamble": tikz.preamble_requirements(render.body),
+        }
+        cache[edit_id] = entry
+
+    body = entry["body"]
+    png = entry.get("png")
+    preamble: list[str] = entry.get("preamble") or []
+    preview = (
+        "data:image/png;base64," + base64.b64encode(png).decode("ascii") if png else None
+    )
+
+    review = {
+        "kind": "edit_review",
+        "tool": "create_diagram",
+        "edit_id": edit_id,
+        "file_path": path,
+        "udiff": None,
+        "diff": None,
+        "original": "",
+        # The SOURCE is the artifact, so it rides along even though the card leads
+        # with the picture — a reader who wants to check the TikZ can.
+        "proposed": body,
+        "is_new": True,
+        "failed_hunks": None,
+        "preview_image": preview,
+        "caption": caption or "",
+    }
+
+    async def _apply():
+        await _create_file_live(owner_id, project_id, path, body + "\n")
+        lines = "\n".join(preamble)
+        what = "chart" if is_chart else "diagram"
+        # The data path is relative to the MAIN document, not to the fragment —
+        # \input pastes the source in, so it resolves against the compile
+        # directory. Worth stating: a chart that moves to a subfolder project and
+        # silently stops finding its numbers is a miserable thing to debug.
+        data_note = (
+            f"\nIt reads its numbers from {data_path}; that path resolves relative to the "
+            "main document, so keep the file where it is (or update both together).\n"
+            if is_chart else ""
+        )
+        return (
+            f"The {what} was accepted and saved to {path} — it compiles against the real "
+            "data; that was checked before you saw it.\n" if is_chart else
+            f"The {what} was accepted and saved to {path} — it compiles; that was "
+            "checked before you saw it.\n"
+        ) + (
+            f"{data_note}"
+            "In your NEXT turn, place it with edit_file:\n"
+            "  \\begin{figure}[htbp]\n    \\centering\n"
+            f"    \\input{{{path}}}\n"
+            f"    \\caption{{{caption or '...'}}}\n"
+            "    \\label{fig:...}\n  \\end{figure}\n"
+            f"and make sure the preamble has these lines (grep first; add only what is missing):\n{lines}"
+        )
+
+    return await _gated(review, _apply)
+
+
 # File-editing toolset (citation search tools are added by editor_agent).
 # The read-only half, shared by PLAN MODE and the answer path. Kept as its own
 # list so "read-only" is a property of the binding rather than of the prompt:
@@ -1665,7 +2025,10 @@ READ_ONLY_FILE_TOOLS = [
     check_references, compile_check, read_pdf, remember_constraint, todo_write,
 ]
 
-FILE_TOOLS = READ_ONLY_FILE_TOOLS + [edit_file, apply_patch, create_file]
+# create_diagram is in the BASE set, not IMAGE_TOOLS: it calls a text model and
+# LaTeX, not the image model, so it is not gated on the image-generation plan
+# feature. A paper's architecture figure should not be a paid add-on.
+FILE_TOOLS = READ_ONLY_FILE_TOOLS + [edit_file, apply_patch, create_file, create_diagram]
 
 # Appended only when the caller's plan includes image generation (see editor_agent).
 IMAGE_TOOLS = [generate_figure]

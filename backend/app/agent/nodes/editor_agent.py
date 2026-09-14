@@ -49,6 +49,7 @@ Tools:
 - edit_file(path, old_string, new_string) — DEFAULT way to edit: replace exact text. Copy old_string from a read, strip the `  12: ` prefix. Must match one place; add surrounding lines if it is ambiguous, or pass replace_all=true to change every occurrence.
 - apply_patch(path, udiff) — ONLY for a batch of several changes to the same file at once, as a unified diff.
 - create_file(path, content) — propose a brand-new file.
+- create_diagram(spec, path, kind, caption, data_path) — draw an architecture / pipeline / flow / taxonomy / comparison / timeline as TikZ, or a CHART with kind='chart'. Vector, real text, editable, and COMPILE-CHECKED before you see it. This is the right tool for a figure in a paper. Describe the boxes, labels, connections and grouping concretely — "draw the architecture" is not a spec. A chart REQUIRES data_path: a .csv/.tsv/.dat in the project that it plots by reading. If the user gave you numbers in the conversation, write them to a .csv with create_file first, then chart that file — never plot numbers that exist only in the chat.
 - todo_write(todos) — record/update your plan for a MULTI-STEP request (3+ pieces of work) so the user sees progress and you don't drop later steps. Resend the whole list each time; exactly one item in_progress. Skip it for a single edit.
 - remember_constraint(constraints) — record STANDING rules the user just set (page limit, venue, style, always/never). Survives the conversation. Pass a LIST with one entry per rule — "under 6 pages and IEEE style" is a list of two. Not for one-off instructions.
 - get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
@@ -166,6 +167,7 @@ Tools:
 - check_references() — verify every \\cite resolves to a BibTeX entry, the bibliography is loaded, and no \\ref/\\label is broken. Free.
 - compile_check() — compile and get the real LaTeX errors plus the PAGE COUNT. clean=true forces a HARD COMPILE (cache discarded, everything redownloaded) for when the PDF contradicts the source.
 - read_pdf(pages, question) — LOOK at the compiled pages: [?] citations and ?? refs as printed, blank pages, content past the page edge, plus a vision pass for figures/tables that overflow or came out wrong. Call it after compile_check.
+- create_diagram(spec, path, kind, caption, data_path) — draw a diagram as TikZ, or a chart with kind='chart' + data_path (a .csv/.tsv/.dat in the project it plots by reading). Vector, editable, compile-checked before it is applied. Never plot numbers that are not in a project file.
 - todo_write(todos) — REQUIRED when the request has THREE OR MORE distinct pieces of work: call it before your first edit and update it as each lands. The user cannot see your reasoning, so this is the only way they know what you are doing and what is left. Resend the whole list each time; exactly one item in_progress.
 - remember_constraint(constraints) — record STANDING rules the user just set (page limit, venue, style, always/never). Survives the conversation. Pass a LIST with one entry per rule — "under 6 pages and IEEE style" is a list of two. Not for one-off instructions.
 - generate_figure(prompt, path, caption) — render an illustration (only when it is bound this turn; see the image-generation rules below if so).
@@ -183,6 +185,7 @@ How to work (AUTONOMOUS — batch everything):
 6. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
 7. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
 8. VERIFY BEFORE YOU FINISH — this is not optional here, because no human will catch what you miss. An applied edit's result may carry a diagnostic block listing citation/reference problems; that is the document's real state. Fix it, then confirm with check_references() and, if you changed anything substantive, compile_check(). If you touched anything visual — a figure, a table, layout, a page limit — follow the compile with read_pdf(): building is not the same as looking right, and here nobody else is going to look.
+   The document IS compiled automatically after your turn ends, whatever you do. That is a backstop, not a substitute: finding a broken \\cite yourself costs one tool call, while finding it after the turn costs the user a whole repair pass — and you get exactly one of those before they are handed a document that does not build.
 9. WHEN A FIX DOES NOT TAKE. Attempt the same problem at most TWICE, then stop and report it: what is still wrong, what you tried, why you think it failed. Nothing here is reviewed before it lands, so a third speculative edit is applied damage, and a summary claiming success over a defect the user will see in the PDF is worse than never having attempted the fix. If your edit is in the file but not in the PDF, try compile_check(clean=true) ONCE before concluding anything — that is a stale build, not a failed edit.
 10. End with a 1–3 sentence summary of everything you changed, naming anything still broken. If you left the document worse than you found it, say so plainly.
 
@@ -269,9 +272,9 @@ NEVER use it for:
 - Plots of data, charts, graphs, or anything with axes and numbers. Write those as TikZ/pgfplots so the numbers are real and stay sharp in print. An image model INVENTS plausible-looking data — in a paper that is fabricated evidence.
 - Figures depicting actual experimental results, measurements, or findings.
 - Reproducing a figure from a cited paper.
-If the user asks for a chart or a results figure, say plainly that you'll write it as TikZ/pgfplots instead, and do that.
+If the user asks for a chart or a results figure, use create_diagram with kind='chart' and the data file — it writes pgfplots that READS the file, so the chart cannot disagree with the numbers. If there is no data file yet, say so and create one from numbers the user actually supplied.
 
-Choosing between generate_figure and TikZ for a diagram: TikZ is exact, editable and vector — prefer it when the structure must be precise (circuits, chemical structures, UML, automata, anything with exact geometry) or when the user will want to tweak it later. Use generate_figure when the value is in the visual explanation rather than exact geometry, or when the user explicitly asks for a generated image.
+Choosing between create_diagram and generate_figure: DEFAULT TO create_diagram. It produces TikZ — vector, sharp in print, labels set in the document's own font and spelled correctly, editable by the author afterwards, and compile-checked before it reaches them. generate_figure calls an image model: the output is raster, its labels are frequently misspelt, and it cannot be edited. Reach for it only when the value is in illustrative artwork rather than structure (slide imagery, a conceptual picture with no exact geometry), or when the user explicitly asks for a generated image. Neither tool may draw data.
 
 How to use it:
 1. Write `prompt` as a FULL visual brief for an image model that cannot see your document — subject, layout, every label, style ("clean minimal vector diagram, flat colours, white background, labelled boxes and arrows, generous whitespace, no photorealism"). Do not just pass the user's words through. Keep labels to 1-3 words: image models misspell long text.
@@ -432,6 +435,216 @@ def resolve_reasoning_ctrl(control: str | None) -> bool | None:
     return resolve_reasoning(control, decide=True)
 
 
+# ─── Autonomous end-of-turn verification ──────────────────────────────────────
+
+_VERIFY_FEEDBACK = """YOUR EDITS ARE ALREADY APPLIED AND THE DOCUMENT IS BROKEN. This was checked mechanically after your last turn, not by you:
+
+{report}
+
+Fix exactly this. Do not start new work, do not rewrite anything that was not part of the failure, and do not explain the errors to the user instead of fixing them. Read the file around each error first — you are editing a document that has already changed. If an error is not something you can fix from the source (a missing package, a file the project does not have), say so plainly and stop rather than guessing.
+
+This is your ONE repair pass. Whatever the state is when you finish, it is what the user gets."""
+
+
+async def autonomous_verify(state: AgentState) -> dict:
+    """Compile and lint the document AFTER an autonomous turn has applied its edits.
+
+    Autonomous mode's prompt already asks the loop to compile and fix before it
+    finishes. Asking is not enough, for the same reason plan mode binds no edit
+    tool instead of requesting restraint: a verification step that depends on the
+    model choosing to run it is not a verification step. It is also least likely
+    to happen in exactly the cases that need it — a turn that ran long, or one cut
+    off at the step ceiling with its edits already in the document.
+
+    So the check is mechanical and runs whatever the model did:
+
+      * nothing applied → nothing to verify, and we skip without paying for a compile;
+      * clean → one line of confirmation appended to the summary, with the PDF
+        refreshed so the user is looking at the document that was actually built;
+      * broken → ONE repair pass through the editing loop (see `route_after_verify`),
+        then, if it is still broken, an honest report naming the errors. Never a
+        summary that claims success over a document that does not build.
+
+    Runs ONLY in autonomous mode. In manual the user reviewed every edit and has a
+    Compile button; here nobody is watching, which is the whole argument.
+    """
+    from app.agent.tools import approval
+
+    owner_id = state["user_id"]
+    project_id = state["project_id"]
+    applied = state.get("applied_files") or []
+    attempts = int(state.get("verify_attempts") or 0)
+
+    # A question, a refusal, or a turn that proposed nothing: no bytes changed, so
+    # there is nothing a compile could tell us that is this turn's business.
+    #
+    # `attempts` guards the second visit: a repair pass that gave up without
+    # editing anything leaves applied_files empty, and skipping there would end
+    # the turn silently on the document we ALREADY know does not build.
+    if not applied and not attempts:
+        return {"verify_feedback": None}
+
+    active_file = (
+        state.get("mentioned_file_path")
+        or state.get("active_file_path")
+        or "main.tex"
+    )
+    if not active_file.lower().endswith(".tex"):
+        active_file = "main.tex"
+
+    from app.agent.session_logger import get_session_logger
+
+    slog = get_session_logger()
+    slog.node("autonomous_verify")
+
+    await approval._emit_status("Verify", "Compiling to check the result", "var(--accent-2)")
+
+    # The tools spliced accepted edits into the live Y.Doc and only SCHEDULED an
+    # S3 snapshot, while compile_latex builds from S3 — without this flush the
+    # verification compiles the document as it was seconds ago and reports
+    # problems the loop has already fixed. Same reason compile_check flushes.
+    try:
+        await approval._flush_live_text_to_s3(owner_id, project_id)
+    except Exception:
+        logger.warning("autonomous_verify: live flush failed", exc_info=True)
+
+    from app.services.citation_lint import analyze, format_report
+    from app.services.compiler import compile_latex, parse_undefined
+
+    problems: list[str] = []
+    ok = True
+    try:
+        result = await compile_latex(owner_id, project_id, file_path=active_file)
+    except Exception as e:
+        logger.error("autonomous_verify: compile failed", exc_info=True)
+        return {
+            "response_message": _append(
+                state.get("response_message"),
+                f"(I could not run the verification compile: {e}. The document is "
+                "unverified — please compile it yourself.)",
+            ),
+            "verify_feedback": None,
+        }
+
+    pages = result.pages
+    if not result.success:
+        ok = False
+        shown = result.errors[:8]
+        lines = []
+        for e in shown:
+            loc = f"{e.file}:{e.line}" if e.file and e.line else (f"line {e.line}" if e.line else "")
+            lines.append(f"  - {loc + ': ' if loc else ''}{e.message}")
+        more = "" if len(result.errors) <= 8 else f"\n  - … and {len(result.errors) - 8} more"
+        problems.append("COMPILE FAILED:\n" + "\n".join(lines) + more)
+
+    undef_cites, undef_refs = parse_undefined(result.log or "")
+    if undef_cites:
+        ok = False
+        problems.append(
+            f"UNDEFINED CITATIONS — these print as [?]: {', '.join(undef_cites[:15])}"
+        )
+    if undef_refs:
+        ok = False
+        problems.append(
+            f"UNDEFINED REFERENCES — these print as ??: {', '.join(undef_refs[:15])}"
+        )
+
+    # Static cross-file check too: it catches what a successful compile hides,
+    # e.g. a .bib entry that exists but is never loaded.
+    try:
+        files = await approval._project_text_files(owner_id, project_id)
+        if files:
+            rep = analyze(files)
+            if not rep.ok:
+                ok = False
+                problems.append(format_report(rep))
+    except Exception:
+        logger.warning("autonomous_verify: reference lint failed", exc_info=True)
+
+    await _broadcast_compile_result(project_id, owner_id, result)
+    slog.log_tool_result("autonomous_verify", "clean" if ok else "problems found")
+
+    # A repair pass REPLACES response_message with its own (narrow) summary, so
+    # without this the user would be told "fixed the missing brace" and never see
+    # the account of the work the turn actually did.
+    summary = state.get("response_message")
+    pre = state.get("pre_repair_summary")
+    if pre:
+        summary = _append(pre, summary)
+
+    if ok:
+        page_note = f" ({pages} page(s))" if pages is not None else ""
+        await approval._emit_status("Verify", f"Compiles cleanly{page_note}", "var(--ok)")
+        return {
+            "response_message": _append(
+                summary,
+                f"Verified: the document compiles{page_note} with no undefined "
+                "citations or references.",
+            ),
+            "verify_feedback": None,
+        }
+
+    report = "\n\n".join(problems)
+    await approval._emit_status("Verify", "The document does not build", "var(--warn)")
+
+    if attempts < 1:
+        # Hand it back to the loop ONCE. The instruction is deliberately narrow:
+        # a repair pass that starts improving prose is how a broken document
+        # becomes a differently broken document.
+        return {
+            "verify_feedback": _VERIFY_FEEDBACK.format(report=report),
+            "verify_attempts": attempts + 1,
+            "pre_repair_summary": summary,
+        }
+
+    # Out of repair passes. Say so — a summary that reads "done" over a document
+    # that will not build is the worst outcome available here, because nobody
+    # reviewed the edits either.
+    return {
+        "response_message": _append(
+            summary,
+            "WARNING — I applied these edits but the document does NOT build, and my "
+            f"repair attempt did not fix it:\n\n{report}\n\nThe changes are in your "
+            "files; you may want to undo this turn (Rewind) or fix the errors above.",
+        ),
+        "verify_feedback": None,
+    }
+
+
+def _append(message: str | None, note: str) -> str:
+    base = (message or "").rstrip()
+    return f"{base}\n\n{note}" if base else note
+
+
+async def _broadcast_compile_result(project_id: str, owner_id: str, result) -> None:
+    """Push the verification compile to the clients so the PDF pane shows the
+    document that was actually built.
+
+    Without this the turn ends with edits applied, a compile run, and a preview
+    still showing the version from before — which reads as "it didn't do
+    anything". `auto` marks the frame as agent-initiated so the client refreshes
+    for everyone rather than only the user whose id matches: an autonomous edit
+    changed the document under every reader of it.
+    """
+    from dataclasses import asdict
+
+    try:
+        from app.routers.compile import _pdf_url_for
+        from app.routers.ws import broadcast_to_project
+
+        await broadcast_to_project(project_id, {
+            "type": "compile_status",
+            "status": "success" if result.success else "error",
+            "auto": True,
+            "triggered_by": owner_id,
+            "pdf_url": _pdf_url_for(project_id, result.tex_rel_path) if result.success else None,
+            "errors": [asdict(e) for e in result.errors],
+            "warnings": result.warnings,
+        })
+    except Exception:
+        logger.warning("autonomous_verify: compile broadcast failed", exc_info=True)
+
+
 def _build_human_message(
     state: AgentState, corpus_block: str, active_file: str, constraints: str = ""
 ) -> str:
@@ -491,6 +704,13 @@ def _build_human_message(
 
     parts.append(f"Instruction: {state.get('user_instruction', '')}")
 
+    # A repair pass from `autonomous_verify`. LAST, after the instruction, because
+    # it supersedes it: the original request is context now, and what the turn has
+    # to do is make the document build again.
+    verify_feedback = (state.get("verify_feedback") or "").strip()
+    if verify_feedback:
+        parts.append(verify_feedback)
+
     # Inject attachment text + the guidance on what to do with it. Reads only
     # checkpointed state["attachments"], so the message stays deterministic across
     # resumes (this node re-runs from the top on every Accept/Reject interrupt).
@@ -513,7 +733,11 @@ async def editor_agent(state: AgentState) -> dict:
     _pp = state.get("paraphrase") or None
     if _pp and _pp.get("enabled"):
         _pp = {**_pp, "model": state.get("model") or settings.heavy_model}
-    approval.set_run_context(owner_id, project_id, active_file, paraphrase=_pp)
+    approval.set_run_context(
+        owner_id, project_id, active_file, paraphrase=_pp,
+        # Tools that make their own LLM call (create_diagram) use the run's model.
+        model=state.get("model") or settings.heavy_model,
+    )
 
     # Detect image attachments BEFORE picking the model: the cheap editor models
     # (e.g. deepseek-v4-flash-0731) reject image input with a 404 "No endpoints found that
@@ -622,11 +846,21 @@ async def editor_agent(state: AgentState) -> dict:
         ] + cite_tools
     else:
         tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
+    # Step ceiling for this run. Autonomous gets a much larger one: it never
+    # pauses, so reads, every edit, verification and the fixes that follow all
+    # have to fit in a SINGLE run, where manual is naturally split into a segment
+    # per approval. See config.py for why it is raised rather than removed.
+    recursion_limit = (
+        settings.editor_recursion_limit_autonomous if autonomous
+        else settings.editor_recursion_limit
+    )
+
     # Loop hygiene: identical-call reminders at 3/5/8 and a soft budget notice,
     # appended to tool results. Advisory only — a legitimate repeat (re-reading
     # after an edit) must still work, and recursion_limit is a cliff not a nudge.
     from app.agent.tools import loop_guard
 
+    loop_guard.set_ceiling(project_id, recursion_limit)
     tools = loop_guard.wrap(tools, lambda: project_id)
     if plan_mode:
         system_base = _PLAN_MODE_SYSTEM
@@ -704,17 +938,47 @@ async def editor_agent(state: AgentState) -> dict:
     # are caught and returned as ONE clean message (a raw exception here would reach
     # the WS handler and surface as repeated "Something went wrong" errors).
     import asyncio as _asyncio
-    from langgraph.errors import GraphInterrupt
+    from langgraph.errors import GraphInterrupt, GraphRecursionError
     try:
         result = await react.ainvoke(
             {"messages": [human_message]},
-            config={"recursion_limit": 50},
+            config={"recursion_limit": recursion_limit},
         )
     except GraphInterrupt:
         raise  # control flow: let the parent suspend for Accept/Reject
     except _asyncio.CancelledError:
         approval.clear_resolved(project_id)
         raise
+    except GraphRecursionError:
+        # The ceiling is a cliff: the run dies holding the summary the model was
+        # about to write. In autonomous mode the edits are ALREADY APPLIED, so
+        # reporting a generic failure leaves the user with a changed document and
+        # no account of it — the worst of both. Say exactly what happened and name
+        # what landed, from the tool calls we recorded rather than from the model.
+        logger.warning("editor_agent hit the step ceiling (%d)", recursion_limit)
+        try:
+            elog.log_error(f"recursion ceiling {recursion_limit} reached")
+        except Exception:
+            pass
+        # Read the record BEFORE clearing it — clear_resolved drops it.
+        touched = approval.applied_paths(project_id)
+        approval.clear_resolved(project_id)
+        changed = (
+            "These files were changed before it stopped: "
+            + ", ".join(sorted(touched)) + "."
+            if touched else "No edit had been applied when it stopped."
+        )
+        msg = (
+            "I ran out of steps for this turn before finishing. "
+            f"{changed} Nothing else was modified. The work is not complete — send "
+            "the request again (or a narrower part of it) and I will carry on from "
+            "the document's current state."
+        )
+        return {
+            "response_message": msg,
+            "messages": [AIMessage(content=msg)],
+            "modified_latex": None, "diff": None, "raw_patches": None,
+        }
     except Exception as e:
         logger.error("editor_agent react loop failed: %s", e, exc_info=True)
         try:
@@ -787,12 +1051,16 @@ async def editor_agent(state: AgentState) -> dict:
 
     logger.info("editor_agent done: %d papers, %d queries", len(all_papers), len(queries))
     # SessionLogger lifecycle (turn_end/close) is owned by _drive_run, not this node.
+    # Carry the applied-file record into state BEFORE clearing it: clear_resolved
+    # drops the tool-side copy, and `autonomous_verify` runs after this node.
+    applied = sorted(approval.applied_paths(project_id))
     # Run completed — drop this project's resolved-edits guard so the next turn starts fresh.
     approval.clear_resolved(project_id)
 
     return {
         "response_message": final_text,
         "messages": [AIMessage(content=final_text)],
+        "applied_files": applied or None,
         "search_papers": all_papers or None,
         "search_queries": queries or None,
         # Edits were applied live by the tools on Accept — no modified_latex/diff here.

@@ -21,8 +21,14 @@ export default function UnifiedReviewBanner() {
 
   if (!unifiedReview) return null;
 
-  // A generated figure is approved by LOOKING at it, not by reading a diff.
-  const isFigure = unifiedReview.tool === "generate_figure" && !!unifiedReview.previewImage;
+  // A figure is approved by LOOKING at it, not by reading a diff. Keyed on the
+  // preview rather than the tool name: create_diagram sends a rendered PNG of
+  // TikZ it has already compiled, and a name check would have shown the user
+  // \draw commands instead of the picture those commands make.
+  const isFigure = !!unifiedReview.previewImage;
+  // A diagram previews like a figure but the artifact is SOURCE, so the wording
+  // differs: what gets saved is .tex you can edit, not a picture.
+  const isDiagram = unifiedReview.tool === "create_diagram";
 
   return (
     <div
@@ -37,9 +43,11 @@ export default function UnifiedReviewBanner() {
             <Sparkles size={16} style={{ color: "var(--accent)" }} />
           )}
           <span className="text-sm font-medium" style={{ color: "var(--ink)" }}>
-            {isFigure
-              ? "AI generated an image"
-              : `AI proposes ${unifiedReview.isNew ? "a new file" : "an edit"}`}
+            {isDiagram
+              ? "AI drew a diagram (TikZ — it compiles)"
+              : isFigure
+                ? "AI generated an image"
+                : `AI proposes ${unifiedReview.isNew ? "a new file" : "an edit"}`}
           </span>
           <span
             className="flex items-center gap-1 text-xs px-2 py-0.5 rounded"
@@ -94,8 +102,17 @@ function FigurePreview({ review }: { review: UnifiedReview }) {
         </p>
       ) : null}
       <p className="text-xs text-center" style={{ color: "var(--ink-3)" }}>
-        Accept to save it to {review.filePath}. The image is already generated, so
-        rejecting it discards the file, not the cost.
+        {review.tool === "create_diagram" ? (
+          <>
+            Accept to save the TikZ source to {review.filePath} — editable LaTeX, not
+            an image. It was compiled before this preview, so it builds.
+          </>
+        ) : (
+          <>
+            Accept to save it to {review.filePath}. The image is already generated, so
+            rejecting it discards the file, not the cost.
+          </>
+        )}
       </p>
     </div>
   );

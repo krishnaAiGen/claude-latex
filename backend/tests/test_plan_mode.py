@@ -21,10 +21,15 @@ class TestReadOnlyToolset(unittest.TestCase):
             self.assertIn(t.name, approval.READ_ONLY_TOOLS, t.name)
 
     def test_full_set_is_the_read_only_set_plus_the_editors(self):
+        """The extras must be exactly the tools that WRITE — create_diagram saves
+        a .tex, so it belongs here and must stay out of the read-only set."""
         full = [t.name for t in approval.FILE_TOOLS]
         ro = [t.name for t in approval.READ_ONLY_FILE_TOOLS]
         self.assertEqual(full[: len(ro)], ro)
-        self.assertEqual(set(full) - set(ro), {"edit_file", "apply_patch", "create_file"})
+        self.assertEqual(
+            set(full) - set(ro),
+            {"edit_file", "apply_patch", "create_file", "create_diagram"},
+        )
 
     def test_investigation_tools_are_available_in_plan_mode(self):
         """A plan written without looking is a guess, so the read-only set must

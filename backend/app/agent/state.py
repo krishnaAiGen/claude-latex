@@ -101,3 +101,21 @@ class AgentState(TypedDict):
     mentioned_file_path: str | None   # project file named in the instruction, if any
     pending_file_edits: dict | None   # {file_path: new_full_content} — applied post-run
     created_files: list[str] | None   # newly created file paths — triggers file_created events
+
+    # ── Autonomous end-of-turn verification ──────────────────────────────────
+    # Files this turn actually WROTE, recorded by the tools at the moment bytes
+    # land rather than taken from the model's account of itself. Carried in state
+    # because `clear_resolved` drops the tool-side record when the node finishes.
+    applied_files: list[str] | None
+    # Compile/reference verdict handed BACK to the loop for one repair pass. None
+    # on a normal turn; set only when the mechanical check found the document
+    # broken after the edits were applied.
+    verify_feedback: str | None
+    # Repair passes spent. Bounds the verify → edit → verify cycle at one; see
+    # `route_after_verify`.
+    verify_attempts: int | None
+    # The turn's summary as it stood BEFORE a repair pass. The repair run writes
+    # its own (narrow) response_message over the original, so without this the
+    # user is told "fixed the missing brace" and never sees the account of the
+    # work the turn actually did.
+    pre_repair_summary: str | None
