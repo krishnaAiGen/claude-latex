@@ -431,8 +431,14 @@ export function useWebSocket() {
             }
           } else if (status === "success") {
             const me = store.user?.id;
+            const auto = (data as { auto?: boolean }).auto === true;
             store.setRemoteCompilerName(null);
-            if (triggeredBy === me) {
+            // `auto` marks the compile the agent runs itself at the end of an
+            // autonomous turn. Treat it as mine regardless of whose id triggered
+            // it: the agent just changed this document for everyone looking at
+            // it, so leaving a reader on the pre-edit PDF is the stale view the
+            // peer rule exists to avoid, not the one it protects.
+            if (triggeredBy === me || auto) {
               // I triggered this compile — refresh my PDF preview. Prefer the
               // broadcast's pdf_url: the backend built it from the target it
               // ACTUALLY compiled. Reading store.activeFilePath here (at
