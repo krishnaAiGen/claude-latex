@@ -87,12 +87,34 @@ def derive_sandbox_token(sandbox_id: str) -> str:
     return hmac.new(secret, f"sandbox:{sandbox_id}".encode(), hashlib.sha256).hexdigest()
 
 
+# Placeholder in `llm_gateway_url`, replaced with the sandbox bridge's gateway
+# address — the host, as seen from inside a sandbox.
+GATEWAY_HOST_PLACEHOLDER = "{host}"
+
+
+def resolve_gateway_url(raw: str, gateway_host: str | None) -> str:
+    """Expand `{host}` in the configured gateway URL.
+
+    A sandbox sits on its own network and cannot resolve compose service names,
+    so the gateway has to be addressed some other way. A public URL works only
+    if the host's own traffic hairpins back to itself, which is infra-specific
+    and silently wrong when it does not — it lands on whatever else answers
+    that name. Addressing the bridge gateway keeps the call on the box.
+    """
+    if GATEWAY_HOST_PLACEHOLDER not in raw:
+        return raw
+    if not gateway_host:
+        return ""
+    return raw.replace(GATEWAY_HOST_PLACEHOLDER, gateway_host)
+
+
 def build_opencode_config(
     sandbox_id: str,
     *,
     gateway_token: str | None,
     model: str | None,
     models: list[str] | None = None,
+    gateway_host: str | None = None,
 ) -> dict:
     """The opencode config injected into the sandbox.
 
@@ -115,7 +137,8 @@ def build_opencode_config(
         # Telemetry/sharing off: sandbox contents are user code.
         "autoshare": False,
     }
-    if settings.llm_gateway_url and gateway_token:
+    gateway_url = resolve_gateway_url(settings.llm_gateway_url, gateway_host)
+    if gateway_url and gateway_token:
         # A custom openai-compatible provider must DECLARE its models.
         # opencode will not resolve a model ref against a provider that lists
         # none, so the run fails before it starts — with no error on the
@@ -138,7 +161,7 @@ def build_opencode_config(
                 "name": "Sagittra Gateway",
                 "npm": "@ai-sdk/openai-compatible",
                 "options": {
-                    "baseURL": settings.llm_gateway_url,
+                    "baseURL": gateway_url,
                     "apiKey": gateway_token,
                 },
                 "models": declared,
@@ -277,6 +300,7 @@ class SandboxRuntime:
 
     def __init__(self, docker: DockerClient):
         self.docker = docker
+        self._gateway_host: str | None = None
 
     async def ensure_prerequisites(self) -> None:
         """Startup checks. Warns rather than raises on a missing image.
@@ -288,6 +312,15 @@ class SandboxRuntime:
         """
         if not await self.docker.network_exists(settings.sandbox_network):
             await self.docker.create_network(settings.sandbox_network)
+        if GATEWAY_HOST_PLACEHOLDER in settings.llm_gateway_url:
+            self._gateway_host = await self.docker.network_gateway(settings.sandbox_network)
+            if self._gateway_host:
+                print(f"[orchestrator] gateway host for sandboxes: {self._gateway_host}")
+            else:
+                print(
+                    "[orchestrator] WARNING: could not resolve the sandbox network's "
+                    "gateway address; sandboxes will have no model access."
+                )
         if not await self.docker.image_exists(settings.sandbox_image):
             print(
                 f"[orchestrator] WARNING: sandbox image {settings.sandbox_image!r} is "
@@ -359,7 +392,8 @@ class SandboxRuntime:
         # Inject config while the container is created-but-not-running, so
         # opencode reads it on its very first boot.
         config = build_opencode_config(
-            sandbox_id, gateway_token=gateway_token, model=model, models=models
+            sandbox_id, gateway_token=gateway_token, model=model, models=models,
+            gateway_host=self._gateway_host,
         )
         await self.docker.put_archive(container_id, HOME_PATH, _config_tar(config))
 
@@ -396,7 +430,8 @@ class SandboxRuntime:
                              model: str | None, models: list[str] | None = None) -> None:
         """Rewrite the opencode config in a live sandbox (e.g. rotated token)."""
         config = build_opencode_config(
-            sandbox_id, gateway_token=gateway_token, model=model, models=models
+            sandbox_id, gateway_token=gateway_token, model=model, models=models,
+            gateway_host=self._gateway_host,
         )
         await self.docker.put_archive(container_name_for(sandbox_id), HOME_PATH, _config_tar(config))
 
