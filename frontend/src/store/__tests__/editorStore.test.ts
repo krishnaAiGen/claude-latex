@@ -212,9 +212,13 @@ describe("edit-mode + auto-accept flags (Area C)", () => {
 });
 
 describe("effort tiers", () => {
-  it("defaults both modes to medium", () => {
+  it("defaults writing to medium and research to auto", () => {
     expect(s().writingEffort).toBe("medium");
-    expect(s().researchEffort).toBe("medium");
+    // Research defaults to AUTO: the corpus router picks per question. The three
+    // manual tiers conflate "which corpus" with "how deep", so none of them can
+    // say "use my papers, don't search the web" — and "medium" sent even a
+    // thank-you to the live web. Writing mode has no equivalent router yet.
+    expect(s().researchEffort).toBe("auto");
   });
 
   it("setWritingEffort('min') updates state and persists to localStorage", () => {

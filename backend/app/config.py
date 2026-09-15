@@ -177,6 +177,21 @@ class Settings(BaseSettings):
     # model refines the (possibly vague) request and decides the answer's structure
     # (outline / grouping / comparison table), injected as an ADVISORY block on top
     # of the static prompts. Opt-in so it can be A/B'd; off = today's behavior.
+    # Auto corpus routing. Classifies each turn as none/collection/web/inside and
+    # BINDS the toolset to that answer, so a turn needing no literature has no
+    # search tool to reach for. Measured cause: 5 of 9 no-corpus queries in the
+    # evaluation battery reached live web search, one of them "thanks, that's
+    # helpful". Off → the user's explicit min/medium/max tier decides, as before.
+    research_auto_corpus: bool = True
+    research_router_model: str = "deepseek/deepseek-v4-flash-0731"  # one cheap JSON call
+    research_router_max_tokens: int = 200
+
+    # Wall-clock ceiling for one research turn. The ReAct step limit does not
+    # bound TIME when every step is a web search: the battery produced a 655s
+    # run, a 57-minute hang, and a 420s timeout that never answered. At this
+    # point the loop is told to stop searching and write up what it has.
+    research_turn_budget_s: float = 240.0
+
     research_planner_enabled: bool = False
     # Fallback model for planner JSON when the caller doesn't thread one in. At runtime
     # the research agent passes the UI-selected model, so this is the default used by
