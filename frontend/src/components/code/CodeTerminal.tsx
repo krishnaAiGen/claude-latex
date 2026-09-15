@@ -35,30 +35,58 @@ interface Props {
 const CONTROL_FRAME_TAG = 0x00;
 
 /**
- * Resolve code mode's theme variables into the concrete colours xterm needs.
+ * Resolve code mode's theme variables into the concrete values xterm needs.
  *
- * xterm paints to a canvas and cannot read CSS variables itself. The values are
- * sampled from the host element rather than `document.documentElement` because
- * the `--c-*` palette is scoped to `.code-root`, not `:root` — reading off the
- * document would silently return empty strings and fall back on every theme.
+ * xterm paints to a canvas and cannot read CSS variables itself — neither for
+ * colours nor for `fontFamily` (a `var(…)` string in a canvas font shorthand
+ * fails to parse and silently falls back to the browser's default monospace,
+ * which is exactly the "old terminal" look). The values are sampled from the
+ * host element rather than `document.documentElement` because the `--c-*`
+ * palette is scoped to `.code-root`, not `:root` — reading off the document
+ * would silently return empty strings and fall back on every theme.
  */
-function termTheme(host: HTMLElement): {
-  background: string; foreground: string; cursor: string;
-  selectionBackground: string; brightBlack: string;
-} {
-  const fallback = {
-    background: "#1e1e1e", foreground: "#d4d4d4", cursor: "#d4d4d4",
-    selectionBackground: "#1d3a52", brightBlack: "#7d7d7d",
+const FALLBACK_MONO = '"IBM Plex Mono", "SF Mono", Menlo, Consolas, monospace';
+
+function termFont(host: HTMLElement): string {
+  if (typeof window === "undefined") return FALLBACK_MONO;
+  // Computed custom properties have their inner var() references substituted,
+  // so this yields the concrete stack, next/font's generated family included.
+  return getComputedStyle(host).getPropertyValue("--c-mono").trim() || FALLBACK_MONO;
+}
+
+function termTheme(host: HTMLElement): Record<string, string> {
+  const fallback: Record<string, string> = {
+    background: "#181818", foreground: "#d6d6d6", cursor: "#d6d6d6",
+    selectionBackground: "#16334d", brightBlack: "#6e6e6e",
   };
   if (typeof window === "undefined") return fallback;
   const css = getComputedStyle(host);
   const read = (name: string, fb: string) => css.getPropertyValue(name).trim() || fb;
+  const ink = read("--c-ink", fallback.foreground);
+  // A full ANSI palette keyed to the theme — ls, git and npm output otherwise
+  // render in xterm's stock palette, which clashes with everything around it.
   return {
     background: read("--c-bg", fallback.background),
-    foreground: read("--c-ink", fallback.foreground),
-    cursor: read("--c-ink", fallback.cursor),
+    foreground: ink,
+    cursor: ink,
+    cursorAccent: read("--c-bg", fallback.background),
     selectionBackground: read("--c-acc-dim", fallback.selectionBackground),
+    black: read("--c-elev-2", "#292929"),
+    red: read("--c-red", "#d16969"),
+    green: read("--c-green", "#6a9955"),
+    yellow: read("--c-amber", "#dcdcaa"),
+    blue: read("--c-acc", "#4a9eda"),
+    magenta: read("--c-violet", "#c586c0"),
+    cyan: read("--c-blue", "#9cdcfe"),
+    white: ink,
     brightBlack: read("--c-faint", fallback.brightBlack),
+    brightRed: read("--c-red", "#d16969"),
+    brightGreen: read("--c-green", "#6a9955"),
+    brightYellow: read("--c-amber", "#dcdcaa"),
+    brightBlue: read("--c-acc", "#4a9eda"),
+    brightMagenta: read("--c-violet", "#c586c0"),
+    brightCyan: read("--c-blue", "#9cdcfe"),
+    brightWhite: ink,
   };
 }
 
@@ -85,9 +113,14 @@ export default function CodeTerminal({ projectId, active }: Props) {
 
         const term = new Terminal({
           fontSize: 12.5,
-          fontFamily: "var(--c-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+          fontFamily: termFont(hostRef.current),
+          fontWeight: "400",
+          fontWeightBold: "600",
+          lineHeight: 1.35,
+          letterSpacing: 0,
           cursorBlink: true,
           convertEol: true,
+          scrollback: 5000,
           theme: termTheme(hostRef.current),
         });
         const fit = new FitAddon();
@@ -173,7 +206,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
           {error}
         </div>
       )}
-      <div ref={hostRef} className="h-full w-full px-2 py-1.5" />
+      <div ref={hostRef} className="h-full w-full px-3.5 py-2" />
     </div>
   );
 }

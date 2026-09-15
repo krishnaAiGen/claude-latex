@@ -138,6 +138,15 @@ export async function deleteFile(projectId: string, path: string): Promise<void>
   }));
 }
 
+export async function renameFile(
+  projectId: string, fromPath: string, toPath: string,
+): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/file/rename`, {
+    method: "POST", headers: headers(true),
+    body: JSON.stringify({ from_path: fromPath, to_path: toPath }),
+  }));
+}
+
 /** Per-file change counts against git HEAD — drives the tree's badges. */
 export interface VcsFileStatus {
   file: string;

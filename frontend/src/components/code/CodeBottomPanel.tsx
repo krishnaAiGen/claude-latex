@@ -10,8 +10,8 @@
  * Every terminal stays mounted once opened — unmounting would drop the shell,
  * losing scrollback and any foreground process.
  */
-import { useState } from "react";
-import { ChevronDown, Plus, X } from "lucide-react";
+import { useRef, useState } from "react";
+import { ChevronDown, Plus, SquareTerminal, X } from "lucide-react";
 
 import CodeTerminal from "./CodeTerminal";
 
@@ -21,118 +21,129 @@ interface Props {
   output: string;
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  /** Expanded height, driven by the pane resizer above the dock. */
+  height: number;
 }
 
-type Tab = { kind: "terminal"; id: number } | { kind: "output" };
+type Section = "terminal" | "output";
 
 export default function CodeBottomPanel({
-  projectId, ready, output, collapsed, onToggleCollapsed,
+  projectId, ready, output, collapsed, onToggleCollapsed, height,
 }: Props) {
   const [terminals, setTerminals] = useState<number[]>([1]);
-  const [active, setActive] = useState<Tab>({ kind: "terminal", id: 1 });
-  const nextId = useState(() => ({ n: 2 }))[0];
+  const [section, setSection] = useState<Section>("terminal");
+  const [activeShell, setActiveShell] = useState(1);
+  const nextId = useRef(2);
 
   const addTerminal = () => {
-    const id = nextId.n++;
+    const id = nextId.current++;
     setTerminals((prev) => [...prev, id]);
-    setActive({ kind: "terminal", id });
+    setSection("terminal");
+    setActiveShell(id);
   };
 
   const closeTerminal = (id: number) => {
     setTerminals((prev) => {
       const remaining = prev.filter((t) => t !== id);
-      if (active.kind === "terminal" && active.id === id) {
-        setActive(remaining.length ? { kind: "terminal", id: remaining[0] } : { kind: "output" });
-      }
+      if (activeShell === id && remaining.length) setActiveShell(remaining[0]);
+      if (!remaining.length) setSection("output");
       return remaining;
     });
   };
-
-  const isActiveTerminal = (id: number) => active.kind === "terminal" && active.id === id;
 
   return (
     <section
       className="flex flex-none flex-col border-t"
       style={{
-        height: collapsed ? 32 : 240,
+        height: collapsed ? 33 : height,
         background: "var(--c-bg)",
         borderColor: "var(--c-line)",
       }}
     >
       <div
-        className="flex h-8 flex-none items-center gap-1 border-b px-2"
+        className="flex h-[33px] flex-none items-center gap-0.5 border-b px-3"
         style={{ borderColor: "var(--c-line)", background: "var(--c-panel)" }}
       >
-        {terminals.map((id, i) => (
-          <button
-            key={id}
-            onClick={() => { setActive({ kind: "terminal", id }); }}
-            className="group flex items-center gap-1.5 rounded px-2 py-1"
-            style={{
-              background: isActiveTerminal(id) ? "var(--c-elev-2)" : "transparent",
-              color: isActiveTerminal(id) ? "var(--c-ink)" : "var(--c-dim)",
-            }}
-          >
-            <span className="c-mono text-[10.5px] tracking-wide">
-              {i === 0 ? "TERMINAL" : `bash ${i + 1}`}
-            </span>
-            {terminals.length > 1 && (
-              <span
-                role="button"
-                tabIndex={-1}
-                onClick={(e) => { e.stopPropagation(); closeTerminal(id); }}
-                className="opacity-0 transition-opacity group-hover:opacity-100"
-                style={{ color: "var(--c-faint)" }}
+        <SectionTab
+          label="TERMINAL"
+          active={section === "terminal"}
+          onClick={() => setSection("terminal")}
+        />
+        <SectionTab
+          label="OUTPUT"
+          active={section === "output"}
+          onClick={() => setSection("output")}
+        />
+
+        <div className="ml-auto flex min-w-0 items-center gap-1.5">
+          {terminals.map((id, i) => {
+            const active = section === "terminal" && activeShell === id;
+            return (
+              <button
+                key={id}
+                onClick={() => { setSection("terminal"); setActiveShell(id); }}
+                className="group flex items-center gap-1.5 rounded-[4px] border px-1.5 py-[5px]"
+                style={{
+                  borderColor: active ? "var(--c-acc-dim)" : "var(--c-line-2)",
+                  background: active ? "var(--c-add)" : "transparent",
+                  color: active ? "var(--c-acc)" : "var(--c-dim)",
+                }}
               >
-                <X className="h-2.5 w-2.5" />
-              </span>
-            )}
+                <SquareTerminal className="h-3 w-3 flex-none" />
+                <span className="c-mono text-[10px] leading-none">
+                  {i === 0 ? "zsh" : `zsh ${i + 1}`}
+                </span>
+                {terminals.length > 1 && (
+                  <span
+                    role="button"
+                    tabIndex={-1}
+                    onClick={(e) => { e.stopPropagation(); closeTerminal(id); }}
+                    className="opacity-0 transition-opacity group-hover:opacity-100"
+                    style={{ color: "var(--c-faint)" }}
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          <button
+            onClick={addTerminal}
+            title="New terminal"
+            className="flex items-center rounded-[4px] border px-1.5 py-[5px] hover:text-[var(--c-ink)]"
+            style={{ borderColor: "var(--c-line-2)", color: "var(--c-faint)" }}
+          >
+            <Plus className="h-3 w-3" />
           </button>
-        ))}
 
-        <button
-          onClick={() => setActive({ kind: "output" })}
-          className="rounded px-2 py-1"
-          style={{
-            background: active.kind === "output" ? "var(--c-elev-2)" : "transparent",
-            color: active.kind === "output" ? "var(--c-ink)" : "var(--c-dim)",
-          }}
-        >
-          <span className="c-mono text-[10.5px] tracking-wide">OUTPUT</span>
-        </button>
-
-        <button
-          onClick={addTerminal}
-          title="New terminal"
-          className="ml-1 rounded p-1"
-          style={{ color: "var(--c-faint)" }}
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-
-        <button
-          onClick={onToggleCollapsed}
-          title={collapsed ? "Expand panel" : "Collapse panel"}
-          className="ml-auto rounded p-1"
-          style={{ color: "var(--c-faint)" }}
-        >
-          <ChevronDown
-            className="h-3.5 w-3.5 transition-transform"
-            style={{ transform: collapsed ? "rotate(180deg)" : "none" }}
-          />
-        </button>
+          <button
+            onClick={onToggleCollapsed}
+            title={collapsed ? "Expand panel" : "Collapse panel"}
+            className="ml-0.5 rounded p-1 hover:bg-[var(--c-elev-2)]"
+            style={{ color: "var(--c-faint)" }}
+          >
+            <ChevronDown
+              className="h-3.5 w-3.5 transition-transform"
+              style={{ transform: collapsed ? "rotate(180deg)" : "none" }}
+            />
+          </button>
+        </div>
       </div>
 
       {!collapsed && (
         <div className="min-h-0 flex-1">
           {terminals.map((id) => (
-            <div key={id} className={isActiveTerminal(id) ? "h-full" : "hidden"}>
+            <div
+              key={id}
+              className={section === "terminal" && activeShell === id ? "h-full" : "hidden"}
+            >
               <CodeTerminal projectId={projectId} active={ready} />
             </div>
           ))}
-          {active.kind === "output" && (
+          {section === "output" && (
             <pre
-              className="c-mono h-full overflow-auto p-3 text-[11px] leading-relaxed"
+              className="c-mono h-full overflow-auto px-4 py-3 text-[12px] leading-[1.6]"
               style={{ color: "var(--c-dim)" }}
             >
               {output || "Run a file to see its output here."}
@@ -141,5 +152,27 @@ export default function CodeBottomPanel({
         </div>
       )}
     </section>
+  );
+}
+
+function SectionTab({
+  label, active, onClick,
+}: { label: string; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      className="relative px-2 py-[9px]"
+      style={{ color: active ? "var(--c-ink)" : "var(--c-faint)" }}
+    >
+      <span className="c-mono text-[10.5px] font-medium leading-none tracking-[0.06em]">
+        {label}
+      </span>
+      {active && (
+        <span
+          className="absolute inset-x-2 bottom-0 h-[2px] rounded-full"
+          style={{ background: "var(--c-acc)" }}
+        />
+      )}
+    </button>
   );
 }

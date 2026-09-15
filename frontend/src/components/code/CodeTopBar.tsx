@@ -34,10 +34,11 @@ interface Props {
 }
 
 // The app's themes, split by luminance. Code mode defaults to dark, so the
-// toggle flips to whichever side the user is not on.
-const DARK_THEME = "obsidian" as const;
-const LIGHT_THEME = "light" as const;
-const DARK_SET = new Set(["obsidian", "dusk", "dark"]);
+// toggle flips to whichever side the user is not on. Exported so the View
+// menu's theme toggle stays in lockstep with this button.
+export const DARK_THEME = "obsidian" as const;
+export const LIGHT_THEME = "light" as const;
+export const DARK_SET = new Set(["obsidian", "dusk", "dark"]);
 
 export default function CodeTopBar({
   projects, activeId, agentRunning, needsApproval, elapsedLabel,
