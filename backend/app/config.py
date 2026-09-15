@@ -50,6 +50,35 @@ class Settings(BaseSettings):
     # path remains the rollback until SSE is verified. Set CHAT_SSE=true in .env to enable.
     chat_sse: bool = False
 
+    # ── Code mode ────────────────────────────────────────────────────────────
+    # Off by default: code mode needs an orchestrator host with Docker access,
+    # which not every environment has. With this false the /api/code routes
+    # return 404 and nothing else in the app changes.
+    code_mode: bool = False
+    # The sandbox orchestrator (see orchestrator/). Private address only — this
+    # service creates containers, so it must never be routable from outside.
+    orchestrator_url: str = "http://localhost:8900"
+    orchestrator_token: str = ""
+    orchestrator_timeout_seconds: int = 180
+    # How long a sandbox's LLM-gateway token stays valid. Short, because it
+    # lives inside an untrusted container; the orchestrator rewrites the
+    # sandbox config with a fresh one on every cold start.
+    sandbox_gateway_token_ttl_seconds: int = 21600  # 6h
+    # Default model for code-mode agents. The "sagittra/" prefix names the
+    # provider the orchestrator injects into the sandbox config; the rest is
+    # the OpenRouter slug the gateway forwards.
+    code_model: str = "sagittra/anthropic/claude-sonnet-5"
+    # Models a sandbox is allowed to request through the gateway. A sandbox is
+    # untrusted, so it does not get to pick an arbitrary (expensive) model.
+    # Every entry must exist in usage_tracker.MODEL_PRICING or its calls bill
+    # as zero.
+    code_allowed_models: list[str] = [
+        "anthropic/claude-sonnet-5",
+        "deepseek/deepseek-v4-flash-0731",
+        "google/gemini-3-flash-preview",
+        "moonshotai/kimi-k2.6",
+    ]
+
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
     docker_latex_image: str = "texlive/texlive:latest"

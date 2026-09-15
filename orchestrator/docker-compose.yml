@@ -1,0 +1,64 @@
+# Sandbox host stack. Deploy this on a host that runs NOTHING else.
+#
+# The orchestrator holds the Docker socket, which is equivalent to root on this
+# machine. That is exactly why it does not live on the API host — the previous
+# security audit removed the socket mount from the backend container and
+# recorded the remedy: a dedicated sidecar over HTTP, not a socket in the API.
+#
+# Before first run:
+#   1. docker build -t sagittra-sandbox:prod ../sandbox
+#   2. sudo ./scripts/harden-sandbox-host.sh      # metadata + VPC egress rules
+#   3. copy .env.example to .env and fill it in
+services:
+  orchestrator:
+    build:
+      context: .
+      args:
+        # Must match the host's docker group so the socket is usable without
+        # running as root: getent group docker | cut -d: -f3
+        DOCKER_GID: ${DOCKER_GID:-999}
+    restart: unless-stopped
+    # Bind to the private interface only. This service creates containers; if
+    # it is reachable from the internet, so is arbitrary code execution.
+    ports:
+      - "127.0.0.1:8900:8900"
+    env_file: ./.env
+    environment:
+      - DOCKER_SOCKET=/var/run/docker.sock
+      - SANDBOX_IMAGE=${SANDBOX_IMAGE:-sagittra-sandbox:prod}
+      # Container-IP addressing. The orchestrator joins the sandbox network
+      # below so it can route there; nothing is published to the host.
+      - CONNECT_MODE=network
+      # gVisor. Install it on the host and register the runtime, then set this
+      # to runsc — it swaps the syscall boundary for a much narrower one.
+      - SANDBOX_RUNTIME=${SANDBOX_RUNTIME:-}
+    volumes:
+      # The one privileged mount in the system, and the reason this host is
+      # dedicated. Read-only is NOT possible: creating containers is a write.
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - sandboxes
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8900/health',timeout=5).status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+networks:
+  # The orchestrator must share this network with the sandboxes to reach them
+  # by IP. `enable_icc: false` stops sandboxes from reaching each other, so the
+  # only thing that can talk to a sandbox is the orchestrator.
+  #
+  # This network is NOT `internal: true` — sandboxes need package registries.
+  # Everything else they should not reach is blocked at the host firewall by
+  # scripts/harden-sandbox-host.sh.
+  sandboxes:
+    name: ${SANDBOX_NETWORK:-sagittra-sandboxes}
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"

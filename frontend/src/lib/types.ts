@@ -331,7 +331,7 @@ export interface AgentResponse {
 
 // ─── Review Mode ───────────────────────────────────────────────────────────────
 
-export type AppMode = "writing" | "review" | "research";
+export type AppMode = "writing" | "review" | "research" | "code";
 
 export interface ResearchPaperData {
   id: string;

@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.db import get_db
 from app.middleware.auth import get_current_user
 from app.models.user import Project, User
@@ -133,6 +134,10 @@ async def create_project(
     db: AsyncSession = Depends(get_db),
 ):
     source = body.source or "writing"
+    if source not in ("writing", "research", "review", "code"):
+        raise HTTPException(status_code=400, detail=f"Unknown project source {source!r}")
+    if source == "code" and not settings.code_mode:
+        raise HTTPException(status_code=404, detail="Code mode is not enabled")
     # `kind` only means something for writing projects — a collection or a review
     # queue is neither a paper nor a deck. Anything unrecognised falls back to
     # "paper" so a malformed client can't create a project the UI can't render.
