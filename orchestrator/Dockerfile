@@ -10,26 +10,19 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-# The orchestrator talks to the Docker socket, so it runs as a member of the
-# host's docker group rather than as root. The gid is supplied at build time
-# because it differs between hosts (`getent group docker | cut -d: -f3`).
+# The orchestrator talks to the Docker socket, whose group differs per host.
+# That is resolved at RUNTIME by the entrypoint rather than baked in here — a
+# build-time gid produces an image that only works on the machine it was built
+# for, and fails with an opaque "Permission denied" everywhere else.
 #
-# The gid may already belong to a group in the base image — Debian hands out
-# low gids to system groups, and hosts commonly land on 999 or 988. Creating it
-# blindly fails in that case and takes the build with it, so an existing group
-# is reused by name instead.
-ARG DOCKER_GID=999
-RUN set -eux; \
-    if ! getent group "${DOCKER_GID}" >/dev/null; then \
-        groupadd --gid "${DOCKER_GID}" dockerhost; \
-    fi; \
-    group_name="$(getent group "${DOCKER_GID}" | cut -d: -f1)"; \
-    useradd --uid 10002 --create-home --shell /usr/sbin/nologin orchestrator; \
-    usermod -aG "${group_name}" orchestrator; \
-    echo "orchestrator runs as uid 10002, group ${group_name} (gid ${DOCKER_GID})"
+# The container therefore starts as root, and the entrypoint drops to uid 10002
+# once group membership is sorted.
+RUN useradd --uid 10002 --user-group --create-home --shell /usr/sbin/nologin orchestrator
 
-USER orchestrator
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
 
 EXPOSE 8900
 
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8900"]
