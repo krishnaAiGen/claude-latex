@@ -160,6 +160,31 @@ docker compose up -d
 sudo ./scripts/harden-sandbox-host.sh --check          # verify
 ```
 
+### The dev/test environment
+
+`docker-compose.dev.yml` runs the orchestrator **beside** the API on the same
+EC2 box. That is a deliberate dev-only exception: the socket mount is
+root-equivalent on that host, which is exactly what the earlier audit removed
+from the API container. It is acceptable there because the box holds no real
+user data — do not copy the pattern into `docker-compose.yml`.
+
+Because they share a compose project, the backend reaches the orchestrator by
+service name (`http://orchestrator:8900`) and nothing is published to the host.
+Sandboxes still sit on their own `enable_icc: false` network and reach the LLM
+gateway over the public test URL, since a sandbox deliberately cannot resolve
+compose service names.
+
+`deploy-backend-dev.yml` builds `sagittra-sandbox:dev` explicitly — the sandbox
+image is not a compose service, since the orchestrator creates containers from
+it at runtime — and passes the host's real docker gid so the orchestrator can
+use the socket as a non-root user. It also warns on every deploy if the egress
+policy below is missing.
+
+Three things do NOT travel with a push and must be set on the host or in Vercel:
+`ORCHESTRATOR_TOKEN` and `SANDBOX_TOKEN_SECRET` in the box's gitignored `.env`,
+and `NEXT_PUBLIC_CODE_MODE=true` in Vercel (inlined at build time — it needs a
+redeploy, not just a variable).
+
 ### Egress policy is not optional
 
 `scripts/harden-sandbox-host.sh` installs the rules a container's own config

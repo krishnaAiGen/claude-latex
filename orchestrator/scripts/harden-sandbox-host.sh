@@ -1,37 +1,50 @@
 #!/usr/bin/env bash
 #
 # Host-level egress policy for the sandbox network. Run once per sandbox host,
-# and again after any Docker or host reboot that flushes iptables.
+# and again after anything that flushes iptables (a reboot, usually).
 #
 # Container-level hardening (capabilities, pids, memory, gVisor) lives in
 # orchestrator/app/docker_runtime.py. This script covers what a container's own
 # config CANNOT: where its packets are allowed to go.
 #
-# The two rules that matter:
+# Two rules matter:
 #
 #   1. The cloud metadata endpoint. On EC2 a container on a bridge network can
 #      reach 169.254.169.254 and be handed the *instance role's* credentials —
 #      which are the host's, not the sandbox's. A sandbox runs model-written
 #      code, so this is a direct path from "prompt injection" to "our AWS
-#      account". Blocking it is not optional. (Also see IMDSv2 below, which is
-#      the stronger AWS-native fix.)
+#      account". (See IMDSv2 below for the stronger fix.)
 #
 #   2. The private network. A sandbox has no business reaching RDS, Redis, the
 #      API, or a sibling sandbox. It needs the public internet for package
-#      registries and nothing else, so we deny RFC1918 and allow the rest.
+#      registries and nothing else, so RFC1918 is denied and the rest allowed.
+#
+#      The sandbox's OWN subnet is returned before those denies. Docker put it
+#      inside 172.16/12, and AWS's default VPC is 172.31.0.0/16 — so "skip the
+#      /12 because the bridge lives there" would leave the whole VPC reachable.
+#      Carving out just the bridge subnet blocks the VPC and keeps the bridge
+#      working.
 #
 # Rules go in DOCKER-USER, which Docker consults before its own chain and does
 # not overwrite on restart.
 #
 # Usage:
-#   sudo ./harden-sandbox-host.sh            apply the rules
-#   sudo ./harden-sandbox-host.sh --check    verify they are in place
-#   sudo ./harden-sandbox-host.sh --remove   tear them down
-set -euo pipefail
+#   sudo ./harden-sandbox-host.sh              apply
+#   sudo ./harden-sandbox-host.sh --dry-run    print what would be applied
+#   sudo ./harden-sandbox-host.sh --check      verify
+#   sudo ./harden-sandbox-host.sh --remove     tear down
+#
+# Testing overrides (skip Docker lookups):
+#   SANDBOX_BRIDGE=br-test SANDBOX_SUBNET=172.20.0.0/16 ./harden-sandbox-host.sh
+set -uo pipefail
 
 NETWORK="${SANDBOX_NETWORK:-sagittra-sandboxes}"
 METADATA_IP="169.254.169.254"
 COMMENT="sagittra-sandbox-egress"
+PRIVATE_RANGES=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16)
+
+IPT="${IPTABLES_BIN:-iptables}"
+DRY_RUN=0
 
 require_root() {
   if [ "$(id -u)" -ne 0 ]; then
@@ -40,62 +53,97 @@ require_root() {
   fi
 }
 
-bridge_for_network() {
-  # Docker names the bridge br-<first 12 chars of the network id>.
+# `iptables`, unless we are only printing.
+ipt() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "  would run: $IPT $*"
+    return 0
+  fi
+  "$IPT" "$@"
+}
+
+resolve_bridge() {
+  if [ -n "${SANDBOX_BRIDGE:-}" ]; then
+    echo "$SANDBOX_BRIDGE"
+    return
+  fi
   local id
-  id="$(docker network inspect -f '{{.Id}}' "$NETWORK" 2>/dev/null || true)"
+  id="$(docker network inspect -f '{{.Id}}' "$NETWORK" 2>/dev/null)"
   if [ -z "$id" ]; then
     echo "Docker network '$NETWORK' does not exist yet." >&2
-    echo "Start the orchestrator once (it creates the network), then re-run." >&2
+    echo "Deploy once (compose creates it), then re-run this script." >&2
     exit 1
   fi
+  # Docker names a user-defined bridge br-<first 12 chars of the network id>.
   echo "br-${id:0:12}"
 }
 
-SUBNET_OF_NETWORK() {
-  docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' "$NETWORK"
+resolve_subnet() {
+  if [ -n "${SANDBOX_SUBNET:-}" ]; then
+    echo "$SANDBOX_SUBNET"
+    return
+  fi
+  docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' "$NETWORK" 2>/dev/null
+}
+
+# Delete every rule we own, by full spec. Line numbers shift as rules are
+# removed, so deleting by spec is the only stable way to do this.
+remove_rules() {
+  local specs
+  specs="$("$IPT" -S DOCKER-USER 2>/dev/null | grep -- "--comment ${COMMENT}" | sed 's/^-A /-D /')"
+  [ -z "$specs" ] && return 0
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "$specs" | sed "s|^|  would run: $IPT |"
+    return 0
+  fi
+  # xargs handles the quoting iptables -S emits around the comment.
+  echo "$specs" | xargs -r -L1 "$IPT" 2>/dev/null || true
 }
 
 apply() {
-  local bridge subnet
-  bridge="$(bridge_for_network)"
-  subnet="$(SUBNET_OF_NETWORK)"
+  local bridge subnet failures=0
+  bridge="$(resolve_bridge)" || exit 1
+  subnet="$(resolve_subnet)"
   echo "Sandbox network : $NETWORK"
   echo "Bridge          : $bridge"
-  echo "Subnet          : $subnet"
+  echo "Subnet          : ${subnet:-unknown}"
   echo
 
   # Idempotent: drop any previous copies first.
-  remove_quiet
+  remove_rules
 
-  # 1. Cloud metadata — the credential-theft path.
-  iptables -I DOCKER-USER 1 -i "$bridge" -d "$METADATA_IP" \
-    -m comment --comment "$COMMENT" -j DROP
-  echo "blocked  $METADATA_IP (cloud metadata / instance credentials)"
-
-  # 2. Private ranges — our own infrastructure.
-  #    Order matters: established replies are allowed back in before the
-  #    blanket denies, so a sandbox's own outbound connections still work.
-  iptables -I DOCKER-USER 2 -i "$bridge" -m state --state ESTABLISHED,RELATED \
-    -m comment --comment "$COMMENT" -j RETURN
+  # Rules are inserted at position 1 each time, so the LAST inserted ends up
+  # first. Insert in reverse priority order: denies, then the subnet carve-out,
+  # then metadata — leaving metadata as rule #1.
   local range
-  for range in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
-    # Never block the sandbox subnet's own gateway traffic wholesale — the
-    # subnet itself is inside one of these ranges.
-    if [ "$range" = "172.16.0.0/12" ] && [[ "$subnet" == 172.* ]]; then
-      echo "skipped  $range (the sandbox subnet $subnet lives here;"
-      echo "         inter-container traffic is already off via enable_icc=false)"
-      continue
-    fi
-    iptables -I DOCKER-USER 3 -i "$bridge" -d "$range" \
-      -m comment --comment "$COMMENT" -j DROP
+  for range in "${PRIVATE_RANGES[@]}"; do
+    ipt -I DOCKER-USER 1 -i "$bridge" -d "$range" \
+      -m comment --comment "$COMMENT" -j DROP || failures=$((failures + 1))
     echo "blocked  $range (private network)"
   done
 
+  if [ -n "$subnet" ]; then
+    ipt -I DOCKER-USER 1 -i "$bridge" -d "$subnet" \
+      -m comment --comment "$COMMENT" -j RETURN || failures=$((failures + 1))
+    echo "allowed  $subnet (the sandbox bridge itself; container-to-container"
+    echo "         is already off via enable_icc=false)"
+  fi
+
+  ipt -I DOCKER-USER 1 -i "$bridge" -d "$METADATA_IP" \
+    -m comment --comment "$COMMENT" -j DROP || failures=$((failures + 1))
+  echo "blocked  $METADATA_IP (cloud metadata / instance credentials)"
+
   echo
+  if [ "$failures" -gt 0 ]; then
+    echo "WARNING: $failures rule(s) failed to apply. The policy is INCOMPLETE." >&2
+    echo "Re-run, or inspect with: $IPT -S DOCKER-USER" >&2
+    exit 1
+  fi
   echo "Public internet egress is still allowed — package registries need it."
   echo
+  [ "$DRY_RUN" -eq 1 ] || verify "$bridge" || true
   cat <<'NOTE'
+
 AWS: also set IMDSv2 with a hop limit of 1 on the instance. That is the
 stronger fix, because it stops metadata access at the source rather than at a
 firewall rule someone can flush:
@@ -111,11 +159,24 @@ a container is one hop further than the host.
 NOTE
 }
 
-check() {
-  local bridge ok=0
-  bridge="$(bridge_for_network)"
-  echo "Checking DOCKER-USER rules for $bridge…"
-  if iptables -S DOCKER-USER | grep -q -- "-i $bridge -d $METADATA_IP.*DROP"; then
+# Shared by apply (as a post-check) and --check.
+#
+# Matches each attribute separately rather than as one ordered pattern:
+# `iptables -S` normalises the output to `-d … -i …`, the reverse of the order
+# the rules are written in, so an ordered pattern silently reports MISSING for
+# rules that are present and correct.
+has_drop() {
+  local bridge="$1" dest="$2"
+  "$IPT" -S DOCKER-USER 2>/dev/null \
+    | grep -- "-i ${bridge}" \
+    | grep -- "-d ${dest}" \
+    | grep -q -- "-j DROP"
+}
+
+verify() {
+  local bridge="$1" ok=0
+  echo "Verifying DOCKER-USER rules for $bridge…"
+  if has_drop "$bridge" "$METADATA_IP"; then
     echo "  ok       metadata endpoint blocked"
   else
     echo "  MISSING  metadata endpoint is NOT blocked — sandboxes can read"
@@ -123,14 +184,22 @@ check() {
     ok=1
   fi
   local range
-  for range in 10.0.0.0/8 192.168.0.0/16; do
-    if iptables -S DOCKER-USER | grep -q -- "-i $bridge -d $range.*DROP"; then
+  for range in "${PRIVATE_RANGES[@]}"; do
+    if has_drop "$bridge" "$range"; then
       echo "  ok       $range blocked"
     else
       echo "  MISSING  $range is reachable from sandboxes"
       ok=1
     fi
   done
+  return "$ok"
+}
+
+check() {
+  local bridge
+  bridge="$(resolve_bridge)" || exit 1
+  verify "$bridge"
+  local ok=$?
   echo
   echo "Live check from a sandbox (expects a timeout, not a response):"
   echo "  docker run --rm --network $NETWORK curlimages/curl:latest \\"
@@ -138,25 +207,14 @@ check() {
   exit "$ok"
 }
 
-remove_quiet() {
-  while iptables -S DOCKER-USER 2>/dev/null | grep -q -- "--comment $COMMENT"; do
-    local line
-    line="$(iptables -S DOCKER-USER | grep -n -- "--comment $COMMENT" | head -1 | cut -d: -f1)"
-    # -S prints the chain policy first, so rule N is line N-1... except
-    # DOCKER-USER has no policy line in -S output for a user chain; recompute
-    # by deleting the matching rule spec directly.
-    iptables -D DOCKER-USER $(iptables -S DOCKER-USER | sed -n "${line}p" | sed 's/^-A DOCKER-USER //') 2>/dev/null || break
-  done
-}
-
 remove() {
-  remove_quiet
+  remove_rules
   echo "Removed $COMMENT rules."
 }
 
-require_root
 case "${1:-apply}" in
-  --check)  check ;;
-  --remove) remove ;;
-  *)        apply ;;
+  --check)   require_root; check ;;
+  --remove)  require_root; remove ;;
+  --dry-run) DRY_RUN=1; apply ;;
+  *)         require_root; apply ;;
 esac
