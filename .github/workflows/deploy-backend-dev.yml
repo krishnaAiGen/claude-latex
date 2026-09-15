@@ -54,12 +54,14 @@ jobs:
             docker image prune -f || true
             # Log the applied revision (alembic current is the source of truth).
             docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic current
-            # Sandbox egress policy. It needs root, so the deploy cannot apply
+            # Sandbox egress policy. Needs root, so the deploy cannot apply
             # it — but a missing rule means sandboxes can reach the cloud
             # metadata endpoint and be handed this instance's role credentials,
             # so it is checked loudly on every deploy rather than assumed.
-            if sudo -n iptables -S DOCKER-USER 2>/dev/null | grep -q '169.254.169.254'; then
-              echo "sandbox egress policy: OK (metadata endpoint blocked)"
+            # Uses the script's own --check so there is one definition of
+            # "correct" rather than a second grep that can drift from it.
+            if sudo -n ./orchestrator/scripts/harden-sandbox-host.sh --check >/dev/null 2>&1; then
+              echo "sandbox egress policy: OK (metadata + RFC1918 blocked)"
             else
               echo "=============================================================="
               echo "WARNING: sandbox egress policy is NOT installed."
