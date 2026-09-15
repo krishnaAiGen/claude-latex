@@ -126,9 +126,72 @@ decides between surfacing and auto-accepting in writing mode.
 
 ## Runtime isolation
 
-See `orchestrator/app/docker_runtime.py`. Defaults: non-root uid 10001, `cap-drop
-ALL`, `no-new-privileges`, pids/memory/CPU caps, a dedicated bridge network, no
-published ports, and `runtime=runsc` (gVisor) when the host provides it. The link
-to the cloud metadata endpoint (`169.254.169.254`) must be firewalled off at the
-host — on EC2 it is otherwise reachable from a bridge network and hands out the
-instance role's credentials.
+See `app/docker_runtime.py` — read `build_container_spec` as the security policy
+it is. Defaults: non-root uid 10001, `CapDrop: ALL`, `no-new-privileges`,
+memory/CPU/pids caps with swap disabled, no automatic restart, a dedicated bridge
+network with `enable_icc=false`, nothing published to the host, and
+`runtime=runsc` (gVisor) when the host provides it.
+
+Two non-obvious settings, both of which were bugs first:
+
+* **`/tmp` is explicitly `exec`.** Docker defaults tmpfs mounts to `noexec`, and
+  that breaks real workloads — opencode's PTY dlopens a native library it unpacks
+  into `/tmp`, and pip/npm run build scripts from a temp dir. It also buys
+  nothing here: this container exists to run arbitrary code, and `/workspace` is
+  writable and executable regardless. `nosuid`/`nodev` are kept, because those
+  still do something.
+* **Workspace snapshots stage in `/var/tmp`, not `/tmp`.** Docker's archive API
+  cannot read from a tmpfs mount — `GET /containers/{id}/archive` answers "could
+  not find the file" for a path that plainly exists. Staging in `/tmp` made every
+  snapshot fail silently, so a reaped sandbox lost all its work.
+
+## Deploying
+
+The orchestrator holds the Docker socket, which is equivalent to root on its
+host. Give it a host that runs nothing else.
+
+```bash
+docker build -t sagittra-sandbox:prod ./sandbox        # the sandbox image
+cd orchestrator
+cp .env.example .env && $EDITOR .env                   # secrets, caps, gateway
+export DOCKER_GID=$(getent group docker | cut -d: -f3)
+sudo ./scripts/harden-sandbox-host.sh                  # egress policy — required
+docker compose up -d
+sudo ./scripts/harden-sandbox-host.sh --check          # verify
+```
+
+### Egress policy is not optional
+
+`scripts/harden-sandbox-host.sh` installs the rules a container's own config
+cannot express: where its packets may go.
+
+The one that matters most is the **cloud metadata endpoint**. On EC2 a container
+on a bridge network can reach `169.254.169.254` and be handed the *instance
+role's* credentials — the host's, not the sandbox's. A sandbox runs
+model-written code, so that is a direct path from prompt injection to your AWS
+account. On AWS also set IMDSv2 with `--http-put-response-hop-limit 1`, which
+kills the packet before it can reach a container and does not depend on an
+iptables rule nobody flushed.
+
+The script also denies RFC1918 so a sandbox cannot reach RDS, Redis, the API, or
+a sibling sandbox, while leaving public egress alone — package registries need
+it. The single backend endpoint sandboxes *are* allowed to reach is the LLM
+gateway.
+
+### Sizing
+
+Driven by **concurrent active sandboxes**, not user count: idle ones are stopped
+and snapshotted to S3, and reattach in well under a second when their volume is
+still warm on the host. Budget roughly 0.5–1 vCPU and 1–2 GB per active sandbox
+and overcommit, since most are idle. Measured locally: cold start ~1.4s, warm
+reattach ~0.05s. An 8–16 vCPU host comfortably carries the default
+`MAX_RUNNING_SANDBOXES=24`. When the ceiling is hit the manager evicts the
+least-recently-used idle sandbox before refusing.
+
+## Tests
+
+```bash
+pytest orchestrator/tests/          # runtime profile + config (no Docker needed)
+pytest backend/tests/test_sandbox_tokens.py
+node frontend/e2e/code-mode.e2e.mjs # full stack, real browser
+```
