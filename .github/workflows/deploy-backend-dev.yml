@@ -61,7 +61,25 @@ jobs:
               echo "removing $(echo "$SANDBOXES" | wc -l) sandbox container(s) before the swap"
               docker rm -f $SANDBOXES || true
             fi
-            docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d
+            # Bring the stack up, and self-heal the one failure this reliably
+            # hits: force-removing a container that was attached to the sandbox
+            # network can leave a stale endpoint behind, after which Docker
+            # refuses to modify the network at all ("container X is not
+            # connected to the network"). Clearing the endpoints and letting
+            # compose recreate the network fixes it.
+            #
+            # Deliberately only on failure. Doing it unconditionally would
+            # disconnect the running orchestrator on every deploy, which is a
+            # much worse trade than one retry on the rare occasion it is needed.
+            if ! docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d; then
+              echo "compose up failed — clearing stale endpoints on sagittra-sandboxes and retrying"
+              for CID in $(docker network inspect sagittra-sandboxes \
+                             -f '{{range $k, $v := .Containers}}{{$k}} {{end}}' 2>/dev/null); do
+                docker network disconnect -f sagittra-sandboxes "$CID" 2>/dev/null || true
+              done
+              docker network rm sagittra-sandboxes 2>/dev/null || true
+              docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d
+            fi
             # The old dev images just became dangling when the new build took
             # their tags — remove them so old versions never accumulate.
             # Dangling-only: tagged images (incl. prod's) are untouched.
