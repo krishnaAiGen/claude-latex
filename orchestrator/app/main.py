@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.docker_api import DockerError, close_docker, get_docker
+from app.docker_runtime import SandboxImageMissing
 from app.manager import CapacityError, SandboxManager, SandboxStartError
 
 app = FastAPI(title="Sagittra Sandbox Orchestrator", version="0.1.0")
@@ -112,6 +113,8 @@ async def ensure_sandbox(body: EnsureRequest) -> dict:
             gateway_token=body.gateway_token, model=body.model, models=body.models,
         )
     except CapacityError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except SandboxImageMissing as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except SandboxStartError as exc:
         raise HTTPException(status_code=504, detail=str(exc))

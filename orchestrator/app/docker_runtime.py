@@ -30,6 +30,15 @@ WORKSPACE_PATH = "/workspace"
 HOME_PATH = "/home/sandbox"
 
 
+class SandboxImageMissing(RuntimeError):
+    """The sandbox image is not present on this host.
+
+    A configuration problem, not a transient one — surfaced with its message so
+    an operator reading the API response knows what to build, rather than the
+    generic 500 a bare RuntimeError would produce.
+    """
+
+
 @dataclass
 class SandboxHandle:
     sandbox_id: str
@@ -270,10 +279,25 @@ class SandboxRuntime:
         self.docker = docker
 
     async def ensure_prerequisites(self) -> None:
+        """Startup checks. Warns rather than raises on a missing image.
+
+        A missing image used to abort startup, which under a restart policy is a
+        crash loop that buries the reason in log noise. Staying up means the
+        backend gets a clean, specific error on the first sandbox request
+        instead — and `create` raises the same message there.
+        """
         if not await self.docker.network_exists(settings.sandbox_network):
             await self.docker.create_network(settings.sandbox_network)
         if not await self.docker.image_exists(settings.sandbox_image):
-            raise RuntimeError(
+            print(
+                f"[orchestrator] WARNING: sandbox image {settings.sandbox_image!r} is "
+                f"missing. Build it with `docker build -t {settings.sandbox_image} "
+                f"./sandbox`. Sandbox creation will fail until then."
+            )
+
+    async def _require_image(self) -> None:
+        if not await self.docker.image_exists(settings.sandbox_image):
+            raise SandboxImageMissing(
                 f"sandbox image {settings.sandbox_image!r} is missing — build it with "
                 f"`docker build -t {settings.sandbox_image} ./sandbox`"
             )
@@ -290,6 +314,7 @@ class SandboxRuntime:
         model: str | None = None,
         models: list[str] | None = None,
     ) -> SandboxHandle:
+        await self._require_image()
         sandbox_id = sandbox_id_for(user_id, project_id)
         name = container_name_for(sandbox_id)
 
