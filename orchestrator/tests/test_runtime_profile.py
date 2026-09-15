@@ -159,3 +159,45 @@ def test_sharing_is_disabled():
     config = build_opencode_config("s1", gateway_token=None, model=None)
     assert config["share"] == "disabled"
     assert config["autoshare"] is False
+
+
+# ── gateway address ─────────────────────────────────────────────────────────
+def test_gateway_host_placeholder_is_substituted():
+    """A sandbox cannot resolve compose service names, so it addresses the host."""
+    from app.docker_runtime import resolve_gateway_url
+    assert resolve_gateway_url("http://{host}:8001/api/llm/v1", "172.20.0.1") == \
+        "http://172.20.0.1:8001/api/llm/v1"
+
+
+def test_gateway_url_without_placeholder_is_left_alone():
+    """A real public URL still works unchanged."""
+    from app.docker_runtime import resolve_gateway_url
+    url = "https://api.example.com/api/llm/v1"
+    assert resolve_gateway_url(url, "172.20.0.1") == url
+
+
+def test_unresolvable_gateway_host_yields_no_url():
+    """Better no provider than one pointed at the literal string '{host}'.
+
+    An unsubstituted placeholder would be configured into the sandbox as a
+    valid-looking URL and fail per-request with an opaque transport error.
+    """
+    from app.docker_runtime import resolve_gateway_url
+    assert resolve_gateway_url("http://{host}:8001/api/llm/v1", None) == ""
+
+
+def test_no_provider_is_injected_when_the_host_cannot_be_resolved(monkeypatch):
+    monkeypatch.setattr(settings, "llm_gateway_url", "http://{host}:8001/api/llm/v1")
+    config = build_opencode_config(
+        "s1", gateway_token="t", model="sagittra/m", models=["m"], gateway_host=None,
+    )
+    assert "provider" not in config
+    assert "model" not in config
+
+
+def test_provider_uses_the_substituted_host(monkeypatch):
+    monkeypatch.setattr(settings, "llm_gateway_url", "http://{host}:8001/api/llm/v1")
+    config = build_opencode_config(
+        "s1", gateway_token="t", model="sagittra/m", models=["m"], gateway_host="172.20.0.1",
+    )
+    assert config["provider"]["sagittra"]["options"]["baseURL"] == "http://172.20.0.1:8001/api/llm/v1"

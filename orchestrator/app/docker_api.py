@@ -85,6 +85,21 @@ class DockerClient:
                 return False
             raise
 
+    async def network_gateway(self, name: str) -> str | None:
+        """The bridge's gateway address — i.e. the host, as seen from a sandbox.
+
+        Lets a sandbox reach a service published on the host without depending
+        on public DNS or on the host's own routing hairpinning back to itself.
+        """
+        try:
+            info = (await self._request("GET", f"/networks/{name}")).json()
+        except DockerError:
+            return None
+        for entry in ((info.get("IPAM") or {}).get("Config") or []):
+            if entry.get("Gateway"):
+                return entry["Gateway"]
+        return None
+
     async def create_network(self, name: str, *, internal: bool = False) -> None:
         await self._request("POST", "/networks/create", json={
             "Name": name,

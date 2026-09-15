@@ -53,10 +53,18 @@ services:
       # below, so nothing is published to the host.
       - CONNECT_MODE=network
       # Where sandboxes send model traffic. A sandbox cannot resolve compose
-      # service names (it is deliberately on its own network), so this is the
-      # public test URL — reached over normal egress and authenticated with a
-      # short-lived per-sandbox token. NEVER point this at OpenRouter directly.
-      - LLM_GATEWAY_URL=https://test.scholarsk.com/api/llm/v1
+      # service names (it is deliberately on its own network), so it addresses
+      # the host instead: {host} is replaced at runtime with the sandbox
+      # bridge's gateway address, and 8001 is the backend's published port.
+      #
+      # A public URL was tried first and is a trap — it depends on the host's
+      # traffic hairpinning back to itself, and when it does not, the request
+      # lands on whatever else answers that name (here, the Vercel frontend,
+      # which 307s). Staying on the box removes that failure mode.
+      #
+      # NEVER point this at OpenRouter directly: the whole purpose of the
+      # gateway is that the provider key never enters an untrusted container.
+      - LLM_GATEWAY_URL=http://{host}:8001/api/llm/v1
       # The dev box also runs the API, Redis and TeX Live. Keep the ceiling low
       # so a few sandboxes cannot starve them.
       - MAX_RUNNING_SANDBOXES=${MAX_RUNNING_SANDBOXES:-4}
