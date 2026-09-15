@@ -138,6 +138,65 @@ export async function deleteFile(projectId: string, path: string): Promise<void>
   }));
 }
 
+/** Per-file change counts against git HEAD — drives the tree's badges. */
+export interface VcsFileStatus {
+  file: string;
+  additions: number;
+  deletions: number;
+  status: "added" | "deleted" | "modified";
+}
+
+export interface VcsFileDiff extends VcsFileStatus {
+  patch: string;
+}
+
+export interface SandboxStats {
+  status: string;
+  cpu_percent: number | null;
+  cpu_limit_percent?: number;
+  memory_bytes: number | null;
+  memory_limit_bytes?: number;
+}
+
+/** The agent's own task list, as shown in the plan card. */
+export interface AgentTodo {
+  content: string;
+  status: "pending" | "in_progress" | "completed" | "cancelled";
+  priority: "high" | "medium" | "low";
+}
+
+export async function sandboxStats(projectId: string): Promise<SandboxStats> {
+  const res = await fetch(`${base(projectId)}/sandbox/stats`, { headers: headers() });
+  return handle<SandboxStats>(res);
+}
+
+export async function vcsStatus(
+  projectId: string,
+): Promise<{ files: VcsFileStatus[]; branch: string | null }> {
+  const res = await fetch(`${base(projectId)}/vcs/status`, { headers: headers() });
+  const body = await handle<{ files: VcsFileStatus[]; branch: string | null }>(res);
+  return { files: body.files ?? [], branch: body.branch ?? null };
+}
+
+export async function vcsDiff(projectId: string): Promise<VcsFileDiff[]> {
+  const res = await fetch(`${base(projectId)}/vcs/diff`, { headers: headers() });
+  const body = await handle<{ files: VcsFileDiff[] }>(res);
+  return body.files ?? [];
+}
+
+export async function loadTodos(projectId: string): Promise<AgentTodo[]> {
+  const res = await fetch(`${base(projectId)}/chat/todo`, { headers: headers() });
+  const body = await handle<{ todos: AgentTodo[] }>(res);
+  return body.todos ?? [];
+}
+
+export async function listModels(
+  projectId: string,
+): Promise<{ models: { id: string; label: string }[]; default: string }> {
+  const res = await fetch(`${base(projectId)}/models`, { headers: headers() });
+  return handle<{ models: { id: string; label: string }[]; default: string }>(res);
+}
+
 export async function gitStatus(projectId: string): Promise<GitEntry[]> {
   const res = await fetch(`${base(projectId)}/git/status`, { headers: headers() });
   const body = await handle<{ entries: GitEntry[] }>(res);
@@ -169,10 +228,12 @@ export async function sendMessage(
   return handle<{ session_id: string }>(res);
 }
 
-export async function loadHistory(projectId: string): Promise<AgentEvent[]> {
+export async function loadHistory(
+  projectId: string,
+): Promise<{ events: AgentEvent[]; sessionId: string | null }> {
   const res = await fetch(`${base(projectId)}/chat/history?limit=100`, { headers: headers() });
-  const body = await handle<{ data: AgentEvent[] }>(res);
-  return body.data ?? [];
+  const body = await handle<{ data: AgentEvent[]; session_id: string | null }>(res);
+  return { events: body.data ?? [], sessionId: body.session_id ?? null };
 }
 
 /**
@@ -293,4 +354,21 @@ export function ptySocketUrl(projectId: string, ptyId: string): string {
   // The token rides in the query string because browsers cannot set headers on
   // a WebSocket handshake. It is the user's own short-lived session token.
   return `${wsBase}/api/code/projects/${projectId}/pty/${ptyId}/ws?token=${encodeURIComponent(getToken() ?? "")}`;
+}
+
+/** The caller's code projects, for the top bar's tabs. */
+export async function listCodeProjects(): Promise<CodeProject[]> {
+  const res = await fetch(`${API_BASE}/api/projects?source=code`, { headers: headers() });
+  const body = await handle<{ projects: CodeProject[]; shared_projects?: CodeProject[] }>(res);
+  return [...(body.projects ?? []), ...(body.shared_projects ?? [])];
+}
+
+/** Create a code project and return it. */
+export async function createCodeProject(name: string): Promise<CodeProject> {
+  const res = await fetch(`${API_BASE}/api/projects`, {
+    method: "POST", headers: headers(true),
+    body: JSON.stringify({ name, source: "code" }),
+  });
+  const body = await handle<{ project: CodeProject }>(res);
+  return body.project;
 }

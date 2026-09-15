@@ -137,6 +137,48 @@ async def stop_sandbox(sandbox_id: str, snapshot: bool = True) -> dict:
     return {"ok": True}
 
 
+@app.get("/sandboxes/{sandbox_id}/stats", dependencies=[Depends(require_token)])
+async def sandbox_stats(sandbox_id: str) -> dict:
+    """CPU and memory for one sandbox, normalised for a UI meter.
+
+    Docker reports cumulative CPU nanoseconds, so a percentage only exists as a
+    delta between two samples — see `container_stats` for why one-shot mode
+    cannot produce one.
+    """
+    state = mgr().get(sandbox_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="no such sandbox")
+    if state.status != "ready":
+        return {"status": state.status, "cpu_percent": None, "memory_bytes": None}
+
+    raw = await get_docker().container_stats(state.container_id)
+    if not raw:
+        return {"status": state.status, "cpu_percent": None, "memory_bytes": None}
+
+    cpu = raw.get("cpu_stats") or {}
+    pre = raw.get("precpu_stats") or {}
+    cpu_delta = (cpu.get("cpu_usage") or {}).get("total_usage", 0) - (pre.get("cpu_usage") or {}).get("total_usage", 0)
+    sys_delta = cpu.get("system_cpu_usage", 0) - pre.get("system_cpu_usage", 0)
+    # `online_cpus` is absent on some platforms; fall back to the per-cpu list.
+    cpus = cpu.get("online_cpus") or len((cpu.get("cpu_usage") or {}).get("percpu_usage") or []) or 1
+    cpu_percent = (cpu_delta / sys_delta) * cpus * 100.0 if cpu_delta > 0 and sys_delta > 0 else 0.0
+
+    mem = raw.get("memory_stats") or {}
+    used = mem.get("usage", 0)
+    # Docker counts page cache in `usage`; subtracting it matches what `docker
+    # stats` shows and stops an idle sandbox reading as near-full.
+    cache = (mem.get("stats") or {}).get("inactive_file", 0)
+    used = max(0, used - cache)
+
+    return {
+        "status": state.status,
+        "cpu_percent": round(min(cpu_percent, 100.0 * cpus), 1),
+        "cpu_limit_percent": round(settings.sandbox_cpus * 100, 1),
+        "memory_bytes": used,
+        "memory_limit_bytes": mem.get("limit") or settings.sandbox_memory_mb * 1024 * 1024,
+    }
+
+
 @app.post("/sandboxes/{sandbox_id}/snapshot", dependencies=[Depends(require_token)])
 async def snapshot_sandbox(sandbox_id: str) -> dict:
     return {"ok": await mgr().snapshot_now(sandbox_id)}

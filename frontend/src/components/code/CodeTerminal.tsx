@@ -34,16 +34,31 @@ interface Props {
  */
 const CONTROL_FRAME_TAG = 0x00;
 
-/** Resolve the app's theme variables into the concrete colours xterm needs. */
-function termTheme(): { background: string; foreground: string; cursor: string } {
-  const fallback = { background: "#12110f", foreground: "#f3ece0", cursor: "#a39c8d" };
+/**
+ * Resolve code mode's theme variables into the concrete colours xterm needs.
+ *
+ * xterm paints to a canvas and cannot read CSS variables itself. The values are
+ * sampled from the host element rather than `document.documentElement` because
+ * the `--c-*` palette is scoped to `.code-root`, not `:root` — reading off the
+ * document would silently return empty strings and fall back on every theme.
+ */
+function termTheme(host: HTMLElement): {
+  background: string; foreground: string; cursor: string;
+  selectionBackground: string; brightBlack: string;
+} {
+  const fallback = {
+    background: "#1e1e1e", foreground: "#d4d4d4", cursor: "#d4d4d4",
+    selectionBackground: "#1d3a52", brightBlack: "#7d7d7d",
+  };
   if (typeof window === "undefined") return fallback;
-  const css = getComputedStyle(document.documentElement);
+  const css = getComputedStyle(host);
   const read = (name: string, fb: string) => css.getPropertyValue(name).trim() || fb;
   return {
-    background: read("--bg", fallback.background),
-    foreground: read("--ink-2", fallback.foreground),
-    cursor: read("--accent", fallback.cursor),
+    background: read("--c-bg", fallback.background),
+    foreground: read("--c-ink", fallback.foreground),
+    cursor: read("--c-ink", fallback.cursor),
+    selectionBackground: read("--c-acc-dim", fallback.selectionBackground),
+    brightBlack: read("--c-faint", fallback.brightBlack),
   };
 }
 
@@ -69,15 +84,11 @@ export default function CodeTerminal({ projectId, active }: Props) {
         if (disposed || !hostRef.current) return;
 
         const term = new Terminal({
-          fontSize: 13,
-          fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+          fontSize: 12.5,
+          fontFamily: "var(--c-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
           cursorBlink: true,
           convertEol: true,
-          // xterm needs concrete colours, not CSS variables, so read the
-          // resolved theme off the document. Hardcoding them meant the
-          // terminal stayed one fixed dark blue in every theme — the only
-          // panel in the app that ignored the user's choice.
-          theme: termTheme(),
+          theme: termTheme(hostRef.current),
         });
         const fit = new FitAddon();
         term.loadAddon(fit);
@@ -123,8 +134,21 @@ export default function CodeTerminal({ projectId, active }: Props) {
         const observer = new ResizeObserver(onResize);
         observer.observe(hostRef.current);
 
+        // xterm resolves its palette once, into a canvas. Without re-reading it
+        // on a theme change the terminal keeps dark colours on a light page —
+        // green-on-white, effectively unreadable.
+        const host = hostRef.current;
+        const themeObserver = new MutationObserver(() => {
+          term.options.theme = termTheme(host);
+        });
+        themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-theme"],
+        });
+
         cleanupRef.current = () => {
           observer.disconnect();
+          themeObserver.disconnect();
           dataSub.dispose();
           socket.close();
           term.dispose();
@@ -143,13 +167,13 @@ export default function CodeTerminal({ projectId, active }: Props) {
   }, [projectId, active]);
 
   return (
-    <div className="relative h-full w-full bg-[var(--bg)]">
+    <div className="relative h-full w-full" style={{ background: "var(--c-bg)" }}>
       {error && (
         <div className="absolute inset-x-0 top-0 z-10 bg-red-950/80 px-3 py-1.5 text-xs text-red-200">
           {error}
         </div>
       )}
-      <div ref={hostRef} className="h-full w-full p-2" />
+      <div ref={hostRef} className="h-full w-full px-2 py-1.5" />
     </div>
   );
 }
