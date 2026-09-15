@@ -52,6 +52,9 @@ class EnsureRequest(BaseModel):
     project_id: str = Field(min_length=1, max_length=64)
     gateway_token: str | None = None
     model: str | None = None
+    # Model slugs the gateway will accept. A custom openai-compatible provider
+    # must declare its models or opencode cannot resolve a model ref at all.
+    models: list[str] | None = None
 
 
 class ExecRequest(BaseModel):
@@ -106,7 +109,7 @@ async def ensure_sandbox(body: EnsureRequest) -> dict:
     try:
         state = await mgr().ensure_running(
             body.user_id, body.project_id,
-            gateway_token=body.gateway_token, model=body.model,
+            gateway_token=body.gateway_token, model=body.model, models=body.models,
         )
     except CapacityError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
@@ -159,12 +162,19 @@ def _ready(sandbox_id: str):
 @app.post("/sandboxes/{sandbox_id}/exec", dependencies=[Depends(require_token)])
 async def exec_in_sandbox(sandbox_id: str, body: ExecRequest) -> dict:
     state = _ready(sandbox_id)
-    async with httpx.AsyncClient(timeout=httpx.Timeout(body.timeout + 30)) as client:
-        resp = await client.post(
-            f"{state.supervisor_url}/exec",
-            json=body.model_dump(),
-            headers={"X-Sandbox-Token": mgr().sandbox_token(sandbox_id)},
-        )
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(body.timeout + 30)) as client:
+            resp = await client.post(
+                f"{state.supervisor_url}/exec",
+                json=body.model_dump(),
+                headers={"X-Sandbox-Token": mgr().sandbox_token(sandbox_id)},
+            )
+    except httpx.HTTPError as exc:
+        # In-memory state said "ready" but the container is not answering —
+        # it was removed out from under us, or it died. Mark it so the next
+        # call restarts it instead of dialing a dead address again.
+        mgr().mark_unreachable(sandbox_id)
+        raise HTTPException(status_code=502, detail=f"sandbox unreachable: {exc!r}")
     return resp.json()
 
 
@@ -216,6 +226,7 @@ async def proxy(sandbox_id: str, target: str, path: str, request: Request):
         resp = await client.send(req, stream=True)
     except httpx.HTTPError as exc:
         await client.aclose()
+        mgr().mark_unreachable(sandbox_id)
         raise HTTPException(status_code=502, detail=f"sandbox unreachable: {exc!r}")
 
     async def body_iter():

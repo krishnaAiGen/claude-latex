@@ -21,7 +21,7 @@ import uuid
 from typing import AsyncIterator
 
 import sentry_sdk
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -73,6 +73,13 @@ class SendBody(BaseModel):
     # auto-approves via the server-side driver. Same switch writing mode uses.
     edit_mode: str = "manual"
     model: str | None = None
+    # What happens when a message arrives while the agent is still working.
+    # "steer" interrupts the running turn and redirects it — what a user
+    # expects when they type a correction mid-run. "queue" lets the turn finish
+    # first. This is deliberately explicit: steering aborts in-flight tool
+    # calls, so a client that resends (a retry, a double-click) with the
+    # default would destroy work it did not mean to.
+    delivery: str = Field(default="steer", pattern="^(steer|queue)$")
 
 
 class PermissionBody(BaseModel):
@@ -142,6 +149,88 @@ async def _supervisor(project: Project, path: str, *, method: str = "GET",
             detail = "sandbox error"
         raise HTTPException(status_code=resp.status_code, detail=detail)
     return resp.json()
+
+
+async def _iter_sse(sandbox_id: str, path: str, params: dict | None = None):
+    """Yield parsed events from an SSE endpoint inside the sandbox."""
+    buffer = ""
+    async for chunk in orchestrator.stream(sandbox_id, "opencode", path, params=params):
+        buffer += chunk.decode("utf-8", "replace")
+        while "\n" in buffer:
+            line, buffer = buffer.split("\n", 1)
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            try:
+                yield json.loads(line[5:].strip())
+            except json.JSONDecodeError:
+                continue
+
+
+# Permission and question requests are the ones a human has to answer. They are
+# the events an approval card is built from.
+_INTERACTIVE_PREFIXES = ("permission.", "question.")
+
+
+async def _merged_events(sandbox_id: str, session_id: str, after: str | None = None):
+    """Interleave a session's own events with its interactive requests.
+
+    opencode publishes `permission.v2.asked` ONLY on the global event feed —
+    it is absent from `/api/session/{id}/event`. Verified directly: a run that
+    produced 10 session events produced the permission ask on the global stream
+    alone. So proxying just the per-session feed would mean approval cards that
+    never appear and an agent that waits forever.
+
+    We therefore read both: the per-session feed (which carries the durable
+    `seq` cursor that makes reconnects resumable) plus the global feed narrowed
+    to interactive requests for THIS session. Filtering by prefix keeps the two
+    feeds from double-delivering the events they have in common.
+    """
+    queue: asyncio.Queue = asyncio.Queue(maxsize=2000)
+    done = object()
+
+    async def pump(path: str, params: dict | None, only_interactive: bool) -> None:
+        try:
+            async for event in _iter_sse(sandbox_id, path, params):
+                if only_interactive:
+                    etype = event.get("type", "")
+                    if not etype.startswith(_INTERACTIVE_PREFIXES):
+                        continue
+                    data = event.get("data") or {}
+                    # A sandbox is single-tenant, but a project could have more
+                    # than one session open; never leak one session's approval
+                    # prompt into another's stream.
+                    if data.get("sessionID") not in (None, session_id):
+                        continue
+                await queue.put(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            await queue.put({"type": "sandbox.error", "data": {"message": str(exc)[:200]}})
+
+    tasks = [
+        asyncio.create_task(pump(
+            f"api/session/{session_id}/event", {"after": after} if after else None, False
+        )),
+        asyncio.create_task(pump("api/event", None, True)),
+    ]
+    watcher = asyncio.create_task(_await_all_then(tasks, queue, done))
+
+    try:
+        while True:
+            item = await queue.get()
+            if item is done:
+                return
+            yield item
+    finally:
+        for task in (*tasks, watcher):
+            task.cancel()
+        await asyncio.gather(*tasks, watcher, return_exceptions=True)
+
+
+async def _await_all_then(tasks, queue: asyncio.Queue, sentinel) -> None:
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await queue.put(sentinel)
 
 
 async def _opencode(project: Project, path: str, *, method: str = "GET",
@@ -303,6 +392,21 @@ async def exec_command(
 
 
 # ── agent chat ──────────────────────────────────────────────────────────────
+def _model_ref(model: str | None) -> dict | None:
+    """Split a "provider/model/id" ref into opencode's {providerID, id} shape.
+
+    Must be passed explicitly when creating a session. Without it opencode
+    assigns the session whatever its own default provider is — which is not
+    our gateway, so the first turn fails with the upstream provider's auth
+    error and never bills through us.
+    """
+    ref = model or settings.code_model
+    provider, _, rest = ref.partition("/")
+    if not provider or not rest:
+        return None
+    return {"providerID": provider, "id": rest}
+
+
 async def _get_or_create_session(db: AsyncSession, project: Project, model: str | None) -> CodeSession:
     row = (await db.execute(
         select(CodeSession).where(CodeSession.project_id == project.id)
@@ -319,7 +423,10 @@ async def _get_or_create_session(db: AsyncSession, project: Project, model: str 
             return row
         print(f"[code] opencode session {row.opencode_session_id} is gone; starting a new one")
 
-    created = await _opencode(project, "api/session", method="POST", json_body={})
+    body: dict = {}
+    if model_ref := _model_ref(model):
+        body["model"] = model_ref
+    created = await _opencode(project, "api/session", method="POST", json_body=body)
     session_id = (created.get("data") or {}).get("id")
     if not session_id:
         raise HTTPException(status_code=502, detail="agent did not return a session")
@@ -352,7 +459,8 @@ async def chat_send(
     session = await _get_or_create_session(db, project, body.model)
 
     await _opencode(project, f"api/session/{session.opencode_session_id}/prompt",
-                    method="POST", json_body={"prompt": {"text": body.text}})
+                    method="POST",
+                    json_body={"prompt": {"text": body.text}, "delivery": body.delivery})
     await _audit(user["id"], project_id, "chat.send", body.text[:200])
 
     if body.edit_mode == "autonomous":
@@ -386,16 +494,13 @@ async def chat_stream(
 
     session_id = row.opencode_session_id
     sandbox_id = _sandbox_id(project)
-    params = {"after": after} if after else None
 
     async def relay() -> AsyncIterator[bytes]:
         try:
-            async for chunk in orchestrator.stream(
-                sandbox_id, "opencode", f"api/session/{session_id}/event", params=params
-            ):
+            async for event in _merged_events(sandbox_id, session_id, after):
                 if await request.is_disconnected():
                     break
-                yield chunk
+                yield f"data: {json.dumps(event)}\n\n".encode()
         except SandboxUnavailable as exc:
             payload = json.dumps({"type": "sandbox.error", "data": {"message": str(exc)}})
             yield f"data: {payload}\n\n".encode()
@@ -417,7 +522,9 @@ async def chat_stream(
 async def chat_history(
     project_id: str,
     after: str | None = None,
-    limit: int = 500,
+    # opencode rejects anything above 100 with a 400, so bound it here rather
+    # than forward a value we know it will refuse.
+    limit: int = Query(default=100, ge=1, le=100),
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("viewer")),
     db: AsyncSession = Depends(get_db),
@@ -509,45 +616,38 @@ async def _drive_autonomous(project: Project, session_id: str, user_id: str) -> 
     Note the gate is never disabled in the sandbox — opencode still raises each
     request. That keeps manual and autonomous on one code path, and means a
     driver crash fails closed (the agent stalls) rather than open.
+
+    It reads the merged stream for the same reason the UI does: permission asks
+    live on the global feed only, so a per-session subscription would sit here
+    forever approving nothing.
     """
     sandbox_id = _sandbox_id(project)
     project_id = str(project.id)
-    # An idle session emits nothing; the stream ending is our finish signal.
+    seen: set[str] = set()
     try:
-        buffer = ""
-        async for chunk in orchestrator.stream(
-            sandbox_id, "opencode", f"api/session/{session_id}/event"
-        ):
-            buffer += chunk.decode("utf-8", "replace")
-            while "\n" in buffer:
-                line, buffer = buffer.split("\n", 1)
-                line = line.strip()
-                if not line.startswith("data:"):
-                    continue
-                try:
-                    event = json.loads(line[5:].strip())
-                except json.JSONDecodeError:
-                    continue
-
-                if event.get("type") != "permission.v2.asked":
-                    continue
-                data = event.get("data") or {}
-                request_id = data.get("id")
-                if not request_id:
-                    continue
-                try:
-                    await orchestrator.call(
-                        sandbox_id, "opencode",
-                        f"api/session/{session_id}/permission/{request_id}/reply",
-                        method="POST", json_body={"reply": "once"},
-                    )
-                    await _audit(
-                        user_id, project_id, "permission.reply",
-                        f"{data.get('action')}:{','.join(data.get('resources') or [])[:200]}",
-                        actor="agent",
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    print(f"[code] autonomous auto-approve failed for {request_id}: {exc!r}")
+        async for event in _merged_events(sandbox_id, session_id):
+            if event.get("type") != "permission.v2.asked":
+                continue
+            data = event.get("data") or {}
+            request_id = data.get("id")
+            # Replies are not idempotent upstream; a duplicated event would
+            # otherwise produce a second reply to an already-closed request.
+            if not request_id or request_id in seen:
+                continue
+            seen.add(request_id)
+            try:
+                await orchestrator.call(
+                    sandbox_id, "opencode",
+                    f"api/session/{session_id}/permission/{request_id}/reply",
+                    method="POST", json_body={"reply": "once"},
+                )
+                await _audit(
+                    user_id, project_id, "permission.reply",
+                    f"{data.get('action')}:{','.join(data.get('resources') or [])[:200]}",
+                    actor="agent",
+                )
+            except Exception as exc:  # noqa: BLE001
+                print(f"[code] autonomous auto-approve failed for {request_id}: {exc!r}")
     except asyncio.CancelledError:
         raise
     except SandboxUnavailable:

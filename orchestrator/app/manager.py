@@ -149,6 +149,22 @@ class SandboxManager:
     def sandbox_token(self, sandbox_id: str) -> str:
         return derive_sandbox_token(sandbox_id)
 
+    def mark_unreachable(self, sandbox_id: str) -> None:
+        """Demote a sandbox whose address stopped answering.
+
+        In-memory state is a cache of what Docker is doing, and the two can
+        diverge — a container removed by an operator, an OOM kill, a host
+        restart. Without this, every later request keeps dialing a dead
+        address and failing; demoting to "stopped" makes the next
+        `ensure_running` restart it instead.
+        """
+        state = self._states.get(sandbox_id)
+        if state and state.status == "ready":
+            print(f"[manager] sandbox {sandbox_id} became unreachable; marking stopped")
+            state.status = "stopped"
+            state.opencode_endpoint = None
+            state.supervisor_endpoint = None
+
     # ── lifecycle ───────────────────────────────────────────────────────────
     async def ensure_running(
         self,
@@ -157,6 +173,7 @@ class SandboxManager:
         *,
         gateway_token: str | None = None,
         model: str | None = None,
+        models: list[str] | None = None,
     ) -> SandboxState:
         sandbox_id = sandbox_id_for(user_id, project_id)
         async with self._lock(sandbox_id):
@@ -178,7 +195,7 @@ class SandboxManager:
             if existing is None:
                 handle = await self.runtime.create(
                     user_id=user_id, project_id=project_id,
-                    gateway_token=gateway_token, model=model,
+                    gateway_token=gateway_token, model=model, models=models,
                 )
                 fresh = True
             else:
@@ -193,7 +210,7 @@ class SandboxManager:
                     # resumed sandbox is not left holding an expired one.
                     try:
                         await self.runtime.refresh_config(
-                            sandbox_id, gateway_token=gateway_token, model=model
+                            sandbox_id, gateway_token=gateway_token, model=model, models=models
                         )
                     except DockerError as exc:
                         print(f"[manager] config refresh failed for {sandbox_id}: {exc!r}")
@@ -338,7 +355,31 @@ class SandboxManager:
             except Exception as exc:  # noqa: BLE001 - the reaper must never die
                 print(f"[manager] reaper iteration failed: {exc!r}")
 
+    async def _reconcile(self) -> None:
+        """Drop cached state for containers Docker no longer has.
+
+        Docker is the source of truth. A container can vanish without going
+        through us — removed by an operator, killed by the OOM reaper, lost to
+        a host restart — and a cached "ready" entry for one is worse than no
+        entry at all, because it keeps the capacity slot occupied and sends
+        every request to a dead address.
+        """
+        try:
+            live = {
+                (c.get("Labels") or {}).get(LABEL_SANDBOX)
+                for c in await self.runtime.list_sandboxes()
+            }
+        except DockerError as exc:
+            print(f"[manager] reconcile could not list containers: {exc!r}")
+            return
+        for sandbox_id in list(self._states):
+            if sandbox_id not in live:
+                print(f"[manager] sandbox {sandbox_id} no longer exists in Docker; forgetting it")
+                self._states.pop(sandbox_id, None)
+                self._locks.pop(sandbox_id, None)
+
     async def _reap_once(self) -> None:
+        await self._reconcile()
         now = time.time()
         for state in list(self._states.values()):
             if state.status != "ready":

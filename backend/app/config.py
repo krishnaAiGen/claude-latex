@@ -64,15 +64,19 @@ class Settings(BaseSettings):
     # lives inside an untrusted container; the orchestrator rewrites the
     # sandbox config with a fresh one on every cold start.
     sandbox_gateway_token_ttl_seconds: int = 21600  # 6h
-    # Default model for code-mode agents, as an opencode "provider/model" ref.
-    code_model: str = "sagittra/anthropic/claude-sonnet-4.5"
+    # Default model for code-mode agents. The "sagittra/" prefix names the
+    # provider the orchestrator injects into the sandbox config; the rest is
+    # the OpenRouter slug the gateway forwards.
+    code_model: str = "sagittra/anthropic/claude-sonnet-5"
     # Models a sandbox is allowed to request through the gateway. A sandbox is
     # untrusted, so it does not get to pick an arbitrary (expensive) model.
+    # Every entry must exist in usage_tracker.MODEL_PRICING or its calls bill
+    # as zero.
     code_allowed_models: list[str] = [
-        "anthropic/claude-sonnet-4.5",
-        "anthropic/claude-haiku-4.5",
-        "openai/gpt-5.1",
-        "google/gemini-3-pro",
+        "anthropic/claude-sonnet-5",
+        "deepseek/deepseek-v4-flash-0731",
+        "google/gemini-3-flash-preview",
+        "moonshotai/kimi-k2.6",
     ]
 
     # Local storage (temp files for compilation)

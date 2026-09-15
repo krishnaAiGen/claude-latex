@@ -78,7 +78,13 @@ def derive_sandbox_token(sandbox_id: str) -> str:
     return hmac.new(secret, f"sandbox:{sandbox_id}".encode(), hashlib.sha256).hexdigest()
 
 
-def build_opencode_config(sandbox_id: str, *, gateway_token: str | None, model: str | None) -> dict:
+def build_opencode_config(
+    sandbox_id: str,
+    *,
+    gateway_token: str | None,
+    model: str | None,
+    models: list[str] | None = None,
+) -> dict:
     """The opencode config injected into the sandbox.
 
     Two things matter here. First, permissions are set to `ask` so every edit,
@@ -101,6 +107,23 @@ def build_opencode_config(sandbox_id: str, *, gateway_token: str | None, model: 
         "autoshare": False,
     }
     if settings.llm_gateway_url and gateway_token:
+        # A custom openai-compatible provider must DECLARE its models.
+        # opencode will not resolve a model ref against a provider that lists
+        # none, so the run fails before it starts — with no error on the
+        # session, which makes it look like the agent simply did nothing.
+        # `tool_call` is the load-bearing flag: a coding agent that cannot call
+        # tools can only talk.
+        declared = {
+            slug: {
+                "id": slug,
+                "name": slug.split("/")[-1],
+                "tool_call": True,
+                "reasoning": False,
+                "attachment": False,
+            }
+            for slug in (models or ([model.partition("/")[2]] if model else []))
+            if slug
+        }
         config["provider"] = {
             "sagittra": {
                 "name": "Sagittra Gateway",
@@ -109,10 +132,14 @@ def build_opencode_config(sandbox_id: str, *, gateway_token: str | None, model: 
                     "baseURL": settings.llm_gateway_url,
                     "apiKey": gateway_token,
                 },
+                "models": declared,
             }
         }
-    if model:
-        config["model"] = model
+        # Only pin a model once the provider it names actually exists. Setting
+        # it unconditionally would point opencode at a provider that was never
+        # injected, and every prompt would fail to resolve a model.
+        if model:
+            config["model"] = model
     return config
 
 
@@ -252,6 +279,7 @@ class SandboxRuntime:
         project_id: str,
         gateway_token: str | None = None,
         model: str | None = None,
+        models: list[str] | None = None,
     ) -> SandboxHandle:
         sandbox_id = sandbox_id_for(user_id, project_id)
         name = container_name_for(sandbox_id)
@@ -296,7 +324,9 @@ class SandboxRuntime:
 
         # Inject config while the container is created-but-not-running, so
         # opencode reads it on its very first boot.
-        config = build_opencode_config(sandbox_id, gateway_token=gateway_token, model=model)
+        config = build_opencode_config(
+            sandbox_id, gateway_token=gateway_token, model=model, models=models
+        )
         await self.docker.put_archive(container_id, HOME_PATH, _config_tar(config))
 
         return SandboxHandle(
@@ -328,9 +358,12 @@ class SandboxRuntime:
     async def list_sandboxes(self) -> list[dict]:
         return await self.docker.list_containers(label=f"{LABEL_ROLE}=sandbox")
 
-    async def refresh_config(self, sandbox_id: str, *, gateway_token: str | None, model: str | None) -> None:
+    async def refresh_config(self, sandbox_id: str, *, gateway_token: str | None,
+                             model: str | None, models: list[str] | None = None) -> None:
         """Rewrite the opencode config in a live sandbox (e.g. rotated token)."""
-        config = build_opencode_config(sandbox_id, gateway_token=gateway_token, model=model)
+        config = build_opencode_config(
+            sandbox_id, gateway_token=gateway_token, model=model, models=models
+        )
         await self.docker.put_archive(container_name_for(sandbox_id), HOME_PATH, _config_tar(config))
 
 

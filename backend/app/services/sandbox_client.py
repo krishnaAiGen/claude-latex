@@ -114,6 +114,9 @@ class OrchestratorClient:
                 "project_id": project_id,
                 "gateway_token": mint_gateway_token(user_id, project_id),
                 "model": model or settings.code_model,
+                # The allowlist is the backend's, not the sandbox's — see
+                # llm_gateway._check_model.
+                "models": list(settings.code_allowed_models),
             })
         except httpx.HTTPError as exc:
             raise SandboxUnavailable(f"sandbox service unreachable: {exc!r}") from exc

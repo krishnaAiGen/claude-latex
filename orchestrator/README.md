@@ -87,8 +87,35 @@ A permission ask carries everything an approval card needs:
 `action` is `edit` | `bash` | `webfetch` | …, and `resources` is the concrete target
 (file path, or the literal command line for bash).
 
-Note: `GET /api/session/{id}/message` returns empty for v2 sessions — use
-`/history`. The legacy `/session/{id}/message` route is for v1 and is also empty.
+### Permission events are on the GLOBAL feed only
+
+The single most important quirk, and one that is invisible until it bites:
+**`permission.v2.asked` is published on `/api/event` and NOT on
+`/api/session/{id}/event`.** Measured directly — a run that emitted 10 events on
+the per-session feed emitted the permission ask on the global feed alone.
+
+A per-session proxy therefore produces approval cards that never appear and an
+agent that waits forever for an answer nobody was asked for. `_merged_events` in
+`backend/app/routers/code.py` reads both feeds and interleaves them: the
+per-session feed for durable, resumable events, plus the global feed narrowed to
+interactive requests (`permission.*`, `question.*`) for that session. The
+autonomous driver reads the same merged stream, for the same reason.
+
+### Other API notes
+
+* `GET /api/session/{id}/message` returns empty for v2 sessions — use `/history`.
+  The legacy `/session/{id}/message` route is v1 and is also empty.
+* `/history` caps `limit` at 100 and 400s anything larger.
+* A custom openai-compatible provider must **declare its models**. opencode will
+  not resolve a model ref against a provider that lists none, and the failure is
+  silent — the session simply never starts a step.
+* A session's model must be set at creation (`POST /api/session` with
+  `{model: {providerID, id}}`). Relying on the config default leaves the first
+  turn on opencode's own default provider, which fails auth and never bills
+  through the gateway.
+* `POST /prompt` defaults to `delivery: "steer"`, which **interrupts** the
+  running turn. A client that resends (retry, double-click) destroys in-flight
+  tool calls. `code.py` makes this an explicit request field.
 
 ## Sandbox permission policy
 
