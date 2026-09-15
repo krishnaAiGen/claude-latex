@@ -42,6 +42,17 @@ jobs:
             # set -e aborts the deploy here on failure, so we never swap in code
             # that expects a schema that didn't apply.
             docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic upgrade head
+            # Sandboxes are created by the orchestrator, not by compose, so
+            # compose cannot see or stop them — and any change to the sandbox
+            # network fails with "network has active endpoints" while one is
+            # still attached. Removing them here is safe: the workspace lives in
+            # a named volume that outlives the container, so the next start
+            # reattaches it. They are recreated on demand anyway.
+            SANDBOXES="$(docker ps -aq --filter 'label=sagittra.role=sandbox')"
+            if [ -n "$SANDBOXES" ]; then
+              echo "removing $(echo "$SANDBOXES" | wc -l) sandbox container(s) before the swap"
+              docker rm -f $SANDBOXES || true
+            fi
             docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d
             # The old dev images just became dangling when the new build took
             # their tags — remove them so old versions never accumulate.
