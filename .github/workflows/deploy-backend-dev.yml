@@ -60,19 +60,34 @@ jobs:
             docker image prune -f || true
             # Log the applied revision (alembic current is the source of truth).
             docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic current
-            # Sandbox egress policy. Needs root, so the deploy cannot apply
-            # it — but a missing rule means sandboxes can reach the cloud
-            # metadata endpoint and be handed this instance's role credentials,
-            # so it is checked loudly on every deploy rather than assumed.
-            # Uses the script's own --check so there is one definition of
-            # "correct" rather than a second grep that can drift from it.
-            if sudo -n ./orchestrator/scripts/harden-sandbox-host.sh --check >/dev/null 2>&1; then
-              echo "sandbox egress policy: OK (metadata + RFC1918 blocked)"
+            # Sandbox egress policy, applied on every deploy.
+            #
+            # Reapplying is not optional housekeeping: the rules name the
+            # bridge, and compose mints a new bridge whenever the network is
+            # recreated, which leaves the old rules pointing at an interface
+            # that no longer exists. They also do not survive a reboot. Doing it
+            # here means the policy cannot silently lapse between deploys.
+            #
+            # The script is idempotent (it clears its own rules first) and only
+            # touches the DOCKER-USER chain. It runs after `up -d` because it
+            # needs the network to exist.
+            if sudo -n true 2>/dev/null; then
+              if sudo -n ./orchestrator/scripts/harden-sandbox-host.sh >/dev/null 2>&1 \
+                 && sudo -n ./orchestrator/scripts/harden-sandbox-host.sh --check; then
+                echo "sandbox egress policy: applied and verified"
+              else
+                echo "=============================================================="
+                echo "WARNING: the sandbox egress policy did not apply cleanly."
+                echo "Sandboxes may be able to read instance credentials from"
+                echo "169.254.169.254, or the orchestrator may not be able to"
+                echo "reach them. Inspect with:"
+                echo "  sudo ./orchestrator/scripts/harden-sandbox-host.sh --check"
+                echo "=============================================================="
+              fi
             else
               echo "=============================================================="
-              echo "WARNING: sandbox egress policy is NOT installed."
-              echo "Sandboxes may be able to read instance credentials from"
-              echo "169.254.169.254. Run once on this host:"
+              echo "WARNING: no passwordless sudo, so the egress policy was not"
+              echo "applied. Run once on this host, and after every reboot:"
               echo "  sudo ./orchestrator/scripts/harden-sandbox-host.sh"
               echo "=============================================================="
             fi
