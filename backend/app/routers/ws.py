@@ -2237,6 +2237,22 @@ async def _spawn_research_task(
                     project_id, result.get("response_message", ""), conversation_id or None
                 )
                 if pruned:
+                    # SAY SO. The library refetches and the papers the answer did
+                    # not cite vanish from it — which, unannounced, reads as the
+                    # collection losing papers on its own. Reported as exactly
+                    # that: "papers show and then disappear". The removal is
+                    # intended (uncited finds from THIS run, protected papers
+                    # exempt), so the fix is to make it a visible action rather
+                    # than to stop doing it.
+                    await ws.send_text(json.dumps({
+                        "type": "tool_status",
+                        "step": "Collection",
+                        "message": (
+                            f"Removed {pruned} paper{'s' if pruned != 1 else ''} this "
+                            "search found but the answer didn't cite"
+                        ),
+                        "color": "var(--ink-3)",
+                    }))
                     await ws.send_text(json.dumps({"type": "research_papers_updated"}))
                 # Name the chat from its first exchange. After the answer, so it adds no
                 # latency, and inside the existing reservation so there's no second
