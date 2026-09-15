@@ -1023,12 +1023,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   fileTree: [],
   activeFilePath: "main.tex",
 
+  // Default DARK (obsidian). An explicit choice already in localStorage always
+  // wins, so nobody who picked a theme gets overridden — this only changes what
+  // a new visitor sees first. `light` is still one click away in the theme menu.
+  //
+  // Note the SSR branch must match the client's default or the first paint
+  // flashes the wrong theme before hydration corrects it.
   theme: (() => {
-    if (typeof window === "undefined") return "light";
+    if (typeof window === "undefined") return "obsidian";
     const saved = localStorage.getItem("theme");
-    if (saved === "obsidian" || saved === "parchment" || saved === "slate" || saved === "dusk") return saved;
+    if (saved === "light" || saved === "obsidian" || saved === "parchment" || saved === "slate" || saved === "dusk") return saved;
     if (saved === "dark") return "obsidian"; // migrate old value
-    return "light";
+    return "obsidian";
   })() as "light" | "obsidian" | "parchment" | "slate" | "dusk",
 
   wsConnected: false,

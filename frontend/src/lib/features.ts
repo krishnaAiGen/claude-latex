@@ -14,3 +14,11 @@ export const SOURCE_CONTROL_ENABLED = false;
 // MUST match the backend `settings.chat_sse` flag. Driven by NEXT_PUBLIC_CHAT_SSE so
 // it can be toggled per-environment without a code change; defaults off (WS = rollback).
 export const CHAT_SSE = process.env.NEXT_PUBLIC_CHAT_SSE === "true";
+
+// CODE_MODE — the fourth mode: a sandboxed workspace per project, with an agent
+// that reads, edits and runs the code inside it. Requires the orchestrator
+// service (orchestrator/) on a Docker-capable host AND `CODE_MODE=true` on the
+// backend, which otherwise 404s every /api/code route. Gated here so the tab
+// never appears in an environment that cannot serve it — a visible tab leading
+// to a dead page is worse than no tab.
+export const CODE_MODE_ENABLED = process.env.NEXT_PUBLIC_CODE_MODE === "true";

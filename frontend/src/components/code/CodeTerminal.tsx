@@ -34,6 +34,19 @@ interface Props {
  */
 const CONTROL_FRAME_TAG = 0x00;
 
+/** Resolve the app's theme variables into the concrete colours xterm needs. */
+function termTheme(): { background: string; foreground: string; cursor: string } {
+  const fallback = { background: "#12110f", foreground: "#f3ece0", cursor: "#a39c8d" };
+  if (typeof window === "undefined") return fallback;
+  const css = getComputedStyle(document.documentElement);
+  const read = (name: string, fb: string) => css.getPropertyValue(name).trim() || fb;
+  return {
+    background: read("--bg", fallback.background),
+    foreground: read("--ink-2", fallback.foreground),
+    cursor: read("--accent", fallback.cursor),
+  };
+}
+
 export default function CodeTerminal({ projectId, active }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -60,7 +73,11 @@ export default function CodeTerminal({ projectId, active }: Props) {
           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
           cursorBlink: true,
           convertEol: true,
-          theme: { background: "#0b0d12", foreground: "#d6deeb", cursor: "#9ca3af" },
+          // xterm needs concrete colours, not CSS variables, so read the
+          // resolved theme off the document. Hardcoding them meant the
+          // terminal stayed one fixed dark blue in every theme — the only
+          // panel in the app that ignored the user's choice.
+          theme: termTheme(),
         });
         const fit = new FitAddon();
         term.loadAddon(fit);
@@ -126,7 +143,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
   }, [projectId, active]);
 
   return (
-    <div className="relative h-full w-full bg-[#0b0d12]">
+    <div className="relative h-full w-full bg-[var(--bg)]">
       {error && (
         <div className="absolute inset-x-0 top-0 z-10 bg-red-950/80 px-3 py-1.5 text-xs text-red-200">
           {error}

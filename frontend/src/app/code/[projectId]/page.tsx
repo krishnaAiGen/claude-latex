@@ -43,13 +43,13 @@ export default function CodeProjectPage() {
 
   if (error) {
     return (
-      <div className="flex h-screen items-center justify-center bg-neutral-950 p-6">
+      <div className="flex h-screen items-center justify-center bg-[var(--bg)] p-6">
         <div className="text-center">
           <p className="text-sm text-red-300">Couldn&apos;t open this project</p>
-          <p className="mt-2 text-xs text-neutral-400">{error}</p>
+          <p className="mt-2 text-xs text-[var(--ink-3)]">{error}</p>
           <button
             onClick={() => router.push("/dashboard")}
-            className="mt-4 rounded bg-neutral-100 px-3 py-1.5 text-xs font-medium text-neutral-900"
+            className="mt-4 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white"
           >
             Back to dashboard
           </button>
@@ -60,8 +60,8 @@ export default function CodeProjectPage() {
 
   if (!project) {
     return (
-      <div className="flex h-screen items-center justify-center bg-neutral-950">
-        <Loader2 className="h-5 w-5 animate-spin text-neutral-500" />
+      <div className="flex h-screen items-center justify-center bg-[var(--bg)]">
+        <Loader2 className="h-5 w-5 animate-spin text-[var(--ink-3)]" />
       </div>
     );
   }
