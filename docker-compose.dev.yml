@@ -42,12 +42,7 @@ services:
   # service refuses to start rather than serving unauthenticated, and the
   # backend simply reports the sandbox as unavailable.
   orchestrator:
-    build:
-      context: ./orchestrator
-      args:
-        # Must match the host's docker group, else the socket is unusable as a
-        # non-root user. The deploy workflow passes the real gid.
-        DOCKER_GID: ${DOCKER_GID:-999}
+    build: ./orchestrator
     restart: unless-stopped
     env_file: ./.env
     environment:

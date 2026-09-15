@@ -11,12 +11,9 @@
 #   3. copy .env.example to .env and fill it in
 services:
   orchestrator:
-    build:
-      context: .
-      args:
-        # Must match the host's docker group so the socket is usable without
-        # running as root: getent group docker | cut -d: -f3
-        DOCKER_GID: ${DOCKER_GID:-999}
+    # The socket's group is detected at runtime by the entrypoint, so the same
+    # image works on any host without a build argument.
+    build: .
     restart: unless-stopped
     # Bind to the private interface only. This service creates containers; if
     # it is reachable from the internet, so is arbitrary code execution.

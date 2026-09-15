@@ -31,11 +31,6 @@ jobs:
             # hot TeXLive/pip layers. `|| true` so cleanup never aborts a deploy.
             docker builder prune -f --keep-storage=3GB || true
             docker image prune -f || true
-            # The orchestrator must run as a member of the host's docker group,
-            # whose gid differs between hosts. Compose reads this from the
-            # environment at build time.
-            export DOCKER_GID="$(getent group docker | cut -d: -f3)"
-            echo "docker gid: ${DOCKER_GID:-unset}"
             # The sandbox image is not a compose service — the orchestrator
             # creates containers from it at runtime — so it is built separately.
             # Without it the orchestrator starts but every sandbox request fails
