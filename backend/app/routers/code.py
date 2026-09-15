@@ -378,6 +378,119 @@ async def rename_file(
                              json_body={"from": body.from_path, "to": body.to_path})
 
 
+@router.get("/projects/{project_id}/sandbox/stats")
+async def sandbox_stats(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Live CPU/memory for the sandbox meters."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    try:
+        return await orchestrator.sandbox_stats(_sandbox_id(project))
+    except SandboxUnavailable:
+        return {"status": "stopped", "cpu_percent": None, "memory_bytes": None}
+
+
+@router.get("/projects/{project_id}/vcs/status")
+async def vcs_status(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Per-file additions/deletions against git HEAD.
+
+    Drives the file tree's change badges and status dots. Richer than
+    `git/status`, which only reports porcelain codes.
+    """
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    sandbox_id = _sandbox_id(project)
+    # Branch and per-file status are separate upstream calls; the UI needs both
+    # together on every refresh, so they are fetched concurrently and returned
+    # as one payload rather than costing the client two round trips.
+    status_resp, vcs_resp = await asyncio.gather(
+        orchestrator.call(sandbox_id, "opencode", "vcs/status"),
+        orchestrator.call(sandbox_id, "opencode", "vcs"),
+        return_exceptions=True,
+    )
+    files = []
+    if not isinstance(status_resp, BaseException) and status_resp.status_code < 400:
+        files = status_resp.json()
+    branch = None
+    if not isinstance(vcs_resp, BaseException) and vcs_resp.status_code < 400:
+        branch = (vcs_resp.json() or {}).get("branch")
+    return {"files": files, "branch": branch}
+
+
+@router.get("/projects/{project_id}/vcs/diff")
+async def vcs_diff(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unified patches for the working tree, for the editor's diff view."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    # `mode` is required and only accepts "git" | "branch"; git is the working
+    # tree against HEAD, which is what the editor shows.
+    resp = await orchestrator.call(
+        _sandbox_id(project), "opencode", "vcs/diff", params={"mode": "git"}
+    )
+    if resp.status_code >= 400:
+        return {"files": []}
+    return {"files": resp.json()}
+
+
+@router.get("/projects/{project_id}/chat/todo")
+async def chat_todo(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """The agent's own task list, for the plan card."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    row = (await db.execute(
+        select(CodeSession).where(CodeSession.project_id == project.id)
+    )).scalar_one_or_none()
+    if not row:
+        return {"todos": []}
+    resp = await orchestrator.call(
+        _sandbox_id(project), "opencode", f"session/{row.opencode_session_id}/todo"
+    )
+    if resp.status_code >= 400:
+        return {"todos": []}
+    payload = resp.json()
+    return {"todos": payload if isinstance(payload, list) else payload.get("data", [])}
+
+
+@router.get("/projects/{project_id}/models")
+async def list_models(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Models this project may use.
+
+    Served from the backend allowlist, not from the sandbox — a sandbox does
+    not get to widen its own model choice. See llm_gateway._check_model.
+    """
+    _require_enabled()
+    await _project_or_404(db, project_id)
+    default = settings.code_model.partition("/")[2] or settings.code_model
+    return {
+        "models": [{"id": m, "label": m.split("/")[-1]} for m in settings.code_allowed_models],
+        "default": default,
+    }
+
+
 @router.get("/projects/{project_id}/git/status")
 async def git_status(
     project_id: str,
@@ -615,19 +728,25 @@ async def chat_stream(
     after: str | None = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("viewer")),
-    db: AsyncSession = Depends(get_db),
 ):
     """Proxy opencode's per-session SSE feed to the browser.
 
     `after` is opencode's durable cursor. Passing the last seq the client saw
     makes a dropped connection resume exactly where it left off, which is the
     same guarantee writing mode's SSE transport already provides.
+
+    Deliberately NOT `Depends(get_db)`: FastAPI holds a request-scoped session
+    for the whole request, and this one lives as long as the agent run. That
+    pins a pooled connection idle-in-transaction for minutes and exhausts the
+    pool — the exact failure `middleware/auth.py` documents. Short sessions are
+    opened where they are actually needed instead.
     """
     _require_enabled()
-    project = await _project_or_404(db, project_id)
-    row = (await db.execute(
-        select(CodeSession).where(CodeSession.project_id == project.id)
-    )).scalar_one_or_none()
+    async with AsyncSessionLocal() as db:
+        project = await _project_or_404(db, project_id)
+        row = (await db.execute(
+            select(CodeSession).where(CodeSession.project_id == project.id)
+        )).scalar_one_or_none()
 
     sandbox_id = _sandbox_id(project)
 
@@ -698,8 +817,22 @@ async def chat_history(
     params: dict = {"limit": str(limit)}
     if after:
         params["after"] = after
-    result = await _opencode(project, f"api/session/{row.opencode_session_id}/history", params=params)
-    return result | {"session_id": row.opencode_session_id}
+    resp = await orchestrator.call(
+        _sandbox_id(project), "opencode",
+        f"api/session/{row.opencode_session_id}/history", params=params,
+    )
+    if resp.status_code >= 400:
+        # A pointer to a session the sandbox no longer has — the volume was
+        # rebuilt, say. `chat/send` repairs this by starting a new session; an
+        # empty history is the honest answer until then, and a 502 here would
+        # make the client's reconnect loop hammer a route that cannot recover.
+        print(f"[code] history unavailable for {row.opencode_session_id} ({resp.status_code})")
+        return {"data": [], "session_id": row.opencode_session_id, "stale": True}
+    try:
+        payload = resp.json()
+    except Exception:  # noqa: BLE001
+        payload = {"data": []}
+    return payload | {"session_id": row.opencode_session_id}
 
 
 @router.get("/projects/{project_id}/chat/permissions")

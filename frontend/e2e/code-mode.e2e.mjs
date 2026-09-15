@@ -102,8 +102,22 @@ check("workspace renders after the sandbox is ready", treeVisible, "file tree he
 const agentVisible = await page.getByText("Agent", { exact: true }).isVisible().catch(() => false);
 check("agent panel renders", agentVisible);
 
-const terminalVisible = await page.getByRole("button", { name: /terminal/i }).isVisible().catch(() => false);
+const terminalVisible = await page.getByRole("button", { name: /terminal/i }).first()
+  .isVisible().catch(() => false);
 check("terminal tab renders", terminalVisible);
+
+// Shell additions the mockup calls for, all backed by real data.
+const branchVisible = await page.getByText("main", { exact: true }).first()
+  .waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
+check("branch chip renders", branchVisible);
+// "Sandbox" in the DOM; the panel heading is uppercased in CSS.
+const meterVisible = await page.getByText("Sandbox", { exact: true }).first()
+  .isVisible().catch(() => false);
+check("sandbox meters render", meterVisible);
+const cpuVisible = await page.getByText("CPU").first().isVisible().catch(() => false);
+check("cpu meter renders", cpuVisible);
+const modelVisible = await page.getByText(/deepseek|claude|gemini|kimi/i).first().isVisible().catch(() => false);
+check("model picker shows a real model", modelVisible);
 
 console.log("\n== terminal attaches ==");
 await page.waitForTimeout(8000);
@@ -116,7 +130,7 @@ check("no protocol control frames leak into the terminal", !/\{"cursor"/.test(ro
       `rows: ${JSON.stringify(rows.slice(0, 160))}`);
 
 console.log("\n== agent: prompt -> approval card -> file lands ==");
-const input = page.getByPlaceholder(/Ask the agent/i);
+const input = page.getByPlaceholder(/Queue another message/i);
 await input.waitFor({ timeout: 60000 });
 // Playwright's post-action navigation wait never settles against the streaming
 // dev server, so drive the field directly and dispatch the events React needs.
@@ -132,9 +146,9 @@ const sawCard = await card.waitFor({ timeout: 120000 }).then(() => true).catch((
 check("approval card appears for the agent's edit", sawCard, "no approval card within 120s");
 
 if (sawCard) {
-  const resource = await page.locator("li.font-mono").first().innerText().catch(() => "");
+  const resource = await page.locator("li.c-mono").first().innerText().catch(() => "");
   check("card names the file being edited", resource.includes("ui_demo"), `resource shown: ${resource}`);
-  await page.getByRole("button", { name: "Allow" }).click({ noWaitAfter: true });
+  await page.getByRole("button", { name: "Allow once" }).click({ noWaitAfter: true });
 
   const landed = await page
     .waitForFunction(
@@ -152,9 +166,10 @@ if (sawCard) {
     .catch(() => false);
   check("approved edit lands in the sandbox", landed, "ui_demo.txt never appeared");
 
-  // Wait for the tree to pick it up rather than snapshot-checking — the
-  // refresh is driven by the agent's own events, not by the click.
-  const inTree = await page.getByText("ui_demo.txt")
+  // Scoped to the explorer: the filename also appears in the agent's EDIT
+  // card, and an ambiguous locator fails strict mode rather than the assertion.
+  const explorer = page.locator("aside").first();
+  const inTree = await explorer.getByText("ui_demo.txt")
     .waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
   check("new file shows up in the tree", inTree, "not visible in tree");
 }

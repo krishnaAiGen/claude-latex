@@ -18,9 +18,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   type AgentEvent,
+  type AgentTodo,
   type PermissionRequest,
   listPendingPermissions,
   loadHistory,
+  loadTodos,
   replyPermission,
   streamAgent,
 } from "@/lib/codeApi";
@@ -28,7 +30,20 @@ import {
 export type ChatItem =
   | { kind: "user"; id: string; text: string }
   | { kind: "assistant"; id: string; text: string }
-  | { kind: "tool"; id: string; name: string; input: string; status: "running" | "success" | "failed"; error?: string }
+  | { kind: "reasoning"; id: string; text: string; ms?: number }
+  | {
+      kind: "tool";
+      id: string;
+      name: string;
+      /** Structured arguments from `tool.called` — a command, a file path, … */
+      input: Record<string, unknown>;
+      /** Raw streamed input, the only thing available before `tool.called`. */
+      inputText: string;
+      output: string;
+      status: "running" | "success" | "failed";
+      error?: string;
+      ms?: number;
+    }
   | { kind: "error"; id: string; message: string };
 
 interface AgentState {
@@ -37,12 +52,53 @@ interface AgentState {
   running: boolean;
   lastSeq?: number;
   streamError?: string;
+  /** requestID -> callID, so a reply can be attributed to its tool call. */
+  gatedBy: Record<string, string>;
 }
 
-const EMPTY: AgentState = { items: [], pending: [], running: false };
+const EMPTY: AgentState = { items: [], pending: [], running: false, gatedBy: {} };
 
 function str(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+type ToolItem = Extract<ChatItem, { kind: "tool" }> & { startedAt?: number };
+
+/** The tool item for `id`, or a blank one — events can arrive out of order. */
+function existingTool(state: AgentState, id: string): ToolItem {
+  const found = state.items.find((i) => i.id === id);
+  if (found && found.kind === "tool") return found as ToolItem;
+  return { kind: "tool", id, name: "", input: {}, inputText: "", output: "", status: "running" };
+}
+
+/**
+ * Best-effort text for a tool's output row.
+ *
+ * `tool.success` carries several shapes depending on the tool, so this prefers
+ * the most human-readable and falls back rather than rendering `[object Object]`.
+ */
+function toolOutput(data: Record<string, unknown>): string {
+  if (typeof data.result === "string") return data.result;
+  const content = data.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const text = content
+      .map((part) => (typeof part === "string" ? part : str((part as Record<string, unknown>)?.text)))
+      .filter(Boolean)
+      .join("\n");
+    if (text) return text;
+  }
+  if (data.structured && typeof data.structured === "object") {
+    const s = data.structured as Record<string, unknown>;
+    if (typeof s.output === "string") return s.output;
+    if (typeof s.stdout === "string") return s.stdout;
+    try {
+      return JSON.stringify(s, null, 2);
+    } catch {
+      return "";
+    }
+  }
+  return "";
 }
 
 /** Fold one event into the running state. Pure, so history and live share it. */
@@ -86,17 +142,46 @@ function reduce(state: AgentState, event: AgentEvent): AgentState {
       return next;
     }
 
+    case "session.next.reasoning.ended": {
+      const text = str(data.text).trim();
+      if (!text) return next;
+      const id = `reason:${str(data.reasoningID) || str(data.assistantMessageID)}:${seq ?? 0}`;
+      next.items = upsert({ kind: "reasoning", id, text });
+      return next;
+    }
+
     case "session.next.tool.input.started": {
       const id = `tool:${str(data.callID)}`;
-      next.items = upsert({ kind: "tool", id, name: str(data.name), input: "", status: "running" });
+      next.items = upsert({
+        kind: "tool", id, name: str(data.name),
+        input: {}, inputText: "", output: "", status: "running",
+      });
       return next;
     }
 
     case "session.next.tool.input.ended": {
       const id = `tool:${str(data.callID)}`;
-      const existing = next.items.find((i) => i.id === id);
-      const name = existing && existing.kind === "tool" ? existing.name : str(data.name);
-      next.items = upsert({ kind: "tool", id, name, input: str(data.text), status: "running" });
+      const prior = existingTool(next, id);
+      next.items = upsert({
+        ...prior,
+        id,
+        name: prior.name || str(data.name),
+        inputText: str(data.text),
+      });
+      return next;
+    }
+
+    case "session.next.tool.called": {
+      // The first event carrying structured arguments and a start time.
+      const id = `tool:${str(data.callID)}`;
+      const prior = existingTool(next, id);
+      next.items = upsert({
+        ...prior,
+        id,
+        name: str(data.tool) || prior.name,
+        input: (data.input ?? {}) as Record<string, unknown>,
+        startedAt: typeof data.timestamp === "number" ? data.timestamp : prior.startedAt,
+      } as ChatItem & { startedAt?: number });
       return next;
     }
 
@@ -107,16 +192,23 @@ function reduce(state: AgentState, event: AgentEvent): AgentState {
       if (!existing || existing.kind !== "tool") return next;
       const failed = event.type === "session.next.tool.failed";
       const error = (data.error ?? {}) as Record<string, unknown>;
+      const started = (existing as { startedAt?: number }).startedAt;
+      const ended = typeof data.timestamp === "number" ? data.timestamp : undefined;
       next.items = upsert({
         ...existing,
         status: failed ? "failed" : "success",
         error: failed ? str(error.message) : undefined,
+        output: failed ? "" : toolOutput(data),
+        ms: started && ended && ended >= started ? ended - started : existing.ms,
       });
       return next;
     }
 
     case "permission.v2.asked": {
       const id = str(data.id);
+      const source = (data.source ?? {}) as Record<string, unknown>;
+      const callID = str(source.callID);
+      if (callID) next.gatedBy = { ...next.gatedBy, [id]: callID };
       if (!id || next.pending.some((p) => p.id === id)) return next;
       next.pending = [...next.pending, {
         id,
@@ -130,6 +222,18 @@ function reduce(state: AgentState, event: AgentEvent): AgentState {
     case "permission.v2.replied": {
       const id = str(data.requestID);
       next.pending = next.pending.filter((p) => p.id !== id);
+      // Restart the tool's clock at the moment it was approved. Otherwise its
+      // reported duration is mostly however long the human took to click, which
+      // reads as a pathologically slow command.
+      const callID = next.gatedBy[id];
+      const at = typeof data.timestamp === "number" ? data.timestamp : undefined;
+      if (callID && at) {
+        const toolId = `tool:${callID}`;
+        const existing = next.items.find((i) => i.id === toolId);
+        if (existing && existing.kind === "tool") {
+          next.items = upsert({ ...existing, startedAt: at } as ChatItem);
+        }
+      }
       return next;
     }
 
@@ -161,6 +265,12 @@ function reduce(state: AgentState, event: AgentEvent): AgentState {
 
 export function useCodeAgent(projectId: string, enabled: boolean) {
   const [state, setState] = useState<AgentState>(EMPTY);
+  // Bumped whenever the agent session is replaced. A live stream is bound to
+  // one session id; when `chat/send` starts a fresh session (because the old
+  // one vanished with its sandbox), the existing stream is watching a dead
+  // one and would sit silent forever.
+  const [epoch, setEpoch] = useState(0);
+  const sessionRef = useRef<string | null>(null);
   const closeRef = useRef<(() => void) | null>(null);
   // Read in the stream's error handler without making it a re-subscribe
   // dependency — otherwise every event would tear down and rebuild the stream.
@@ -173,8 +283,9 @@ export function useCodeAgent(projectId: string, enabled: boolean) {
     let cancelled = false;
     (async () => {
       try {
-        const events = await loadHistory(projectId);
+        const { events, sessionId } = await loadHistory(projectId);
         if (cancelled) return;
+        sessionRef.current = sessionId;
         setState((prev) => {
           // History replaces rather than merges: it is the authoritative record
           // and merging risks double-rendering a turn already streamed in.
@@ -273,7 +384,7 @@ export function useCodeAgent(projectId: string, enabled: boolean) {
       close?.();
       closeRef.current = null;
     };
-  }, [projectId, enabled]);
+  }, [projectId, enabled, epoch]);
 
   const answer = useCallback(
     async (requestId: string, reply: "once" | "always" | "reject") => {
@@ -298,13 +409,46 @@ export function useCodeAgent(projectId: string, enabled: boolean) {
     setState((prev) => ({ ...prev, running: false }));
   }, []);
 
+  /**
+   * Point the stream at `sessionId`, restarting it if that is a new session.
+   *
+   * The resume cursor is per-session, so it is cleared too — replaying an old
+   * seq against a new session would skip its opening events.
+   */
+  const syncSession = useCallback((sessionId: string | null) => {
+    if (!sessionId || sessionId === sessionRef.current) return;
+    sessionRef.current = sessionId;
+    setState((prev) => ({ ...prev, items: [], pending: [], lastSeq: undefined }));
+    setEpoch((e) => e + 1);
+  }, []);
+
+  // ── plan card ───────────────────────────────────────────────────────────
+  // The agent's todo list lives outside the event stream, so it is polled —
+  // whenever a tool settles (the agent usually rewrites the plan around tool
+  // calls) and when a turn ends.
+  const [todos, setTodos] = useState<AgentTodo[]>([]);
+  const settledTools = state.items.filter(
+    (i) => i.kind === "tool" && i.status !== "running",
+  ).length;
+
+  useEffect(() => {
+    if (!enabled || !projectId) return;
+    let cancelled = false;
+    void loadTodos(projectId)
+      .then((list) => { if (!cancelled) setTodos(list); })
+      .catch(() => { /* no session yet */ });
+    return () => { cancelled = true; };
+  }, [projectId, enabled, settledTools, state.running]);
+
   return {
     items: state.items,
     pending: state.pending,
     running: state.running,
     streamError: state.streamError,
+    todos,
     answer,
     markRunning,
     markStopped,
+    syncSession,
   };
 }

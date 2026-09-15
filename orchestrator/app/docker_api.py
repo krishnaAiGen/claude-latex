@@ -145,11 +145,20 @@ class DockerClient:
         return (await self._request("GET", "/containers/json", params=params)).json()
 
     async def container_stats(self, cid: str) -> dict | None:
+        """One stats sample, with a usable CPU delta.
+
+        Deliberately NOT `one-shot`: that mode zeroes `precpu_stats`, so the
+        CPU percentage computed from it is always garbage. Without it the
+        daemon waits for a second sample (~1s) and returns a real delta.
+        """
         try:
-            resp = await self._request("GET", f"/containers/{cid}/stats",
-                                       params={"stream": "false", "one-shot": "true"})
+            resp = await self._request(
+                "GET", f"/containers/{cid}/stats",
+                params={"stream": "false"},
+                timeout=httpx.Timeout(15.0, read=15.0),
+            )
             return resp.json()
-        except DockerError:
+        except (DockerError, httpx.HTTPError):
             return None
 
     async def container_logs(self, cid: str, tail: int = 200) -> str:
