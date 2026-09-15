@@ -142,11 +142,47 @@ function reduce(state: AgentState, event: AgentEvent): AgentState {
       return next;
     }
 
+    case "session.next.reasoning.started": {
+      // Remember when the thought began so the ended event can report a real
+      // "Thought for Ns". The item is created empty; the panel hides it until
+      // deltas or the final text arrive.
+      const key = str(data.reasoningID) || str(data.assistantMessageID);
+      if (!key) return next;
+      const id = `reason:${key}`;
+      const startedAt = typeof data.timestamp === "number" ? data.timestamp : undefined;
+      next.items = upsert({ kind: "reasoning", id, text: "", startedAt } as ChatItem);
+      return next;
+    }
+
+    case "session.next.reasoning.delta": {
+      const key = str(data.reasoningID) || str(data.assistantMessageID);
+      if (!key) return next;
+      const id = `reason:${key}`;
+      const existing = next.items.find((i) => i.id === id);
+      const prior = existing && existing.kind === "reasoning" ? existing : null;
+      next.items = upsert({
+        ...(prior ?? { kind: "reasoning" as const, id }),
+        id,
+        kind: "reasoning",
+        text: (prior?.text ?? "") + str(data.text),
+      } as ChatItem);
+      return next;
+    }
+
     case "session.next.reasoning.ended": {
-      const text = str(data.text).trim();
+      const key = str(data.reasoningID) || str(data.assistantMessageID);
+      const id = key ? `reason:${key}` : `reason:${seq ?? 0}`;
+      const existing = next.items.find((i) => i.id === id);
+      const prior = existing && existing.kind === "reasoning"
+        ? (existing as Extract<ChatItem, { kind: "reasoning" }> & { startedAt?: number })
+        : null;
+      const text = (str(data.text) || prior?.text || "").trim();
       if (!text) return next;
-      const id = `reason:${str(data.reasoningID) || str(data.assistantMessageID)}:${seq ?? 0}`;
-      next.items = upsert({ kind: "reasoning", id, text });
+      const ended = typeof data.timestamp === "number" ? data.timestamp : undefined;
+      const ms = prior?.startedAt && ended && ended >= prior.startedAt
+        ? ended - prior.startedAt
+        : prior?.ms;
+      next.items = upsert({ kind: "reasoning", id, text, ms });
       return next;
     }
 

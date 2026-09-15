@@ -134,6 +134,10 @@ export default function CodeEditorPane({
 
   const active = tabs.find((tb) => tb.path === activePath) ?? null;
   const diff = activePath ? diffs.get(activePath) : undefined;
+  // Freshly-clicked files load their content async, so the tab may not exist
+  // yet when the path changes. The rebuild effect keys off this flip — without
+  // it the view is never created once the content lands.
+  const hasDoc = active !== null;
 
   const original = useMemo(() => {
     if (!showDiff || !active || !diff?.patch) return null;
@@ -208,9 +212,10 @@ export default function CodeEditorPane({
     return () => { view.destroy(); viewRef.current = null; };
     // `active.content` is intentionally excluded: it changes on every keystroke
     // and rebuilding the view would destroy the cursor. External content
-    // changes are pushed in by the effect below.
+    // changes are pushed in by the effect below. `hasDoc` is what fires the
+    // build once a freshly-opened file's content arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePath, langExt, original]);
+  }, [activePath, langExt, original, hasDoc]);
 
   // Push external content changes (agent edits, a reload) into a live view.
   useEffect(() => {
