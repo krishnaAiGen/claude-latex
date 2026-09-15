@@ -50,6 +50,31 @@ class Settings(BaseSettings):
     # path remains the rollback until SSE is verified. Set CHAT_SSE=true in .env to enable.
     chat_sse: bool = False
 
+    # ── Code mode ────────────────────────────────────────────────────────────
+    # Off by default: code mode needs an orchestrator host with Docker access,
+    # which not every environment has. With this false the /api/code routes
+    # return 404 and nothing else in the app changes.
+    code_mode: bool = False
+    # The sandbox orchestrator (see orchestrator/). Private address only — this
+    # service creates containers, so it must never be routable from outside.
+    orchestrator_url: str = "http://localhost:8900"
+    orchestrator_token: str = ""
+    orchestrator_timeout_seconds: int = 180
+    # How long a sandbox's LLM-gateway token stays valid. Short, because it
+    # lives inside an untrusted container; the orchestrator rewrites the
+    # sandbox config with a fresh one on every cold start.
+    sandbox_gateway_token_ttl_seconds: int = 21600  # 6h
+    # Default model for code-mode agents, as an opencode "provider/model" ref.
+    code_model: str = "sagittra/anthropic/claude-sonnet-4.5"
+    # Models a sandbox is allowed to request through the gateway. A sandbox is
+    # untrusted, so it does not get to pick an arbitrary (expensive) model.
+    code_allowed_models: list[str] = [
+        "anthropic/claude-sonnet-4.5",
+        "anthropic/claude-haiku-4.5",
+        "openai/gpt-5.1",
+        "google/gemini-3-pro",
+    ]
+
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
     docker_latex_image: str = "texlive/texlive:latest"
