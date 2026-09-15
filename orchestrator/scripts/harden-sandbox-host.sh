@@ -42,6 +42,11 @@ NETWORK="${SANDBOX_NETWORK:-sagittra-sandboxes}"
 # The backend port a sandbox must reach for model access. Published on the
 # host, so a sandbox addresses it as <bridge gateway>:<port>.
 GATEWAY_PORT="${GATEWAY_PORT:-8001}"
+# The orchestrator's pinned address on the sandbox bridge. enable_icc=false
+# blocks ALL container-to-container traffic there — including the orchestrator
+# reaching its own sandboxes — so this address is allowed explicitly. Must match
+# the ipv4_address in the compose file.
+ORCHESTRATOR_IP="${ORCHESTRATOR_IP:-172.28.0.2}"
 METADATA_IP="169.254.169.254"
 COMMENT="sagittra-sandbox-egress"
 PRIVATE_RANGES=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16)
@@ -135,13 +140,6 @@ apply() {
     echo "blocked  $range (private network)"
   done
 
-  if [ -n "$subnet" ]; then
-    ipt -I DOCKER-USER 1 -i "$bridge" -d "$subnet" \
-      -m comment --comment "$COMMENT" -j RETURN || failures=$((failures + 1))
-    echo "allowed  $subnet (the sandbox bridge itself; container-to-container"
-    echo "         is already off via enable_icc=false)"
-  fi
-
   # The LLM gateway, and only it.
   #
   # Docker DNATs <gateway>:<port> to the backend's CONTAINER address before
@@ -159,6 +157,19 @@ apply() {
     echo "WARNING: could not resolve the bridge gateway; sandboxes will have" >&2
     echo "         no model access. Set SANDBOX_GATEWAY and re-run." >&2
   fi
+
+  # The orchestrator, which must reach every sandbox it manages.
+  #
+  # ACCEPT rather than RETURN on purpose: RETURN hands the packet back to
+  # FORWARD, where Docker's enable_icc=false rule drops it. ACCEPT short-circuits
+  # FORWARD entirely, which is the only way to punch through icc. The reply
+  # direction needs its own rule for the same reason.
+  ipt -I DOCKER-USER 1 -i "$bridge" -s "$ORCHESTRATOR_IP" \
+    -m comment --comment "$COMMENT" -j ACCEPT || failures=$((failures + 1))
+  ipt -I DOCKER-USER 2 -i "$bridge" -d "$ORCHESTRATOR_IP" \
+    -m conntrack --ctstate ESTABLISHED,RELATED \
+    -m comment --comment "$COMMENT" -j ACCEPT || failures=$((failures + 1))
+  echo "allowed  $ORCHESTRATOR_IP -> sandboxes (the orchestrator; icc blocks it otherwise)"
 
   ipt -I DOCKER-USER 1 -i "$bridge" -d "$METADATA_IP" \
     -m comment --comment "$COMMENT" -j DROP || failures=$((failures + 1))
@@ -228,6 +239,14 @@ verify() {
     echo "  ok       LLM gateway on :${GATEWAY_PORT} reachable"
   else
     echo "  MISSING  the LLM gateway is NOT reachable — the agent cannot run"
+    ok=1
+  fi
+  if "$IPT" -S DOCKER-USER 2>/dev/null | grep -- "-i ${bridge}" \
+       | grep -- "-s ${ORCHESTRATOR_IP}" | grep -q -- "-j ACCEPT"; then
+    echo "  ok       orchestrator can reach its sandboxes"
+  else
+    echo "  MISSING  the orchestrator CANNOT reach its sandboxes — every start"
+    echo "           will time out waiting for a container that is already up"
     ok=1
   fi
   return "$ok"
