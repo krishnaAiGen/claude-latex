@@ -200,8 +200,17 @@ iptables rule nobody flushed.
 
 The script also denies RFC1918 so a sandbox cannot reach RDS, Redis, the API, or
 a sibling sandbox, while leaving public egress alone — package registries need
-it. The single backend endpoint sandboxes *are* allowed to reach is the LLM
-gateway.
+it.
+
+The one exception is the LLM gateway, and it needs care. Docker DNATs
+`<bridge gateway>:<port>` to the backend's *container* address before
+`DOCKER-USER` runs, and that address is itself inside `172.16/12` — so the
+RFC1918 denies swallow the one call a sandbox legitimately has to make, and the
+agent fails with an opaque transport error. The rule therefore matches the
+ORIGINAL destination via conntrack (`--ctorigdst` / `--ctorigdstport`), which
+re-permits exactly that flow without reopening the range and without depending
+on a container IP that changes on every restart. Set `GATEWAY_PORT` if the
+backend is not published on 8001.
 
 ### Sizing
 

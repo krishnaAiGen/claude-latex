@@ -39,6 +39,9 @@
 set -uo pipefail
 
 NETWORK="${SANDBOX_NETWORK:-sagittra-sandboxes}"
+# The backend port a sandbox must reach for model access. Published on the
+# host, so a sandbox addresses it as <bridge gateway>:<port>.
+GATEWAY_PORT="${GATEWAY_PORT:-8001}"
 METADATA_IP="169.254.169.254"
 COMMENT="sagittra-sandbox-egress"
 PRIVATE_RANGES=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16)
@@ -78,6 +81,14 @@ resolve_bridge() {
   echo "br-${id:0:12}"
 }
 
+resolve_gateway() {
+  if [ -n "${SANDBOX_GATEWAY:-}" ]; then
+    echo "$SANDBOX_GATEWAY"
+    return
+  fi
+  docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "$NETWORK" 2>/dev/null
+}
+
 resolve_subnet() {
   if [ -n "${SANDBOX_SUBNET:-}" ]; then
     echo "$SANDBOX_SUBNET"
@@ -101,12 +112,14 @@ remove_rules() {
 }
 
 apply() {
-  local bridge subnet failures=0
+  local bridge subnet gateway failures=0
   bridge="$(resolve_bridge)" || exit 1
   subnet="$(resolve_subnet)"
+  gateway="$(resolve_gateway)"
   echo "Sandbox network : $NETWORK"
   echo "Bridge          : $bridge"
   echo "Subnet          : ${subnet:-unknown}"
+  echo "Gateway         : ${gateway:-unknown} (LLM gateway on :$GATEWAY_PORT)"
   echo
 
   # Idempotent: drop any previous copies first.
@@ -127,6 +140,24 @@ apply() {
       -m comment --comment "$COMMENT" -j RETURN || failures=$((failures + 1))
     echo "allowed  $subnet (the sandbox bridge itself; container-to-container"
     echo "         is already off via enable_icc=false)"
+  fi
+
+  # The LLM gateway, and only it.
+  #
+  # Docker DNATs <gateway>:<port> to the backend's CONTAINER address before
+  # this chain runs, and that address is itself inside 172.16/12 — so the
+  # RFC1918 denies above silently swallow the one call a sandbox legitimately
+  # has to make. Matching the ORIGINAL destination via conntrack re-permits
+  # exactly that flow without reopening the range, and without depending on a
+  # container IP that changes on every restart.
+  if [ -n "$gateway" ]; then
+    ipt -I DOCKER-USER 1 -i "$bridge" \
+      -m conntrack --ctorigdst "$gateway" --ctorigdstport "$GATEWAY_PORT" \
+      -m comment --comment "$COMMENT" -j RETURN || failures=$((failures + 1))
+    echo "allowed  ${gateway}:${GATEWAY_PORT} (the LLM gateway — model access)"
+  else
+    echo "WARNING: could not resolve the bridge gateway; sandboxes will have" >&2
+    echo "         no model access. Set SANDBOX_GATEWAY and re-run." >&2
   fi
 
   ipt -I DOCKER-USER 1 -i "$bridge" -d "$METADATA_IP" \
@@ -192,6 +223,13 @@ verify() {
       ok=1
     fi
   done
+  if "$IPT" -S DOCKER-USER 2>/dev/null | grep -- "-i ${bridge}" \
+       | grep -- "--ctorigdstport ${GATEWAY_PORT}" | grep -q -- "-j RETURN"; then
+    echo "  ok       LLM gateway on :${GATEWAY_PORT} reachable"
+  else
+    echo "  MISSING  the LLM gateway is NOT reachable — the agent cannot run"
+    ok=1
+  fi
   return "$ok"
 }
 
