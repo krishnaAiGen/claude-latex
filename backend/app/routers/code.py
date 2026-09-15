@@ -16,12 +16,21 @@ Two things make that safe to expose:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from typing import AsyncIterator
 
 import sentry_sdk
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -32,6 +41,8 @@ from app.db import AsyncSessionLocal, get_db
 from app.middleware.auth import get_current_user, require_project_role
 from app.models.code import CodeSession, SandboxAuditLog
 from app.models.user import Project
+from app.services.auth import decode_token
+from app.services.collaboration import require_role
 from app.services.sandbox_client import SandboxUnavailable, orchestrator, sandbox_id_for
 
 router = APIRouter(prefix="/code", tags=["code"])
@@ -39,6 +50,13 @@ router = APIRouter(prefix="/code", tags=["code"])
 # Autonomous runs are driven server-side so they survive the browser closing.
 # One driver per opencode session; the key is the session id.
 _autonomous_drivers: dict[str, asyncio.Task] = {}
+
+# How long /chat/stream waits for a session to exist before giving up and
+# letting the client reconnect. Sized for "user opens the page, then types" —
+# long enough to cover composing a first message, short enough that an
+# abandoned tab does not pin a connection.
+_SESSION_WAIT_INTERVAL = 1.0
+_SESSION_WAIT_POLLS = 120
 
 
 def _require_enabled() -> None:
@@ -391,6 +409,127 @@ async def exec_command(
         raise HTTPException(status_code=exc.status, detail=str(exc))
 
 
+# ── terminal ────────────────────────────────────────────────────────────────
+@router.post("/projects/{project_id}/pty")
+async def create_pty(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Open a shell in the sandbox and return its id.
+
+    The browser then connects a WebSocket to /pty/{pty_id}/ws. It never learns
+    the sandbox address or the orchestrator token — the backend holds both.
+    """
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    await _ensure_sandbox(project)
+    created = await _opencode(project, "api/pty", method="POST",
+                              json_body={"command": "bash", "cwd": "/workspace"})
+    pty_id = (created.get("data") or {}).get("id")
+    if not pty_id:
+        raise HTTPException(status_code=502, detail="sandbox did not open a terminal")
+    await _audit(user["id"], project_id, "pty.create", pty_id)
+    return {"pty_id": pty_id}
+
+
+@router.post("/projects/{project_id}/pty/{pty_id}/resize")
+async def resize_pty(
+    project_id: str,
+    pty_id: str,
+    rows: int = Query(ge=1, le=500),
+    cols: int = Query(ge=1, le=500),
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+    db: AsyncSession = Depends(get_db),
+):
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    await _opencode(project, f"api/pty/{pty_id}", method="PUT",
+                    json_body={"size": {"rows": rows, "cols": cols}})
+    return {"ok": True}
+
+
+@router.websocket("/projects/{project_id}/pty/{pty_id}/ws")
+async def pty_socket(websocket: WebSocket, project_id: str, pty_id: str):
+    """Bridge the browser's terminal socket to the sandbox's PTY.
+
+    Browsers cannot set headers on a WebSocket handshake, so the session token
+    arrives as a query parameter. That is acceptable only because it is the
+    user's own short-lived token over TLS and it never reaches the sandbox —
+    but it does mean the token can land in proxy access logs, so this route
+    must not be logged with query strings in production.
+    """
+    if not settings.code_mode:
+        await websocket.close(code=4404)
+        return
+
+    token = websocket.query_params.get("token", "")
+    payload = decode_token(token) if token else None
+    if not payload or "sub" not in payload:
+        await websocket.close(code=4401)
+        return
+    user_id = payload["sub"]
+
+    async with AsyncSessionLocal() as db:
+        project = (await db.execute(
+            select(Project).where(Project.id == project_id)
+        )).scalar_one_or_none()
+        if not project or project.source != "code":
+            await websocket.close(code=4404)
+            return
+        try:
+            await require_role(db, project_id, user_id, "editor")
+        except PermissionError:
+            await websocket.close(code=4403)
+            return
+
+    sandbox_id = _sandbox_id(project)
+    upstream_url = (
+        f"{settings.orchestrator_url.rstrip('/').replace('http://', 'ws://').replace('https://', 'wss://')}"
+        f"/sandboxes/{sandbox_id}/pty/{pty_id}?token={settings.orchestrator_token}"
+    )
+
+    await websocket.accept()
+    try:
+        import websockets
+
+        async with websockets.connect(upstream_url, max_size=None, ping_interval=20) as upstream:
+            async def to_sandbox():
+                while True:
+                    message = await websocket.receive()
+                    if message["type"] == "websocket.disconnect":
+                        return
+                    if (data := message.get("bytes")) is not None:
+                        await upstream.send(data)
+                    elif (text := message.get("text")) is not None:
+                        await upstream.send(text)
+
+            async def to_browser():
+                async for message in upstream:
+                    if isinstance(message, bytes):
+                        await websocket.send_bytes(message)
+                    else:
+                        await websocket.send_text(message)
+
+            done, pending = await asyncio.wait(
+                [asyncio.create_task(to_sandbox()), asyncio.create_task(to_browser())],
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"[code] pty bridge failed for {project_id}/{pty_id}: {exc!r}")
+    finally:
+        with contextlib.suppress(Exception):
+            await websocket.close()
+
+
 # ── agent chat ──────────────────────────────────────────────────────────────
 def _model_ref(model: str | None) -> dict | None:
     """Split a "provider/model/id" ref into opencode's {providerID, id} shape.
@@ -489,13 +628,32 @@ async def chat_stream(
     row = (await db.execute(
         select(CodeSession).where(CodeSession.project_id == project.id)
     )).scalar_one_or_none()
-    if not row:
-        raise HTTPException(status_code=404, detail="No agent session for this project yet")
 
-    session_id = row.opencode_session_id
     sandbox_id = _sandbox_id(project)
 
     async def relay() -> AsyncIterator[bytes]:
+        # Opening the page before ever messaging the agent is the normal first
+        # visit, not an error — the session is created by the first prompt. So
+        # rather than 404 and make the client reconnect-loop against a route
+        # that is about to exist, hold the stream open briefly and attach as
+        # soon as it does. A comment frame keeps proxies from idling us out.
+        session_id = row.opencode_session_id if row else None
+        if session_id is None:
+            yield b": waiting for session\n\n"
+            for _ in range(_SESSION_WAIT_POLLS):
+                if await request.is_disconnected():
+                    return
+                await asyncio.sleep(_SESSION_WAIT_INTERVAL)
+                async with AsyncSessionLocal() as poll_db:
+                    found = (await poll_db.execute(
+                        select(CodeSession).where(CodeSession.project_id == project.id)
+                    )).scalar_one_or_none()
+                if found:
+                    session_id = found.opencode_session_id
+                    break
+            if session_id is None:
+                return  # client reconnects; nothing has happened yet
+
         try:
             async for event in _merged_events(sandbox_id, session_id, after):
                 if await request.is_disconnected():
@@ -542,6 +700,35 @@ async def chat_history(
         params["after"] = after
     result = await _opencode(project, f"api/session/{row.opencode_session_id}/history", params=params)
     return result | {"session_id": row.opencode_session_id}
+
+
+@router.get("/projects/{project_id}/chat/permissions")
+async def chat_pending_permissions(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Permission requests currently awaiting an answer.
+
+    Permission asks are live-only events: they are published on the global
+    event feed and never land in the session's durable history. A client that
+    was not connected at the instant one fired — a page refresh, a reconnect, a
+    second browser tab opened mid-run — would otherwise never see the card, and
+    the agent would wait forever for an answer nobody was asked for.
+
+    So the client reconciles against this on every (re)connect rather than
+    relying on having caught the event.
+    """
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    row = (await db.execute(
+        select(CodeSession).where(CodeSession.project_id == project.id)
+    )).scalar_one_or_none()
+    if not row:
+        return {"data": []}
+    result = await _opencode(project, f"api/session/{row.opencode_session_id}/permission")
+    return {"data": result.get("data") or []}
 
 
 @router.post("/projects/{project_id}/chat/permission")

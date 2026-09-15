@@ -202,9 +202,18 @@ def build_container_spec(
         ],
         # ── filesystem ───────────────────────────────────────────────────────
         "Tmpfs": {
-            # nosuid + nodev, but NOT noexec: pip and npm legitimately execute
-            # build scripts out of a temp dir, and noexec breaks them.
-            "/tmp": f"rw,nosuid,nodev,size={settings.sandbox_tmpfs_mb}m",
+            # `exec` is set EXPLICITLY because Docker defaults tmpfs mounts to
+            # noexec, and that breaks real workloads: opencode's PTY dlopen()s a
+            # native library it unpacks into /tmp (it fails with "failed to map
+            # segment from shared object"), and pip/npm run build scripts from
+            # a temp dir.
+            #
+            # It also buys nothing here. noexec on /tmp is a hardening measure
+            # for systems that are not supposed to run arbitrary code; this
+            # container exists to run arbitrary code, and /workspace is writable
+            # and executable regardless. nosuid and nodev are kept — those do
+            # still matter, since they block setuid and device-node tricks.
+            "/tmp": f"rw,exec,nosuid,nodev,size={settings.sandbox_tmpfs_mb}m",
         },
         # ── network ──────────────────────────────────────────────────────────
         # In "network" mode nothing is published to the host at all; the only

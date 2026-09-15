@@ -28,7 +28,14 @@ SNAPSHOT_EXCLUDES = [
     ".cache", "target", ".gradle", "vendor",
 ]
 
-_SNAPSHOT_TMP = "/tmp/.sagittra-snapshot.tgz"
+# Staged on the container's writable layer, NOT in /tmp.
+#
+# /tmp is a tmpfs mount, and Docker's archive endpoint cannot read from a mount
+# point — `GET /containers/{id}/archive` answers "Could not find the file" for a
+# path that plainly exists inside the container. Staging there made every
+# snapshot fail silently, which meant a reaped sandbox lost all of its work.
+# /var/tmp is on the overlay, so the archive endpoint can read it.
+_SNAPSHOT_TMP = "/var/tmp/.sagittra-snapshot.tgz"
 
 
 def _s3_key(user_id: str, project_id: str) -> str:

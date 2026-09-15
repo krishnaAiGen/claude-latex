@@ -1,0 +1,296 @@
+/**
+ * Code-mode API client.
+ *
+ * Everything here addresses a *project*, never a sandbox. The browser is never
+ * told where the sandbox lives, and holds no orchestrator credential — the
+ * backend resolves the project to a container after checking the caller's role.
+ */
+import { getToken, clearToken } from "@/lib/auth";
+import { API_BASE } from "@/lib/api";
+
+export type SandboxStatus = "stopped" | "starting" | "ready" | "error";
+
+export interface SandboxState {
+  sandbox_id?: string;
+  status: SandboxStatus;
+  idle_seconds?: number;
+  error?: string | null;
+}
+
+export interface CodeFile {
+  path: string;
+  size: number;
+  mtime: number;
+}
+
+export interface GitEntry {
+  status: string;
+  path: string;
+}
+
+export interface ExecResult {
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  timed_out: boolean;
+}
+
+/** An opencode event as it reaches the browser. */
+export interface AgentEvent {
+  id?: string;
+  type: string;
+  durable?: { seq: number; aggregateID: string };
+  data?: Record<string, unknown>;
+}
+
+/** A pending approval, built from a `permission.v2.asked` event. */
+export interface PermissionRequest {
+  id: string;
+  action: string;
+  resources: string[];
+  sessionID?: string;
+}
+
+function headers(json = false): Record<string, string> {
+  const token = getToken();
+  const h: Record<string, string> = {};
+  if (token) h["Authorization"] = `Bearer ${token}`;
+  if (json) h["Content-Type"] = "application/json";
+  return h;
+}
+
+async function handle<T>(res: Response): Promise<T> {
+  if (res.status === 401) {
+    clearToken();
+    if (typeof window !== "undefined") window.location.href = "/login";
+    throw new Error("Session expired");
+  }
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+    } catch {
+      /* non-JSON error body — keep the status-based message */
+    }
+    throw new Error(detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+const base = (projectId: string) => `${API_BASE}/api/code/projects/${projectId}`;
+
+export interface CodeProject {
+  id: string;
+  name: string;
+  source: string;
+  description?: string | null;
+}
+
+/** Fetch one project. `api.ts` only exposes list + per-resource fetchers. */
+export async function fetchProjectMeta(projectId: string): Promise<CodeProject> {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}`, { headers: headers() });
+  const body = await handle<{ project?: CodeProject } & CodeProject>(res);
+  return body.project ?? body;
+}
+
+// ── sandbox lifecycle ───────────────────────────────────────────────────────
+export async function startSandbox(projectId: string): Promise<SandboxState> {
+  const res = await fetch(`${base(projectId)}/sandbox`, { method: "POST", headers: headers() });
+  const body = await handle<{ sandbox: SandboxState }>(res);
+  return body.sandbox;
+}
+
+export async function getSandbox(projectId: string): Promise<SandboxState> {
+  const res = await fetch(`${base(projectId)}/sandbox`, { headers: headers() });
+  const body = await handle<{ sandbox: SandboxState }>(res);
+  return body.sandbox;
+}
+
+export async function stopSandbox(projectId: string): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/sandbox/stop`, { method: "POST", headers: headers() }));
+}
+
+// ── filesystem ──────────────────────────────────────────────────────────────
+export async function listFiles(projectId: string): Promise<CodeFile[]> {
+  const res = await fetch(`${base(projectId)}/files`, { headers: headers() });
+  const body = await handle<{ files: CodeFile[] }>(res);
+  return body.files;
+}
+
+export async function readFile(projectId: string, path: string): Promise<string> {
+  const res = await fetch(`${base(projectId)}/file?path=${encodeURIComponent(path)}`, {
+    headers: headers(),
+  });
+  const body = await handle<{ content: string }>(res);
+  return body.content;
+}
+
+export async function writeFile(projectId: string, path: string, content: string): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/file`, {
+    method: "PUT", headers: headers(true), body: JSON.stringify({ path, content }),
+  }));
+}
+
+export async function deleteFile(projectId: string, path: string): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/file/delete`, {
+    method: "POST", headers: headers(true), body: JSON.stringify({ path }),
+  }));
+}
+
+export async function gitStatus(projectId: string): Promise<GitEntry[]> {
+  const res = await fetch(`${base(projectId)}/git/status`, { headers: headers() });
+  const body = await handle<{ entries: GitEntry[] }>(res);
+  return body.entries;
+}
+
+export async function execCommand(
+  projectId: string, command: string, timeout = 120,
+): Promise<ExecResult> {
+  const res = await fetch(`${base(projectId)}/exec`, {
+    method: "POST", headers: headers(true), body: JSON.stringify({ command, timeout }),
+  });
+  return handle<ExecResult>(res);
+}
+
+// ── agent ───────────────────────────────────────────────────────────────────
+export async function sendMessage(
+  projectId: string,
+  text: string,
+  editMode: "manual" | "autonomous" = "manual",
+): Promise<{ session_id: string }> {
+  const res = await fetch(`${base(projectId)}/chat/send`, {
+    method: "POST",
+    headers: headers(true),
+    // delivery "steer" would interrupt a turn already in flight; the UI blocks
+    // sending while the agent is running, so this only ever starts a new turn.
+    body: JSON.stringify({ text, edit_mode: editMode, delivery: "steer" }),
+  });
+  return handle<{ session_id: string }>(res);
+}
+
+export async function loadHistory(projectId: string): Promise<AgentEvent[]> {
+  const res = await fetch(`${base(projectId)}/chat/history?limit=100`, { headers: headers() });
+  const body = await handle<{ data: AgentEvent[] }>(res);
+  return body.data ?? [];
+}
+
+/**
+ * Permission requests currently awaiting an answer.
+ *
+ * Permission asks are live-only — they never appear in the durable history —
+ * so a client that reconnects must reconcile against this rather than assume
+ * it caught the event. Missing one means a permanently stalled agent.
+ */
+export async function listPendingPermissions(projectId: string): Promise<PermissionRequest[]> {
+  const res = await fetch(`${base(projectId)}/chat/permissions`, { headers: headers() });
+  const body = await handle<{ data: PermissionRequest[] }>(res);
+  return body.data ?? [];
+}
+
+export async function replyPermission(
+  projectId: string, requestId: string, reply: "once" | "always" | "reject",
+): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/chat/permission`, {
+    method: "POST", headers: headers(true),
+    body: JSON.stringify({ request_id: requestId, reply }),
+  }));
+}
+
+export async function interrupt(projectId: string): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/chat/interrupt`, {
+    method: "POST", headers: headers(),
+  }));
+}
+
+/**
+ * Subscribe to the agent's event stream.
+ *
+ * Uses fetch + a ReadableStream rather than EventSource because EventSource
+ * cannot send an Authorization header. `after` is opencode's durable cursor —
+ * passing the last seq seen makes a dropped connection resume mid-run instead
+ * of replaying the conversation.
+ *
+ * Returns a function that closes the stream.
+ */
+export function streamAgent(
+  projectId: string,
+  onEvent: (event: AgentEvent) => void,
+  opts: {
+    after?: number;
+    onError?: (err: Error) => void;
+    /** Fired when the stream ends cleanly — the caller decides whether to
+     *  reconnect. Without it a server-side close looks like an idle agent. */
+    onClose?: () => void;
+  } = {},
+): () => void {
+  const controller = new AbortController();
+
+  (async () => {
+    const url = new URL(`${base(projectId)}/chat/stream`);
+    if (opts.after != null) url.searchParams.set("after", String(opts.after));
+
+    try {
+      const res = await fetch(url.toString(), {
+        headers: headers(),
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`Stream failed (${res.status})`);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        // SSE frames are newline-delimited; hold the trailing partial line.
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (!line.startsWith("data:")) continue;
+          try {
+            onEvent(JSON.parse(line.slice(5).trim()) as AgentEvent);
+          } catch {
+            /* a partial or malformed frame is not worth tearing down for */
+          }
+        }
+      }
+      // Reached only when the server closed the stream.
+      if (!controller.signal.aborted) opts.onClose?.();
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        opts.onError?.(err as Error);
+      }
+    }
+  })();
+
+  return () => controller.abort();
+}
+
+// ── terminal ────────────────────────────────────────────────────────────────
+export async function createPty(projectId: string): Promise<string> {
+  const res = await fetch(`${base(projectId)}/pty`, { method: "POST", headers: headers() });
+  const body = await handle<{ pty_id: string }>(res);
+  return body.pty_id;
+}
+
+export async function resizePty(
+  projectId: string, ptyId: string, rows: number, cols: number,
+): Promise<void> {
+  await fetch(`${base(projectId)}/pty/${ptyId}/resize?rows=${rows}&cols=${cols}`, {
+    method: "POST", headers: headers(),
+  }).catch(() => {
+    /* a failed resize is cosmetic; never surface it */
+  });
+}
+
+export function ptySocketUrl(projectId: string, ptyId: string): string {
+  const wsBase = API_BASE.replace(/^http/, "ws");
+  // The token rides in the query string because browsers cannot set headers on
+  // a WebSocket handshake. It is the user's own short-lived session token.
+  return `${wsBase}/api/code/projects/${projectId}/pty/${ptyId}/ws?token=${encodeURIComponent(getToken() ?? "")}`;
+}
