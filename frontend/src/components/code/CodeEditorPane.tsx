@@ -95,8 +95,9 @@ const theme = EditorView.theme({
   "&": { height: "100%", backgroundColor: "var(--c-bg)", color: "var(--c-ink)" },
   ".cm-scroller": {
     fontFamily: "var(--c-mono)",
-    fontSize: "12.5px",
-    lineHeight: "1.65",
+    fontSize: "13px",
+    lineHeight: "1.7",
+    WebkitFontSmoothing: "antialiased",
   },
   ".cm-content": { padding: "8px 0" },
   ".cm-gutters": {

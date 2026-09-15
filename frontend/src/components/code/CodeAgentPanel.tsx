@@ -300,7 +300,7 @@ export default function CodeAgentPanel({
 
   return (
     <aside
-      className="flex w-[431px] flex-none flex-col border-l"
+      className="flex h-full min-h-0 flex-col border-l"
       style={{ background: "var(--c-panel)", borderColor: "var(--c-line)" }}
     >
       {/* header */}

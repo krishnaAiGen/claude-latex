@@ -13,26 +13,29 @@
  * by the app's own variables.
  */
 
+/* Dark: VS Code "Dark Modern" territory — near-black chrome, slightly lifted
+   editor surface — rather than the grey-on-grey of classic Dark+. */
 .code-root {
-  --c-bg: #1e1e1e;
-  --c-panel: #252526;
-  --c-elev: #2d2d30;
-  --c-elev-2: #37373d;
-  --c-line: #333338;
-  --c-line-2: #454549;
-  --c-ink: #d4d4d4;
-  --c-dim: #a0a0a0;
-  --c-faint: #7d7d7d;
+  --c-bg: #181818;
+  --c-panel: #131313;
+  --c-elev: #1e1e1e;
+  --c-elev-2: #2a2a2a;
+  --c-line: #242424;
+  --c-line-2: #3a3a3a;
+  --c-ink: #d6d6d6;
+  --c-dim: #9da1a6;
+  --c-faint: #6b7075;
   --c-acc: #4a9eda;
-  --c-acc-dim: #1d3a52;
+  --c-acc-dim: #16334d;
   --c-amber: #dcdcaa;
   --c-red: #d16969;
   --c-blue: #9cdcfe;
   --c-violet: #c586c0;
   --c-green: #6a9955;
   --c-orange: #ce9178;
-  --c-add: #1b3326;
-  --c-del: #3a2323;
+  --c-folder: #90a4ae;
+  --c-add: #142b1d;
+  --c-del: #331f1f;
   --c-add-ink: #6a9955;
   --c-del-ink: #d16969;
 
@@ -43,6 +46,8 @@
   background: var(--c-bg);
   color: var(--c-ink);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 /* The app's light-ish themes. `light` is written as an empty attribute value,
@@ -69,6 +74,7 @@ html:not([data-theme]) .code-root,
   --c-violet: #af00db;
   --c-green: #098658;
   --c-orange: #a31515;
+  --c-folder: #6d7d8a;
   --c-add: #e2f3e8;
   --c-del: #f8e3e0;
   --c-add-ink: #098658;
@@ -112,6 +118,30 @@ html:not([data-theme]) .code-root,
   height: 100%;
   background: var(--c-acc);
   transition: width .6s cubic-bezier(.4, 0, .2, 1);
+}
+
+/* ── explorer tree ───────────────────────────────────────────────────────── */
+.code-root .c-tree-row {
+  height: 24px;
+  padding-left: 8px;
+  border-radius: 4px;
+}
+.code-root .c-tree-row:hover { background: var(--c-elev); }
+
+/* Indent guides: one per depth level, drawn so the lines run continuously
+   through consecutive rows, as an IDE tree does. */
+.code-root .c-guide {
+  width: 12px;
+  flex: none;
+  align-self: stretch;
+  border-left: 1px solid var(--c-line-2);
+  margin-left: 6px;
+  opacity: 0.6;
+}
+
+/* ── pane resizers ───────────────────────────────────────────────────────── */
+.code-root .c-resizer:hover .c-resizer-line {
+  background: color-mix(in srgb, var(--c-acc) 45%, transparent);
 }
 
 /* ── xterm fits the panel rather than the other way round ────────────────── */

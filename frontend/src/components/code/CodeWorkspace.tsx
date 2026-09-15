@@ -24,12 +24,14 @@ import {
   type VcsFileDiff,
   type VcsFileStatus,
   createCodeProject,
+  deleteFile,
   execCommand,
   getSandbox,
   listCodeProjects,
   listFiles,
   listModels,
   readFile,
+  renameFile,
   sandboxStats,
   sendMessage,
   startSandbox,
@@ -40,14 +42,17 @@ import {
   interrupt,
 } from "@/lib/codeApi";
 import { useCodeAgent } from "@/lib/hooks/useCodeAgent";
+import { useEditorStore } from "@/store/editorStore";
 
 import CodeAgentPanel from "./CodeAgentPanel";
 import CodeBottomPanel from "./CodeBottomPanel";
 import CodeEditorPane, { type OpenTab, languageLabel } from "./CodeEditorPane";
 import CodeExplorer from "./CodeExplorer";
+import CodeMenuBar, { type Menu } from "./CodeMenuBar";
 import CodeRail, { type RailView } from "./CodeRail";
 import CodeStatusBar from "./CodeStatusBar";
-import CodeTopBar from "./CodeTopBar";
+import CodeTopBar, { DARK_SET, DARK_THEME, LIGHT_THEME } from "./CodeTopBar";
+import PaneResizer, { usePaneSize } from "./PaneResizer";
 import "./code-mode.css";
 
 interface Props {
@@ -74,7 +79,9 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
-  const [showDiff, setShowDiff] = useState(true);
+  // Off by default: most opens are "read the file", and the inline diff makes
+  // first-time users think the agent broke their file. One click brings it back.
+  const [showDiff, setShowDiff] = useState(false);
   const [cursor, setCursor] = useState<{ line: number; col: number } | null>(null);
 
   const [railView, setRailView] = useState<RailView>("files");
@@ -82,10 +89,20 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
   const [output, setOutput] = useState("");
   const [toast, setToast] = useState<string | null>(null);
 
+  // Pane sizes, persisted per browser. Double-clicking a divider resets.
+  const [explorerW, setExplorerW] = usePaneSize("code.pane.explorer", 240, 170, 440);
+  const [agentW, setAgentW] = usePaneSize("code.pane.agent", 431, 300, 680);
+  const [bottomH, setBottomH] = usePaneSize("code.pane.bottom", 240, 110, 520);
+
+  const theme = useEditorStore((s) => s.theme);
+  const setTheme = useEditorStore((s) => s.setTheme);
+
   const [projects, setProjects] = useState<CodeProject[]>([]);
   const [models, setModels] = useState<{ id: string; label: string }[]>([]);
   const [model, setModel] = useState("");
-  const [autonomous, setAutonomous] = useState(false);
+  // Auto by default — the agent works in a disposable sandbox, so the cost of
+  // an unwanted edit is low and the permission-prompt friction is high.
+  const [autonomous, setAutonomous] = useState(true);
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -267,6 +284,64 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  // ── file operations (menu bar + explorer header) ───────────────────────
+  const newFile = useCallback((dir?: string) => {
+    const suggestion = dir ? `${dir}/` : "";
+    const path = window.prompt("Path for the new file", suggestion)?.trim();
+    if (!path || path.endsWith("/")) return;
+    void writeFile(projectId, path, "")
+      .then(() => { void refreshTree(); void openFile(path); })
+      .catch((err) => setToast((err as Error).message));
+  }, [projectId, refreshTree, openFile]);
+
+  const newFolder = useCallback((dir?: string) => {
+    const suggestion = dir ? `${dir}/` : "";
+    const path = window.prompt("Path for the new folder", suggestion)?.trim()?.replace(/\/+$/, "");
+    if (!path) return;
+    // The tree lists files, so an empty directory would be invisible — seed it
+    // with a .gitkeep, which is also what keeps it once committed.
+    void writeFile(projectId, `${path}/.gitkeep`, "")
+      .then(() => void refreshTree())
+      .catch((err) => setToast((err as Error).message));
+  }, [projectId, refreshTree]);
+
+  const saveAll = useCallback(async () => {
+    for (const tab of tabsRef.current.filter((t) => t.dirty)) {
+      try {
+        await writeFile(projectId, tab.path, tab.content);
+        setTabs((prev) => prev.map((t) =>
+          t.path === tab.path ? { ...t, dirty: false } : t));
+      } catch (err) {
+        setToast((err as Error).message);
+        return;
+      }
+    }
+    void refreshTree();
+  }, [projectId, refreshTree]);
+
+  const renameActive = useCallback(() => {
+    const from = activePath;
+    if (!from) return;
+    const to = window.prompt("Rename to", from)?.trim();
+    if (!to || to === from) return;
+    void renameFile(projectId, from, to)
+      .then(() => {
+        setTabs((prev) => prev.map((t) => (t.path === from ? { ...t, path: to } : t)));
+        setActivePath((p) => (p === from ? to : p));
+        void refreshTree();
+      })
+      .catch((err) => setToast((err as Error).message));
+  }, [projectId, activePath, refreshTree]);
+
+  const deleteActive = useCallback(() => {
+    const path = activePath;
+    if (!path) return;
+    if (!window.confirm(`Delete ${path}? This removes it from the sandbox.`)) return;
+    void deleteFile(projectId, path)
+      .then(() => { closeTab(path); void refreshTree(); })
+      .catch((err) => setToast((err as Error).message));
+  }, [projectId, activePath, closeTab, refreshTree]);
+
   const run = useCallback(async () => {
     if (!activePath) return;
     const command = commandFor(activePath);
@@ -287,6 +362,69 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
       setOutput(`Failed to run: ${(err as Error).message}`);
     }
   }, [projectId, activePath]);
+
+  const restartSandbox = useCallback(async () => {
+    setBooting(true);
+    setBootError(null);
+    try {
+      await stopSandbox(projectId);
+      setSandbox({ status: "stopped" });
+      const state = await startSandbox(projectId);
+      setSandbox(state);
+    } catch (err) {
+      setBootError((err as Error).message);
+    } finally {
+      setBooting(false);
+    }
+  }, [projectId]);
+
+  // ── menu bar ────────────────────────────────────────────────────────────
+  const anyDirty = tabs.some((t) => t.dirty);
+  const isDark = DARK_SET.has(theme);
+  const menus: Menu[] = useMemo(() => [
+    {
+      name: "File",
+      items: [
+        { label: "New File…", onSelect: () => newFile() },
+        { label: "New Folder…", onSelect: () => newFolder() },
+        "divider",
+        { label: "Save", keys: "⌘S", disabled: !activeTab?.dirty, onSelect: () => void save() },
+        { label: "Save All", disabled: !anyDirty, onSelect: () => void saveAll() },
+        "divider",
+        { label: "Rename File…", disabled: !activePath, onSelect: renameActive },
+        { label: "Delete File", disabled: !activePath, onSelect: deleteActive },
+        "divider",
+        { label: "Close Tab", disabled: !activePath, onSelect: () => { if (activePath) closeTab(activePath); } },
+      ],
+    },
+    {
+      name: "View",
+      items: [
+        { label: bottomCollapsed ? "Show Terminal" : "Hide Terminal", onSelect: () => setBottomCollapsed((v) => !v) },
+        { label: showDiff ? "Inline Diff: on" : "Inline Diff: off", onSelect: () => setShowDiff((v) => !v) },
+        "divider",
+        { label: isDark ? "Switch to Light Theme" : "Switch to Dark Theme", onSelect: () => setTheme(isDark ? LIGHT_THEME : DARK_THEME) },
+      ],
+    },
+    {
+      name: "Run",
+      items: [
+        { label: "Run Active File", disabled: !activePath, onSelect: () => void run() },
+        "divider",
+        { label: "Restart Sandbox", onSelect: () => void restartSandbox() },
+        {
+          label: "Stop Sandbox",
+          onSelect: () => {
+            void stopSandbox(projectId).then(() => setSandbox({ status: "stopped" }));
+          },
+        },
+      ],
+    },
+  ], [
+    activeTab?.dirty, anyDirty, activePath, bottomCollapsed, showDiff, isDark,
+    newFile, newFolder, save, saveAll, renameActive, deleteActive, closeTab,
+    setTheme, run, restartSandbox, projectId,
+  ]);
 
   // ── agent ───────────────────────────────────────────────────────────────
   const send = useCallback((text: string) => {
@@ -381,20 +519,29 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
         userInitials={userInitials}
       />
 
+      <CodeMenuBar menus={menus} />
+
       <div className="flex min-h-0 flex-1">
         <CodeRail view={railView} onChange={setRailView} changeCount={changes.length} />
 
-        <CodeExplorer
-          view={railView}
-          projectName={projectName ?? "workspace"}
-          branch={branch}
-          files={files}
-          changes={changes}
-          openPath={activePath}
-          onOpen={openFile}
-          stats={stats}
-          sandboxStatus={sandbox.status}
-        />
+        <div className="min-h-0 flex-none" style={{ width: explorerW }}>
+          <CodeExplorer
+            view={railView}
+            projectName={projectName ?? "workspace"}
+            branch={branch}
+            files={files}
+            changes={changes}
+            openPath={activePath}
+            onOpen={openFile}
+            onNewFile={newFile}
+            onNewFolder={newFolder}
+            onRefresh={() => void refreshTree()}
+            stats={stats}
+            sandboxStatus={sandbox.status}
+          />
+        </div>
+
+        <PaneResizer direction="col" size={explorerW} onSize={setExplorerW} resetTo={240} />
 
         <main className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1 flex-col">
@@ -453,31 +600,39 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
             />
           </div>
 
+          {!bottomCollapsed && (
+            <PaneResizer direction="row" size={bottomH} onSize={setBottomH} invert resetTo={240} />
+          )}
           <CodeBottomPanel
             projectId={projectId}
             ready={ready}
             output={output}
             collapsed={bottomCollapsed}
             onToggleCollapsed={() => setBottomCollapsed((v) => !v)}
+            height={bottomH}
           />
         </main>
 
-        <CodeAgentPanel
-          items={agent.items}
-          pending={agent.pending}
-          running={agent.running}
-          streamError={agent.streamError}
-          todos={agent.todos}
-          modelLabel={models.find((m) => m.id === model)?.label ?? "model"}
-          files={files}
-          ready={ready}
-          autonomous={autonomous}
-          onAutonomousChange={setAutonomous}
-          onSend={send}
-          onStop={stop}
-          onAnswer={agent.answer}
-          onOpenFile={openFile}
-        />
+        <PaneResizer direction="col" size={agentW} onSize={setAgentW} invert resetTo={431} />
+
+        <div className="min-h-0 flex-none" style={{ width: agentW }}>
+          <CodeAgentPanel
+            items={agent.items}
+            pending={agent.pending}
+            running={agent.running}
+            streamError={agent.streamError}
+            todos={agent.todos}
+            modelLabel={models.find((m) => m.id === model)?.label ?? "model"}
+            files={files}
+            ready={ready}
+            autonomous={autonomous}
+            onAutonomousChange={setAutonomous}
+            onSend={send}
+            onStop={stop}
+            onAnswer={agent.answer}
+            onOpenFile={openFile}
+          />
+        </div>
       </div>
 
       <CodeStatusBar

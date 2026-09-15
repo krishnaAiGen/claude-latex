@@ -1,15 +1,20 @@
 "use client";
 
 /**
- * Explorer panel: branch chip, nested file tree with git change badges, and
- * live sandbox resource meters.
+ * Explorer panel: branch chip, a VS Code-style file tree (folder + per-type
+ * file icons, indent guides, git badges), and live sandbox resource meters.
  *
  * The supervisor returns a flat path list, so the tree is assembled here.
  * Folder open/closed state is local and keyed by path, which means a refresh
  * (the agent writing a file, say) does not collapse what the user expanded.
  */
-import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, MoreHorizontal, Search } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  ChevronDown, ChevronRight, CopyMinus, FilePlus2, FolderPlus,
+  Folder, FolderOpen, RefreshCw, Search,
+  FileCode2, FileJson2, FileText, FileTerminal, FileCog, FileType2, File as FileIcon,
+  type LucideIcon,
+} from "lucide-react";
 
 import type { CodeFile, SandboxStats, VcsFileStatus } from "@/lib/codeApi";
 
@@ -23,6 +28,9 @@ interface Props {
   changes: VcsFileStatus[];
   openPath: string | null;
   onOpen: (path: string) => void;
+  onNewFile: (dir?: string) => void;
+  onNewFolder: (dir?: string) => void;
+  onRefresh: () => void;
   stats: SandboxStats | null;
   sandboxStatus: string;
 }
@@ -63,24 +71,36 @@ function sortedChildren(node: TreeNode): TreeNode[] {
   });
 }
 
-/**
- * File-type dots, as in the mockup. The dot is the file's language; the badge
- * beside it is the git change count, so a glance gives both "what is this" and
- * "has it moved".
- */
-const TYPE_DOT: Record<string, string> = {
-  ts: "var(--c-acc)", tsx: "var(--c-acc)", js: "var(--c-amber)", jsx: "var(--c-amber)",
-  mjs: "var(--c-amber)", cjs: "var(--c-amber)",
-  py: "var(--c-green)", go: "var(--c-blue)", rs: "var(--c-orange)",
-  json: "var(--c-amber)", yml: "var(--c-amber)", yaml: "var(--c-amber)",
-  md: "var(--c-faint)", txt: "var(--c-faint)",
-  css: "var(--c-violet)", html: "var(--c-orange)", tex: "var(--c-violet)",
-  sh: "var(--c-green)",
+/** Per-language file icons, VS Code-style: a shaped glyph in the language's colour. */
+const FILE_ICONS: Record<string, { icon: LucideIcon; tint: string }> = {
+  ts: { icon: FileCode2, tint: "var(--c-acc)" },
+  tsx: { icon: FileCode2, tint: "var(--c-acc)" },
+  js: { icon: FileCode2, tint: "var(--c-amber)" },
+  jsx: { icon: FileCode2, tint: "var(--c-amber)" },
+  mjs: { icon: FileCode2, tint: "var(--c-amber)" },
+  cjs: { icon: FileCode2, tint: "var(--c-amber)" },
+  py: { icon: FileCode2, tint: "var(--c-green)" },
+  go: { icon: FileCode2, tint: "var(--c-blue)" },
+  rs: { icon: FileCode2, tint: "var(--c-orange)" },
+  css: { icon: FileType2, tint: "var(--c-violet)" },
+  html: { icon: FileCode2, tint: "var(--c-orange)" },
+  tex: { icon: FileType2, tint: "var(--c-violet)" },
+  json: { icon: FileJson2, tint: "var(--c-amber)" },
+  yml: { icon: FileCog, tint: "var(--c-blue)" },
+  yaml: { icon: FileCog, tint: "var(--c-blue)" },
+  toml: { icon: FileCog, tint: "var(--c-blue)" },
+  env: { icon: FileCog, tint: "var(--c-amber)" },
+  gitignore: { icon: FileCog, tint: "var(--c-dim)" },
+  md: { icon: FileText, tint: "var(--c-blue)" },
+  txt: { icon: FileText, tint: "var(--c-dim)" },
+  sh: { icon: FileTerminal, tint: "var(--c-green)" },
+  bash: { icon: FileTerminal, tint: "var(--c-green)" },
 };
 
-function dotFor(name: string): string {
-  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
-  return TYPE_DOT[ext] ?? "var(--c-line-2)";
+function iconFor(name: string): { icon: LucideIcon; tint: string } {
+  // ".env" / ".gitignore" style dotfiles key off their suffix too.
+  const ext = name.toLowerCase().split(".").pop() ?? "";
+  return FILE_ICONS[ext] ?? { icon: FileIcon, tint: "var(--c-dim)" };
 }
 
 const STATUS_BADGE_COLOR: Record<string, string> = {
@@ -97,7 +117,8 @@ function formatBytes(n: number): string {
 }
 
 export default function CodeExplorer({
-  view, projectName, branch, files, changes, openPath, onOpen, stats, sandboxStatus,
+  view, projectName, branch, files, changes, openPath, onOpen,
+  onNewFile, onNewFolder, onRefresh, stats, sandboxStatus,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
@@ -132,9 +153,27 @@ export default function CodeExplorer({
       return next;
     });
 
+  const collapseAll = () => {
+    const dirs = new Set<string>();
+    const walk = (node: TreeNode) => {
+      for (const child of node.children.values()) {
+        if (child.children.size > 0) { dirs.add(child.path); walk(child); }
+      }
+    };
+    walk(tree);
+    setCollapsed(dirs);
+  };
+
+  /** The folder that "new file/folder" should default into: the open file's. */
+  const activeDir = openPath?.includes("/")
+    ? openPath.slice(0, openPath.lastIndexOf("/"))
+    : undefined;
+
   const renderNode = (node: TreeNode, depth: number): React.ReactNode => {
     const isDir = node.children.size > 0;
-    const pad = 10 + depth * 12;
+    const guides = Array.from({ length: depth }, (_, i) => (
+      <span key={i} className="c-guide" aria-hidden />
+    ));
 
     if (isDir) {
       const isOpen = forceExpanded || !collapsed.has(node.path);
@@ -142,12 +181,16 @@ export default function CodeExplorer({
         <div key={node.path}>
           <button
             onClick={() => toggle(node.path)}
-            className="flex w-full items-center gap-1 py-[3px] pr-2 text-left"
-            style={{ paddingLeft: pad, color: "var(--c-dim)" }}
+            className="c-tree-row flex w-full items-center pr-2 text-left"
+            style={{ color: "var(--c-ink)" }}
           >
+            {guides}
             {isOpen
-              ? <ChevronDown className="h-3 w-3 flex-none" style={{ color: "var(--c-faint)" }} />
-              : <ChevronRight className="h-3 w-3 flex-none" style={{ color: "var(--c-faint)" }} />}
+              ? <ChevronDown className="h-3.5 w-3.5 flex-none" style={{ color: "var(--c-dim)" }} />
+              : <ChevronRight className="h-3.5 w-3.5 flex-none" style={{ color: "var(--c-dim)" }} />}
+            {isOpen
+              ? <FolderOpen className="mx-1 h-3.5 w-3.5 flex-none" style={{ color: "var(--c-folder)" }} />
+              : <Folder className="mx-1 h-3.5 w-3.5 flex-none" style={{ color: "var(--c-folder)" }} />}
             <span className="truncate text-[12.5px]">{node.name}</span>
           </button>
           {isOpen && sortedChildren(node).map((child) => renderNode(child, depth + 1))}
@@ -157,25 +200,25 @@ export default function CodeExplorer({
 
     const change = changeByPath.get(node.path);
     const active = openPath === node.path;
+    const { icon: Icon, tint } = iconFor(node.name);
     return (
       <button
         key={node.path}
         onClick={() => onOpen(node.path)}
-        className="group flex w-full items-center gap-1.5 py-[3px] pr-2 text-left"
+        className="c-tree-row flex w-full items-center pr-2 text-left"
         style={{
-          paddingLeft: pad + 16,
-          background: active ? "var(--c-elev-2)" : "transparent",
+          background: active ? "var(--c-elev-2)" : undefined,
           color: active ? "var(--c-ink)" : "var(--c-dim)",
         }}
       >
-        <span
-          className="h-1.5 w-1.5 flex-none rounded-full"
-          style={{ background: dotFor(node.name) }}
-        />
+        {guides}
+        {/* files sit one chevron-width deeper than their folder's name */}
+        <span className="w-3.5 flex-none" />
+        <Icon className="mx-1 h-3.5 w-3.5 flex-none" style={{ color: tint }} />
         <span className="truncate text-[12.5px]">{node.name}</span>
         {change && (
           <span
-            className="c-mono ml-auto flex-none text-[10px]"
+            className="c-mono ml-auto flex-none pl-1.5 text-[10px]"
             style={{ color: STATUS_BADGE_COLOR[change.status] }}
           >
             {change.additions > 0
@@ -194,17 +237,30 @@ export default function CodeExplorer({
 
   return (
     <aside
-      className="flex w-[237px] flex-none flex-col border-r"
+      className="flex h-full min-h-0 flex-col border-r"
       style={{ background: "var(--c-panel)", borderColor: "var(--c-line)" }}
     >
-      <div className="flex items-center justify-between px-3 py-2.5">
+      <div className="flex items-center justify-between py-2 pl-3 pr-1.5">
         <span
           className="text-[11px] font-semibold uppercase tracking-[0.08em]"
           style={{ color: "var(--c-dim)" }}
         >
-          {view === "git" ? "Changes" : view === "search" ? "Search" : "Workspace"}
+          {view === "git" ? "Changes" : view === "search" ? "Search" : "Explorer"}
         </span>
-        <MoreHorizontal className="h-3.5 w-3.5" style={{ color: "var(--c-faint)" }} />
+        <div className="flex items-center">
+          <HeaderIcon title="New file" onClick={() => onNewFile(activeDir)}>
+            <FilePlus2 className="h-3.5 w-3.5" />
+          </HeaderIcon>
+          <HeaderIcon title="New folder" onClick={() => onNewFolder(activeDir)}>
+            <FolderPlus className="h-3.5 w-3.5" />
+          </HeaderIcon>
+          <HeaderIcon title="Refresh" onClick={onRefresh}>
+            <RefreshCw className="h-3 w-3" />
+          </HeaderIcon>
+          <HeaderIcon title="Collapse all" onClick={collapseAll}>
+            <CopyMinus className="h-3 w-3" />
+          </HeaderIcon>
+        </div>
       </div>
 
       {view === "search" ? (
@@ -240,7 +296,7 @@ export default function CodeExplorer({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2 pl-1.5">
         {visibleFiles.length === 0 && (
           <p className="px-3 py-2 text-[11.5px]" style={{ color: "var(--c-faint)" }}>
             {view === "git"
@@ -284,6 +340,21 @@ export default function CodeExplorer({
         </div>
       </div>
     </aside>
+  );
+}
+
+function HeaderIcon({
+  title, onClick, children,
+}: { title: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      title={title}
+      onClick={onClick}
+      className="flex h-[22px] w-[22px] items-center justify-center rounded hover:bg-[var(--c-elev-2)]"
+      style={{ color: "var(--c-dim)" }}
+    >
+      {children}
+    </button>
   );
 }
 
