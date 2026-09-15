@@ -486,14 +486,15 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const setEffort = useCallback((v: string) => {
     // "high" (LLMCompiler) is retired — it had no tool loop, so it silently lost
     // deep_read and figure generation. Anything unrecognized is Medium.
-    const tier = v === "max" ? "max" : v === "min" ? "min" : "medium";
+    const tier = v === "max" ? "max" : v === "min" ? "min"
+      : v === "medium" ? "medium" : "auto";
     setResearchEffort(tier);
     // Every tier runs on the cheap default model; Max just binds deep_read.
     setSelectedModel("deepseek/deepseek-v4-flash-0731");
   }, [setSelectedModel, setResearchEffort]);
   // Any non-default setting active → surface a dot on the collapsed Config button
   // so hidden state (High effort / Patent source) stays discoverable.
-  const configDirty = researchEffort !== "medium" || researchDataSource !== "papers";
+  const configDirty = researchEffort !== "auto" || researchDataSource !== "papers";
   // What this run collects, for user-facing copy — the backend's streaming status
   // text switches the same way (see _noun in research_agent.py).
   const itemNoun = researchDataSource === "patent" ? "patents" : "papers";
@@ -1531,6 +1532,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                             value={effort}
                             onChange={setEffort}
                             options={[
+                              { v: "auto", label: "Auto" },
                               { v: "min", label: "Min" },
                               { v: "medium", label: "Medium" },
                               { v: "max", label: "Max" },
@@ -1539,11 +1541,13 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
                         </div>
                         <div style={{ fontSize: 10, color: "var(--ink-3)", marginTop: 6, display: "flex", alignItems: "center", gap: 4, lineHeight: 1.4 }}>
                           <Telescope size={11} style={{ color: "var(--accent)", flexShrink: 0 }} />
-                          {effort === "max"
-                            ? "Reads inside the papers — method, results and numbers, not just abstracts. Slower on first read of each paper."
-                            : effort === "min"
-                              ? "Plain chat — no search, no collection, no citations. Answers from the model's knowledge only."
-                              : "Sequential search over abstracts (default). Reads inside a paper once it's already been indexed."}
+                          {effort === "auto"
+                            ? "Picks per question (default): answers directly when no papers are needed, reads your collection when they're already saved, searches only when it has to."
+                            : effort === "max"
+                              ? "Reads inside the papers — method, results and numbers, not just abstracts. Slower on first read of each paper."
+                              : effort === "min"
+                                ? "Plain chat — no search, no collection, no citations. Answers from the model's knowledge only."
+                                : "Always searches over abstracts. Reads inside a paper once it's already been indexed."}
                         </div>
                       </ConfigSection>
                     </div>

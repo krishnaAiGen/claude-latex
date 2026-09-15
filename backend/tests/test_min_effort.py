@@ -144,14 +144,46 @@ class TestResearchMinBranch:
         await ra.run_research_agent("p1", "q", model=ra.HYBRID_MODEL_ID, effort="min")
         assert patched["model"] == ra.SYNTH_MODEL
 
-    @pytest.mark.parametrize("effort", ["medium", "max", "high", None])
+    @pytest.mark.parametrize("effort", ["medium", "max", "high"])
     async def test_other_tiers_still_take_the_loop_path(self, patched, effort):
         """Regression net for the normalization above the branch: every non-min
         tier (including retired "high") must proceed to the collection SELECT,
-        not the min shortcut."""
+        not the min shortcut.
+
+        `None` is no longer in this list: an unset tier now means AUTO, and the
+        corpus router decides — see test_unset_effort_is_routed below."""
         with pytest.raises(_DBTouched):
             await ra.run_research_agent("p1", "q", model="m", effort=effort)
         assert "system" not in patched  # _stream_synthesis never called
+
+    async def test_unset_effort_is_routed_not_defaulted(self, patched, monkeypatch):
+        """An unset tier is the AUTO case: the corpus router picks, and a
+        no-corpus question takes the tool-free path without the user having had
+        to understand min/medium/max at all."""
+        from app.agent.nodes import research_router
+
+        async def fake_route(*a, **k):
+            return research_router.NONE, "definition, nothing to retrieve"
+
+        monkeypatch.setattr(research_router, "classify_corpus", fake_route)
+        result = await ra.run_research_agent("p1", "what is a p-value?", model="m")
+        assert result["response_message"] == "a knowledge-only answer"
+        assert patched["system"] == ra.MIN_CHAT_SYSTEM_PROMPT
+
+    async def test_the_router_never_runs_when_the_user_chose_a_tier(self, patched, monkeypatch):
+        """An explicit choice is not second-guessed, and not paid for twice."""
+        from app.agent.nodes import research_router
+
+        called = {"n": 0}
+
+        async def counting_route(*a, **k):
+            called["n"] += 1
+            return research_router.NONE, "x"
+
+        monkeypatch.setattr(research_router, "classify_corpus", counting_route)
+        with pytest.raises(_DBTouched):
+            await ra.run_research_agent("p1", "q", model="m", effort="medium")
+        assert called["n"] == 0
 
 
 class TestMinAttachments:

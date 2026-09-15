@@ -65,13 +65,27 @@ export default function PaperLibrary({ projectId, highlightPaperId, onOpenVisual
     }, 80);
   }, [highlightPaperId, setResearchLibraryFilters]);
 
+  const conversationsLoaded = useEditorStore((s) => s.researchConversationsLoaded);
   const loadPapers = useCallback(() => {
+    // WAIT for the conversation to resolve before fetching. `activeConversationId`
+    // is null both while the conversation list is still loading and when there
+    // genuinely isn't one, and the API reads a missing conversation_id as "the
+    // whole project" (research.py — writing mode depends on that fallback). So
+    // fetching during the loading window returns EVERY paper in the project,
+    // including ones belonging to other chats and ones the post-answer prune
+    // already unlinked from this one. A moment later the conversation resolves,
+    // the scoped refetch runs, and they all vanish.
+    //
+    // That is the "papers show up and then disappear, reload brings them back"
+    // report: the reload is showing the wrong, wider set, and the narrowing is
+    // the correct answer arriving late.
+    if (!conversationsLoaded) return;
     // Scoped to the ACTIVE CHAT: each chat has its own collection, so a new chat shows
     // an empty library until papers are found or imported.
     fetchAllResearchPapers(projectId, undefined, activeConversationId)
       .then((r) => setResearchPapers(r.papers))
       .catch(() => {});
-  }, [projectId, activeConversationId, setResearchPapers]);
+  }, [projectId, activeConversationId, conversationsLoaded, setResearchPapers]);
 
   // Refetch on mount AND whenever the backend bumps the version (post-answer
   // prune deletes uncited papers server-side).
