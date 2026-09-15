@@ -63,3 +63,10 @@ editor_review.md
 *.fls
 *.fdb_latexmk
 *.synctex.gz
+
+# Research-eval run artifacts (scripts/research_eval.py, research_eval_blind.py).
+# The harness that produces them IS committed, so any run is reproducible; the
+# outputs are per-run and carry answer text from live models. Note *.json above
+# already covers research_eval_*.json and key.json.
+backend/blind.md
+backend/research_eval*.md
