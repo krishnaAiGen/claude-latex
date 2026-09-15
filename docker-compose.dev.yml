@@ -73,8 +73,14 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
-      - default
-      - sandboxes
+      default:
+      sandboxes:
+        # Pinned so the egress policy can name it. enable_icc=false blocks all
+        # container-to-container traffic on this bridge — including the
+        # orchestrator reaching its own sandboxes — so the firewall punches a
+        # hole for exactly this address. A DHCP address would go stale on every
+        # restart and silently break sandbox startup.
+        ipv4_address: 172.28.0.2
 
 
   # Review pipeline worker (see docker-compose.yml for rationale). Routes here when
@@ -108,3 +114,6 @@ networks:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

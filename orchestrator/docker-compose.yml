@@ -34,7 +34,11 @@ services:
       # dedicated. Read-only is NOT possible: creating containers is a write.
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
-      - sandboxes
+      sandboxes:
+        # See docker-compose.dev.yml: enable_icc=false blocks the orchestrator
+        # from reaching its own sandboxes, so the egress policy allows this
+        # address explicitly. It must be stable.
+        ipv4_address: 172.28.0.2
     healthcheck:
       test: ["CMD", "python", "-c",
              "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8900/health',timeout=5).status==200 else 1)"]
@@ -59,3 +63,6 @@ networks:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
