@@ -8,6 +8,14 @@ on:
       - 'orchestrator/**'
       - 'sandbox/**'
       - 'docker-compose.dev.yml'
+      # The workflow itself. Without this a change to the deploy steps never
+      # deploys — the run that would apply it is the one being changed, and it
+      # sits dormant until some unrelated commit happens to touch a watched
+      # path. That is how a fix to this file can look like it did nothing.
+      - '.github/workflows/deploy-backend-dev.yml'
+  # Manual runs from the Actions tab, so a deploy can be retried without
+  # inventing a commit to trigger it.
+  workflow_dispatch:
 
 jobs:
   deploy:
