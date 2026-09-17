@@ -2,10 +2,10 @@
 
 import { useState } from "react";
 import ContactModal from "../ContactModal";
-import ProblemSection from "../loop-landing/ProblemSection";
 import WaitlistModal from "../loop-landing/WaitlistModal";
 import { LoopFinalCTA, LoopPricing, TrustedByOrgs } from "../loop-landing/LoopPricing";
 import VisionHero from "./VisionHero";
+import VisionProblemSection from "./VisionProblemSection";
 import VisionWhatRunsToday from "./VisionWhatRunsToday";
 
 const SERIF = "var(--font-loop-serif), 'Playfair Display', serif";
@@ -83,7 +83,7 @@ export default function VisionLandingPage() {
         </a>
 
         <VisionHero />
-        <ProblemSection />
+        <VisionProblemSection />
         <VisionWhatRunsToday />
         <TrustedByOrgs />
         <LoopPricing onJoinWaitlist={() => setWaitlistOpen(true)} />

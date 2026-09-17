@@ -77,9 +77,8 @@ export default function LoopHero() {
           </h1>
 
           <p style={{ margin: "22px 0 0", maxWidth: "52ch", fontSize: 16.5, lineHeight: 1.62, color: "#3f454c", textWrap: "pretty" }}>
-            Give Sagitra one prompt and its agents run the whole loop, literature, gap, experiment, draft,
-            venue-calibrated review, arguing with each other and pausing for you at every decision that changes
-            the science. A hypothesis that used to cost months to call dead gets its verdict in days.
+            Give Sagitra one prompt and let its agents do the science, like an expert researcher would.
+            A hypothesis that used to cost months to call dead gets its verdict in days.
           </p>
 
           <div style={{ marginTop: 24, display: "flex", gap: 12, flexWrap: "wrap" }}>
