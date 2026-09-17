@@ -516,10 +516,9 @@ export default function ModeSections() {
                 <em>before the reviewers do.</em>
               </h3>
               <p>
-                Pick a target venue from 32,000+ conferences and journals. Sagitra pulls recently accepted papers from that
-                venue, finds ones in your domain, and builds a benchmark. Four specialist agents, namely Novelty, Soundness,
-                Rigor, and Clarity, compare your draft and stream their reasoning live. A meta-reviewer synthesizes everything into an
-                overall score with cited evidence.
+                Pick a target venue from 32,000+ conferences and journals. Sagitra calibrates its review to what that venue
+                actually accepts, then specialist agents stress-test your draft and stream their reasoning live, synthesized
+                into an overall score with cited evidence.
               </p>
               <div className="feat-list">
                 <div className="feat">
@@ -532,8 +531,8 @@ export default function ModeSections() {
                 <div className="feat">
                   <span className="fi"><IconAgents /></span>
                   <div>
-                    <div className="ft">4 specialist agents in parallel</div>
-                    <div className="fb">Novelty · Soundness · Rigor · Clarity. Each streams its reasoning.</div>
+                    <div className="ft">Specialist agents in parallel</div>
+                    <div className="fb">Each streams its reasoning live as it reads your draft.</div>
                   </div>
                 </div>
                 <div className="feat">
