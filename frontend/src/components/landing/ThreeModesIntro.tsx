@@ -34,10 +34,10 @@ const MODES = [
     target: "review",
     tag: "Mode 03 · Review",
     title: "Venue-calibrated peer review.",
-    desc: "Pick a venue, get a benchmark from recent accepts, and four specialist agents grade your draft before reviewers ever see it.",
+    desc: "Pick a venue and get a review calibrated to what it actually accepts, before real reviewers ever see your draft.",
     items: [
       "32,000+ venues across every discipline",
-      "Novelty · Soundness · Rigor · Clarity",
+      "Overall score with cited evidence",
       "Auto-fix any finding in your draft",
     ],
     foot: "Explore Review",

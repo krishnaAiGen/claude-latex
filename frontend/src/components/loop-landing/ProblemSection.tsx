@@ -14,14 +14,6 @@ export default function ProblemSection() {
           <h2 style={{ margin: "14px 0 0", fontFamily: SERIF, fontWeight: 400, fontSize: "clamp(30px,3.6vw,44px)", lineHeight: 1.08, letterSpacing: "-.015em", color: "#fff" }}>
             Ten hypotheses go in. <span style={{ fontStyle: "italic", color: "#e3b566" }}>One comes out.</span>
           </h2>
-          <p style={{ margin: "18px 0 0", maxWidth: "54ch", fontSize: 16, lineHeight: 1.65, color: "rgba(255,255,255,.78)" }}>
-            That is how discovery works. A scientist chases ten plausible ideas to land one real result, and today
-            each idea eats weeks of reading, designing, drafting and waiting before anyone can say it is dead.
-          </p>
-          <p style={{ margin: "14px 0 0", maxWidth: "54ch", fontSize: 16, lineHeight: 1.65, color: "rgba(255,255,255,.78)" }}>
-            Nine of those ten are paid for in full and thrown away. The bottleneck on discovery is not the thinking.
-            It is the months spent finding out which idea was worth thinking about.
-          </p>
           <div style={{ marginTop: 26, display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,190px),1fr))", gap: 14 }}>
             <div style={{ padding: 16, borderRadius: 12, background: "rgba(255,255,255,.05)", border: "1px solid rgba(255,255,255,.12)" }}>
               <div style={{ fontFamily: MONO, fontSize: 9.5, letterSpacing: ".12em", textTransform: "uppercase", color: "rgba(255,255,255,.55)" }}>By hand, today</div>

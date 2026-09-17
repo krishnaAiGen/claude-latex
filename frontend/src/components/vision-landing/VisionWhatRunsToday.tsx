@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { MODES, RUN_PROMPT } from "./loopData";
+import { RUN_PROMPT } from "../loop-landing/loopData";
+import { VISION_MODES } from "./visionData";
 
 const MONO = "var(--font-loop-mono), 'IBM Plex Mono', monospace";
 const SERIF = "var(--font-loop-serif), 'Playfair Display', serif";
@@ -46,7 +47,7 @@ const inkLines = (height: number): React.CSSProperties => ({
   backgroundImage: "repeating-linear-gradient(rgba(20,23,26,.22) 0 2px, transparent 2px 5px)",
 });
 
-export default function WhatRunsToday() {
+export default function VisionWhatRunsToday() {
   const chatRef = useRef<HTMLDivElement>(null);
 
   // Pin the chat to its bottom while the 20s message choreography plays, like
@@ -88,7 +89,7 @@ export default function WhatRunsToday() {
             IIT Bombay, IIT Guwahati and beyond; experiment execution and full autonomous passes ship next.
           </p>
           <div style={{ marginTop: 22, display: "flex", flexDirection: "column", gap: 10 }}>
-            {MODES.map((m) => (
+            {VISION_MODES.map((m) => (
               <div key={m.n} style={{ display: "flex", gap: 13, alignItems: "flex-start", padding: "13px 14px", background: m.bg, border: `1px solid ${m.border}`, borderRadius: 11 }}>
                 <span style={{ flex: "none", width: 22, height: 22, borderRadius: 6, background: m.chipBg, color: m.chipColor, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: MONO, fontSize: 10 }}>{m.n}</span>
                 <div style={{ minWidth: 0 }}>
