@@ -77,7 +77,6 @@ export const LOOP_TIER = {
   per: "/ month",
   items: [
     "One prompt → verdict, autonomous passes",
-    "Experiment agent runs the experiments",
     "Human checkpoints you configure",
     "Priced against the researcher months it saves",
   ],

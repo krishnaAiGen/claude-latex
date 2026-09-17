@@ -41,10 +41,6 @@ export function LoopPricing({ onJoinWaitlist }: { onJoinWaitlist: () => void }) 
           <h2 style={{ margin: "14px 0 0", fontFamily: SERIF, fontWeight: 400, fontSize: "clamp(30px,3.6vw,44px)", lineHeight: 1.1, letterSpacing: "-.015em" }}>
             Free to start, <span style={{ fontStyle: "italic", color: "var(--a1)" }}>no card required.</span>
           </h2>
-          <p style={{ margin: "14px 0 0", maxWidth: "54ch", fontSize: 15.5, lineHeight: 1.6, color: "#3f454c" }}>
-            The three live agents are covered by Scripta&rsquo;s plans — start free, upgrade when a paper
-            demands it. The fully autonomous loop lands as its own tier, and the waitlist gets it first.
-          </p>
           <div style={{ marginTop: 20, display: "flex", gap: 12, flexWrap: "wrap" }}>
             <a className="ll-btn-outline" href="/pricing" style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "11px 17px", borderRadius: 10, border: "1px solid rgba(20,23,26,.2)", color: "#14171a", fontSize: 14, fontWeight: 500 }}>
               See Scripta plans <span style={{ opacity: 0.6 }}>→</span>

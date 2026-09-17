@@ -50,6 +50,21 @@ export const VISION_LOG_LINES: LogLine[] = [
   { tag: "VERDICT", text: "hypothesis holds · submission-ready in 2 days, not 5 months", anim: "sgL16", tone: "var(--a4)", textTone: "#fff", rowBg: "transparent" },
 ];
 
+// The Loop tier as originally sold, including the experiment-agent line the
+// public page no longer lists.
+export const VISION_LOOP_TIER = {
+  tier: "Loop",
+  badge: "in build",
+  price: "$50+",
+  per: "/ month",
+  items: [
+    "One prompt → verdict, autonomous passes",
+    "Experiment agent runs the experiments",
+    "Human checkpoints you configure",
+    "Priced against the researcher months it saves",
+  ],
+};
+
 export const VISION_MODES: Mode[] = [
   { n: "01", name: "Research agent, live", desc: "Ask in plain English. Hundreds of papers indexed and synthesised into methodology / results / gaps tables.", bg: "#fff", border: "rgba(20,23,26,.10)", chipBg: "var(--a3)", chipColor: "var(--a1)" },
   { n: "02", name: "Writing agent, live", desc: "Real-time collaborative LaTeX, agent edits you can rewind turn by turn, citations that resolve to real papers.", bg: "#fff", border: "rgba(20,23,26,.10)", chipBg: "var(--a3)", chipColor: "var(--a1)" },

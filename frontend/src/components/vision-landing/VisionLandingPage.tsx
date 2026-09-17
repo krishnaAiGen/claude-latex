@@ -3,8 +3,9 @@
 import { useState } from "react";
 import ContactModal from "../ContactModal";
 import WaitlistModal from "../loop-landing/WaitlistModal";
-import { LoopFinalCTA, LoopPricing, TrustedByOrgs } from "../loop-landing/LoopPricing";
+import { LoopFinalCTA, TrustedByOrgs } from "../loop-landing/LoopPricing";
 import VisionHero from "./VisionHero";
+import { VisionPricing } from "./VisionPricing";
 import VisionProblemSection from "./VisionProblemSection";
 import VisionWhatRunsToday from "./VisionWhatRunsToday";
 
@@ -86,7 +87,7 @@ export default function VisionLandingPage() {
         <VisionProblemSection />
         <VisionWhatRunsToday />
         <TrustedByOrgs />
-        <LoopPricing onJoinWaitlist={() => setWaitlistOpen(true)} />
+        <VisionPricing onJoinWaitlist={() => setWaitlistOpen(true)} />
         <LoopFinalCTA />
 
         <footer style={{ padding: "36px 28px 48px", borderTop: "1px solid rgba(20,23,26,.08)" }}>
