@@ -1,6 +1,6 @@
 "use client";
 
-import { LOG_LINES, RUN_PROMPT } from "./loopData";
+import { CALENDLY_URL, LOG_LINES, RUN_PROMPT } from "./loopData";
 
 const MONO = "var(--font-loop-mono), 'IBM Plex Mono', monospace";
 const SERIF = "var(--font-loop-serif), 'Playfair Display', serif";
@@ -86,8 +86,8 @@ export default function LoopHero() {
             <a className="ll-btn-green" href="/scripta" style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "12px 19px", borderRadius: 10, background: "var(--a1)", color: "#fff", fontSize: 14.5, fontWeight: 600 }}>
               Try Scripta, our AI research workspace <span style={{ opacity: 0.7 }}>→</span>
             </a>
-            <a className="ll-btn-outline" href="#loop" style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "12px 19px", borderRadius: 10, border: "1px solid rgba(20,23,26,.2)", color: "#14171a", fontSize: 14.5, fontWeight: 500 }}>
-              See how the loop works
+            <a className="ll-btn-outline" href={CALENDLY_URL} target="_blank" rel="noopener noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "12px 19px", borderRadius: 10, border: "1px solid rgba(20,23,26,.2)", color: "#14171a", fontSize: 14.5, fontWeight: 500 }}>
+              Book a 30-min demo
             </a>
           </div>
 

@@ -5,7 +5,6 @@ import ContactModal from "../ContactModal";
 import LoopHero from "./LoopHero";
 import ProblemSection from "./ProblemSection";
 import WaitlistModal from "./WaitlistModal";
-import WhatRunsToday from "./WhatRunsToday";
 import { LoopFinalCTA, LoopPricing, TrustedByOrgs } from "./LoopPricing";
 
 const SERIF = "var(--font-loop-serif), 'Playfair Display', serif";
@@ -55,7 +54,6 @@ export default function LoopLandingPage() {
           </div>
           <nav style={{ display: "flex", alignItems: "center", gap: 22, fontSize: 13.5, color: "#5c6169", flexWrap: "wrap", justifyContent: "center" }}>
             <a className="ll-nav" href="#why" style={{ color: "#14171a", fontWeight: 500 }}>The problem</a>
-            <a className="ll-nav" href="#loop" style={{ color: "#5c6169" }}>The loop</a>
             <a className="ll-nav" href="#pricing" style={{ color: "#5c6169" }}>Pricing</a>
           </nav>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -78,7 +76,6 @@ export default function LoopLandingPage() {
 
         <LoopHero />
         <ProblemSection />
-        <WhatRunsToday />
         <TrustedByOrgs />
         <LoopPricing onJoinWaitlist={() => setWaitlistOpen(true)} />
         <LoopFinalCTA />
@@ -91,7 +88,6 @@ export default function LoopLandingPage() {
             </div>
             <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 13.5 }}>
               <a className="ll-link" href="#why">The problem</a>
-              <a className="ll-link" href="#loop">The loop</a>
               <a className="ll-link" href="#pricing">Pricing</a>
               <a className="ll-link" href="/docs">Docs</a>
               <a className="ll-link" href="#contact" onClick={(e) => { e.preventDefault(); setContactOpen(true); }}>Contact</a>

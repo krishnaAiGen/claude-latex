@@ -14,7 +14,19 @@
  * copy edits don't have to be made twice.
  */
 
-import type { LogLine, Mode } from "../loop-landing/loopData";
+import type { LogLine } from "../loop-landing/loopData";
+
+// The per-agent mode cards are a /vision-only concern now — the public page no
+// longer carries a "what runs today" section, so this type lives here.
+export interface Mode {
+  n: string;
+  name: string;
+  desc: string;
+  bg: string;
+  border: string;
+  chipBg: string;
+  chipColor: string;
+}
 
 // The hero's terminal feed: one 18s pass through the loop, including the two
 // human checkpoints (◆ YOU rows) and the objection that re-enters stage 01.

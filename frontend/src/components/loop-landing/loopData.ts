@@ -66,23 +66,6 @@ export const HYPS: Hyp[] = [
   { id: "h05", desc: "Async aggregation stabilises non-IID updates", delay: "1.20s", ...DEAD },
 ];
 
-export interface Mode {
-  n: string;
-  name: string;
-  desc: string;
-  bg: string;
-  border: string;
-  chipBg: string;
-  chipColor: string;
-}
-
-export const MODES: Mode[] = [
-  { n: "01", name: "Research agent, live", desc: "Ask in plain English. Hundreds of papers indexed and synthesised into methodology / results / gaps tables.", bg: "#fff", border: "rgba(20,23,26,.10)", chipBg: "var(--a3)", chipColor: "var(--a1)" },
-  { n: "02", name: "Writing agent, live", desc: "Real-time collaborative LaTeX, agent edits you can rewind turn by turn, citations that resolve to real papers.", bg: "#fff", border: "rgba(20,23,26,.10)", chipBg: "var(--a3)", chipColor: "var(--a1)" },
-  { n: "03", name: "Review agents, live", desc: "Venue-calibrated review by specialist agents, surfacing the objections before a real reviewer does.", bg: "#fff", border: "rgba(20,23,26,.10)", chipBg: "var(--a3)", chipColor: "var(--a1)" },
-  { n: "04", name: "Experiment agent, in build", desc: "Runs the experiment it designed and brings the numbers back into the draft.", bg: "#fdf8ef", border: "rgba(166,112,26,.32)", chipBg: "#f6ead4", chipColor: "#a6701a" },
-];
-
 // The Loop tier is the only plan sold on this page. Free/Plus/Pro belong to
 // Scripta and live canonically at /pricing — one copy of those numbers in the
 // codebase, no drift between pages. (Trusted-by orgs are likewise shared from
