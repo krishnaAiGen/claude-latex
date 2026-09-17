@@ -14,8 +14,12 @@ const SERIF = "var(--font-loop-serif), 'Playfair Display', serif";
  * sagitra.com root — the autonomous research loop story. The workspace product
  * (Scripta) has its own landing at /scripta; every workspace CTA points there.
  *
- * Visuals are a 1:1 port of the "Sagitra Landing" mockup (Emerald theme). All
- * motion is pure CSS keyframes on 9s/18s/20s tracks — no JS animation.
+ * This page is deliberately outcome-level: it shows what the loop produces, not
+ * how any stage is built. The unabridged version — full stage protocol, agent
+ * message passing, calibrated review scores — is archived at /vision for
+ * investor conversations. Keep new copy on the same side of that line.
+ *
+ * All motion is pure CSS keyframes on 9s/18s tracks — no JS animation.
  */
 export default function LoopLandingPage() {
   const [contactOpen, setContactOpen] = useState(false);
@@ -125,45 +129,26 @@ const KEYFRAMES = `
 @keyframes sgPulse{0%,100%{opacity:.55;transform:scale(1)}50%{opacity:1;transform:scale(1.35)}}
 @keyframes sgBlink{0%,49%{opacity:1}50%,100%{opacity:0}}
 @keyframes sgGrowX{from{transform:scaleX(0)}to{transform:scaleX(1)}}
-@keyframes sgP1{0%,56.61%{opacity:1}56.71%,100%{opacity:0}}
-@keyframes sgP2{0%,56.61%{opacity:0}56.71%,100%{opacity:1}}
-@keyframes sgHuman{0%{opacity:0;transform:translateY(3px)}27.31%{opacity:0;transform:translateY(3px)}28.21%{opacity:1;transform:none}31.69%{opacity:1;transform:none}32.29%{opacity:0;transform:translateY(3px)}51.72%{opacity:0;transform:translateY(3px)}52.62%{opacity:1;transform:none}56.10%{opacity:1;transform:none}56.70%{opacity:0;transform:translateY(3px)}100%{opacity:0;transform:translateY(3px)}}
-@keyframes sgPopA{0%,27.31%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}28.31%,31.79%{opacity:1;transform:translateY(0) scale(1);visibility:visible}32.29%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
-@keyframes sgPopB{0%,51.72%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}52.72%,56.20%{opacity:1;transform:translateY(0) scale(1);visibility:visible}56.70%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
-@keyframes sgArt0{0%,3.4%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}4.3%,12.1%{opacity:1;transform:translateY(0) scale(1);visibility:visible}12.6%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
-@keyframes sgArt1{0%,22.6%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}23.5%,26.7%{opacity:1;transform:translateY(0) scale(1);visibility:visible}27.2%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
-@keyframes sgArt2{0%,32.5%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}33.4%,36.5%{opacity:1;transform:translateY(0) scale(1);visibility:visible}37%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
-@keyframes sgArt3{0%,37.3%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}38.2%,41.5%{opacity:1;transform:translateY(0) scale(1);visibility:visible}42%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
-@keyframes sgArt4{0%,66.6%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}67.5%,75.5%{opacity:1;transform:translateY(0) scale(1);visibility:visible}76%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
-@keyframes sgScroll{0%,3%{transform:translateY(0)}3%{transform:translateY(0px)}7.88%{transform:translateY(0px)}12.76%{transform:translateY(0px)}17.65%{transform:translateY(0px)}22.53%{transform:translateY(0px)}27.41%{transform:translateY(0px)}32.29%{transform:translateY(0px)}37.18%{transform:translateY(0px)}42.06%{transform:translateY(0px)}46.94%{transform:translateY(0px)}51.82%{transform:translateY(0px)}56.71%{transform:translateY(0px)}61.59%{transform:translateY(-26px)}66.47%{transform:translateY(-52px)}71.35%{transform:translateY(-78px)}76.24%{transform:translateY(-104px)}81.12%{transform:translateY(-130px)}100%{transform:translateY(-130px)}}
-@keyframes sgVA{0%,46.84%{opacity:0;transform:translateY(6px)}48.14%,56.51%{opacity:1;transform:none}56.71%,100%{opacity:0;transform:translateY(6px)}}
+@keyframes sgHuman{0%,37.62%{opacity:0;transform:translateY(3px)}38.52%{opacity:1;transform:none}45.2%{opacity:1;transform:none}45.8%{opacity:0;transform:translateY(3px)}72.34%{opacity:0;transform:translateY(3px)}73.24%{opacity:1;transform:none}79.9%{opacity:1;transform:none}80.5%,100%{opacity:0;transform:translateY(3px)}}
+@keyframes sgPopA{0%,37.62%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}38.62%,45.3%{opacity:1;transform:translateY(0) scale(1);visibility:visible}45.8%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
+@keyframes sgPopB{0%,72.34%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}73.34%,80%{opacity:1;transform:translateY(0) scale(1);visibility:visible}80.5%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
+@keyframes sgArt0{0%,3.4%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}4.3%,19.7%{opacity:1;transform:translateY(0) scale(1);visibility:visible}20.2%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
+@keyframes sgArt1{0%,29.1%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}30%,36.9%{opacity:1;transform:translateY(0) scale(1);visibility:visible}37.4%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
+@keyframes sgArt2{0%,46.6%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}47.5%,50.3%{opacity:1;transform:translateY(0) scale(1);visibility:visible}50.8%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
+@keyframes sgArt4{0%,51%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}51.9%,54.4%{opacity:1;transform:translateY(0) scale(1);visibility:visible}54.9%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
+@keyframes sgArt3{0%,55.2%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}56.1%,63.1%{opacity:1;transform:translateY(0) scale(1);visibility:visible}63.6%,100%{opacity:0;transform:translateY(8px) scale(.97);visibility:hidden}}
+@keyframes sgScroll{0%,55.08%{transform:translateY(0)}63.76%{transform:translateY(-26px)}72.44%{transform:translateY(-52px)}81.12%,100%{transform:translateY(-78px)}}
 @keyframes sgVB{0%,81.02%{opacity:0;transform:translateY(6px)}82.32%,100%{opacity:1;transform:none}}
 @keyframes sgL0{0%,2.90%{opacity:0;transform:translateY(5px)}4.00%,100%{opacity:1;transform:none}}
-@keyframes sgL1{0%,7.78%{opacity:0;transform:translateY(5px)}8.88%,100%{opacity:1;transform:none}}
-@keyframes sgL2{0%,12.66%{opacity:0;transform:translateY(5px)}13.76%,100%{opacity:1;transform:none}}
-@keyframes sgL3{0%,17.55%{opacity:0;transform:translateY(5px)}18.65%,100%{opacity:1;transform:none}}
-@keyframes sgL4{0%,22.43%{opacity:0;transform:translateY(5px)}23.53%,100%{opacity:1;transform:none}}
-@keyframes sgL5{0%,27.31%{opacity:0;transform:translateY(5px)}28.41%,100%{opacity:1;transform:none}}
-@keyframes sgL6{0%,32.19%{opacity:0;transform:translateY(5px)}33.29%,100%{opacity:1;transform:none}}
-@keyframes sgL7{0%,37.08%{opacity:0;transform:translateY(5px)}38.18%,100%{opacity:1;transform:none}}
-@keyframes sgL8{0%,41.96%{opacity:0;transform:translateY(5px)}43.06%,100%{opacity:1;transform:none}}
-@keyframes sgL9{0%,46.84%{opacity:0;transform:translateY(5px)}47.94%,100%{opacity:1;transform:none}}
-@keyframes sgL10{0%,51.72%{opacity:0;transform:translateY(5px)}52.82%,100%{opacity:1;transform:none}}
-@keyframes sgL11{0%,56.61%{opacity:0;transform:translateY(5px)}57.71%,100%{opacity:1;transform:none}}
-@keyframes sgL12{0%,61.49%{opacity:0;transform:translateY(5px)}62.59%,100%{opacity:1;transform:none}}
-@keyframes sgL13{0%,66.37%{opacity:0;transform:translateY(5px)}67.47%,100%{opacity:1;transform:none}}
-@keyframes sgL14{0%,71.25%{opacity:0;transform:translateY(5px)}72.35%,100%{opacity:1;transform:none}}
-@keyframes sgL15{0%,76.14%{opacity:0;transform:translateY(5px)}77.24%,100%{opacity:1;transform:none}}
-@keyframes sgL16{0%,81.02%{opacity:0;transform:translateY(5px)}82.12%,100%{opacity:1;transform:none}}
-@keyframes sgMsg0{0%,3%{opacity:0;transform:translateY(9px);max-height:0}6.5%,100%{opacity:1;transform:none;max-height:640px}}
-@keyframes sgMsg1{0%,14.5%{opacity:0;transform:translateY(9px);max-height:0}18%,100%{opacity:1;transform:none;max-height:640px}}
-@keyframes sgMsg2{0%,26%{opacity:0;transform:translateY(9px);max-height:0}29.5%,100%{opacity:1;transform:none;max-height:640px}}
-@keyframes sgMsg3{0%,37.5%{opacity:0;transform:translateY(9px);max-height:0}41%,100%{opacity:1;transform:none;max-height:640px}}
-@keyframes sgMsg4{0%,49%{opacity:0;transform:translateY(9px);max-height:0}52.5%,100%{opacity:1;transform:none;max-height:640px}}
-@keyframes sgMsg5{0%,60.5%{opacity:0;transform:translateY(9px);max-height:0}64%,100%{opacity:1;transform:none;max-height:640px}}
-@keyframes sgMsg6{0%,72%{opacity:0;transform:translateY(9px);max-height:0}75.5%,100%{opacity:1;transform:none;max-height:640px}}
-@keyframes sgMsg7{0%,83.5%{opacity:0;transform:translateY(9px);max-height:0}87%,100%{opacity:1;transform:none;max-height:640px}}
-@keyframes sgBars{0%,62%{transform:scaleY(0)}67%,100%{transform:scaleY(1)}}
+@keyframes sgL1{0%,11.58%{opacity:0;transform:translateY(5px)}12.68%,100%{opacity:1;transform:none}}
+@keyframes sgL2{0%,20.26%{opacity:0;transform:translateY(5px)}21.36%,100%{opacity:1;transform:none}}
+@keyframes sgL3{0%,28.94%{opacity:0;transform:translateY(5px)}30.04%,100%{opacity:1;transform:none}}
+@keyframes sgL4{0%,37.62%{opacity:0;transform:translateY(5px)}38.72%,100%{opacity:1;transform:none}}
+@keyframes sgL5{0%,46.30%{opacity:0;transform:translateY(5px)}47.40%,100%{opacity:1;transform:none}}
+@keyframes sgL6{0%,54.98%{opacity:0;transform:translateY(5px)}56.08%,100%{opacity:1;transform:none}}
+@keyframes sgL7{0%,63.66%{opacity:0;transform:translateY(5px)}64.76%,100%{opacity:1;transform:none}}
+@keyframes sgL8{0%,72.34%{opacity:0;transform:translateY(5px)}73.44%,100%{opacity:1;transform:none}}
+@keyframes sgL9{0%,81.02%{opacity:0;transform:translateY(5px)}82.12%,100%{opacity:1;transform:none}}
 @keyframes sgDead{0%{opacity:0;transform:translateX(-8px)}10%{opacity:1;transform:none}54%{opacity:1}70%,100%{opacity:.72}}
 @keyframes sgStrike{0%,56%{transform:scaleX(0)}72%,100%{transform:scaleX(1)}}
 @keyframes sgNoStrike{0%,100%{transform:scaleX(0)}}

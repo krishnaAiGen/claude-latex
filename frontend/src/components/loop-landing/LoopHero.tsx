@@ -51,11 +51,13 @@ function Checkpoint({ anim, question, note, yes, no }: { anim: string; question:
   );
 }
 
+// Shape only — the illustrative accuracy numbers were removed so a demo figure
+// can't be read as a published result.
 const RESULT_BARS = [
-  { label: "Ours", val: "71.4", h: "95%", bg: "var(--a2)", valColor: "#fff" },
-  { label: "MoE-FL", val: "69.1", h: "76%", bg: "#39434c", valColor: "#aeb9c0" },
-  { label: "FedProx", val: "67.3", h: "61%", bg: "#39434c", valColor: "#aeb9c0" },
-  { label: "FedAvg+EWC", val: "64.8", h: "40%", bg: "#39434c", valColor: "#aeb9c0" },
+  { label: "Ours", h: "95%", bg: "var(--a2)" },
+  { label: "MoE-FL", h: "76%", bg: "#39434c" },
+  { label: "FedProx", h: "61%", bg: "#39434c" },
+  { label: "FedAvg+EWC", h: "40%", bg: "#39434c" },
 ];
 
 export default function LoopHero() {
@@ -107,13 +109,7 @@ export default function LoopHero() {
         <div style={{ minWidth: 0, background: "var(--dk)", border: "1px solid rgba(255,255,255,.10)", borderRadius: 16, padding: "18px 20px", boxShadow: "0 28px 60px -30px color-mix(in srgb, var(--dk2) 78%, transparent)" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", fontFamily: MONO, fontSize: 10.5, letterSpacing: ".12em", textTransform: "uppercase" }}>
             <span style={{ color: "rgba(255,255,255,.5)" }}>Autonomous run · h03</span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 12 }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 9px", borderRadius: 999, background: "rgba(227,181,102,.14)", border: "1px solid rgba(227,181,102,.45)", color: "#e3b566", animation: "sgHuman 18s linear infinite" }}>⏸ paused for you</span>
-              <span style={{ position: "relative", display: "inline-block", minWidth: 60, textAlign: "right", color: "var(--a4)" }}>
-                <span style={{ animation: "sgP1 18s linear infinite" }}>pass 01</span>
-                <span style={{ position: "absolute", right: 0, top: 0, color: "#e3b566", animation: "sgP2 18s linear infinite" }}>pass 02</span>
-              </span>
-            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 9px", borderRadius: 999, background: "rgba(227,181,102,.14)", border: "1px solid rgba(227,181,102,.45)", color: "#e3b566", animation: "sgHuman 18s linear infinite" }}>⏸ paused for you</span>
           </div>
 
           <div style={{ marginTop: 14, padding: "12px 14px", borderRadius: 10, background: "rgba(255,255,255,.05)", border: "1px solid rgba(255,255,255,.12)" }}>
@@ -148,8 +144,7 @@ export default function LoopHero() {
               <div style={artBody}>
                 <span style={{ color: "var(--a4)" }}>Objective</span>{"  routing vs forgetting under client drift\n"}
                 <span style={{ color: "var(--a4)" }}>Arms</span>{"       3 + strongest published baseline\n"}
-                <span style={{ color: "var(--a4)" }}>Metric</span>{"     accuracy after task 10 · 5 seeds\n"}
-                <span style={{ color: "var(--a4)" }}>Kill rule</span>{"  no lead ≥ 2 pts → drop hypothesis"}
+                <span style={{ color: "var(--a4)" }}>Metric</span>{"     accuracy after task 10 · 5 seeds"}
               </div>
             </div>
 
@@ -159,14 +154,14 @@ export default function LoopHero() {
                 {"router = "}<span style={{ color: "#82aaff" }}>SparseMoE</span>{"(experts="}<span style={{ color: "#f78c6c" }}>8</span>{", top_k="}<span style={{ color: "#f78c6c" }}>2</span>{")\n"}
                 <span style={{ color: "#c792ea" }}>for</span>{" rnd "}<span style={{ color: "#c792ea" }}>in</span>{" "}<span style={{ color: "#82aaff" }}>range</span>{"("}<span style={{ color: "#f78c6c" }}>200</span>{"):\n    picked = "}<span style={{ color: "#82aaff" }}>drift_sample</span>{"(clients, n="}<span style={{ color: "#f78c6c" }}>40</span>{")\n    w = "}<span style={{ color: "#82aaff" }}>fedavg</span>{"("}<span style={{ color: "#82aaff" }}>client_update</span>{"(c, router) "}<span style={{ color: "#c792ea" }}>for</span>{" c "}<span style={{ color: "#c792ea" }}>in</span>{" picked)  "}<span style={{ color: "#7d8a94" }}># arm 3</span>
               </div>
-              <div style={artFoot}>queued on background workers · 5 seeds</div>
+              <div style={artFoot}>runs queued · 5 seeds · 2.1 h wall-clock</div>
             </div>
 
             <div style={artCard("sgArt3")}>
               <div style={artTitle}>✎ writing agent · draft.tex</div>
               <div style={{ ...artBody, color: "#d6e2db" }}>
                 <span style={{ color: "#c792ea" }}>\begin</span>{"{"}<span style={{ color: "#c3e88d" }}>table</span>{"}["}<span style={{ color: "#f78c6c" }}>t</span>{"]\n  "}
-                <span style={{ color: "#c792ea" }}>\caption</span>{"{Accuracy under non-IID client drift}\n  Ours (sparse MoE) & "}<span style={{ color: "#c792ea" }}>\textbf</span>{"{71.4} & $\\pm$0.3 \\\\\n"}
+                <span style={{ color: "#c792ea" }}>\caption</span>{"{Accuracy under non-IID client drift}\n  Ours (sparse MoE) & "}<span style={{ color: "#c792ea" }}>\textbf</span>{"{xx.x} & $\\pm$0.3 \\\\\n"}
                 <span style={{ color: "#c792ea" }}>\end</span>{"{"}<span style={{ color: "#c3e88d" }}>table</span>{"}"}
               </div>
               <div style={artFoot}>draft.pdf · 8 pages · NeurIPS format · 34 real DOIs</div>
@@ -177,13 +172,12 @@ export default function LoopHero() {
               <div style={{ display: "flex", alignItems: "flex-end", gap: 12, height: 84, marginTop: 10 }}>
                 {RESULT_BARS.map((b) => (
                   <div key={b.label} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4, height: "100%", justifyContent: "flex-end" }}>
-                    <span style={{ fontFamily: MONO, fontSize: 10, color: b.valColor }}>{b.val}</span>
                     <div style={{ width: "100%", maxWidth: 40, height: b.h, borderRadius: "3px 3px 0 0", background: b.bg }} />
                     <span style={{ fontFamily: MONO, fontSize: 8, letterSpacing: ".03em", textTransform: "uppercase", color: "#8f9aa3", whiteSpace: "nowrap" }}>{b.label}</span>
                   </div>
                 ))}
               </div>
-              <div style={artFoot}>arm 4 added after review objection · lead holds +2.3 pts</div>
+              <div style={artFoot}>lead holds across all 5 seeds</div>
             </div>
 
             <Checkpoint
@@ -195,26 +189,18 @@ export default function LoopHero() {
             />
             <Checkpoint
               anim="sgPopB"
-              question="Review raised two objections. Run pass 02?"
+              question="Review raised two objections. Address them before the verdict?"
               note="Agents propose; you decide. Off-thesis suggestions stop here."
-              yes="Approve pass 02"
+              yes="Address the objections"
               no="Stop the run"
             />
           </div>
 
-          {/* Verdict cards — pass 01 revise / pass 02 holds, alternating */}
+          {/* Verdict — revealed as the run completes, then held */}
           <div style={{ position: "relative", marginTop: 14, height: 92 }}>
-            <div style={{ position: "absolute", inset: 0, padding: "12px 14px", borderRadius: 10, background: "rgba(227,181,102,.10)", border: "1px solid rgba(227,181,102,.34)", animation: "sgVA 18s linear infinite" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                <span style={{ fontFamily: MONO, fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase", color: "#e3b566" }}>revise · pass 01</span>
-                <span style={{ fontFamily: SERIF, fontSize: 20, color: "#fff" }}>5.8 / 10</span>
-              </div>
-              <div style={{ marginTop: 5, fontSize: 13, lineHeight: 1.45, color: "rgba(255,255,255,.85)" }}>Two objections. Neither fatal, your call whether another pass is worth it.</div>
-            </div>
             <div style={{ position: "absolute", inset: 0, padding: "12px 14px", borderRadius: 10, background: "color-mix(in srgb, var(--a2) 14%, transparent)", border: "1px solid color-mix(in srgb, var(--a2) 40%, transparent)", animation: "sgVB 18s linear infinite" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                <span style={{ fontFamily: MONO, fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--a4)" }}>holds · pass 02</span>
-                <span style={{ fontFamily: SERIF, fontSize: 20, color: "#fff" }}>8.4 / 10</span>
+                <span style={{ fontFamily: MONO, fontSize: 10, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--a4)" }}>verdict · holds</span>
               </div>
               <div style={{ marginTop: 5, fontSize: 13, lineHeight: 1.45, color: "rgba(255,255,255,.85)" }}>Two days, not five months. This is the hypothesis worth your year.</div>
             </div>
