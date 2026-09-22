@@ -86,6 +86,15 @@ interface AuthUser {
   signup_bonus_granted?: boolean;
   is_paid?: boolean;        // server-computed: plan !== "free"
   is_pro_tier?: boolean;    // server-computed: plan in {pro, unlimited}
+  // The user's LIVE Razorpay subscription (null when the plan came from a
+  // coupon/comp or there is no subscription). /auth/me only. The billing page
+  // disables checkout only for the tier this subscription is paying for.
+  subscription?: {
+    plan_id: "plus" | "pro";
+    status: string;
+    billing_cycle: "monthly" | "annual";
+    current_period_end: string | null;
+  } | null;
 }
 
 interface EditorStore {

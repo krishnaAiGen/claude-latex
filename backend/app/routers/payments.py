@@ -29,7 +29,15 @@ Dashboard setup checklist for webhooks (one-time, per environment):
 1. Razorpay Dashboard → Settings → Webhooks → Add new webhook.
 2. URL: https://<your-host>/api/payments/webhook
 3. Secret: generate a strong random string. Set as RAZORPAY_WEBHOOK_SECRET in .env.
-4. Active events: payment.captured, payment.failed.
+4. Active events: payment.captured, payment.failed, subscription.authenticated,
+   subscription.activated, subscription.charged, subscription.pending,
+   subscription.halted, subscription.cancelled, subscription.completed.
+
+   The subscription.* events are REQUIRED, not optional: renewals grant credits
+   via subscription.charged, and failed-card downgrades happen via
+   subscription.halted. Without them, subscriptions activate once (through the
+   synchronous verify-subscription call) and then drift — users keep their paid
+   plan forever after their card starts declining.
 """
 
 import hmac
@@ -58,6 +66,7 @@ from app.services.payments import (
     get_plan_pricing,
     get_credit_pack,
     mark_payment_failed,
+    record_subscription_payment_failure,
     razorpay_plan_id_for,
     offer_id_for,
     apply_subscription_charge,
@@ -765,7 +774,27 @@ async def _handle_subscription_event(db: AsyncSession, event_type: str, payload:
         await db.commit()
         return {"status": "ok"}
 
-    if event_type in ("subscription.halted", "subscription.cancelled", "subscription.completed"):
+    if event_type == "subscription.cancelled":
+        # cancel-subscription uses cancel_at_cycle_end=1 and promises paid
+        # access until the period end. If Razorpay reports the period as still
+        # running, keep the plan and let lazy expiry downgrade after it lapses;
+        # only end immediately when the paid-for period is already over.
+        end_ts = sub_entity.get("current_end") or sub_entity.get("ended_at")
+        end_dt = datetime.fromtimestamp(end_ts, tz=timezone.utc) if end_ts else None
+        if end_dt is not None and end_dt > datetime.now(timezone.utc):
+            await set_subscription_status(
+                db, razorpay_subscription_id=subscription_id,
+                status="pending_cancel", current_period_end=end_dt,
+            )
+            await db.commit()
+            logger.info("webhook subscription.cancelled sub=%s — paid until %s, deferring downgrade", subscription_id, end_dt)
+            return {"status": "ok", "deferred_until": end_dt.isoformat()}
+        await end_subscription(db, razorpay_subscription_id=subscription_id, status="cancelled")
+        await db.commit()
+        logger.info("webhook subscription.cancelled sub=%s — period over, downgraded to free", subscription_id)
+        return {"status": "ok"}
+
+    if event_type in ("subscription.halted", "subscription.completed"):
         # halted = retries exhausted (Razorpay's multi-day retries are the grace).
         status = event_type.split(".", 1)[1]
         await end_subscription(db, razorpay_subscription_id=subscription_id, status=status)
@@ -820,6 +849,25 @@ async def razorpay_webhook(
     payment_entity = payload.get("payment", {}).get("entity", {}) or {}
     order_id = payment_entity.get("order_id")
     payment_id = payment_entity.get("id")
+
+    # Recurring-subscription charges also emit payment.captured/payment.failed,
+    # carrying the *invoice's* auto-created order_id — which has no local
+    # Payment row. Route them here, BEFORE the order branch, or captured would
+    # 503-loop ("unknown order") and failed would silently no-op.
+    if payment_entity.get("invoice_id"):
+        if event_type == "payment.captured":
+            # Credits/period are granted by subscription.charged — nothing to do.
+            logger.info(
+                "webhook payment.captured for subscription invoice payment=%s — deferring to subscription.charged",
+                payment_id,
+            )
+            return {"status": "ignored", "reason": "subscription_charge"}
+        if event_type == "payment.failed":
+            await record_subscription_payment_failure(db, payment_entity)
+            await db.commit()
+            return {"status": "ok"}
+        logger.info("Webhook event %s (subscription invoice) acknowledged but not handled", event_type)
+        return {"status": "ignored", "event": event_type}
 
     if not order_id:
         # Some event types (refund, settlement) don't carry an order_id we care
