@@ -1,6 +1,16 @@
 from dotenv import load_dotenv
 load_dotenv()
 
+import logging
+
+# App loggers (billing/webhook audit lines especially) must reach stderr even
+# under stock uvicorn, which configures only its own loggers. basicConfig is a
+# no-op if a root handler already exists, so this never double-logs.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
 import sentry_sdk
 
 from fastapi import FastAPI, Request

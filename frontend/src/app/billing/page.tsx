@@ -390,14 +390,16 @@ export default function BillingPage() {
               {(user.credits_remaining ?? user.credits_limit ?? 0).toLocaleString()} credits available
               {user.billing_period_end && (user.plan === "plus" || user.plan === "pro") && (
                 <span style={{ color: "var(--ink-3)" }}>
-                  {" · renews "}{new Date(user.billing_period_end).toLocaleDateString()}
+                  {user.subscription ? " · renews " : " · valid until "}
+                  {new Date(user.billing_period_end).toLocaleDateString()}
                 </span>
               )}
             </div>
           )}
 
-          {/* Manage subscription (paid, recurring). */}
-          {(user?.plan === "plus" || user?.plan === "pro") && (
+          {/* Manage subscription (paid, recurring). Only when a live Razorpay
+              subscription exists — coupon/comped plans have nothing to cancel. */}
+          {user?.subscription && (
             <div style={{ marginTop: 10 }}>
               <button
                 onClick={handleCancelSubscription}
@@ -628,7 +630,13 @@ export default function BillingPage() {
           {PLANS.map((p) => {
             const amounts = planAmounts(p.id);
             const price = annual ? amounts.annualPerMo : amounts.monthly;
-            const isCurrent = user?.plan === p.id;
+            // Disable checkout only for the tier a LIVE Razorpay subscription is
+            // already paying for. A plan granted via coupon/comp has no live
+            // subscription, so those users can subscribe to any tier — including
+            // the one they're currently comped on. Unlimited comps have nothing
+            // to gain from a subscription, so all checkout is disabled for them.
+            const isCurrent = user?.subscription?.plan_id === p.id;
+            const isUnlimited = user?.plan === "unlimited";
             const isPro = p.id === "pro";
             const isFree = p.id === "free";
             // First-month influencer discount for this card (monthly Plus/Pro + valid code).
@@ -711,22 +719,24 @@ export default function BillingPage() {
                 </div>
                 <button
                   onClick={() => { if (p.id !== "free") handlePickPlan(p.id); }}
-                  disabled={isFree || isCurrent || checkoutPlan !== null}
+                  disabled={isFree || isCurrent || isUnlimited || checkoutPlan !== null}
                   className="btn accent"
                   style={{
                     width: "100%",
                     marginBottom: 20,
-                    background: isCurrent || isFree ? "var(--bg-3)" : isPro ? "var(--accent)" : undefined,
-                    color: isCurrent || isFree ? "var(--ink-3)" : isPro ? "white" : undefined,
+                    background: isCurrent || isFree || isUnlimited ? "var(--bg-3)" : isPro ? "var(--accent)" : undefined,
+                    color: isCurrent || isFree || isUnlimited ? "var(--ink-3)" : isPro ? "white" : undefined,
                   }}
                 >
                   {isCurrent
                     ? "Current plan"
-                    : isFree
-                      ? "Free forever"
-                      : checkoutPlan === p.id
-                        ? <Loader2 size={13} className="animate-spin" />
-                        : `Choose ${p.name}`}
+                    : isUnlimited
+                      ? "Included in unlimited"
+                      : isFree
+                        ? "Free forever"
+                        : checkoutPlan === p.id
+                          ? <Loader2 size={13} className="animate-spin" />
+                          : `Choose ${p.name}`}
                 </button>
                 <ul
                   style={{
