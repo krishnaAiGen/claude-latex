@@ -206,13 +206,29 @@ async def maybe_expire_paid_access(db: AsyncSession, user: User) -> bool:
         return False
 
     # Period lapsed past grace. If a live subscription exists, a charge is due/
-    # in-flight — leave them be; the charge/halt webhook will resolve it.
+    # in-flight — leave them be; the charge/halt webhook will resolve it. But
+    # only trust "active" while its own period end is plausibly current: a row
+    # whose current_period_end is long past is webhook drift (e.g. halted at
+    # Razorpay but the event never reached us), not a paying subscriber.
     from app.models.subscription import Subscription
+    now = datetime.now(timezone.utc)
     sub = (await db.execute(
         select(Subscription).where(Subscription.user_id == user.id)
     )).scalar_one_or_none()
     if sub is not None and sub.status == "active":
-        return False
+        if (
+            sub.current_period_end is not None
+            and now <= sub.current_period_end + timedelta(days=EXPIRY_GRACE_DAYS)
+        ):
+            return False
+        # Stale "active": mark it so triage queries are honest. A late real
+        # subscription.charged still resurrects it — apply_subscription_charge
+        # overwrites status unconditionally and re-grants the cycle.
+        sub.status = "stale"
+        logger.warning(
+            "lazy-expire user=%s sub=%s — status was 'active' but period ended %s; marking stale",
+            user.id, sub.razorpay_subscription_id, sub.current_period_end,
+        )
 
     user.plan = "free"
     user.monthly_credit_grant = 0
@@ -260,6 +276,29 @@ async def apply_subscription_charge(
     user = await db.get(User, sub.user_id, with_for_update=True)
     if user is None:
         raise ValueError(f"Subscription {sub.id} references missing user {sub.user_id}")
+
+    # On this subscription's FIRST charge, bank the outgoing cycle's unspent
+    # allowance into bonus_credits so a coupon/comp holder who converts to a
+    # paying plan keeps what they hadn't used — the new plan's allowance would
+    # otherwise silently replace it. First charge only: renewals must not roll
+    # allowance over month to month.
+    prior_charge = (await db.execute(
+        select(Payment.id)
+        .where(Payment.razorpay_subscription_id == razorpay_subscription_id)
+        .where(Payment.kind == "subscription_charge")
+        .where(Payment.status == "paid")
+        .limit(1)
+    )).scalar_one_or_none()
+    if prior_charge is None and user.monthly_credit_grant > 0:
+        from app.services.usage_tracker import _cycle_usage, _EPOCH
+        cycle_used = await _cycle_usage(db, str(user.id), user.cycle_anchor or _EPOCH)
+        unspent = max(0, int(user.monthly_credit_grant - cycle_used))
+        if unspent > 0:
+            user.bonus_credits += unspent
+            logger.info(
+                "first-charge banking user=%s sub=%s — %d unspent allowance credits moved to bonus",
+                user.id, razorpay_subscription_id, unspent,
+            )
 
     await grant_subscription_cycle(db, user, pricing, period_end=current_period_end)
     sub.status = "active"
@@ -511,4 +550,79 @@ async def mark_payment_failed(
     if razorpay_payment_id:
         payment.razorpay_payment_id = razorpay_payment_id
     await db.flush()
+    return payment
+
+
+async def record_subscription_payment_failure(
+    db: AsyncSession,
+    payment_entity: dict,
+) -> Payment | None:
+    """Record a failed recurring-subscription charge (webhook `payment.failed`
+    with an invoice_id). Renewal charges have no local pending row to flip —
+    subscription_charge rows are only written on success — so we insert a
+    `failed` row as the dunning/audit trail. No plan change here: Razorpay keeps
+    retrying, and lazy expiry downgrades if the sub never recovers. Idempotent
+    via the UNIQUE razorpay_payment_id. Does NOT commit.
+
+    Returns the Payment row, or None if the event couldn't be attributed (we
+    ack anyway — Razorpay retrying an unattributable event helps nobody).
+    """
+    payment_id = payment_entity.get("id")
+    if not payment_id:
+        logger.warning("subscription payment.failed without a payment id — ignoring")
+        return None
+
+    existing = (await db.execute(
+        select(Payment).where(Payment.razorpay_payment_id == payment_id)
+    )).scalar_one_or_none()
+    if existing is not None:
+        return existing
+
+    # create-subscription stores user_id/plan_id/billing_cycle in the
+    # subscription's notes; Razorpay copies notes onto each invoice payment.
+    notes = payment_entity.get("notes") or {}
+    user_id = notes.get("user_id")
+    plan_id = notes.get("plan_id")
+    billing_cycle = notes.get("billing_cycle")
+    if not (user_id and plan_id and billing_cycle):
+        logger.warning(
+            "subscription payment.failed %s not attributable (notes=%r, error=%s) — acked without a row",
+            payment_id, notes, payment_entity.get("error_description"),
+        )
+        return None
+
+    import uuid
+    try:
+        user_uuid = uuid.UUID(str(user_id))
+    except ValueError:
+        logger.warning("subscription payment.failed %s carries malformed user_id %r", payment_id, user_id)
+        return None
+    user = await db.get(User, user_uuid)
+    if user is None:
+        logger.warning("subscription payment.failed %s references unknown user %s", payment_id, user_id)
+        return None
+
+    payment = Payment(
+        user_id=user.id,
+        kind="subscription_charge",
+        razorpay_order_id=None,
+        razorpay_subscription_id=None,
+        razorpay_payment_id=payment_id,
+        razorpay_signature=None,
+        amount=int(payment_entity.get("amount") or 0),
+        currency=payment_entity.get("currency") or "INR",
+        plan_id=plan_id,
+        billing_cycle=billing_cycle,
+        amount_usd_cents=None,
+        fx_rate=None,
+        status="failed",
+        credits_granted=None,
+    )
+    db.add(payment)
+    await db.flush()
+    logger.warning(
+        "subscription charge FAILED user=%s payment=%s plan=%s/%s amount=%s %s error=%s",
+        user.id, payment_id, plan_id, billing_cycle,
+        payment.amount, payment.currency, payment_entity.get("error_description"),
+    )
     return payment

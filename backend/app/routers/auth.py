@@ -7,6 +7,7 @@ import sentry_sdk
 logger = logging.getLogger(__name__)
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -454,7 +455,27 @@ async def get_me(user: dict = Depends(get_current_user), db: AsyncSession = Depe
     anchor = db_user.cycle_anchor or _EPOCH
     cycle_used = await _cycle_usage(db, str(db_user.id), anchor)
     remaining = _spendable_remaining(db_user.monthly_credit_grant, cycle_used, db_user.bonus_credits)
-    return {"user": _user_dict(db_user, credits_remaining=remaining)}
+    payload = _user_dict(db_user, credits_remaining=remaining)
+    # The user's LIVE Razorpay subscription, if any. The billing page uses this
+    # to disable checkout only for the tier a mandate is actually paying for —
+    # a plan granted by coupon/comp has no live subscription, so those users can
+    # subscribe to any tier (including the one they're currently comped on).
+    # "created" (abandoned checkout) and terminal/stale rows don't count.
+    from app.models.subscription import Subscription
+    sub = (await db.execute(
+        select(Subscription).where(Subscription.user_id == db_user.id)
+    )).scalar_one_or_none()
+    payload["subscription"] = (
+        {
+            "plan_id": sub.plan_id,
+            "status": sub.status,
+            "billing_cycle": sub.billing_cycle,
+            "current_period_end": sub.current_period_end.isoformat() if sub.current_period_end else None,
+        }
+        if sub is not None and sub.status in ("authenticated", "active", "pending", "pending_cancel")
+        else None
+    )
+    return {"user": payload}
 
 
 # ─── Admin ────────────────────────────────────────────────────────────────────
