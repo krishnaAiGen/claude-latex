@@ -5,7 +5,17 @@ on:
     branches: [develop]
     paths:
       - 'backend/**'
+      - 'orchestrator/**'
+      - 'sandbox/**'
       - 'docker-compose.dev.yml'
+      # The workflow itself. Without this a change to the deploy steps never
+      # deploys — the run that would apply it is the one being changed, and it
+      # sits dormant until some unrelated commit happens to touch a watched
+      # path. That is how a fix to this file can look like it did nothing.
+      - '.github/workflows/deploy-backend-dev.yml'
+  # Manual runs from the Actions tab, so a deploy can be retried without
+  # inventing a commit to trigger it.
+  workflow_dispatch:
 
 jobs:
   deploy:
@@ -29,17 +39,82 @@ jobs:
             # hot TeXLive/pip layers. `|| true` so cleanup never aborts a deploy.
             docker builder prune -f --keep-storage=3GB || true
             docker image prune -f || true
+            # The sandbox image is not a compose service — the orchestrator
+            # creates containers from it at runtime — so it is built separately.
+            # Without it the orchestrator starts but every sandbox request fails
+            # with a "sandbox image is missing" error.
+            docker build -t sagittra-sandbox:dev ./sandbox
             # Build the new image first; the old container keeps serving until the swap.
             docker compose -p claude-latex-dev -f docker-compose.dev.yml build
             # Apply migrations on the new image before any new code serves traffic.
             # set -e aborts the deploy here on failure, so we never swap in code
             # that expects a schema that didn't apply.
             docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic upgrade head
-            docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d
+            # Sandboxes are created by the orchestrator, not by compose, so
+            # compose cannot see or stop them — and any change to the sandbox
+            # network fails with "network has active endpoints" while one is
+            # still attached. Removing them here is safe: the workspace lives in
+            # a named volume that outlives the container, so the next start
+            # reattaches it. They are recreated on demand anyway.
+            SANDBOXES="$(docker ps -aq --filter 'label=sagittra.role=sandbox')"
+            if [ -n "$SANDBOXES" ]; then
+              echo "removing $(echo "$SANDBOXES" | wc -l) sandbox container(s) before the swap"
+              docker rm -f $SANDBOXES || true
+            fi
+            # Bring the stack up, and self-heal the one failure this reliably
+            # hits: force-removing a container that was attached to the sandbox
+            # network can leave a stale endpoint behind, after which Docker
+            # refuses to modify the network at all ("container X is not
+            # connected to the network"). Clearing the endpoints and letting
+            # compose recreate the network fixes it.
+            #
+            # Deliberately only on failure. Doing it unconditionally would
+            # disconnect the running orchestrator on every deploy, which is a
+            # much worse trade than one retry on the rare occasion it is needed.
+            if ! docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d; then
+              echo "compose up failed — clearing stale endpoints on sagittra-sandboxes and retrying"
+              for CID in $(docker network inspect sagittra-sandboxes \
+                             -f '{{range $k, $v := .Containers}}{{$k}} {{end}}' 2>/dev/null); do
+                docker network disconnect -f sagittra-sandboxes "$CID" 2>/dev/null || true
+              done
+              docker network rm sagittra-sandboxes 2>/dev/null || true
+              docker compose -p claude-latex-dev -f docker-compose.dev.yml up -d
+            fi
             # The old dev images just became dangling when the new build took
             # their tags — remove them so old versions never accumulate.
             # Dangling-only: tagged images (incl. prod's) are untouched.
             docker image prune -f || true
             # Log the applied revision (alembic current is the source of truth).
             docker compose -p claude-latex-dev -f docker-compose.dev.yml run --rm --no-deps backend alembic current
+            # Sandbox egress policy, applied on every deploy.
+            #
+            # Reapplying is not optional housekeeping: the rules name the
+            # bridge, and compose mints a new bridge whenever the network is
+            # recreated, which leaves the old rules pointing at an interface
+            # that no longer exists. They also do not survive a reboot. Doing it
+            # here means the policy cannot silently lapse between deploys.
+            #
+            # The script is idempotent (it clears its own rules first) and only
+            # touches the DOCKER-USER chain. It runs after `up -d` because it
+            # needs the network to exist.
+            if sudo -n true 2>/dev/null; then
+              if sudo -n ./orchestrator/scripts/harden-sandbox-host.sh >/dev/null 2>&1 \
+                 && sudo -n ./orchestrator/scripts/harden-sandbox-host.sh --check; then
+                echo "sandbox egress policy: applied and verified"
+              else
+                echo "=============================================================="
+                echo "WARNING: the sandbox egress policy did not apply cleanly."
+                echo "Sandboxes may be able to read instance credentials from"
+                echo "169.254.169.254, or the orchestrator may not be able to"
+                echo "reach them. Inspect with:"
+                echo "  sudo ./orchestrator/scripts/harden-sandbox-host.sh --check"
+                echo "=============================================================="
+              fi
+            else
+              echo "=============================================================="
+              echo "WARNING: no passwordless sudo, so the egress policy was not"
+              echo "applied. Run once on this host, and after every reboot:"
+              echo "  sudo ./orchestrator/scripts/harden-sandbox-host.sh"
+              echo "=============================================================="
+            fi
             echo "Dev backend deployed at $(date)"

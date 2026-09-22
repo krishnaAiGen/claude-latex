@@ -351,9 +351,9 @@ interface EditorStore {
   // chat has an indexed paper, so the tier really only gates the first, indexing
   // read. (A "high" tier that ran the LLMCompiler was removed: that path has no
   // tool loop, so it silently dropped deep_read and figure generation.)
-  researchEffort: "min" | "medium" | "max";
+  researchEffort: "auto" | "min" | "medium" | "max";
   setResearchDataSource: (src: "papers" | "patent") => void;
-  setResearchEffort: (v: "min" | "medium" | "max") => void;
+  setResearchEffort: (v: "auto" | "min" | "medium" | "max") => void;
 
   // ── AI Paraphraser (editor setting) ──────────────────────────────────────
   // Toggle arms BOTH modes: Mode 1 (on-demand selection paraphrase) shows its
@@ -937,10 +937,16 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   // Depth — default "medium" in BOTH modes, and persisted in both. This used to
   // be session-only here while writingEffort persisted, so the same control
   // remembered your choice in one mode and silently reset to medium in the other.
+  // Default AUTO: the corpus router picks none/collection/web/inside per question
+  // and binds the toolset to that answer. The three manual tiers conflate two
+  // independent axes (which corpus, how deep), which is why none of them can
+  // express "use my papers, don't search the web" — and why "medium" sent a
+  // question like "thanks, that's helpful" to the live web. An explicit tier
+  // already in localStorage is respected; nobody's choice is overridden.
   researchEffort:
     (typeof window !== "undefined"
-      ? (localStorage.getItem("researchEffort") as "min" | "medium" | "max" | null)
-      : null) || "medium",
+      ? (localStorage.getItem("researchEffort") as "auto" | "min" | "medium" | "max" | null)
+      : null) || "auto",
   setResearchEffort: (v) => {
     if (typeof window !== "undefined") localStorage.setItem("researchEffort", v);
     set({ researchEffort: v });
@@ -1017,12 +1023,18 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   fileTree: [],
   activeFilePath: "main.tex",
 
+  // Default DARK (obsidian). An explicit choice already in localStorage always
+  // wins, so nobody who picked a theme gets overridden — this only changes what
+  // a new visitor sees first. `light` is still one click away in the theme menu.
+  //
+  // Note the SSR branch must match the client's default or the first paint
+  // flashes the wrong theme before hydration corrects it.
   theme: (() => {
-    if (typeof window === "undefined") return "light";
+    if (typeof window === "undefined") return "obsidian";
     const saved = localStorage.getItem("theme");
-    if (saved === "obsidian" || saved === "parchment" || saved === "slate" || saved === "dusk") return saved;
+    if (saved === "light" || saved === "obsidian" || saved === "parchment" || saved === "slate" || saved === "dusk") return saved;
     if (saved === "dark") return "obsidian"; // migrate old value
-    return "light";
+    return "obsidian";
   })() as "light" | "obsidian" | "parchment" | "slate" | "dusk",
 
   wsConnected: false,

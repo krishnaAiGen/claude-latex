@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
+import { IBM_Plex_Mono, IBM_Plex_Sans, Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import AuthGuard from "@/components/AuthGuard";
 import GoogleAuthProvider from "@/components/GoogleAuthProvider";
@@ -20,6 +20,23 @@ const inter = Inter({
 const jetbrainsMono = JetBrains_Mono({
   variable: "--font-jetbrains-mono",
   subsets: ["latin"],
+  display: "swap",
+});
+
+// Code mode's typeface pair. Loaded here rather than in the code route because
+// next/font must be called at module scope in a server component; the variables
+// cost nothing on pages that never reference them.
+const ibmPlexSans = IBM_Plex_Sans({
+  variable: "--font-plex-sans",
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  display: "swap",
+});
+
+const ibmPlexMono = IBM_Plex_Mono({
+  variable: "--font-plex-mono",
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
   display: "swap",
 });
 
@@ -56,6 +73,21 @@ export const metadata: Metadata = {
   },
 };
 
+// Applied BEFORE first paint, in <head>, so the page never flashes light and
+// then correct. It cannot be a React effect: effects run after hydration, which
+// is exactly the window the flash lives in.
+//
+// Reads the same localStorage key the store reads, and falls back to the same
+// default (obsidian). Previously every page carried its own copy of this line —
+// and the dashboard and code mode carried none, so they rendered in whatever
+// theme the last page happened to leave on the element.
+const THEME_BOOTSTRAP = `(function(){try{
+  var t = localStorage.getItem('theme');
+  if (t === 'dark') t = 'obsidian';
+  if (t !== 'light' && t !== 'obsidian' && t !== 'parchment' && t !== 'slate' && t !== 'dusk') t = 'obsidian';
+  document.documentElement.setAttribute('data-theme', t === 'light' ? '' : t);
+}catch(e){document.documentElement.setAttribute('data-theme','obsidian');}})();`;
+
 export default function RootLayout({
   children,
   modal,
@@ -64,7 +96,10 @@ export default function RootLayout({
   modal: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${instrumentSerif.variable} ${inter.variable} ${jetbrainsMono.variable} h-full`}>
+    <html lang="en" className={`${instrumentSerif.variable} ${inter.variable} ${jetbrainsMono.variable} ${ibmPlexSans.variable} ${ibmPlexMono.variable} h-full`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP }} />
+      </head>
       <body className="h-full overflow-hidden">
         <GoogleAuthProvider>
           <AuthGuard>

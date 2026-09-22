@@ -736,8 +736,22 @@ async def backfill_venue_metrics(pid: str, papers: list[dict]) -> int:
     async def _do_update() -> int:
         async with AsyncSessionLocal() as db:
             await db.execute(text("SET LOCAL lock_timeout = '5s'"))
+            # Update the TABLE, not the mapped class. An executemany UPDATE
+            # against the ORM entity goes through SQLAlchemy 2.0's bulk-update
+            # path, which either refuses outright —
+            #   "bulk synchronize of persistent objects not supported when using
+            #    bulk update with additional WHERE criteria"
+            # — or, with synchronize_session=False, demands the primary key in
+            # each params dict ("per-row ORM Bulk UPDATE by Primary Key").
+            # Neither fits a WHERE built from bindparams. Going through
+            # `__table__` uses Core semantics, where this is just an executemany
+            # with bound parameters and there is no identity map to reconcile.
+            #
+            # Every venue backfill had been failing on the first of those errors
+            # since the ORM upgrade. The caller catches and logs, so it degraded
+            # to "enrichment silently never happens" rather than anything visible.
             stmt = (
-                update(ResearchPaper)
+                update(ResearchPaper.__table__)
                 .where(ResearchPaper.id == bindparam("b_id"), ResearchPaper.project_id == pid)
                 .values(
                     sjr=bindparam("b_sjr"),
@@ -748,18 +762,21 @@ async def backfill_venue_metrics(pid: str, papers: list[dict]) -> int:
                     core_rank=bindparam("b_core_rank"),
                 )
             )
-            await db.execute(stmt, [
-                {
-                    "b_id": pt["id"],
-                    "b_sjr": pt["sjr"],
-                    "b_h_index": pt["h_index"],
-                    "b_sjr_quartile": pt["sjr_quartile"],
-                    "b_publisher": pt["publisher"],
-                    "b_paper_type": pt["paper_type"],
-                    "b_core_rank": pt["core_rank"],
-                }
-                for pt in updates
-            ])
+            await db.execute(
+                stmt,
+                [
+                    {
+                        "b_id": pt["id"],
+                        "b_sjr": pt["sjr"],
+                        "b_h_index": pt["h_index"],
+                        "b_sjr_quartile": pt["sjr_quartile"],
+                        "b_publisher": pt["publisher"],
+                        "b_paper_type": pt["paper_type"],
+                        "b_core_rank": pt["core_rank"],
+                    }
+                    for pt in updates
+                ],
+            )
             await db.commit()
             return len(updates)
 
@@ -2069,7 +2086,27 @@ async def generate_illustration(description: str, caption: str = "") -> str:
     )
 
 
-TOOLS = [search_and_index, search_collection, get_collection_summary, remove_paper_from_collection, remove_papers_from_collection]
+# Reads. Always safe to bind: they acquire or look up, they never destroy.
+READ_TOOLS = [search_and_index, search_collection, get_collection_summary]
+
+# DESTRUCTIVE. Bound only when the turn is actually about curating the collection
+# (see `_wants_curation`), never by default.
+#
+# These used to ride in TOOLS on every single turn, and the evaluation battery
+# caught what that costs: `remove_papers_from_collection` was called while
+# answering "how does gradient descent work?" and again on "thanks, that's
+# helpful", hard-deleting six papers from a real project before the harness
+# started intercepting them. `delete(ResearchPaper)` has no undo.
+#
+# The prompt's COLLECTION RESET rule invites it ("if the user says 'start fresh'
+# ... use remove_papers_from_collection"), and a loop that has decided it is
+# scoping a collection will reach for it. Asking the prompt to be careful is not
+# a control; not binding the tool is. Same reasoning as plan mode in the editor.
+CURATION_TOOLS = [remove_paper_from_collection, remove_papers_from_collection]
+
+# Back-compat alias: TOOLS is the read set now. Anything that wants to delete has
+# to ask for CURATION_TOOLS explicitly and say why.
+TOOLS = READ_TOOLS
 
 # Bound on top of TOOLS when the caller's plan includes image generation.
 IMAGE_TOOLS = [generate_illustration]
@@ -2096,6 +2133,77 @@ DEEP_READ_TOOLS = [deep_read]
 # to search for when the user has already said which papers they mean, so the
 # acquisition tools are simply absent.
 SELECTION_TOOLS = [search_collection, get_collection_summary]
+
+# Phrases that mean "change what is IN my collection". Deliberately a literal
+# check rather than a model judgement: binding a delete tool is the one decision
+# where a false positive costs the user data they cannot get back, and the
+# classifier that would otherwise decide it is the same kind of component that
+# decided "thanks, that's helpful" warranted a web search. If this misses a real
+# curation request, the user says "remove the X papers" and gets it on the next
+# turn; if it fires wrongly, papers are gone.
+_CURATION_RE = re.compile(
+    r"\b("
+    r"remove|delete|drop|discard|prune|clean\s*(up|out)?|clear|reset|wipe|"
+    r"start\s+fresh|start\s+over|get\s+rid\s+of|take\s+out|throw\s+(out|away)|"
+    r"unindex|de-?index"
+    r")\b",
+    re.IGNORECASE,
+)
+# The object has to be the collection/papers, not something else the user wants
+# removed (e.g. "remove the noise term from that equation").
+_CURATION_OBJECT_RE = re.compile(
+    r"\b(collection|papers?|library|corpus|index|results?|entries|everything|all of (them|it))\b",
+    re.IGNORECASE,
+)
+
+
+async def _collection_size(project_id: str) -> int:
+    """How many papers this project holds. Feeds the corpus router, which needs
+    to know whether "the collection" is a real place before routing anything to
+    it. Never raises: a routing input is not worth failing a turn over."""
+    try:
+        async with AsyncSessionLocal() as db:
+            return int((await db.execute(
+                select(func.count()).select_from(ResearchPaper).where(
+                    ResearchPaper.project_id == project_id
+                )
+            )).scalar() or 0)
+    except Exception:
+        logger.warning("[research] collection size lookup failed", exc_info=True)
+        return 0
+
+
+def _wants_curation(user_instruction: str) -> bool:
+    """Whether THIS turn asked to change the contents of the collection.
+
+    Both halves must match: a curation verb AND a collection-ish object. "clear
+    the collection" and "remove those three papers" qualify; "how does gradient
+    descent work?" and "thanks, that's helpful" — the two turns that actually
+    deleted papers in the eval — do not.
+    """
+    text = user_instruction or ""
+    return bool(_CURATION_RE.search(text) and _CURATION_OBJECT_RE.search(text))
+
+# Appended when the router sent this turn to the collection. The tool is already
+# gone; this exists so the model spends its turn answering instead of hunting for
+# a search tool and reporting that it cannot find one.
+COLLECTION_ONLY_PROMPT = """
+
+THIS TURN ANSWERS FROM THE EXISTING COLLECTION. External search is not available to you — `search_and_index` is not bound, by design, because the question is about papers you already have.
+- Use search_collection and get_collection_summary. That is the corpus.
+- If the collection genuinely cannot answer, SAY SO and name what is missing. Do not apologise for lacking a search tool and do not pretend to have searched — the user can ask for a search in their next message, and a clear "your collection doesn't cover X" is more useful than a hedged answer.
+- Never invent a paper to fill a gap."""
+
+# Appended ONLY in the branch that binds CURATION_TOOLS, so the instruction and
+# the capability arrive together. It used to live in the always-on SYSTEM_PROMPT,
+# which told every turn to reach for remove_papers_from_collection on "start
+# fresh" — including turns where the tool is deliberately not bound.
+CURATION_PROMPT = """
+
+CURATING THE COLLECTION — you have the removal tools this turn because the user asked to change what is in it:
+- remove_papers_from_collection takes a LIST of titles; use it once rather than calling the single-paper version repeatedly.
+- Removal is PERMANENT and there is no undo. Remove only what the user asked for; when the request is broad ("clear it", "start fresh") and more than 20 papers would go, say what you are about to remove and ask before doing it.
+- Never remove papers as a side effect of answering something else. If the user asked a question and also, separately, to tidy up, do the tidying explicitly and report it."""
 
 SELECTION_PROMPT = """
 
@@ -2179,13 +2287,12 @@ Respecting user constraints:
 - CITATION THRESHOLD: If the user asks for "highly cited", "influential", or "100+ citations", pass an appropriate min_citations to search_and_index.
 - PAPER TYPE: If the user says "only surveys", include "survey review" in queries. If "no surveys / only original research", add "experimental results" to queries and avoid survey keywords.
 - TOPIC EXCLUSION: If the user says "not about X" or "avoid X", craft queries that don't surface X and skip papers whose title/abstract clearly belongs to the excluded topic.
-- COLLECTION RESET: If the user says "start fresh", "clear collection", or "switch topics", use remove_papers_from_collection (bulk) to remove irrelevant papers before searching. If >20 papers exist, confirm first.
 - VENUE FILTER: Use venue= with exact Semantic Scholar venue names — NeurIPS, ICML, ICLR, AAAI, CCS, CVPR, USENIX, NDSS, "IEEE S&P". This is a native SS API filter. Do NOT put venue names in the query string. If the user asks for a QUALITY TIER instead of a named venue (e.g. "A*/A conferences", "top-tier venues", "the best ML conferences"), EXPAND it yourself into the specific top venues for that field and issue ONE venue= search per venue (ML/AI → NeurIPS, ICML, ICLR, AAAI; NLP → ACL, EMNLP, NAACL; vision → CVPR, ICCV, ECCV; security → CCS, USENIX Security, NDSS, "IEEE S&P"). NEVER pass a tier label like "A*" or "top-tier" as venue= — the API cannot resolve it.
 - SORTING: Use sort="citations" for influential/foundational/highly-cited papers. Use sort="relevance" (default) otherwise.
 - PDF FILTER: Use open_access_only=True when user asks for papers they can read or papers with available PDFs.
 - PAGINATION: Use offset=50 to fetch the next batch from the same query. Maximum 2 pages per query (offset=0 then offset=50).
 - DEFAULT SIZE: Leave num_results at its default — each search is capped to a small focused batch regardless. Prefer several targeted queries over one broad one.
-- BULK REMOVE: When removing multiple papers, always use remove_papers_from_collection with a list of titles in one call."""
+"""
 
 
 # Appended to the loop prompt ONLY when the run's data source is "patent". The
@@ -3045,6 +3152,9 @@ async def run_research_agent(
     rlog = ResearchLogger(project_id, user_instruction)
     _rlog_ctx.set(rlog)
 
+    rlog = ResearchLogger(project_id, user_instruction)
+    _rlog_ctx.set(rlog)
+
     model_name = model or settings.research_tool_model
     is_hybrid = (model_name == HYBRID_MODEL_ID)
 
@@ -3058,6 +3168,38 @@ async def run_research_agent(
     if att_images:
         model_name = settings.vision_model
         is_hybrid = False
+
+    # ── Corpus routing ───────────────────────────────────────────────────────
+    # Decide WHAT this turn needs before anything expensive runs, and bind the
+    # toolset to that answer. An explicit tier from the user always wins: they
+    # asked for a depth and they get it. The router only fills in the case the
+    # tiers cannot express — which is most turns, because "medium" is the default
+    # and means "web search available" whatever the question turns out to be.
+    #
+    # See research_router for the measurements that motivated this.
+    corpus = None
+    corpus_why = ""
+    if not effort or effort == "auto":
+        from app.agent.nodes.research_router import classify_corpus
+
+        try:
+            _n = await _collection_size(project_id)
+        except Exception:
+            _n = 0
+        routed = await classify_corpus(
+            user_instruction, chat_history, collection_size=_n,
+            model=(None if is_hybrid else model),
+        )
+        if routed:
+            corpus, corpus_why = routed
+            print(f"[RESEARCH-ROUTER] corpus={corpus} ({corpus_why})")
+            rlog.log_phase("route", model or "", details=f"{corpus}: {corpus_why}")
+            # `none` is the tool-free path the min tier already implements.
+            is_min = corpus == "none"
+            deep_ok = corpus == "inside"
+        else:
+            # Router unavailable → today's behaviour for an unset tier.
+            corpus = None
 
     # Min effort: plain chat. One tool-less streamed completion, then out — the
     # collection SELECT, planner spec, and ReAct loop below are all skipped. Placed
@@ -3235,6 +3377,23 @@ async def run_research_agent(
             loop_prompt += PATENT_MODE_PROMPT
             loop_tools = TOOLS + PATENT_TOOLS
 
+        # ROUTE → TOOLSET. The whole point of routing is that it changes what the
+        # loop CAN do, not what it is asked to do. On a `collection` turn the
+        # acquisition tool is absent, so "search for more" is not a decision the
+        # model gets to make — which is what stopped 5-of-9 no-corpus queries
+        # from reaching Scholar in the eval.
+        if corpus == "collection":
+            loop_tools = [t for t in loop_tools if t.name != "search_and_index"]
+            loop_prompt += COLLECTION_ONLY_PROMPT
+
+    # Destructive tools, bound ONLY when this turn asked to change the
+    # collection's contents. Six papers were deleted in the eval on turns that
+    # asked nothing of the sort.
+    if _wants_curation(user_instruction) and not _selected_paper_ids_ctx.get():
+        loop_tools = loop_tools + CURATION_TOOLS
+        loop_prompt += CURATION_PROMPT
+        rlog.log_phase("curation", "", details="remove_* bound for this turn")
+
     # Effort tiers on the loop — TWO of them, both on the sequential ReAct loop
     # ("min" never reaches here — it returned above). The ONLY
     # difference is reading depth, and it is decided by the tier alone:
@@ -3296,43 +3455,59 @@ async def run_research_agent(
     # ALSO SKIPPED when a research skill is active: the skill prescribes both the
     # search strategy and the output contract, which is precisely the planner's
     # job — two authorities on structure in one context dilute each other.
+    # SKIPPED on a `collection` route. The planner's central output is a
+    # search_plan, and it cannot decline to produce one — when the model omits it,
+    # `_plan_from_hints` derives one from the search hints. Running it on a turn
+    # with no search tool bound therefore spends a call to produce a plan that
+    # cannot be executed, and injects a block pushing the loop toward acquisition
+    # it is not allowed to do. (On a `none` route the loop never runs at all.)
+    #
+    # This is the narrow version of a broader finding: with the planner on, 5 of 9
+    # no-corpus queries reached live web search, and "put that into a table"
+    # returned a 17k-character survey with no table in it. The planner belongs
+    # downstream of the routing decision, not upstream of it.
     spec = None
     if not _selected_paper_ids_ctx.get() and not skill_prompt:
-        try:
-            # Feed the planner a titles+years DIGEST of the collection so it can route
-            # each sub-topic: source="collection" (semantic lookup over papers we already
-            # have) vs source="external" (fresh Scholar/OpenAlex search). Mis-routing is
-            # self-healing — a collection task that whiffs returns 0 found, and the joiner
-            # replans an external search for the gap. Gated by the kill-switch; when off we
-            # pass only the count and the planner emits all-external plans as before.
-            if existing_papers and settings.research_collection_tasks_enabled:
-                digest = "\n".join(
-                    f"- {(r[1] or '')[:120]} ({r[2] or '?'})" for r in existing_papers[:60]
+        if corpus == "collection":
+            # Nothing to plan: the route has no search tool bound, and the
+            # planner cannot emit a spec without a search_plan.
+            rlog.log_phase("planner_skipped", "", details="collection route")
+        else:
+            try:
+                # Feed the planner a titles+years DIGEST of the collection so it can route
+                # each sub-topic: source="collection" (semantic lookup over papers we already
+                # have) vs source="external" (fresh Scholar/OpenAlex search). Mis-routing is
+                # self-healing — a collection task that whiffs returns 0 found, and the joiner
+                # replans an external search for the gap. Gated by the kill-switch; when off we
+                # pass only the count and the planner emits all-external plans as before.
+                if existing_papers and settings.research_collection_tasks_enabled:
+                    digest = "\n".join(
+                        f"- {(r[1] or '')[:120]} ({r[2] or '?'})" for r in existing_papers[:60]
+                    )
+                    more = f" (first 60 of {len(existing_papers)})" if len(existing_papers) > 60 else ""
+                    collection_hint = (
+                        f"The collection already has {len(existing_papers)} indexed papers"
+                        f"{more}, titles + year:\n{digest}\n\n"
+                        'ROUTING: for any sub-topic likely ALREADY covered by these papers, emit '
+                        'the search_plan task with "source": "collection" (semantic lookup over '
+                        'the indexed papers — no external call). For NEW or explicitly-recent '
+                        'sub-topics, use "source": "external" (the default).'
+                    )
+                elif existing_papers:
+                    collection_hint = f"The collection already has {len(existing_papers)} papers."
+                else:
+                    collection_hint = None
+                # Use the UI-selected model for the planner JSON. In hybrid mode the selected
+                # id is virtual (no pricing, not directly callable), so use its real writer
+                # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.
+                planner_model = SYNTH_MODEL if is_hybrid else model_name
+                spec = await generate_response_spec(
+                    user_instruction, chat_history, collection_hint, model=planner_model,
+                    data_source=data_source,
                 )
-                more = f" (first 60 of {len(existing_papers)})" if len(existing_papers) > 60 else ""
-                collection_hint = (
-                    f"The collection already has {len(existing_papers)} indexed papers"
-                    f"{more}, titles + year:\n{digest}\n\n"
-                    'ROUTING: for any sub-topic likely ALREADY covered by these papers, emit '
-                    'the search_plan task with "source": "collection" (semantic lookup over '
-                    'the indexed papers — no external call). For NEW or explicitly-recent '
-                    'sub-topics, use "source": "external" (the default).'
-                )
-            elif existing_papers:
-                collection_hint = f"The collection already has {len(existing_papers)} papers."
-            else:
-                collection_hint = None
-            # Use the UI-selected model for the planner JSON. In hybrid mode the selected
-            # id is virtual (no pricing, not directly callable), so use its real writer
-            # (SYNTH_MODEL); in single-model mode model_name IS the user's pick.
-            planner_model = SYNTH_MODEL if is_hybrid else model_name
-            spec = await generate_response_spec(
-                user_instruction, chat_history, collection_hint, model=planner_model,
-                data_source=data_source,
-            )
-        except Exception:
-            logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
-            spec = None
+            except Exception:
+                logger.warning("[research-planner] spec generation raised; falling back to static", exc_info=True)
+                spec = None
     if spec:
         # TODO(remove after planner validated): debug-dump the generated spec AND the
         # rendered prompt blocks that actually get injected, so they're visible server-side.
@@ -3395,6 +3570,9 @@ async def run_research_agent(
         )
 
     messages = []
+    # Wall-clock budget for the ReAct loop (see the on_tool_start check below).
+    _turn_t0 = time.monotonic()
+    _budget_hit = False
     # Attached images ride as multimodal parts on the opening message; the
     # vision-model swap above guarantees the loop model can read them.
     if att_images:
@@ -3439,6 +3617,36 @@ async def run_research_agent(
                         tool_calls=tool_calls_out,
                     )
             elif kind == "on_tool_start":
+                # WALL-CLOCK BUDGET. The recursion limit caps STEPS, which does
+                # not cap time when a step is a web search: the evaluation
+                # battery produced a 655s run, a 57-minute hang, and a 420s
+                # timeout that never answered at all. Nothing told the model it
+                # was making no progress.
+                #
+                # Reuses the existing "answer now" handoff rather than a hard
+                # kill: the next tool raises _AnswerNowRequested, and the run
+                # writes up what it already gathered. A turn that stops and
+                # answers beats one that dies holding its results.
+                if (
+                    settings.research_turn_budget_s
+                    and (time.monotonic() - _turn_t0) > settings.research_turn_budget_s
+                    and not _budget_hit
+                ):
+                    _budget_hit = True
+                    logger.warning(
+                        "[research] turn budget %.0fs exceeded — handing off to synthesis",
+                        settings.research_turn_budget_s,
+                    )
+                    rlog.log_phase(
+                        "budget_exceeded", loop_model,
+                        details=f"{time.monotonic() - _turn_t0:.0f}s > {settings.research_turn_budget_s:.0f}s",
+                    )
+                    await _send_status(
+                        "Wrapping up",
+                        "Long enough — writing the answer from what I have",
+                        "var(--warn)",
+                    )
+                    set_answer_now_flag(_rk(project_id))
                 rlog.log_iter_tool_start(
                     tool_name=event.get("name", "?"),
                     args=event.get("data", {}).get("input", {}),

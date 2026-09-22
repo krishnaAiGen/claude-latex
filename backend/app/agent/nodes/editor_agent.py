@@ -509,7 +509,7 @@ async def autonomous_verify(state: AgentState) -> dict:
         logger.warning("autonomous_verify: live flush failed", exc_info=True)
 
     from app.services.citation_lint import analyze, format_report
-    from app.services.compiler import compile_latex, parse_undefined
+    from app.services.compiler import compile_latex, parse_overfull, parse_undefined
 
     problems: list[str] = []
     ok = True
@@ -561,6 +561,19 @@ async def autonomous_verify(state: AgentState) -> dict:
     except Exception:
         logger.warning("autonomous_verify: reference lint failed", exc_info=True)
 
+    # Overfull boxes are reported but do NOT mark the document broken. A table in
+    # the margin is a real defect and the user must hear about it, but the turn
+    # gets exactly ONE repair pass and it belongs to a document that does not
+    # build or prints [?]. Spending it on typography would be the wrong trade.
+    overfull = parse_overfull(result.log or "")
+    layout_note = ""
+    if overfull:
+        shown = ", ".join(f"{pt:.0f}pt at {where}" for pt, where in overfull[:4])
+        layout_note = (
+            f"{len(overfull)} item(s) overflow the text block ({shown}) — most often a "
+            "table wider than the page. It builds, but part of it sits in the margin."
+        )
+
     await _broadcast_compile_result(project_id, owner_id, result)
     slog.log_tool_result("autonomous_verify", "clean" if ok else "problems found")
 
@@ -574,16 +587,24 @@ async def autonomous_verify(state: AgentState) -> dict:
 
     if ok:
         page_note = f" ({pages} page(s))" if pages is not None else ""
-        await approval._emit_status("Verify", f"Compiles cleanly{page_note}", "var(--ok)")
+        verdict = (
+            f"Verified: the document compiles{page_note} with no undefined "
+            "citations or references."
+        )
+        if layout_note:
+            verdict = f"{verdict}\n\nBut check the layout: {layout_note}"
+        await approval._emit_status(
+            "Verify",
+            f"Compiles cleanly{page_note}" if not layout_note else "Builds, but overflows the page",
+            "var(--ok)" if not layout_note else "var(--warn)",
+        )
         return {
-            "response_message": _append(
-                summary,
-                f"Verified: the document compiles{page_note} with no undefined "
-                "citations or references.",
-            ),
+            "response_message": _append(summary, verdict),
             "verify_feedback": None,
         }
 
+    if layout_note:
+        problems.append(layout_note)
     report = "\n\n".join(problems)
     await approval._emit_status("Verify", "The document does not build", "var(--warn)")
 

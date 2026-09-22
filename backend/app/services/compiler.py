@@ -87,6 +87,48 @@ def final_pass(log: str) -> str:
     return log[starts[-1]:] if starts else log
 
 
+# "Overfull \hbox (124.96762pt too wide) in paragraph at lines 9--17", and the
+# `alignment` variant TeX emits for a tabular.
+_OVERFULL_RE = re.compile(
+    r"Overfull \\hbox \(([\d.]+)pt too wide\)(?: in \w+)?(?: at lines? ([\d-]+))?"
+)
+
+# Below this, an overfull box is typographic noise — a justified line a couple of
+# points long, which every real document has dozens of. Above it, something is
+# sticking into the margin: a table wider than the text block, an unbroken url, a
+# verbatim line. The table that shipped visibly broken in a live run measured
+# 124.97pt, roughly 4cm past the margin.
+OVERFULL_REPORT_PT = 20.0
+
+
+def parse_overfull(log: str, min_pt: float = OVERFULL_REPORT_PT) -> list[tuple[float, str]]:
+    """Significant overfull boxes from the FINAL pass, widest first.
+
+    This is the check that catches a table too wide for the page — the most
+    common way a document compiles cleanly and still reaches the reader broken.
+    Nothing else in the pipeline sees it: it is not an error, so `parse_latex_log`
+    files it under warnings that no caller reads; and it typically overflows the
+    text MARGIN without crossing the paper edge, so `pdf_inspect`'s geometric
+    check cannot see it either. The engine measures it for us, in points.
+    """
+    out: list[tuple[float, str]] = []
+    seen: set[tuple[float, str]] = set()
+    for m in _OVERFULL_RE.finditer(final_pass(log or "")):
+        try:
+            pt = float(m.group(1))
+        except (TypeError, ValueError):  # pragma: no cover - defensive
+            continue
+        if pt < min_pt:
+            continue
+        where = f"lines {m.group(2)}" if m.group(2) else "location not reported"
+        key = (round(pt, 2), where)
+        if key not in seen:
+            seen.add(key)
+            out.append((pt, where))
+    out.sort(key=lambda x: -x[0])
+    return out
+
+
 def parse_undefined(log: str) -> tuple[list[str], list[str]]:
     """(undefined citation keys, undefined reference labels), de-duplicated.
 

@@ -989,7 +989,7 @@ async def compile_check(clean: bool = False) -> str:
         "var(--accent-2)",
     )
 
-    from app.services.compiler import compile_latex, parse_undefined
+    from app.services.compiler import compile_latex, parse_overfull, parse_undefined
 
     await _flush_live_text_to_s3(owner_id, project_id)
     try:
@@ -1033,6 +1033,22 @@ async def compile_check(clean: bool = False) -> str:
         )
     if result.success and not undef_cites and not undef_refs:
         parts.append("No undefined citations or references.")
+
+    # Overfull boxes: the document builds, and part of it is off the text block.
+    # Reported because nothing else can see it — a table wider than the page
+    # clears every other check in this file and reaches the reader broken.
+    overfull = parse_overfull(result.log or "")
+    if overfull:
+        shown = ", ".join(f"{pt:.0f}pt at {where}" for pt, where in overfull[:6])
+        more = "" if len(overfull) <= 6 else f", … and {len(overfull) - 6} more"
+        parts.append(
+            f"TOO WIDE FOR THE PAGE ({len(overfull)}): {shown}{more}. Something there "
+            "sticks out past the text block — most often a table with more columns "
+            "than fit. Read the spot before assuming which. For a table: drop or "
+            "shorten columns, set it in \\small, or wrap it in \\resizebox{\\textwidth}"
+            "{!}{...}. A few pt is normal typography and is not reported here; these "
+            "are not."
+        )
 
     await _emit_status(
         "Compile",

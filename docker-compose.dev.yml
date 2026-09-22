@@ -15,10 +15,73 @@ services:
       # test domain here so it overrides any stale localhost value in ./.env —
       # otherwise invites from the test environment point at localhost:3000.
       - APP_URL=https://test.scholarsk.com
+      # ── code mode ──────────────────────────────────────────────────────────
+      # On for the test environment. Without it every /api/code route 404s and
+      # `source=code` projects cannot be created, which is what "the Code tab
+      # does nothing" looks like from the outside.
+      - CODE_MODE=true
+      # Same compose project, so the orchestrator is reachable by service name.
+      # ORCHESTRATOR_TOKEN is a secret and comes from ./.env — both services
+      # read the same file, so one value configures both sides.
+      - ORCHESTRATOR_URL=http://orchestrator:8900
     volumes:
       - ./backend/storage:/app/storage
     depends_on:
       - redis
+
+  # Sandbox orchestrator — the only component with Docker access.
+  #
+  # DEV-ONLY CO-LOCATION. In production this belongs on its own host
+  # (orchestrator/docker-compose.yml): the socket mount below is root-equivalent
+  # on this machine, and the previous security audit removed exactly that mount
+  # from the API container. Running it beside the API is a deliberate exception
+  # for an environment with no real user data — do not copy this into
+  # docker-compose.yml.
+  #
+  # Skips cleanly when unconfigured: with no ORCHESTRATOR_TOKEN in ./.env the
+  # service refuses to start rather than serving unauthenticated, and the
+  # backend simply reports the sandbox as unavailable.
+  orchestrator:
+    build: ./orchestrator
+    restart: unless-stopped
+    env_file: ./.env
+    environment:
+      - DOCKER_SOCKET=/var/run/docker.sock
+      - SANDBOX_IMAGE=sagittra-sandbox:dev
+      - SANDBOX_NETWORK=sagittra-sandboxes
+      # Container-IP addressing: the orchestrator joins the sandbox network
+      # below, so nothing is published to the host.
+      - CONNECT_MODE=network
+      # Where sandboxes send model traffic. A sandbox cannot resolve compose
+      # service names (it is deliberately on its own network), so it addresses
+      # the host instead: {host} is replaced at runtime with the sandbox
+      # bridge's gateway address, and 8001 is the backend's published port.
+      #
+      # A public URL was tried first and is a trap — it depends on the host's
+      # traffic hairpinning back to itself, and when it does not, the request
+      # lands on whatever else answers that name (here, the Vercel frontend,
+      # which 307s). Staying on the box removes that failure mode.
+      #
+      # NEVER point this at OpenRouter directly: the whole purpose of the
+      # gateway is that the provider key never enters an untrusted container.
+      - LLM_GATEWAY_URL=http://{host}:8001/api/llm/v1
+      # The dev box also runs the API, Redis and TeX Live. Keep the ceiling low
+      # so a few sandboxes cannot starve them.
+      - MAX_RUNNING_SANDBOXES=${MAX_RUNNING_SANDBOXES:-4}
+      - SANDBOX_MEMORY_MB=${SANDBOX_MEMORY_MB:-1536}
+      - SANDBOX_CPUS=${SANDBOX_CPUS:-1.0}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      default:
+      sandboxes:
+        # Pinned so the egress policy can name it. enable_icc=false blocks all
+        # container-to-container traffic on this bridge — including the
+        # orchestrator reaching its own sandboxes — so the firewall punches a
+        # hole for exactly this address. A DHCP address would go stale on every
+        # restart and silently break sandbox startup.
+        ipv4_address: 172.28.0.2
+
 
   # Review pipeline worker (see docker-compose.yml for rationale). Routes here when
   # REVIEW_USE_QUEUE=true; idle otherwise.
@@ -40,3 +103,17 @@ services:
     build: ./latex-compiler
     image: claude-latex-compiler
     entrypoint: ["echo", "Compiler image built"]
+
+networks:
+  default:
+  # Shared with the sandboxes the orchestrator creates. `enable_icc: false`
+  # stops sandboxes reaching each other, so the orchestrator is the only thing
+  # that can talk to one.
+  sandboxes:
+    name: sagittra-sandboxes
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16

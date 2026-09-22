@@ -2,9 +2,10 @@
 
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { CODE_MODE_ENABLED } from "@/lib/features";
 import {
   Plus, Trash2, Loader2, X, Search, LogOut, Sun, Moon,
-  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset, Pencil, Presentation, Users,
+  BookOpen, PenLine, MessageSquare, Settings, ChevronDown, Clock, Check, Upload, Sparkles, FileText, PlayCircle, Headset, Pencil, Presentation, Users, Terminal,
 } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
@@ -19,7 +20,7 @@ import { COMMUNITY_PROMPT_KEY } from "@/lib/community";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-type DashMode = "writing" | "research" | "review";
+type DashMode = "writing" | "research" | "review" | "code";
 // What a writing project produces. A deck is still a writing project — same
 // editor, same compile — so this is orthogonal to DashMode.
 type ProjectKind = "paper" | "ppt";
@@ -28,6 +29,7 @@ const MODE_META = {
   writing: { label: "Writing", noun: "project", accent: "var(--accent)", blurb: "LaTeX drafts, preprints, slide decks, and working manuscripts." },
   research: { label: "Research", noun: "collection", accent: "var(--accent-2)", blurb: "Reading lists, literature reviews, and annotated libraries." },
   review: { label: "Review", noun: "venue", accent: "var(--accent-3)", blurb: "Assigned conferences, journals, and rebuttal rounds." },
+  code: { label: "Code", noun: "workspace", accent: "var(--accent-2)", blurb: "Sandboxed repositories an agent can read, run, and edit." },
 } as const;
 
 // Stats are fetched dynamically — see useDashboardStats in the component
@@ -39,6 +41,7 @@ const HERO_TEXT: Record<DashMode, { pre: string; em: string; post: string }> = {
   writing: { pre: "Back to the ", em: "manuscript", post: ", " },
   research: { pre: "What are you ", em: "reading", post: " today?" },
   review: { pre: "Your ", em: "review queue", post: " awaits." },
+  code: { pre: "What are we ", em: "building", post: " today?" },
 };
 
 
@@ -64,6 +67,7 @@ const CREATE_PLACEHOLDER: Record<DashMode, string> = {
   writing: "Title of your paper\u2026",
   research: "Name your collection\u2026",
   review: "Venue or assignment\u2026",
+  code: "Name your workspace\u2026",
 };
 
 // Writing mode's placeholder depends on which kind the user picked from the
@@ -564,7 +568,8 @@ export default function DashboardPage() {
       await createProject(
         name,
         undefined,
-        activeMode === "research" ? "research" : "writing",
+        activeMode === "research" ? "research"
+          : activeMode === "code" ? "code" : "writing",
         activeMode === "writing" ? newKind : undefined,
       );
       setNewName(""); setCreating(false);
@@ -638,10 +643,13 @@ export default function DashboardPage() {
 
   // Writing shows writing projects, Research shows research collections, Review shows review projects + writing projects
   const researchProjects = projects.filter(p => p.source === "research");
+  const codeProjects = projects.filter(p => p.source === "code");
   const rawList = activeMode === "writing"
     ? projects.filter(p => !p.source || p.source === "writing")
     : activeMode === "research"
     ? researchProjects
+    : activeMode === "code"
+    ? codeProjects
     : [];
   const visible = rawList.filter(p => p.name.toLowerCase().includes(filter.toLowerCase()));
   const visibleReviewProjects = reviewProjects.filter((rp: ReviewProject) =>
@@ -656,6 +664,7 @@ export default function DashboardPage() {
     writing: projects.length,
     research: researchProjects.length,
     review: reviewProjects.length + projects.length,
+    code: codeProjects.length,
   };
 
   const userName = user?.name || user?.email?.split("@")[0] || "you";
@@ -665,6 +674,8 @@ export default function DashboardPage() {
     { id: "research", Icon: BookOpen },
     { id: "writing", Icon: PenLine },
     { id: "review", Icon: MessageSquare },
+    // Only where the backend can actually serve it — see CODE_MODE_ENABLED.
+    ...(CODE_MODE_ENABLED ? [{ id: "code" as const, Icon: Terminal }] : []),
   ];
 
   return (
@@ -1179,6 +1190,55 @@ export default function DashboardPage() {
           )}
 
           {/* Research projects */}
+          {/* Code: sandboxed workspaces. Opens /code/<id>, NOT the LaTeX editor —
+              a code project has no .tex and no compile; it has a container. */}
+          {!writingLoading && activeMode === "code" && (() => {
+            if (visible.length === 0) return (
+              <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>
+                <div style={{
+                  width: 56, height: 56, borderRadius: "var(--r-lg)", margin: "0 auto 16px",
+                  background: "conic-gradient(from 210deg, var(--accent-2), var(--accent), var(--accent-3), var(--accent-2))",
+                  display: "grid", placeItems: "center", fontSize: 26, fontFamily: "var(--font-mono, monospace)", color: "white",
+                }}>{"</>"}</div>
+                <p style={{ fontSize: 16, fontWeight: 600, color: "var(--ink)", marginBottom: 6 }}>No workspaces yet</p>
+                <p style={{ fontSize: 13, color: "var(--ink-3)" }}>
+                  Create one to get a sandboxed environment you can build in by describing what you want.
+                </p>
+              </div>
+            );
+            return (
+              <div style={{ display: "grid", gridTemplateColumns: view === "grid" ? "repeat(auto-fill, minmax(240px, 1fr))" : "1fr", gap: 12 }}>
+                {visible.map((p) => (
+                  <div
+                    key={p.id}
+                    className="card"
+                    onClick={() => router.push(`/code/${p.id}`)}
+                    style={{ padding: 16, cursor: "pointer", transition: "box-shadow .15s", position: "relative" }}
+                    onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "var(--shadow-2)")}
+                    onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "")}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                      <Terminal size={15} style={{ color: "var(--accent-2)", flexShrink: 0 }} />
+                      <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {p.name}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--ink-3)" }}>{lastActive(p.updated_at)}</div>
+                    <button
+                      className="btn ghost sm"
+                      title="Delete workspace"
+                      onClick={(e) => { e.stopPropagation(); handleDelete(p.id, p.name); }}
+                      disabled={deletingId === p.id}
+                      style={{ position: "absolute", top: 10, right: 10, padding: "2px 6px" }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+
           {!writingLoading && activeMode === "research" && (() => {
             if (visible.length === 0) return (
               <div className="card" style={{ textAlign: "center", padding: "60px 24px" }}>

@@ -50,6 +50,36 @@ class Settings(BaseSettings):
     # path remains the rollback until SSE is verified. Set CHAT_SSE=true in .env to enable.
     chat_sse: bool = False
 
+    # ── Code mode ────────────────────────────────────────────────────────────
+    # Off by default: code mode needs an orchestrator host with Docker access,
+    # which not every environment has. With this false the /api/code routes
+    # return 404 and nothing else in the app changes.
+    code_mode: bool = False
+    # The sandbox orchestrator (see orchestrator/). Private address only — this
+    # service creates containers, so it must never be routable from outside.
+    orchestrator_url: str = "http://localhost:8900"
+    orchestrator_token: str = ""
+    orchestrator_timeout_seconds: int = 180
+    # How long a sandbox's LLM-gateway token stays valid. Short, because it
+    # lives inside an untrusted container; the orchestrator rewrites the
+    # sandbox config with a fresh one on every cold start.
+    sandbox_gateway_token_ttl_seconds: int = 21600  # 6h
+    # Default model for code-mode agents. The "sagittra/" prefix names the
+    # provider the orchestrator injects into the sandbox config; the rest is
+    # the OpenRouter slug the gateway forwards.
+    code_model: str = "sagittra/xiaomi/mimo-v2.5"
+    # Models a sandbox is allowed to request through the gateway. A sandbox is
+    # untrusted, so it does not get to pick an arbitrary (expensive) model.
+    # Every entry must exist in usage_tracker.MODEL_PRICING or its calls bill
+    # as zero.
+    code_allowed_models: list[str] = [
+        "xiaomi/mimo-v2.5",
+        "anthropic/claude-sonnet-5",
+        "deepseek/deepseek-v4-flash-0731",
+        "google/gemini-3-flash-preview",
+        "moonshotai/kimi-k2.6",
+    ]
+
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")
     docker_latex_image: str = "texlive/texlive:latest"
@@ -177,6 +207,21 @@ class Settings(BaseSettings):
     # model refines the (possibly vague) request and decides the answer's structure
     # (outline / grouping / comparison table), injected as an ADVISORY block on top
     # of the static prompts. Opt-in so it can be A/B'd; off = today's behavior.
+    # Auto corpus routing. Classifies each turn as none/collection/web/inside and
+    # BINDS the toolset to that answer, so a turn needing no literature has no
+    # search tool to reach for. Measured cause: 5 of 9 no-corpus queries in the
+    # evaluation battery reached live web search, one of them "thanks, that's
+    # helpful". Off → the user's explicit min/medium/max tier decides, as before.
+    research_auto_corpus: bool = True
+    research_router_model: str = "deepseek/deepseek-v4-flash-0731"  # one cheap JSON call
+    research_router_max_tokens: int = 200
+
+    # Wall-clock ceiling for one research turn. The ReAct step limit does not
+    # bound TIME when every step is a web search: the battery produced a 655s
+    # run, a 57-minute hang, and a 420s timeout that never answered. At this
+    # point the loop is told to stop searching and write up what it has.
+    research_turn_budget_s: float = 240.0
+
     research_planner_enabled: bool = False
     # Fallback model for planner JSON when the caller doesn't thread one in. At runtime
     # the research agent passes the UI-selected model, so this is the default used by

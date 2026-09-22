@@ -61,7 +61,9 @@ export interface Project {
   id: string;
   name: string;
   description: string | null;
-  source?: "writing" | "review" | "research";
+  // "code" projects open a sandboxed workspace (/code/<id>) rather than the
+  // LaTeX editor — see app/code and orchestrator/README.md.
+  source?: "writing" | "review" | "research" | "code";
   // What a writing project produces. Absent on projects created before the
   // ppt feature shipped — treat undefined as "paper".
   kind?: "paper" | "ppt";
@@ -331,7 +333,7 @@ export interface AgentResponse {
 
 // ─── Review Mode ───────────────────────────────────────────────────────────────
 
-export type AppMode = "writing" | "review" | "research";
+export type AppMode = "writing" | "review" | "research" | "code";
 
 export interface ResearchPaperData {
   id: string;

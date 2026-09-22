@@ -1,0 +1,148 @@
+/*
+ * Code mode's palette, scoped to .code-root.
+ *
+ * Deliberately its own token set rather than the app's. Code mode is an IDE:
+ * it wants dense, low-chroma, editor-grade surfaces, and its defaults are dark
+ * where the rest of the app defaults to light. Reusing the app's tokens would
+ * mean fighting them on every surface — and the names collide anyway (the
+ * app's `--bg`/`--ink` mean different things).
+ *
+ * It still honours the user's theme choice: the app writes `data-theme` on
+ * <html>, so the light variant keys off the themes that are actually light.
+ * Everything is `--c-` prefixed so nothing here can leak into or be shadowed
+ * by the app's own variables.
+ */
+
+/* Dark: VS Code "Dark Modern" territory — near-black chrome, slightly lifted
+   editor surface — rather than the grey-on-grey of classic Dark+. */
+.code-root {
+  --c-bg: #181818;
+  --c-panel: #131313;
+  --c-elev: #1e1e1e;
+  --c-elev-2: #2a2a2a;
+  --c-line: #242424;
+  --c-line-2: #3a3a3a;
+  --c-ink: #d6d6d6;
+  --c-dim: #9da1a6;
+  --c-faint: #6b7075;
+  --c-acc: #4a9eda;
+  --c-acc-dim: #16334d;
+  --c-amber: #dcdcaa;
+  --c-red: #d16969;
+  --c-blue: #9cdcfe;
+  --c-violet: #c586c0;
+  --c-green: #6a9955;
+  --c-orange: #ce9178;
+  --c-folder: #90a4ae;
+  --c-add: #142b1d;
+  --c-del: #331f1f;
+  --c-add-ink: #6a9955;
+  --c-del-ink: #d16969;
+
+  --c-sans: var(--font-plex-sans), "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --c-mono: var(--font-plex-mono), "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  font-family: var(--c-sans);
+  background: var(--c-bg);
+  color: var(--c-ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* The app's light-ish themes. `light` is written as an empty attribute value,
+   and the attribute is absent entirely before hydration. */
+html:not([data-theme]) .code-root,
+[data-theme=""] .code-root,
+[data-theme="parchment"] .code-root,
+[data-theme="slate"] .code-root,
+[data-theme="paper"] .code-root {
+  --c-bg: #ffffff;
+  --c-panel: #f3f3f3;
+  --c-elev: #ececec;
+  --c-elev-2: #e0e0e0;
+  --c-line: #e0e0e0;
+  --c-line-2: #cecece;
+  --c-ink: #1f1f1f;
+  --c-dim: #55595e;
+  --c-faint: #767676;
+  --c-acc: #0066b8;
+  --c-acc-dim: #cfe3f5;
+  --c-amber: #8a6b0a;
+  --c-red: #a1260d;
+  --c-blue: #0451a5;
+  --c-violet: #af00db;
+  --c-green: #098658;
+  --c-orange: #a31515;
+  --c-folder: #6d7d8a;
+  --c-add: #e2f3e8;
+  --c-del: #f8e3e0;
+  --c-add-ink: #098658;
+  --c-del-ink: #a1260d;
+}
+
+/* ── primitives ──────────────────────────────────────────────────────────── */
+.code-root .c-mono {
+  font-family: var(--c-mono);
+  font-variant-ligatures: none;
+}
+
+/* Scrollbars sized for dense panels; the OS default is too heavy here. */
+.code-root ::-webkit-scrollbar { width: 10px; height: 10px; }
+.code-root ::-webkit-scrollbar-track { background: transparent; }
+.code-root ::-webkit-scrollbar-thumb {
+  background: var(--c-line-2);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 6px;
+}
+.code-root ::-webkit-scrollbar-thumb:hover { background-clip: padding-box; }
+.code-root ::-webkit-scrollbar-corner { background: transparent; }
+
+/* ── animations from the mockup ──────────────────────────────────────────── */
+@keyframes c-pulse { 0%, 100% { opacity: 1 } 50% { opacity: .25 } }
+@keyframes c-blink { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
+
+.code-root .c-pulse { animation: c-pulse 1.4s ease-in-out infinite; }
+.code-root .c-blink { animation: c-blink 1s step-end infinite; }
+
+/* ── meters ──────────────────────────────────────────────────────────────── */
+.code-root .c-meter {
+  height: 3px;
+  background: var(--c-line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.code-root .c-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--c-acc);
+  transition: width .6s cubic-bezier(.4, 0, .2, 1);
+}
+
+/* ── explorer tree ───────────────────────────────────────────────────────── */
+.code-root .c-tree-row {
+  height: 24px;
+  padding-left: 8px;
+  border-radius: 4px;
+}
+.code-root .c-tree-row:hover { background: var(--c-elev); }
+
+/* Indent guides: one per depth level, drawn so the lines run continuously
+   through consecutive rows, as an IDE tree does. */
+.code-root .c-guide {
+  width: 12px;
+  flex: none;
+  align-self: stretch;
+  border-left: 1px solid var(--c-line-2);
+  margin-left: 6px;
+  opacity: 0.6;
+}
+
+/* ── pane resizers ───────────────────────────────────────────────────────── */
+.code-root .c-resizer:hover .c-resizer-line {
+  background: color-mix(in srgb, var(--c-acc) 45%, transparent);
+}
+
+/* ── xterm fits the panel rather than the other way round ────────────────── */
+.code-root .xterm .xterm-viewport { background-color: transparent !important; }
