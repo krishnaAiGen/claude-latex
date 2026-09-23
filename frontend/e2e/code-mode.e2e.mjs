@@ -116,7 +116,7 @@ const meterVisible = await page.getByText("Sandbox", { exact: true }).first()
 check("sandbox meters render", meterVisible);
 const cpuVisible = await page.getByText("CPU").first().isVisible().catch(() => false);
 check("cpu meter renders", cpuVisible);
-const modelVisible = await page.getByText(/deepseek|claude|gemini|kimi/i).first().isVisible().catch(() => false);
+const modelVisible = await page.getByText(/glm|deepseek|claude|gemini|kimi|mimo/i).first().isVisible().catch(() => false);
 check("model picker shows a real model", modelVisible);
 
 console.log("\n== terminal attaches ==");

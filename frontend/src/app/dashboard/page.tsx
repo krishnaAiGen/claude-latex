@@ -10,6 +10,7 @@ import {
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { createProject, deleteProject, updateProject, uploadForReview, fetchUsage, fetchDashboardStats } from "@/lib/api";
+import { startSandbox } from "@/lib/codeApi";
 import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
 import Tour from "@/components/tour/Tour";
@@ -552,6 +553,19 @@ export default function DashboardPage() {
   const [pickerProjectId, setPickerProjectId] = useState<string>("");
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Pre-warm code sandboxes on hover intent: the container starts booting
+  // while the user is still deciding/navigating, so /code/<id> opens against
+  // a warm sandbox instead of paying the cold start behind a spinner. The
+  // start endpoint is idempotent; the dwell timer keeps a scroll across the
+  // grid from starting containers; once per project per page load.
+  const prewarmedSandboxes = useRef<Set<string>>(new Set());
+  const prewarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prewarmSandbox = useCallback((id: string) => {
+    if (prewarmedSandboxes.current.has(id)) return;
+    prewarmedSandboxes.current.add(id);
+    startSandbox(id).catch(() => prewarmedSandboxes.current.delete(id));
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -1212,10 +1226,17 @@ export default function DashboardPage() {
                   <div
                     key={p.id}
                     className="card"
-                    onClick={() => router.push(`/code/${p.id}`)}
+                    onClick={() => { prewarmSandbox(p.id); router.push(`/code/${p.id}`); }}
                     style={{ padding: 16, cursor: "pointer", transition: "box-shadow .15s", position: "relative" }}
-                    onMouseEnter={(e) => (e.currentTarget.style.boxShadow = "var(--shadow-2)")}
-                    onMouseLeave={(e) => (e.currentTarget.style.boxShadow = "")}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.boxShadow = "var(--shadow-2)";
+                      if (prewarmTimer.current) clearTimeout(prewarmTimer.current);
+                      prewarmTimer.current = setTimeout(() => prewarmSandbox(p.id), 150);
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.boxShadow = "";
+                      if (prewarmTimer.current) { clearTimeout(prewarmTimer.current); prewarmTimer.current = null; }
+                    }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
                       <Terminal size={15} style={{ color: "var(--accent-2)", flexShrink: 0 }} />

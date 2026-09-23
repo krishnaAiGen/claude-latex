@@ -109,19 +109,62 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
   const agent = useCodeAgent(projectId, ready);
 
   // ── boot ────────────────────────────────────────────────────────────────
+  // Start, then poll. The start POST is not trusted to be the answer: it can
+  // time out at a proxy while the sandbox keeps booting server-side, so the
+  // status poll — cheap and idempotent — is the source of truth. A warm
+  // sandbox exits the loop on the first poll.
   useEffect(() => {
     let cancelled = false;
     setBooting(true);
     setBootError(null);
     (async () => {
+      const POLL_MS = 2000;
+      const DEADLINE_MS = 90_000;
       try {
         const existing = await getSandbox(projectId);
-        const state = existing.status === "ready" ? existing : await startSandbox(projectId);
-        if (!cancelled) setSandbox(state);
+        if (existing.status === "ready") {
+          if (!cancelled) { setSandbox(existing); setBooting(false); }
+          return;
+        }
+      } catch {
+        /* status probe failed — the start call below is the real attempt */
+      }
+
+      let startError: string | null = null;
+      try {
+        const state = await startSandbox(projectId);
+        if (state.status === "ready") {
+          if (!cancelled) { setSandbox(state); setBooting(false); }
+          return;
+        }
       } catch (err) {
-        if (!cancelled) setBootError((err as Error).message);
-      } finally {
-        if (!cancelled) setBooting(false);
+        // Keep it: if polling also never sees the sandbox come up, this is
+        // the most informative message we have.
+        startError = (err as Error).message;
+      }
+
+      const deadline = Date.now() + DEADLINE_MS;
+      while (!cancelled && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, POLL_MS));
+        if (cancelled) return;
+        try {
+          const state = await getSandbox(projectId);
+          if (state.status === "ready") {
+            setSandbox(state); setBooting(false);
+            return;
+          }
+          if (state.status === "error") {
+            setBootError(state.error || startError || "Sandbox failed to start");
+            setBooting(false);
+            return;
+          }
+        } catch {
+          /* transient poll failure — keep polling until the deadline */
+        }
+      }
+      if (!cancelled) {
+        setBootError(startError || "Sandbox did not become ready in 90s — try again");
+        setBooting(false);
       }
     })();
     return () => { cancelled = true; };
