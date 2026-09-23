@@ -72,7 +72,16 @@ def require_project_role(min_role: str):
     ) -> str:
         from app.services.collaboration import require_role
         try:
-            return await require_role(db, project_id, user["id"], min_role)
+            role = await require_role(db, project_id, user["id"], min_role)
+            # End the transaction opened by that read. FastAPI keeps this
+            # dependency's session open for the WHOLE request — on a streaming
+            # route (chat/stream) that is minutes — and an open transaction
+            # left idling gets killed by Postgres' idle-in-transaction timeout,
+            # 500ing the request. Rollback returns the pooled connection to an
+            # idle-outside-transaction state; the route's own queries open
+            # fresh transactions as needed.
+            await db.rollback()
+            return role
         except PermissionError as e:
             sentry_sdk.capture_exception(e)
             print(f"[middleware.auth] PermissionError on project {project_id} for user {user.get('id')}: {e!r}")
