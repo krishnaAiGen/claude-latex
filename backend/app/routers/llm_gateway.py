@@ -132,6 +132,10 @@ async def chat_completions(request: Request, authorization: str = Header(default
         usage = payload.get("usage") or {}
         await _record(user_id, project_id, billed_user_id, model,
                       usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+        # Release the worst-case hold now that the real usage row is written.
+        # Without this the pending reservation leaks and the stale-sweeper later
+        # PROMOTES it to committed — billing ~50x the real cost of the call.
+        await usage_tracker.void_reservation(reservation_id)
         return payload
 
     async def relay():
@@ -165,6 +169,11 @@ async def chat_completions(request: Request, authorization: str = Header(default
             # or a mid-stream failure — the tokens were spent either way.
             await _record(user_id, project_id, billed_user_id, model,
                           prompt_tokens, completion_tokens)
+            # Then release the reservation hold. Every other LLM consumer
+            # (chat_stream, research, ws, review) voids here; the code-mode
+            # streaming path was the one that did not, so its holds piled up
+            # and falsely exhausted the user's balance.
+            await usage_tracker.void_reservation(reservation_id)
 
     return StreamingResponse(
         relay(),
