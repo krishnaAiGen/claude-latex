@@ -67,12 +67,13 @@ class Settings(BaseSettings):
     # Default model for code-mode agents. The "sagittra/" prefix names the
     # provider the orchestrator injects into the sandbox config; the rest is
     # the OpenRouter slug the gateway forwards.
-    code_model: str = "sagittra/xiaomi/mimo-v2.5"
+    code_model: str = "sagittra/z-ai/glm-5.3-flash"
     # Models a sandbox is allowed to request through the gateway. A sandbox is
     # untrusted, so it does not get to pick an arbitrary (expensive) model.
     # Every entry must exist in usage_tracker.MODEL_PRICING or its calls bill
     # as zero.
     code_allowed_models: list[str] = [
+        "z-ai/glm-5.3-flash",
         "xiaomi/mimo-v2.5",
         "anthropic/claude-sonnet-5",
         "deepseek/deepseek-v4-flash-0731",

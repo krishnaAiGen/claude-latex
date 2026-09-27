@@ -29,6 +29,10 @@ services:
       # gVisor. Install it on the host and register the runtime, then set this
       # to runsc — it swaps the syscall boundary for a much narrower one.
       - SANDBOX_RUNTIME=${SANDBOX_RUNTIME:-}
+      # 2h instead of the 30min default: a stopped sandbox costs only disk,
+      # but every reap turns the user's next visit into a cold start. RAM is
+      # protected by the MAX_RUNNING ceiling + LRU eviction, not the reaper.
+      - IDLE_TIMEOUT_SECONDS=${IDLE_TIMEOUT_SECONDS:-7200}
     volumes:
       # The one privileged mount in the system, and the reason this host is
       # dedicated. Read-only is NOT possible: creating containers is a write.

@@ -112,6 +112,13 @@ async def _project_or_404(db: AsyncSession, project_id: str) -> Project:
         raise HTTPException(status_code=404, detail="Project not found")
     if project.source != "code":
         raise HTTPException(status_code=400, detail="Not a code project")
+    # End the read transaction now: almost every caller's next await is an
+    # orchestrator call that can run for seconds-to-minutes (cold sandbox
+    # start, exec). Holding the transaction across that await pins a pooled
+    # connection idle-in-transaction until RDS kills it. Sessions here are
+    # expire_on_commit=False, so the returned object stays fully usable and
+    # any later statement simply opens a fresh transaction.
+    await db.commit()
     return project
 
 
@@ -663,6 +670,9 @@ async def _get_or_create_session(db: AsyncSession, project: Project, model: str 
     row = (await db.execute(
         select(CodeSession).where(CodeSession.project_id == project.id)
     )).scalar_one_or_none()
+    # Same idle-in-transaction discipline as _project_or_404: the calls below
+    # go to the sandbox and can stall; don't sit in a transaction meanwhile.
+    await db.commit()
 
     if row:
         # Confirm the session still exists in the sandbox. A reaped-and-restarted

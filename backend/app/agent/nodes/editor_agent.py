@@ -170,7 +170,12 @@ Tools:
 - create_diagram(spec, path, kind, caption, data_path) — draw a diagram as TikZ, or a chart with kind='chart' + data_path (a .csv/.tsv/.dat in the project it plots by reading). Vector, editable, compile-checked before it is applied. Never plot numbers that are not in a project file.
 - todo_write(todos) — REQUIRED when the request has THREE OR MORE distinct pieces of work: call it before your first edit and update it as each lands. The user cannot see your reasoning, so this is the only way they know what you are doing and what is left. Resend the whole list each time; exactly one item in_progress.
 - remember_constraint(constraints) — record STANDING rules the user just set (page limit, venue, style, always/never). Survives the conversation. Pass a LIST with one entry per rule — "under 6 pages and IEEE style" is a list of two. Not for one-off instructions.
+- get_papers(ids) — read papers from the user's collection: full metadata, abstract, and a ready-made BibTeX entry. Pass ["all"] for the whole collection.
+- collection_bibtex() — BibTeX for EVERY paper in the collection, for building references.bib.
+- deep_read(task, ids) — read INSIDE the collection's papers: real method, results and numbers, not just abstracts.
+- paper_search — search Semantic Scholar for REAL papers (300M+, abstracts inline).
 - generate_figure(prompt, path, caption) — render an illustration (only when it is bound this turn; see the image-generation rules below if so).
+Which LITERATURE tools are bound depends on this turn's corpus and depth — the citation note below the instruction says which, and it is authoritative. Only the tools it lists exist for you; if one you want isn't bound, say so instead of calling it.
 
 How to work (AUTONOMOUS — batch everything):
 1. "As few calls as possible" applies to EDITS, not to todo_write. It is the ONE exception, and it matters more here than in manual mode: nothing pauses for the user, so they see no approval cards and have no other window into what you are doing. If the request has three or more distinct pieces of work, call todo_write before your first edit and update it as each lands. Do not batch that away.
@@ -183,7 +188,7 @@ How to work (AUTONOMOUS — batch everything):
    - Prefer the smallest edit that does the job. You cannot undo, and neither can the user without losing the whole turn.
    - If you are unsure whether a change is wanted, DO NOT guess and apply it. Say what you would change and why you stopped.
 6. Unified-diff format: 3+ unchanged context lines around each change, no line numbers in @@, preserve LaTeX exactly (math, braces, backslashes). Reads come back numbered `  12: content` — that prefix is display only, strip it before putting the line in a diff.
-7. Citations: cite ONLY the papers listed below (they were already searched for you). Put \\cite{bibkey} in the .tex using the EXACT bibkey given, and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent papers or details beyond the abstract provided.
+7. Citations: work from the corpus below first — a pre-gather already ran, so those papers cost you nothing and their abstracts are inline. Reach for a literature tool only for a genuine gap it does not cover, and batch those calls like any other read. Put \\cite{bibkey} in the .tex using the EXACT bibkey given (papers you fetch yourself come with their own key), and put the matching BibTeX entry (same key) into references.bib via create_file (add \\bibliographystyle{plain} + \\bibliography{references} before \\end{document} if missing). NEVER invent a paper, and never write a detail you did not read — an abstract does not contain the method, the datasets or the numbers. Nobody reviews this turn before it lands, so a fabricated citation ships.
 8. VERIFY BEFORE YOU FINISH — this is not optional here, because no human will catch what you miss. An applied edit's result may carry a diagnostic block listing citation/reference problems; that is the document's real state. Fix it, then confirm with check_references() and, if you changed anything substantive, compile_check(). If you touched anything visual — a figure, a table, layout, a page limit — follow the compile with read_pdf(): building is not the same as looking right, and here nobody else is going to look.
    The document IS compiled automatically after your turn ends, whatever you do. That is a backstop, not a substitute: finding a broken \\cite yourself costs one tool call, while finding it after the turn costs the user a whole repair pass — and you get exactly one of those before they are handed a document that does not build.
 9. WHEN A FIX DOES NOT TAKE. Attempt the same problem at most TWICE, then stop and report it: what is still wrong, what you tried, why you think it failed. Nothing here is reviewed before it lands, so a third speculative edit is applied damage, and a summary claiming success over a defect the user will see in the PDF is worse than never having attempted the fix. If your edit is in the file but not in the PDF, try compile_check(clean=true) ONCE before concluding anything — that is a stale build, not a failed edit.
@@ -202,14 +207,35 @@ Two decisions:
 Respond with ONLY a JSON object, no prose:
 {"selected_ids": ["C1", "C4"], "needs_search": true|false, "queries": ["query 1", "query 2"]}"""
 
-_AUTONOMOUS_NOTE = (
-    "AUTONOMOUS mode: the papers below were already found for you — cite ONLY these, using "
-    "the given bibkey. Do NOT search. Make all edits in as few edit_file/create_file calls "
-    "as possible (one batched diff per file).\n\n" + _ANTIHALLUCINATION
+# Batching + no-human-in-the-loop. Says nothing about the citation corpus: that
+# half comes from _resolve_citation_context, the same resolver manual mode uses,
+# so the two modes cannot drift on which tier binds which tool.
+_AUTONOMOUS_BASE_NOTE = (
+    "AUTONOMOUS mode: nothing pauses for the user. Make all edits in as few "
+    "edit_file/create_file/apply_patch calls as possible (one batched diff per file)."
+)
+# Bridges the pre-gather to the bound tools. Without this the model sees a corpus
+# AND a paper_search binding and has no rule for when to prefer which.
+_AUTONOMOUS_PREGATHER_NOTE = (
+    "A literature pre-gather already ran for this request and its results are below with "
+    "abstracts — they cost you nothing, so read them BEFORE reaching for a tool. Search or "
+    "deep-read only for what they genuinely do not cover; do not re-search a topic that is "
+    "already sitting in front of you, and do not spend the turn widening the corpus when you "
+    "have enough to write."
 )
 _AUTONOMOUS_NOTE_NOSEARCH = (
     "AUTONOMOUS mode: no literature search needed for this request. Make all edits in as few "
     "edit_file/create_file calls as possible (one batched diff per file)."
+)
+# The closed-corpus note tells the model to ask before widening. Nothing pauses in
+# autonomous, so re-point that instruction at the one channel that does reach the
+# user: the end-of-turn summary.
+_AUTONOMOUS_CLOSED_CORPUS_NOTE = (
+    "You cannot ask the user anything mid-turn here — there is no pause. So where the "
+    "closed corpus above cannot support the request: write what it DOES support, leave the "
+    "rest undone, and name the gap in your closing summary (\"the collection has nothing on "
+    "X; widen it or add papers and re-run\"). Do not widen the corpus on your own initiative, "
+    "and do not write the missing part from memory."
 )
 
 _PLAN_MODE_SYSTEM = """You are in PLAN MODE. You are an expert LaTeX editing agent, but this turn you may NOT change anything — no edit tool is bound to you, and there is no way to write to the project.
@@ -305,15 +331,26 @@ def _is_beamer(skeleton: str) -> bool:
     return first.lower().startswith("document class:") and "beamer" in first.lower()
 
 
-def _format_corpus(papers: list[dict]) -> str:
+def _format_corpus(papers: list[dict], closed: bool = True) -> str:
     """Render the SELECTED papers into the corpus_block that _build_human_message injects.
     Each paper carries a ready-made BibTeX entry the model should copy verbatim. (_bibkey /
-    _format_bibtex live in tool_agent so manual `get_papers` and this share one impl.)"""
+    _format_bibtex live in tool_agent so manual `get_papers` and this share one impl.)
+
+    `closed` says whether this corpus is the ONLY admissible one. It is False in
+    autonomous mode, where the pre-gather is a head start and the literature tools
+    are bound alongside it — claiming "cite ONLY these" there would talk the model
+    out of tools it actually has.
+    """
     if not papers:
         return ""
     lines = [
         "Papers found for this task (cite ONLY these; use the exact bibkey for \\cite, and copy "
-        "the provided `bibtex:` entry VERBATIM into references.bib):",
+        "the provided `bibtex:` entry VERBATIM into references.bib):"
+        if closed else
+        "Papers already fetched for this task, abstracts included — start here, and use the exact "
+        "bibkey for \\cite with the provided `bibtex:` entry copied VERBATIM into references.bib. "
+        "This is a head start, NOT a closed corpus: the literature tools below are bound, so "
+        "search or read further for anything these do not cover:",
     ]
     used: set[str] = set()
     for p in papers:
@@ -742,6 +779,65 @@ def _build_human_message(
     return "\n\n".join(parts)
 
 
+async def _resolve_citation_context(
+    state: AgentState, project_id: str | None, deep: bool
+) -> tuple[str, list, str]:
+    """Bind this turn's literature tools + corpus context. Returns (corpus_block,
+    cite_tools, mode_note).
+
+    Citation-corpus precedence: closed /research collection > project Paper Index >
+    web. The collection is shown as a cheap title+ID CATALOG; the model picks IDs
+    and calls get_papers to read abstracts (stage-1 select → stage-2 fetch),
+    instead of dumping all abstracts.
+
+    Shared by manual and autonomous. It used to be inline in the manual branch
+    while autonomous bound nothing and relied entirely on its up-front pre-gather —
+    which meant autonomous could not follow up on a gap, could not read inside a
+    PDF, and could not use a /research collection the user had explicitly scoped
+    the turn to. One resolver means a tier cannot gain a tool in manual and quietly
+    miss it in autonomous.
+
+    Replay-safe in both modes, which is what made this extraction possible: the two
+    tools that cost something — paper_search (network) and deep_read (per-turn
+    passage budget) — are memoized for the turn in `turn_cache`, so the loop
+    replaying after an Accept returns identical bytes and charges nothing. The
+    remaining three are pure functions of `_active_collection_ctx`.
+    """
+    _CATALOG_HINT = "COLLECTION CATALOG (title + ID — pick relevant IDs and call get_papers([ids]) to read abstracts):"
+    refs = state.get("collection_refs") or []
+    corpus_block = ""
+    if refs:
+        block, pool = _ta._build_references_block(refs)
+        corpus_block = block
+        if pool:
+            corpus_block += f"\n\n{_CATALOG_HINT}\n{_ta._format_catalog(pool)}"
+        corpus_block += "\n\n---"
+        _ta._active_collection_ctx.set(pool)
+        _ta._collection_widen_allowed.set(False)
+        # deep_read rides with the collection tools, but only at Max depth:
+        # reading inside a PDF costs a first-touch index plus embedding and
+        # rerank on every call, so it is chosen (see `deep`), not implied
+        # by the presence of a collection. Mirrors research mode's tiers.
+        cite_tools = [_ta.get_papers, _ta.collection_bibtex]
+        if deep:
+            cite_tools.append(_ta.deep_read)
+        return corpus_block, cite_tools, _COLLECTION_NOTE
+
+    index_pool = await _ta._load_project_index(project_id) if project_id else []
+    if index_pool:
+        _ta._active_collection_ctx.set(index_pool)
+        _ta._collection_widen_allowed.set(True)
+        corpus_block = f"{_CATALOG_HINT}\n{_ta._format_catalog(index_pool)}\n\n---"
+        cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.paper_search]
+        if deep:
+            cite_tools.insert(2, _ta.deep_read)
+        return corpus_block, cite_tools, _INDEX_FIRST_NOTE
+
+    _ta._active_collection_ctx.set([])
+    _ta._collection_widen_allowed.set(False)
+    return "", [_ta.paper_search], _WEB_NOTE
+
+
 async def editor_agent(state: AgentState) -> dict:
     owner_id = state["user_id"]
     project_id = state["project_id"]
@@ -788,18 +884,36 @@ async def editor_agent(state: AgentState) -> dict:
     if autonomous:
         # Papers were already gathered ONCE by the `autonomous_gather` node and checkpointed
         # into state['search_papers'] — read them here (deterministic across Accept resumes).
-        # No search tools are exposed; the loop goes straight to BATCHED edits through the same
-        # edit_file → interrupt → Accept delivery.
+        # The pre-gather is a HEAD START, not the whole corpus: the same literature tools
+        # manual mode gets are bound alongside it, so the loop can close a gap the up-front
+        # plan missed instead of writing around it or filling it from memory. Delivery is
+        # unchanged (edit_file → interrupt → Accept).
         # At min the graph routes past `autonomous_gather` entirely (that node's
         # whole job is searching), so there are no papers and the note says so.
         papers = [] if minimal else (state.get("search_papers") or [])
-        corpus_block = _format_corpus(papers)
         if minimal:
+            # Min is tool-less by binding, autonomous or not — see _MIN_NOTE.
+            corpus_block = ""
             mode_note = f"{_AUTONOMOUS_NOTE_NOSEARCH}\n\n{_MIN_NOTE}"
+            _ta._active_collection_ctx.set([])
+            _ta._collection_widen_allowed.set(False)
         else:
-            mode_note = _AUTONOMOUS_NOTE if papers else _AUTONOMOUS_NOTE_NOSEARCH
-        _ta._active_collection_ctx.set([])
-        _ta._collection_widen_allowed.set(False)
+            corpus_block, cite_tools, cite_note = await _resolve_citation_context(
+                state, project_id, deep
+            )
+            gathered = _format_corpus(papers, closed=False)
+            corpus_block = "\n\n".join(b for b in (gathered, corpus_block) if b)
+            mode_note = "\n\n".join(
+                n for n in (
+                    _AUTONOMOUS_BASE_NOTE,
+                    _AUTONOMOUS_PREGATHER_NOTE if papers else "",
+                    cite_note,
+                    # _COLLECTION_NOTE ends with "ask whether to widen to the web".
+                    # There is nobody to ask here, and an unanswerable instruction is
+                    # how a loop ends up either stalling or filling the gap itself.
+                    _AUTONOMOUS_CLOSED_CORPUS_NOTE if cite_note is _COLLECTION_NOTE else "",
+                ) if n
+            )
         system_base = AUTONOMOUS_SYSTEM
     elif minimal:
         # MIN: chat + editing. No catalog is built (it is the expensive part of the
@@ -812,43 +926,9 @@ async def editor_agent(state: AgentState) -> dict:
         _ta._collection_widen_allowed.set(False)
         system_base = EDITOR_SYSTEM
     else:
-        # ── Citation mode: closed-corpus (/research) > index-first > web. The collection is
-        # shown as a cheap title+ID CATALOG; the model picks IDs and calls get_papers to read
-        # abstracts (stage-1 select → stage-2 fetch), instead of dumping all abstracts. ──
-        _CATALOG_HINT = "COLLECTION CATALOG (title + ID — pick relevant IDs and call get_papers([ids]) to read abstracts):"
-        refs = state.get("collection_refs") or []
-        corpus_block = ""
-        if refs:
-            block, pool = _ta._build_references_block(refs)
-            corpus_block = block
-            if pool:
-                corpus_block += f"\n\n{_CATALOG_HINT}\n{_ta._format_catalog(pool)}"
-            corpus_block += "\n\n---"
-            _ta._active_collection_ctx.set(pool)
-            _ta._collection_widen_allowed.set(False)
-            # deep_read rides with the collection tools, but only at Max depth:
-            # reading inside a PDF costs a first-touch index plus embedding and
-            # rerank on every call, so it is chosen (see `deep` below), not implied
-            # by the presence of a collection. Mirrors research mode's tiers.
-            cite_tools = [_ta.get_papers, _ta.collection_bibtex]
-            if deep:
-                cite_tools.append(_ta.deep_read)
-            mode_note = _COLLECTION_NOTE
-        else:
-            index_pool = await _ta._load_project_index(project_id) if project_id else []
-            if index_pool:
-                _ta._active_collection_ctx.set(index_pool)
-                _ta._collection_widen_allowed.set(True)
-                corpus_block = f"{_CATALOG_HINT}\n{_ta._format_catalog(index_pool)}\n\n---"
-                cite_tools = [_ta.get_papers, _ta.collection_bibtex, _ta.paper_search]
-                if deep:
-                    cite_tools.insert(2, _ta.deep_read)
-                mode_note = _INDEX_FIRST_NOTE
-            else:
-                _ta._active_collection_ctx.set([])
-                _ta._collection_widen_allowed.set(False)
-                cite_tools = [_ta.paper_search]
-                mode_note = _WEB_NOTE
+        corpus_block, cite_tools, mode_note = await _resolve_citation_context(
+            state, project_id, deep
+        )
         system_base = EDITOR_SYSTEM
     _ta._index_project_id_ctx.set(project_id)
 

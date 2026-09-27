@@ -84,23 +84,54 @@ def verify_gateway_token(token: str) -> dict | None:
 
 
 class OrchestratorClient:
+    """Two separate HTTP clients, deliberately.
+
+    Control calls (start/status/stop/exec/proxy) share a bounded pool; SSE
+    event feeds live on their own unbounded client. With a single pooled
+    client, every open chat tab parks 2+ never-ending stream connections in
+    the pool until it saturates (httpx default: 100), after which a plain
+    `GET /sandboxes/{id}` queues behind them for minutes — observed in prod as
+    60s+ "Starting your sandbox…" hangs and IdleInTransactionSessionTimeout
+    500s once RDS killed the request's stalled DB transaction.
+    """
+
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
+        self._stream_client: httpx.AsyncClient | None = None
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 base_url=settings.orchestrator_url.rstrip("/"),
                 headers={"Authorization": f"Bearer {settings.orchestrator_token}"},
-                # read=None so proxied SSE streams are never cut off mid-run.
-                timeout=httpx.Timeout(settings.orchestrator_timeout_seconds, read=None),
+                # pool=10: if the pool is ever exhausted again, fail fast and
+                # visibly instead of silently queueing past the DB's
+                # idle-in-transaction timeout.
+                timeout=httpx.Timeout(
+                    settings.orchestrator_timeout_seconds, connect=10.0, pool=10.0
+                ),
+                limits=httpx.Limits(max_connections=50, max_keepalive_connections=20),
             )
         return self._client
+
+    def _stream_http(self) -> httpx.AsyncClient:
+        if self._stream_client is None:
+            self._stream_client = httpx.AsyncClient(
+                base_url=settings.orchestrator_url.rstrip("/"),
+                headers={"Authorization": f"Bearer {settings.orchestrator_token}"},
+                # read=None so proxied SSE streams are never cut off mid-run.
+                timeout=httpx.Timeout(settings.orchestrator_timeout_seconds, read=None, pool=10.0),
+                limits=httpx.Limits(max_connections=None),
+            )
+        return self._stream_client
 
     async def close(self) -> None:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+        if self._stream_client is not None:
+            await self._stream_client.aclose()
+            self._stream_client = None
 
     async def health(self) -> dict:
         resp = await self._http().get("/health", timeout=10.0)
@@ -130,7 +161,10 @@ class OrchestratorClient:
         return {k: v for k, v in resp.json().items() if k != "sandbox_token"}
 
     async def get_sandbox(self, sandbox_id: str) -> dict | None:
-        resp = await self._http().get(f"/sandboxes/{sandbox_id}")
+        # Status is an in-memory read on the orchestrator; if it takes more
+        # than a few seconds something is wrong and the caller should hear
+        # about it, not hang.
+        resp = await self._http().get(f"/sandboxes/{sandbox_id}", timeout=10.0)
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
@@ -198,22 +232,20 @@ class OrchestratorClient:
         """Stream a sandbox response through, chunk by chunk.
 
         Used for opencode's SSE event feeds — buffering here would collapse the
-        whole point of streaming deltas into the chat UI.
+        whole point of streaming deltas into the chat UI. Runs on the dedicated
+        stream client: these connections stay open for the life of a chat tab
+        and must never occupy the control pool.
         """
-        req = self._http().build_request(
+        async with self._stream_http().stream(
             method,
             f"/sandboxes/{sandbox_id}/proxy/{target}/{path.lstrip('/')}",
             json=json_body, params=params,
-        )
-        resp = await self._http().send(req, stream=True)
-        try:
+        ) as resp:
             if resp.status_code >= 400:
                 await resp.aread()
                 raise SandboxUnavailable(_detail(resp), status=resp.status_code)
             async for chunk in resp.aiter_raw():
                 yield chunk
-        finally:
-            await resp.aclose()
 
 
 def _detail(resp: httpx.Response) -> str:

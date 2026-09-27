@@ -70,6 +70,10 @@ services:
       - MAX_RUNNING_SANDBOXES=${MAX_RUNNING_SANDBOXES:-4}
       - SANDBOX_MEMORY_MB=${SANDBOX_MEMORY_MB:-1536}
       - SANDBOX_CPUS=${SANDBOX_CPUS:-1.0}
+      # 2h instead of the 30min default: a stopped sandbox costs only disk,
+      # but every reap turns the user's next visit into a cold start. RAM is
+      # protected by the MAX_RUNNING ceiling + LRU eviction, not the reaper.
+      - IDLE_TIMEOUT_SECONDS=${IDLE_TIMEOUT_SECONDS:-7200}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
