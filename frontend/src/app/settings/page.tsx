@@ -393,12 +393,15 @@ export default function SettingsPage() {
                     : "Coupon-based credits"}
                 </div>
               </div>
-              {usage?.plan === "free" && (
+              {/* Everyone but unlimited can buy: comped/coupon plus-pro users have
+                  no live subscription and may want to start paying (the billing
+                  page gates per-tier on the live subscription, not the label). */}
+              {usage?.plan !== "unlimited" && (
                 <button
                   className="btn accent sm"
                   onClick={() => router.push("/billing")}
                 >
-                  Upgrade to Pro
+                  {usage?.plan === "free" ? "Upgrade to Pro" : "Manage plan"}
                 </button>
               )}
             </div>
