@@ -329,3 +329,80 @@ class TestWritingMinToolset:
         )
         assert "Some Paper" not in cap["human"]
         assert "Depth: MIN" in cap["system"]
+
+
+class TestAutonomousLiteratureParity:
+    """Autonomous binds the SAME literature tools manual does, at the same tier.
+
+    Autonomous used to bind none of them and rely entirely on the one-shot
+    `autonomous_gather` pre-search, which meant it could not follow up on a gap the
+    up-front plan missed, could not read inside a PDF at Max, and ignored a
+    /research collection the user had explicitly scoped the turn to. Both modes now
+    go through `_resolve_citation_context`, so the tiers cannot drift — that shared
+    resolver is what these tests actually pin.
+
+    Min is the deliberate exception and stays covered above: no literature tool in
+    either mode.
+    """
+
+    _COLLECTION = [{
+        "is_full_collection": True,
+        "project_name": "my-refs",
+        "papers": [
+            {"id": "uuid-1", "title": "Deep Residual Learning", "year": 2016,
+             "authors": "He et al.", "abstract": "Residual nets."},
+        ],
+    }]
+
+    @pytest.mark.parametrize("effort", ["medium", "max"])
+    async def test_same_tools_as_manual_on_the_index_path(self, editor_run, effort):
+        manual = set((await editor_run(effort=effort, edit_mode="manual"))["tools"])
+        auto = set((await editor_run(effort=effort, edit_mode="autonomous"))["tools"])
+        assert manual == auto
+
+    @pytest.mark.parametrize("effort", ["medium", "max"])
+    async def test_same_tools_as_manual_on_the_closed_corpus_path(self, editor_run, effort):
+        kw = {"effort": effort, "collection_refs": self._COLLECTION}
+        manual = set((await editor_run(edit_mode="manual", **kw))["tools"])
+        auto = set((await editor_run(edit_mode="autonomous", **kw))["tools"])
+        assert manual == auto
+
+    async def test_autonomous_medium_binds_search_and_collection(self, editor_run):
+        cap = await editor_run(effort="medium", edit_mode="autonomous")
+        for needed in ("paper_search", "get_papers", "collection_bibtex"):
+            assert needed in cap["tools"], needed
+        assert "deep_read" not in cap["tools"]  # abstracts only at medium
+
+    async def test_autonomous_max_binds_deep_read(self, editor_run):
+        cap = await editor_run(effort="max", edit_mode="autonomous")
+        assert "deep_read" in cap["tools"]
+
+    async def test_closed_corpus_still_withholds_paper_search(self, editor_run):
+        """A /research mention scopes autonomous the same way it scopes manual:
+        the collection is the only admissible corpus, so no web search."""
+        cap = await editor_run(
+            effort="medium", edit_mode="autonomous", collection_refs=self._COLLECTION,
+        )
+        assert "get_papers" in cap["tools"]
+        assert "paper_search" not in cap["tools"]
+        # "ask whether to widen" is unanswerable with nobody watching — the note
+        # has to redirect that to the summary instead.
+        assert "cannot ask the user anything mid-turn" in cap["system"]
+
+    async def test_pregathered_papers_are_not_framed_as_a_closed_corpus(self, editor_run):
+        """The pre-gather is still injected — it is the head start that keeps
+        autonomous cheap — but it must not talk the loop out of its own tools."""
+        cap = await editor_run(
+            effort="medium", edit_mode="autonomous",
+            search_papers=[{"title": "Some Paper", "authors": "X", "year": 2020}],
+        )
+        assert "Some Paper" in cap["human"]
+        assert "cite ONLY these" not in cap["human"]
+        assert "NOT a closed corpus" in cap["human"]
+        assert "read them BEFORE reaching for a tool" in cap["system"]
+
+    async def test_autonomous_reports_the_medium_depth_limit(self, editor_run):
+        """Bound literature tools pull in the shared depth note, which is what
+        stops the loop writing method detail it only ever saw an abstract of."""
+        cap = await editor_run(effort="medium", edit_mode="autonomous")
+        assert "ABSTRACTS ONLY this turn" in cap["system"]
