@@ -2,6 +2,26 @@ services:
   redis:
     image: redis:7-alpine
 
+  # Dev database, replacing the scholarsk-dev RDS instance (~$19/mo). pg18 to
+  # match the RDS engine it was restored from; the pgvector image is stock
+  # Postgres plus the vector extension. Credentials come from ./.env (compose
+  # interpolation) so the backend's existing POSTGRES_* values keep working.
+  # Published on 5433 so laptops and the Playwright e2e runs can reach it.
+  postgres:
+    image: pgvector/pgvector:pg18
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DATABASE}
+    # Small footprint: this box also runs prod, dev, TeX Live and sandboxes.
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50"]
+    ports:
+      - "5433:5432"
+    volumes:
+      # pg18 images keep data under /var/lib/postgresql/<major>/, so mount the parent.
+      - pgdata:/var/lib/postgresql
+
   backend:
     build: ./backend
     ports:
@@ -107,6 +127,9 @@ services:
     build: ./latex-compiler
     image: claude-latex-compiler
     entrypoint: ["echo", "Compiler image built"]
+
+volumes:
+  pgdata:
 
 networks:
   default:
