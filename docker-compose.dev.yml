@@ -44,10 +44,14 @@ services:
       # ORCHESTRATOR_TOKEN is a secret and comes from ./.env — both services
       # read the same file, so one value configures both sides.
       - ORCHESTRATOR_URL=http://orchestrator:8900
+      # The in-stack Postgres, overriding the RDS host in ./.env.
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
     volumes:
       - ./backend/storage:/app/storage
     depends_on:
       - redis
+      - postgres
 
   # Sandbox orchestrator — the only component with Docker access.
   #
@@ -118,10 +122,13 @@ services:
       - DOCKER_LATEX_IMAGE=texlive/texlive:latest
       - REDIS_URL=redis://redis:6379/0
       - APP_URL=https://test.scholarsk.com
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
     volumes:
       - ./backend/storage:/app/storage
     depends_on:
       - redis
+      - postgres
 
   latex-compiler:
     build: ./latex-compiler
