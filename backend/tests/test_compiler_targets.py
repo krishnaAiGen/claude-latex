@@ -242,3 +242,35 @@ class TestRunDirectory:
 
         assert spawned["cwd"] == str(tmp_path)
         assert spawned["env"] is None
+
+
+class TestTimeoutKillsProcessTree:
+    """latexmk spawns pdflatex as a child. Killing only latexmk on timeout left a
+    looping pdflatex orphaned at 100% CPU for 63 days in prod. The timeout must
+    take down the whole process group."""
+
+    async def test_timeout_kills_grandchild(self, monkeypatch, tmp_path):
+        pid_file = tmp_path / "child.pid"
+        fake_latexmk = tmp_path / "latexmk"
+        # Stand-in latexmk: start a never-ending child (the "pdflatex"), record
+        # its pid, then block on it.
+        fake_latexmk.write_text(
+            "#!/bin/sh\n"
+            f"sleep 1000 &\necho $! > '{pid_file}'\nwait\n"
+        )
+        fake_latexmk.chmod(0o755)
+        tex = _write(tmp_path, "main.tex", "\\begin{document}x")
+
+        monkeypatch.setattr(
+            compiler.shutil, "which",
+            lambda name: str(fake_latexmk) if name == "latexmk" else None,
+        )
+        monkeypatch.setattr(compiler.settings, "compile_timeout_seconds", 1)
+
+        returncode, log = await compiler._run_pdflatex(str(tmp_path), tex)
+
+        assert returncode == -1
+        assert log == "Compilation timed out"
+        child_pid = int(pid_file.read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)

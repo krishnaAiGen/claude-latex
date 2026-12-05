@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 from dataclasses import dataclass, field
 
 import sentry_sdk
@@ -293,6 +294,18 @@ def _search_path_env(run_dir: str, project_root: str) -> dict[str, str] | None:
     return env
 
 
+def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+    """SIGKILL proc's whole process group (it was started with
+    start_new_session=True, so its pgid is its pid). Falls back to killing just
+    proc if the group is already gone."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        proc.kill()
+
+
 async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int, str]:
     """Run latexmk (like Overleaf) to compile LaTeX with automatic multi-pass.
 
@@ -327,6 +340,11 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
     # package like `minted`, `gnuplot`, or `epstopdf`, swap to `-shell-restricted`
     # (allowlist of kpathsea-approved binaries only) — never re-enable
     # `-shell-escape` without a sandboxed compile container.
+    #
+    # `start_new_session=True` puts latexmk and every pdflatex/bibtex it spawns
+    # in their own process group so a timeout can kill the whole tree. Killing
+    # only latexmk orphaned a looping pdflatex that pinned prod CPU at 100% for
+    # 63 days (Oct–Dec 2026) and ran up T3 unlimited-credit charges.
     if latexmk_bin:
         proc = await asyncio.create_subprocess_exec(
             latexmk_bin,
@@ -342,6 +360,7 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
             stderr=asyncio.subprocess.PIPE,
             cwd=run_dir,
             env=env,
+            start_new_session=True,
         )
     else:
         pdflatex_bin = shutil.which("pdflatex") or "/usr/bin/pdflatex"
@@ -356,6 +375,7 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
             stderr=asyncio.subprocess.PIPE,
             cwd=run_dir,
             env=env,
+            start_new_session=True,
         )
 
     try:
@@ -364,7 +384,8 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
             timeout=settings.compile_timeout_seconds,
         )
     except asyncio.TimeoutError:
-        proc.kill()
+        _kill_process_tree(proc)
+        await proc.wait()
         return -1, "Compilation timed out"
 
     output = stdout.decode("utf-8", errors="replace")
