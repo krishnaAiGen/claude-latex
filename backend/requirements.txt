@@ -29,6 +29,6 @@ reportlab>=4.0
 rank-bm25>=0.2.2
 openai>=1.0
 numpy>=1.24
-sentry-sdk[fastapi]>=2.18
+sentry-sdk[fastapi]>=2.18,<3
 langsmith>=0.1.140
 pycrdt>=0.10
