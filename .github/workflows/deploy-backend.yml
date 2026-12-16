@@ -7,6 +7,14 @@ on:
       - 'backend/**'
       - 'docker-compose.yml'
 
+# One deploy at a time. Two merges in quick succession started two deploys on
+# the same box; both ran `docker compose up` at once and the second failed on a
+# container-name conflict (2026-12-16). Queue instead, and never cancel a
+# deploy halfway through a build or migration.
+concurrency:
+  group: deploy-backend-prod
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
