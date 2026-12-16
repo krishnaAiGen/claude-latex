@@ -17,6 +17,11 @@ on:
   # inventing a commit to trigger it.
   workflow_dispatch:
 
+# One deploy at a time (see deploy-backend.yml). Queue, never cancel mid-build.
+concurrency:
+  group: deploy-backend-dev
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
