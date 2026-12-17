@@ -6,7 +6,15 @@ import { X } from "lucide-react";
 const VIDEO_SRC = "https://claude--latex.s3.us-east-1.amazonaws.com/marketing/scholarsk-demo.mp4";
 const POSTER_SRC = ""; // swap to a poster URL later if you upload one
 
-export default function DemoVideoModal({ onClose }: { onClose: () => void }) {
+// Served only to pages on sagitra.com / localhost:3000: the bucket policy on
+// claude--latex/marketing/* checks the Referer, so a direct open returns 403.
+export default function DemoVideoModal({
+  onClose,
+  src = VIDEO_SRC,
+}: {
+  onClose: () => void;
+  src?: string;
+}) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -57,7 +65,7 @@ export default function DemoVideoModal({ onClose }: { onClose: () => void }) {
         }}
       >
         <video
-          src={VIDEO_SRC}
+          src={src}
           poster={POSTER_SRC || undefined}
           controls
           autoPlay
