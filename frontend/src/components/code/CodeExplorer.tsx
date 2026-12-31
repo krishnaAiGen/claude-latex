@@ -11,12 +11,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown, ChevronRight, CopyMinus, FilePlus2, FolderPlus,
-  Folder, FolderOpen, MoreHorizontal, RefreshCw, Search,
+  Folder, FolderOpen, Laptop, MoreHorizontal, RefreshCw, Search,
   FileCode2, FileJson2, FileText, FileTerminal, FileCog, FileType2, File as FileIcon,
   type LucideIcon,
 } from "lucide-react";
 
-import type { CodeFile, SandboxStats, VcsFileStatus } from "@/lib/codeApi";
+import type { CodeFile, SandboxState, SandboxStats, VcsFileStatus } from "@/lib/codeApi";
 
 import { isInside, parentDir } from "@/lib/codePaths";
 
@@ -42,6 +42,9 @@ interface Props {
   onRefresh: () => void;
   stats: SandboxStats | null;
   sandboxStatus: string;
+  /** Set when the project runs on the user's own computer. */
+  computer?: SandboxState["computer"];
+  onUseComputer: () => void;
 }
 
 interface TreeNode {
@@ -129,6 +132,7 @@ function formatBytes(n: number): string {
 export default function CodeExplorer({
   view, projectName, branch, files, dirs, loaded, error, changes, openPath, onOpen,
   onNewFile, onNewFolder, onRename, onDelete, onRefresh, stats, sandboxStatus,
+  computer, onUseComputer,
 }: Props) {
   const [menu, setMenu] = useState<{ node: TreeNode; x: number; y: number } | null>(null);
   /** The folder last clicked: where "new file" goes, as in other editors. */
@@ -415,15 +419,32 @@ export default function CodeExplorer({
             className="text-[11.5px] font-semibold uppercase tracking-[0.08em]"
             style={{ color: "var(--c-faint)" }}
           >
-            Sandbox
+            {computer ? "Your computer" : "Sandbox"}
           </span>
           <span
             className="text-[11.5px]"
             style={{ color: sandboxStatus === "ready" ? "var(--c-acc)" : "var(--c-faint)" }}
           >
-            {sandboxStatus === "ready" ? "running" : sandboxStatus}
+            {sandboxStatus === "ready" ? (computer ? "connected" : "running") : sandboxStatus}
           </span>
         </div>
+        {computer ? (
+          <p
+            className="mb-2 truncate text-[12px]"
+            style={{ color: "var(--c-dim)" }}
+            title={`${computer.name}${computer.system ? ` (${computer.system})` : ""}\n${computer.folder}`}
+          >
+            {computer.name}{computer.system ? ` · ${computer.system}` : ""}
+          </p>
+        ) : (
+          <button
+            onClick={onUseComputer}
+            className="c-hover mb-2 flex w-full items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[12.5px]"
+            style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+          >
+            <Laptop className="h-3.5 w-3.5" /> Use my computer
+          </button>
+        )}
         <div className="grid grid-cols-2 gap-2">
           <Meter
             label="CPU"

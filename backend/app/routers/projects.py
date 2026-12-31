@@ -15,6 +15,7 @@ from app.models.research import ResearchPaper
 from app.models.collaboration import ProjectMember
 from app.services.s3_store import ensure_default_tex, delete_project_files
 from app.services import entitlements
+from app.services.computers import computers
 from app.services.sandbox_client import orchestrator, sandbox_id_for
 from app.constants import DEFAULT_LATEX, build_beamer_seed
 from app.utils.slug import slugify
@@ -303,6 +304,8 @@ async def delete_project(
     # Delete S3 files
     await asyncio.to_thread(delete_project_files, user["id"], project_id)
     if project.source == "code" and settings.code_mode:
+        # Files on the user's own computer are theirs; only the link goes.
+        await computers.unlink(project)
         # Otherwise its container keeps running with nothing left to open it.
         with contextlib.suppress(httpx.HTTPError):
             await orchestrator.delete_sandbox(

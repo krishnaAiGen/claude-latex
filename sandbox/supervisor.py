@@ -31,6 +31,9 @@ from urllib.parse import urlparse, parse_qs
 WORKSPACE = os.path.realpath(os.environ.get("SANDBOX_WORKSPACE", "/workspace"))
 TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 PORT = int(os.environ.get("SUPERVISOR_PORT", "8080"))
+# A container's own network is private. A user's computer is not: there, the
+# connector sets this to loopback.
+HOST = os.environ.get("SUPERVISOR_HOST", "0.0.0.0")
 
 # Hard ceilings so a runaway agent or a pathological repo cannot wedge the
 # supervisor or blow the orchestrator's memory by streaming a 2 GB "text" file.
@@ -285,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     os.makedirs(WORKSPACE, exist_ok=True)
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
     print(f"[supervisor] listening on :{PORT} workspace={WORKSPACE}", flush=True)
     server.serve_forever()

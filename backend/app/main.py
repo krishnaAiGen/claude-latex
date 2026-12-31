@@ -29,7 +29,7 @@ if settings.sentry_dsn:
         send_default_pii=True,
     )
 
-from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream, skills, workshops, code, llm_gateway
+from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream, skills, workshops, code, computers, llm_gateway
 from app.services.sandbox_client import SandboxUnavailable
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
@@ -46,7 +46,7 @@ import app.models.chat_snapshot  # noqa: F401 — registers chat_snapshots table
 import app.models.support  # noqa: F401 — registers support_requests table with Base.metadata
 import app.models.skill  # noqa: F401 — registers skills table with Base.metadata
 import app.models.workshop  # noqa: F401 — registers workshop tables with Base.metadata
-import app.models.code  # noqa: F401 — registers code_sessions + sandbox_audit_log with Base.metadata
+import app.models.code  # noqa: F401 — registers code_sessions, sandbox_audit_log + code_computers with Base.metadata
 from app.services.venue_index import load_venues
 from app.services.usage_tracker import run_reservation_sweeper
 from app.agent.graph import init_agent, shutdown_agent
@@ -115,6 +115,7 @@ app.include_router(support.router, prefix="/api")
 app.include_router(skills.router, prefix="/api")
 app.include_router(workshops.router, prefix="/api")
 app.include_router(code.router, prefix="/api")  # code mode (behind settings.code_mode)
+app.include_router(computers.router, prefix="/api")  # code mode on the user's own computer
 # The LLM gateway is what sandboxes call instead of holding a provider key.
 # It authenticates with short-lived per-sandbox tokens, not user sessions.
 app.include_router(llm_gateway.router, prefix="/api")

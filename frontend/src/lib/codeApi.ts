@@ -8,12 +8,15 @@
 import { getToken, clearToken } from "@/lib/auth";
 import { API_BASE } from "@/lib/api";
 
-export type SandboxStatus = "stopped" | "starting" | "ready" | "error";
+/** "offline": the project runs on a computer that isn't connected right now. */
+export type SandboxStatus = "stopped" | "starting" | "ready" | "error" | "offline";
 
 export interface SandboxState {
   sandbox_id?: string;
   status: SandboxStatus;
   idle_seconds?: number;
+  /** Set when the project runs on its owner's computer, not in a sandbox. */
+  computer?: { name: string; folder: string; system?: string; paired_at?: string };
   error?: string | null;
 }
 
@@ -129,6 +132,19 @@ export async function getSandbox(projectId: string): Promise<SandboxState> {
 
 export async function stopSandbox(projectId: string): Promise<void> {
   await handle(await fetch(`${base(projectId)}/sandbox/stop`, { method: "POST", headers: headers() }));
+}
+
+// ── the user's own computer ─────────────────────────────────────────────────
+export const CODE_API = `${API_BASE}/api/code`;
+
+/** A one-time code to type into the connector. */
+export async function requestComputerCode(projectId: string): Promise<{ code: string; expires_in: number }> {
+  return handle(await fetch(`${base(projectId)}/computer`, { method: "POST", headers: headers() }));
+}
+
+/** Go back to the cloud sandbox. Files on the computer are left alone. */
+export async function disconnectComputer(projectId: string): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/computer`, { method: "DELETE", headers: headers() }));
 }
 
 // ── filesystem ──────────────────────────────────────────────────────────────

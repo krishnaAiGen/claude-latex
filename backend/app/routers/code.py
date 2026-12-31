@@ -37,6 +37,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 
 from app.config import settings
 from app.db import AsyncSessionLocal, get_db
@@ -45,14 +46,30 @@ from app.models.code import CodeSession, SandboxAuditLog
 from app.models.user import Project
 from app.services.auth import decode_token
 from app.services.collaboration import require_role
+from app.services.computers import computers, workspaces
 from app.services.sandbox_client import (
     SandboxNotRunning,
     SandboxUnavailable,
-    orchestrator,
     sandbox_id_for,
 )
 
-router = APIRouter(prefix="/code", tags=["code"])
+
+async def _owner_only_on_a_computer(request: HTTPConnection) -> None:
+    """A project on someone's own computer is theirs alone.
+
+    Collaborators can normally run commands and read files here. In a sandbox
+    that is the point; on a connected computer it would hand them the machine.
+    """
+    project_id = request.path_params.get("project_id")
+    payload = decode_token(request.headers.get("authorization", "").removeprefix("Bearer ").strip())
+    if not project_id or not payload:
+        return  # not about a project, or signed out (pty_socket checks its own token)
+    owner_id = await computers.owner_of(project_id)
+    if owner_id and owner_id != payload.get("sub"):
+        raise HTTPException(status_code=403, detail="This project runs on its owner's computer, so only they can open it")
+
+
+router = APIRouter(prefix="/code", tags=["code"], dependencies=[Depends(_owner_only_on_a_computer)])
 
 # Autonomous runs are driven server-side so they survive the browser closing.
 # One driver per opencode session; the key is the session id.
@@ -161,7 +178,7 @@ async def _audit(user_id: str, project_id: str, action: str, detail: str | None,
 async def _ensure_sandbox(project: Project, *, model: str | None = None) -> dict:
     owner_id, project_id = _owner_scope(project)
     try:
-        return await orchestrator.ensure_sandbox(owner_id, project_id, model=model)
+        return await workspaces.ensure_sandbox(owner_id, project_id, model=model)
     except SandboxUnavailable as exc:
         status = 503 if exc.status not in (503, 504) else exc.status
         raise HTTPException(status_code=status, detail=str(exc))
@@ -174,7 +191,7 @@ def _sandbox_id(project: Project) -> str:
 
 async def _supervisor(project: Project, path: str, *, method: str = "GET",
                       json_body: dict | None = None, params: dict | None = None) -> dict:
-    resp = await orchestrator.call(
+    resp = await workspaces.call(
         _sandbox_id(project), "supervisor", path,
         method=method, json_body=json_body, params=params,
     )
@@ -191,7 +208,7 @@ async def _iter_sse(sandbox_id: str, path: str, params: dict | None = None):
     """Yield parsed events from an SSE endpoint inside the sandbox."""
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     buffer = ""
-    async for chunk in orchestrator.stream(
+    async for chunk in workspaces.stream(
         sandbox_id, "opencode", path, params=params, passive=True
     ):
         buffer += decoder.decode(chunk)
@@ -233,19 +250,19 @@ async def _is_active(sandbox_id: str, session_id: str, *, passive: bool = True) 
     The events alone cannot answer that: a turn cut short by a declined
     permission, an interrupt or a crash simply stops producing any.
     """
-    resp = await orchestrator.call(sandbox_id, "opencode", "api/session/active", passive=passive)
+    resp = await workspaces.call(sandbox_id, "opencode", "api/session/active", passive=passive)
     return resp.status_code < 400 and session_id in (resp.json().get("data") or {})
 
 
 async def _pending(sandbox_id: str, session_id: str, kind: str) -> list[dict]:
-    resp = await orchestrator.call(
+    resp = await workspaces.call(
         sandbox_id, "opencode", f"api/session/{session_id}/{kind}", passive=True
     )
     return (resp.json().get("data") or []) if resp.status_code < 400 else []
 
 
 async def _files_version(sandbox_id: str) -> str | None:
-    resp = await orchestrator.call(sandbox_id, "supervisor", "fs/version", passive=True)
+    resp = await workspaces.call(sandbox_id, "supervisor", "fs/version", passive=True)
     return resp.json().get("version") if resp.status_code < 400 else None
 
 
@@ -355,7 +372,7 @@ async def _workspace_events(project: Project, session_id: str | None, after: str
 
 async def _opencode(project: Project, path: str, *, method: str = "GET",
                     json_body: dict | None = None, params: dict | None = None) -> dict:
-    resp = await orchestrator.call(
+    resp = await workspaces.call(
         _sandbox_id(project), "opencode", path,
         method=method, json_body=json_body, params=params,
     )
@@ -391,7 +408,7 @@ async def sandbox_status(
 ):
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    state = await orchestrator.get_sandbox(_sandbox_id(project))
+    state = await workspaces.get_sandbox(_sandbox_id(project))
     return {"sandbox": state or {"status": "stopped"}}
 
 
@@ -404,7 +421,9 @@ async def stop_sandbox(
 ):
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    await orchestrator.stop_sandbox(_sandbox_id(project))
+    if await computers.is_linked(_sandbox_id(project)):
+        raise HTTPException(status_code=409, detail="This project runs on your computer. Stop it there.")
+    await workspaces.stop_sandbox(_sandbox_id(project))
     await _audit(user["id"], project_id, "sandbox.stop", None)
     return {"ok": True}
 
@@ -508,7 +527,7 @@ async def sandbox_stats(
     _require_enabled()
     project = await _project_or_404(db, project_id)
     try:
-        return await orchestrator.sandbox_stats(_sandbox_id(project))
+        return await workspaces.sandbox_stats(_sandbox_id(project))
     except SandboxUnavailable:
         return {"status": "stopped", "cpu_percent": None, "memory_bytes": None}
 
@@ -532,8 +551,8 @@ async def vcs_status(
     # together on every refresh, so they are fetched concurrently and returned
     # as one payload rather than costing the client two round trips.
     status_resp, vcs_resp = await asyncio.gather(
-        orchestrator.call(sandbox_id, "opencode", "vcs/status"),
-        orchestrator.call(sandbox_id, "opencode", "vcs"),
+        workspaces.call(sandbox_id, "opencode", "vcs/status"),
+        workspaces.call(sandbox_id, "opencode", "vcs"),
         return_exceptions=True,
     )
     files = []
@@ -557,7 +576,7 @@ async def vcs_diff(
     project = await _project_or_404(db, project_id)
     # `mode` is required and only accepts "git" | "branch"; git is the working
     # tree against HEAD, which is what the editor shows.
-    resp = await orchestrator.call(
+    resp = await workspaces.call(
         _sandbox_id(project), "opencode", "vcs/diff", params={"mode": "git"}
     )
     if resp.status_code >= 400:
@@ -580,7 +599,7 @@ async def chat_todo(
     )).scalar_one_or_none()
     if not row:
         return {"todos": []}
-    resp = await orchestrator.call(
+    resp = await workspaces.call(
         _sandbox_id(project), "opencode", f"session/{row.opencode_session_id}/todo"
     )
     if resp.status_code >= 400:
@@ -634,7 +653,7 @@ async def exec_command(
     project = await _project_or_404(db, project_id)
     await _audit(user["id"], project_id, "exec", body.command)
     try:
-        return await orchestrator.exec(
+        return await workspaces.exec(
             _sandbox_id(project), body.command, cwd=body.cwd, timeout=body.timeout
         )
     except SandboxUnavailable as exc:
@@ -659,8 +678,10 @@ async def create_pty(
     _require_enabled()
     project = await _project_or_404(db, project_id)
     await _ensure_sandbox(project)
+    state = await workspaces.get_sandbox(_sandbox_id(project)) or {}
+    cwd = (state.get("computer") or {}).get("folder") or "/workspace"
     created = await _opencode(project, "api/pty", method="POST",
-                              json_body={"command": "bash", "cwd": "/workspace"})
+                              json_body={"command": "bash", "cwd": cwd})
     pty_id = (created.get("data") or {}).get("id")
     if not pty_id:
         raise HTTPException(status_code=502, detail="sandbox did not open a terminal")
@@ -683,6 +704,25 @@ async def resize_pty(
     await _opencode(project, f"api/pty/{pty_id}", method="PUT",
                     json_body={"size": {"rows": rows, "cols": cols}})
     return {"ok": True}
+
+
+@contextlib.asynccontextmanager
+async def _pty(sandbox_id: str, pty_id: str):
+    """An open terminal, as (send, incoming messages), wherever it runs."""
+    if await computers.is_linked(sandbox_id):
+        exchange = await computers.link(sandbox_id).open({"op": "pty", "pty_id": pty_id})
+        try:
+            yield exchange.send, exchange.frames()
+        finally:
+            await exchange.close()
+        return
+
+    import websockets
+
+    base = settings.orchestrator_url.rstrip("/").replace("http://", "ws://").replace("https://", "wss://")
+    url = f"{base}/sandboxes/{sandbox_id}/pty/{pty_id}?token={settings.orchestrator_token}"
+    async with websockets.connect(url, max_size=None, ping_interval=20) as upstream:
+        yield upstream.send, upstream
 
 
 @router.websocket("/projects/{project_id}/pty/{pty_id}/ws")
@@ -719,29 +759,23 @@ async def pty_socket(websocket: WebSocket, project_id: str, pty_id: str):
             await websocket.close(code=4403)
             return
 
-    sandbox_id = _sandbox_id(project)
-    upstream_url = (
-        f"{settings.orchestrator_url.rstrip('/').replace('http://', 'ws://').replace('https://', 'wss://')}"
-        f"/sandboxes/{sandbox_id}/pty/{pty_id}?token={settings.orchestrator_token}"
-    )
+        if await computers.is_linked(_sandbox_id(project)) and str(project.user_id) != user_id:
+            await websocket.close(code=4403)
+            return
 
     await websocket.accept()
     try:
-        import websockets
-
-        async with websockets.connect(upstream_url, max_size=None, ping_interval=20) as upstream:
+        async with _pty(_sandbox_id(project), pty_id) as (send, received):
             async def to_sandbox():
                 while True:
                     message = await websocket.receive()
                     if message["type"] == "websocket.disconnect":
                         return
-                    if (data := message.get("bytes")) is not None:
-                        await upstream.send(data)
-                    elif (text := message.get("text")) is not None:
-                        await upstream.send(text)
+                    data = message.get("bytes")
+                    await send(message.get("text") if data is None else data)
 
             async def to_browser():
-                async for message in upstream:
+                async for message in received:
                     if isinstance(message, bytes):
                         await websocket.send_bytes(message)
                     else:
@@ -795,7 +829,7 @@ async def _get_or_create_session(db: AsyncSession, project: Project, model: dict
         # Confirm the session still exists in the sandbox. A reaped-and-restarted
         # sandbox keeps its state volume, so it usually does — but if the volume
         # was rebuilt, a stale pointer would make every prompt 404 forever.
-        resp = await orchestrator.call(
+        resp = await workspaces.call(
             _sandbox_id(project), "opencode", f"api/session/{row.opencode_session_id}"
         )
         if resp.status_code < 400:
@@ -923,7 +957,7 @@ async def chat_history(
     after: int | None = None
     for _ in range(_HISTORY_MAX_PAGES):
         params = {"limit": "100"} | ({"after": str(after)} if after is not None else {})
-        resp = await orchestrator.call(
+        resp = await workspaces.call(
             _sandbox_id(project), "opencode",
             f"api/session/{session_id}/history", params=params,
         )
@@ -1122,7 +1156,7 @@ async def _drive_autonomous(project: Project, session_id: str, user_id: str) -> 
             await asyncio.sleep(1.0)
 
     async def approve(request: dict) -> None:
-        resp = await orchestrator.call(
+        resp = await workspaces.call(
             sandbox_id, "opencode",
             f"api/session/{session_id}/permission/{request['id']}/reply",
             method="POST", json_body={"reply": "once"},

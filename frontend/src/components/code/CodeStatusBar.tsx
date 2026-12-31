@@ -6,6 +6,8 @@
  */
 interface Props {
   sandboxStatus: string;
+  /** Set when the project runs on the user's own computer. */
+  computerName?: string;
   branch: string | null;
   changeCount: number;
   cursor: { line: number; col: number } | null;
@@ -18,7 +20,7 @@ function compact(n: number): string {
 }
 
 export default function CodeStatusBar({
-  sandboxStatus, branch, changeCount, cursor, language, contextTokens,
+  sandboxStatus, computerName, branch, changeCount, cursor, language, contextTokens,
 }: Props) {
   const live = sandboxStatus === "ready";
   return (
@@ -32,7 +34,7 @@ export default function CodeStatusBar({
           style={{ background: live ? "var(--c-acc)" : "var(--c-faint)" }}
         />
         <span className="c-mono text-[11.5px]" style={{ color: live ? "var(--c-acc)" : "var(--c-faint)" }}>
-          Sandbox {live ? "running" : sandboxStatus}
+          {computerName ? `Running on ${computerName}` : `Sandbox ${live ? "running" : sandboxStatus}`}
         </span>
       </span>
 

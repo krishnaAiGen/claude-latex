@@ -68,3 +68,32 @@ class SandboxAuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
     )
+
+
+class CodeComputer(Base):
+    """A project that runs on its owner's computer instead of in a sandbox.
+
+    The row outlives any one connection. While it exists the project belongs to
+    that computer, connected or not.
+    """
+
+    __tablename__ = "code_computers"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # sha256 of the connector's credential, which exists only on that computer.
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    computer_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    folder: Mapped[str] = mapped_column(Text, nullable=False)
+    # The sandbox's conversation, put back if the owner returns to the cloud.
+    cloud_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
