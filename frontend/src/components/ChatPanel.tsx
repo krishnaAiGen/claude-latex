@@ -7,6 +7,7 @@ import { useChat } from "@/hooks/useChat";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import ChatMessage from "./ChatMessage";
 import ThinkingBlock from "./ThinkingBlock";
+import { joinThoughts, splitLive } from "@/lib/liveThinking";
 import ChatInput from "./ChatInput";
 import ToolTimeline, { ScholarStatus } from "./ToolTimeline";
 import AgentTodoList from "./AgentTodoList";
@@ -22,8 +23,10 @@ const SUGGESTIONS = [
 ];
 
 export default function ChatPanel() {
-  const { messages, isAgentProcessing, streamingContent, streamingReasoning, toolSteps, selectedModel, currentProjectId, messageServerIds, startReview, agentTodos, queuedSteering } = useEditorStore();
+  const { messages, isAgentProcessing, streamingContent, streamingReasoning, stepNarration, unifiedReview, toolSteps, selectedModel, currentProjectId, messageServerIds, startReview, agentTodos, queuedSteering } = useEditorStore();
   const { sendMessage, stopStream } = useChat();
+  const live = splitLive(streamingContent, stepNarration !== null);
+  const thinking = joinThoughts(streamingReasoning, live.thinking);
   // canUseAI = role allows AI AND owner pays (paid plan). aiTooltip is the
   // user-facing reason — populated only when canUseAI is false, so we wire
   // both as the ChatInput disabled gate. See [useEntitlements.ts] for the
@@ -92,7 +95,7 @@ export default function ChatPanel() {
     if (!userScrolledUp.current) {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages, streamingContent, toolSteps]);
+  }, [messages, streamingContent, streamingReasoning, toolSteps]);
 
   // Reset scroll lock when agent finishes
   useEffect(() => {
@@ -229,20 +232,21 @@ export default function ChatPanel() {
                 <div style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
                   🔍 <span>tool activity · {toolSteps.length} step{toolSteps.length !== 1 ? "s" : ""}</span>
                 </div>
-                <ToolTimeline entries={toolSteps} isRunning={isAgentProcessing && !streamingContent} />
+                <ToolTimeline entries={toolSteps} isRunning={isAgentProcessing && !live.answer} />
               </div>
             </div>
           </div>
         )}
 
-        {isAgentProcessing && streamingReasoning && (
+        {/* One box for the whole turn. It stays while an edit waits for an answer. */}
+        {(isAgentProcessing || unifiedReview) && thinking && (
           <div className="px-4 pt-3" style={{ paddingLeft: 50 }}>
-            <ThinkingBlock text={streamingReasoning} live />
+            <ThinkingBlock text={thinking} live={isAgentProcessing && !live.answer} />
           </div>
         )}
 
         {/* Streaming response — left-aligned, no bubble, matches the AI-message layout */}
-        {isAgentProcessing && streamingContent && (
+        {isAgentProcessing && live.answer && (
           <div className="px-4 py-3 animate-fadeIn" style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
             <div
               className="w-6 h-6 rounded flex items-center justify-center flex-shrink-0 mt-0.5"
@@ -255,7 +259,7 @@ export default function ChatPanel() {
                 className="text-sm whitespace-pre-wrap"
                 style={{ color: "var(--ink)", lineHeight: 1.5, margin: 0 }}
               >
-                {streamingContent}
+                {live.answer}
               </p>
               {/* Keep the stream feeling alive during token gaps — the breathing
                   "Scholaring…" indicator sits just below the streamed text. */}
@@ -267,7 +271,7 @@ export default function ChatPanel() {
         )}
 
         {/* Processing indicator with animated dots (only when no tools and no streaming) */}
-        {isAgentProcessing && !streamingContent && toolSteps.length === 0 && (
+        {isAgentProcessing && !live.answer && !thinking && toolSteps.length === 0 && (
           <div
             className="px-4 py-3 flex items-center gap-3 animate-fadeIn"
             style={{ color: "var(--ink-3)" }}

@@ -182,6 +182,15 @@ async def _stream_graph_events(ws: WebSocket, graph, stream_input, config) -> di
                             await ws.send_text(json.dumps({"type": "agent_message_delta", "content": text}))
                         except Exception:
                             return final_state
+        elif kind == "on_chat_model_end":
+            # Only now is it known that this text led to a tool call, so it was
+            # working-out and not the answer: the client moves it into the thinking box.
+            said = event.get("data", {}).get("output")
+            if getattr(said, "tool_calls", None) and _is_user_facing(event.get("metadata", {})):
+                try:
+                    await ws.send_text(json.dumps({"type": "agent_working"}))
+                except Exception:
+                    return final_state
         elif kind == "on_chain_start":
             name = event.get("name", "")
             if name in _NODE_STATUS_NAMES:

@@ -50,6 +50,47 @@ def test_provider_reasoning_is_collected_and_bounded():
     assert len(thinking.join("x" * 99_999)) == thinking.MAX_CHARS and thinking.join("", None) is None
 
 
+def test_what_is_written_before_a_tool_call_is_thinking_not_answer():
+    call = [{"name": "read_section", "args": {}, "id": "1"}]
+    turn = [HumanMessage(content="q"), AIMessage(content="The user means Table IX.", tool_calls=call),
+            AIMessage(content="Now compile.", tool_calls=call), AIMessage(content="Done.")]
+    assert thinking.of_messages(turn) == "The user means Table IX.\n\nNow compile."
+    # A turn that ended on a tool call shows that text as the reply: not twice.
+    assert thinking.of_messages(turn[:3], answer="Now compile.") == "The user means Table IX."
+
+
+def test_a_lead_in_above_the_summary_heading_is_folded():
+    text = ("I've reached the read_pdf limit for this turn.\n\nLet me give a clear summary.\n\n"
+            "## Summary\n\nI had plotted the wrong table. It now shows Table IX.")
+    thought, answer = thinking.split(text)
+    assert answer.startswith("## Summary") and thought.endswith("clear summary.")
+    plain = "Let me give a short overview.\n\nThe paper has three parts, and the second is the longest."
+    assert thinking.split(plain) == ("", plain)
+
+
+async def test_text_that_led_to_a_tool_call_is_reported_as_working():
+    import json
+
+    from app.routers import ws as ws_router
+
+    sent = []
+
+    class Socket:
+        async def send_text(self, data):
+            sent.append(json.loads(data)["type"])
+
+    class Graph:
+        async def astream_events(self, *_a, **_k):
+            inside = {"langgraph_node": "agent", "langgraph_checkpoint_ns": "editor_agent:1|agent:2"}
+            call = AIMessage(content="", tool_calls=[{"name": "x", "args": {}, "id": "1"}])
+            for output, meta in ((call, inside), (AIMessage(content="Done."), inside),
+                                 (call, {**inside, "langgraph_node": "tools"})):
+                yield {"event": "on_chat_model_end", "data": {"output": output}, "metadata": meta}
+
+    await ws_router._stream_graph_events(Socket(), Graph(), {}, {})
+    assert sent == ["agent_working"]
+
+
 def test_the_model_client_keeps_openrouter_reasoning():
     from langchain_core.messages import AIMessageChunk
 

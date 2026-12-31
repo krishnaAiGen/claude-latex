@@ -17,6 +17,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import ThinkingBlock from "@/components/ThinkingBlock";
 import type { AgentQuestion, AgentTodo, CodeFile, PermissionRequest } from "@/lib/codeApi";
 import type { ChatItem } from "@/lib/hooks/useCodeAgent";
 
@@ -384,20 +385,13 @@ export default function CodeAgentPanel({
 
           if (item.kind === "reasoning") {
             if (!item.text.trim()) return null;
-            const label = thoughtLabel(item.ms);
             return (
-              <div key={item.id} className="flex gap-2.5 px-1">
-                <span
-                  className="mt-[6px] h-[7px] w-[7px] flex-none rounded-full"
-                  style={{ background: "var(--c-faint)" }}
-                />
-                <p className="text-[13px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
-                  {label && (
-                    <span style={{ color: "var(--c-faint)" }}>{label} — </span>
-                  )}
-                  {item.text}
-                </p>
-              </div>
+              <ThinkingBlock
+                key={item.id}
+                text={item.text}
+                live={running && !item.done && item === items[items.length - 1]}
+                label={thoughtLabel(item.ms)}
+              />
             );
           }
 

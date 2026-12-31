@@ -327,6 +327,10 @@ export function useWebSocket() {
           store.appendStreamingReasoning(data.content);
           break;
 
+        case "agent_working":
+          store.foldStreamingContent();
+          break;
+
         // ── AI Paraphraser, Mode 1 (on-demand). Guard on request_id so a stale
         //    reply can't clobber a newer paraphrase. ──
         case "paraphrase_delta": {
@@ -689,8 +693,9 @@ export function useWebSocket() {
           // ("I'll update the \author field…") as a real chat message, so the
           // flow reads naturally: explanation → edit card → (accept) → next.
           // Without this the narration is wiped and only the final summary shows,
-          // which feels like "edit first, response after".
-          const narration = store.streamingContent?.trim();
+          // which feels like "edit first, response after". Anything longer than a
+          // line or two stays in the thinking box, which keeps growing all turn.
+          const narration = store.takeNarration();
           if (narration) {
             store.addMessage({
               id: crypto.randomUUID(),
@@ -699,7 +704,6 @@ export function useWebSocket() {
               timestamp: new Date(),
             });
           }
-          store.clearStreamingContent();
           // Lock the rewind baseline to the first edited file's PRE-edit content,
           // once per turn — this is the true "before the turn" state we restore to.
           const review = reviewFromEvent(data);
@@ -946,19 +950,22 @@ export function useWebSocket() {
     const store = useEditorStore.getState();
 
     const partial = store.streamingContent;
+    const reasoning = store.streamingReasoning.trim();
     const startedAt = store.pendingResponseStartedAt;
     store.setPendingResponseStartedAt(null);
-    if (partial) {
-      const msg = partial + "\n\n*(stopped by user)*";
+    if (partial || reasoning) {
+      const msg = `${partial}\n\n*(stopped by user)*`.trim();
+      const extras = messageExtras({ reasoning });
       store.addMessage({
         id: crypto.randomUUID(),
         role: "assistant",
         content: msg,
+        ...extras,
         timestamp: new Date(),
         durationMs: startedAt ? Date.now() - startedAt : undefined,
       });
       const pid = store.currentProjectId;
-      if (pid) saveChatMessage(pid, "assistant", msg).catch(console.error);
+      if (pid) saveChatMessage(pid, "assistant", msg, extras).catch(console.error);
     }
 
     store.setAgentProcessing(false);

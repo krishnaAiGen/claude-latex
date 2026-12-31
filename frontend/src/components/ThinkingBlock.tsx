@@ -1,33 +1,46 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 
-/** The model's working-out: closed until someone wants it. */
-export default function ThinkingBlock({ text, live = false }: { text: string; live?: boolean }) {
+// Coding mode has its own palette; these names only exist inside it.
+const LINE = "1px solid var(--c-line-2, var(--rule))";
+const DIM = "var(--c-dim, var(--ink-3))";
+
+/** The model's working-out, in a box that never takes over the chat: the last few
+ *  lines while it thinks, one line once it's done, and more only when opened. */
+export default function ThinkingBlock({ text, live = false, label }: {
+  text: string; live?: boolean; label?: string | null;
+}) {
   const [open, setOpen] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  // Follow the newest line, unless the box was opened to read.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (body && live && !open) body.scrollTop = body.scrollHeight;
+  }, [text, live, open]);
+
   if (!text.trim()) return null;
   return (
-    <div style={{ width: "100%", marginBottom: 6 }}>
+    <div style={{ width: "100%", marginBottom: 6, border: LINE, borderRadius: 2, background: "var(--c-elev, var(--bg-2))", color: DIM }}>
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex items-center gap-1 text-xs"
-        style={{ color: "var(--ink-3)", background: "none", border: "none", padding: 0, cursor: "pointer" }}
+        className="flex w-full items-center gap-1.5 text-xs"
+        style={{ color: "inherit", background: "none", border: "none", padding: "5px 8px", cursor: "pointer", textAlign: "left" }}
       >
-        <ChevronRight size={12} style={{ transform: open ? "rotate(90deg)" : undefined, transition: "transform .15s" }} />
-        {live ? "Thinking…" : "Thinking"}
+        <ChevronRight size={12} style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : undefined, transition: "transform .15s" }} />
+        {live ? "Thinking…" : label || "Thinking"}
       </button>
-      {open && (
+      {(open || live) && (
         <div
-          className="mt-1 whitespace-pre-wrap overflow-y-auto text-xs"
-          style={{
-            maxHeight: 320, padding: "8px 10px", borderRadius: 8, lineHeight: 1.5, wordBreak: "break-word",
-            color: "var(--ink-3)", background: "var(--bg-3)", border: "1px solid var(--rule)",
-          }}
+          ref={bodyRef}
+          className={`whitespace-pre-wrap text-xs ${open ? "overflow-y-auto" : "overflow-hidden"}`}
+          style={{ maxHeight: open ? 320 : 88, margin: "0 8px 7px", lineHeight: "18px", overflowWrap: "anywhere" }}
         >
-          {text}
+          {text.trim()}
         </div>
       )}
     </div>

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import * as Sentry from "@sentry/nextjs";
 import { startReview as startReviewApi, getSkills, setActiveSkill as setActiveSkillApi } from "@/lib/api";
+import { joinThoughts } from "@/lib/liveThinking";
 import type { Editor } from "@tiptap/react";
 import type {
   ChatMessageData,
@@ -151,9 +152,15 @@ interface EditorStore {
   messages: ChatMessageData[];
   isAgentProcessing: boolean;
   streamingContent: string;
-  /** The model's working-out for the current step, shown collapsed. */
+  /** The model's working-out this turn, shown in a small box. */
   streamingReasoning: string;
   appendStreamingReasoning: (content: string) => void;
+  /** What the model said just before its latest tool call; null before the first. */
+  stepNarration: string | null;
+  /** The streamed text led to a tool call, so it was working-out, not the answer. */
+  foldStreamingContent: () => void;
+  /** The narration to show above an edit card, or "" when there's none short enough. */
+  takeNarration: () => string;
   // Wall-clock when the most recent user message was dispatched. Read once on
   // assistant-finalize to compute durationMs, then cleared. Single field is
   // safe because writing and research modes are mutually exclusive.
@@ -546,6 +553,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     // can't bleed into the new project's display
     streamingContent: "",
     streamingReasoning: "",
+    stepNarration: null,
     researchStreaming: "",
     isAgentProcessing: false,
     isResearchProcessing: false,
@@ -604,6 +612,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   isAgentProcessing: false,
   streamingContent: "",
   streamingReasoning: "",
+  stepNarration: null,
   pendingResponseStartedAt: null,
 
   selectedText: null,
@@ -1139,7 +1148,21 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   appendStreamingReasoning: (content) =>
     set((state) => ({ streamingReasoning: state.streamingReasoning + content })),
 
-  clearStreamingContent: () => set({ streamingContent: "", streamingReasoning: "" }),
+  foldStreamingContent: () =>
+    set((state) => {
+      const said = state.streamingContent.trim();
+      const thought = joinThoughts(state.streamingReasoning, said);
+      return { streamingContent: "", streamingReasoning: thought && `${thought}\n\n`, stepNarration: said };
+    }),
+
+  takeNarration: () => {
+    if (get().streamingContent.trim()) get().foldStreamingContent();
+    const said = get().stepNarration ?? "";
+    set({ stepNarration: "" });
+    return said.length <= 280 ? said : "";
+  },
+
+  clearStreamingContent: () => set({ streamingContent: "", streamingReasoning: "", stepNarration: null }),
   usage: null,
   setUsage: (u) => set({ usage: u }),
   toolSteps: [],

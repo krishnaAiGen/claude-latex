@@ -27,12 +27,13 @@ _MAX_STEPS = 60
 class LiveRun:
     """Accumulates the events a late joiner would have missed."""
 
-    __slots__ = ("text", "thinking", "steps", "ended", "user_id")
+    __slots__ = ("text", "thinking", "worked", "steps", "ended", "user_id")
 
     def __init__(self, user_id: str = "") -> None:
         self.user_id = user_id  # whose stream this run's events go to
         self.text = ""
         self.thinking = ""
+        self.worked = False  # has called a tool
         self.steps: list[dict] = []
         self.ended: str | None = None
 
@@ -44,6 +45,11 @@ class LiveRun:
             self.text += event.get("content") or ""
         elif kind == "agent_reasoning_delta":
             self.thinking += event.get("content") or ""
+        elif kind == "agent_working":  # the text so far led to a tool call
+            self.thinking = "\n\n".join(t for t in (self.thinking.strip(), self.text.strip()) if t)
+            if self.thinking:
+                self.thinking += "\n\n"
+            self.text, self.worked = "", True
         elif kind == "tool_status":
             self.steps.append(
                 {k: event.get(k) for k in ("step", "message", "color", "is_sub_item")}
@@ -59,7 +65,7 @@ class LiveRun:
         self.text, self.thinking, self.steps = "", "", []
 
     def snapshot(self) -> dict:
-        return {"partial": self.text, "thinking": self.thinking, "steps": list(self.steps)}
+        return {"partial": self.text, "thinking": self.thinking, "worked": self.worked, "steps": list(self.steps)}
 
 
 class RunStalled(Exception):

@@ -72,6 +72,34 @@ describe("writing: reconnecting", () => {
   });
 });
 
+describe("writing: the model's working-out", () => {
+  const review = { type: "edit_review", edit_id: "e", tool: "edit_file", file_path: "main.tex", diff: [], original: "", proposed: "" };
+  const run = async (...events: Record<string, unknown>[]) => {
+    useEditorStore.getState().clearStreamingContent();
+    api.batches = [[...events, { type: "tool_status", message: "end" }]];
+    renderHook(() => useChatStream(true));
+    await waitFor(() => expect(S().toolSteps).toHaveLength(1));
+  };
+  const say = (content: string) => ({ type: "agent_message_delta", content });
+
+  it("leaves the chat once it turns out to be a step, and stays readable", async () => {
+    await run(say("The user means Table IX."), { type: "agent_working" }, say("Now compile."), { type: "agent_working" }, say("Done."));
+    expect(S().streamingContent).toBe("Done.");
+    expect(S().streamingReasoning.trim()).toBe("The user means Table IX.\n\nNow compile.");
+  });
+
+  it("puts a short explanation above the edit card, once", async () => {
+    await run(say("I'll rename the section."), { type: "agent_working" }, review, review);
+    expect(S().messages.map((m) => m.content)).toEqual(["q", "I'll rename the section."]);
+  });
+
+  it("keeps a long one in the box", async () => {
+    await run(say("Wait, let me re-read. ".repeat(30)), { type: "agent_working" }, review);
+    expect(S().messages).toHaveLength(1);
+    expect(S().streamingReasoning).toContain("Wait, let me re-read.");
+  });
+});
+
 describe("writing: accept / reject", () => {
   const card = { editId: "e", tool: "edit_file", filePath: "main.tex", diff: [], original: "", proposed: "" };
 

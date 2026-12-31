@@ -1,9 +1,9 @@
 """Keep a model's working-out separate from its answer.
 
-It arrives in two ways. Reasoning models send it in its own field, kept by
-`StreamingChatOpenAI`. Some models also deliberate inside the ANSWER, untagged:
-pages of "Let me re-read... Wait..." and then the reply. Both go to the collapsed
-"Thinking" block. Nothing is discarded, so a wrong split costs a click, not text.
+It arrives in three ways. Reasoning models send it in its own field, kept by
+`StreamingChatOpenAI`. Some models think in the plain text they write before each
+tool call. Some also deliberate inside the ANSWER, untagged: pages of "Let me
+re-read... Wait..." and then the reply. All go to the collapsed "Thinking" block. Nothing is discarded, so a wrong split costs a click, not text.
 """
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ _ALOUD = re.compile(
     re.IGNORECASE,
 )
 _MIN_ALOUD = 3
+# "Let me give a clear summary." right above a heading: the reply starts at the heading.
+_LEAD_IN = re.compile(
+    r"\blet me (?:now |just )?(?:give|write|provide|present|summari[sz]e)\b[^.:\n]*[.:]\s*$", re.IGNORECASE)
 
 
 def _paragraphs(text: str) -> list[tuple[int, int, str]]:
@@ -51,9 +54,13 @@ def split(text: str) -> tuple[str, str]:
     if not answer.strip():
         return "", text.strip()
 
-    aloud = [end for _, end, p in _paragraphs(answer) if _ALOUD.match(p.strip())]
-    if len(aloud) >= _MIN_ALOUD:
-        before, after = answer[:aloud[-1]], answer[aloud[-1]:]
+    paragraphs = _paragraphs(answer)
+    aloud = [end for _, end, p in paragraphs if _ALOUD.match(p.strip())]
+    cuts = aloud[-1:] if len(aloud) >= _MIN_ALOUD else []
+    cuts += [end for (_, end, p), (_, _, after) in zip(paragraphs, paragraphs[1:])
+             if after.startswith("#") and _LEAD_IN.search(p)]
+    if cuts:
+        before, after = answer[:max(cuts)], answer[max(cuts):]
         # Keep it whole if folding would hide the only code block, or most of the reply
         # is missing: then the "thinking" was the answer.
         if len(after.strip()) >= 40 and not ("```" in before and "```" not in after):
@@ -62,14 +69,16 @@ def split(text: str) -> tuple[str, str]:
     return "\n\n".join(t for t in thoughts if t), answer.strip()
 
 
-def of_messages(messages: list) -> str:
-    """The reasoning the provider sent separately, across a whole turn."""
+def of_messages(messages: list, answer: str = "") -> str:
+    """What the model thought across a turn: the reasoning sent separately, and what it
+    wrote before each tool call. `answer` is the reply already being shown, so a turn
+    that ended on a tool call doesn't repeat it here."""
     parts = []
     for m in messages:
-        said = (getattr(m, "additional_kwargs", None) or {}).get("reasoning_content")
-        if isinstance(said, str) and said.strip():
-            parts.append(said.strip())
-    return "\n\n".join(parts)
+        parts.append((getattr(m, "additional_kwargs", None) or {}).get("reasoning_content"))
+        if getattr(m, "tool_calls", None) and m.content != answer:
+            parts.append(m.content)
+    return "\n\n".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
 
 
 def join(*parts: str | None) -> str | None:
