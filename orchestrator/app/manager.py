@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 import httpx
 
@@ -47,6 +48,8 @@ class SandboxState:
     status: str = "stopped"            # stopped | starting | ready | error
     last_activity: float = field(default_factory=time.time)
     last_snapshot: float = 0.0
+    # When its gateway token was minted, which is whenever it last started.
+    token_issued: float = field(default_factory=time.time)
     created_at: float = field(default_factory=time.time)
     error: str | None = None
 
@@ -76,6 +79,15 @@ class SandboxState:
             "idle_seconds": int(time.time() - self.last_activity),
             "error": self.error,
         }
+
+
+def _started_at(info: dict | None) -> float:
+    """A container's start time, from Docker's nanosecond ISO timestamp."""
+    raw = ((info or {}).get("State") or {}).get("StartedAt") or ""
+    try:
+        return datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return time.time()
 
 
 class SandboxManager:
@@ -127,6 +139,7 @@ class SandboxManager:
                 opencode_endpoint=oc_ep,
                 supervisor_endpoint=sup_ep,
                 status="ready" if running else "stopped",
+                token_issued=_started_at(info),
             )
         if self._states:
             print(f"[manager] adopted {len(self._states)} existing sandbox(es)")
@@ -180,7 +193,13 @@ class SandboxManager:
             state = self._states.get(sandbox_id)
             if state and state.status == "ready" and await self._is_alive(state):
                 state.touch()
-                return state
+                if not (gateway_token and await self._needs_new_token(state)):
+                    return state
+                print(f"[manager] restarting {sandbox_id} to renew its gateway token")
+                await self.runtime.stop(sandbox_id)
+                state.status = "stopped"
+                state.opencode_endpoint = None
+                state.supervisor_endpoint = None
 
             if state is None or state.status != "starting":
                 if self.running_count() >= settings.max_running_sandboxes:
@@ -241,6 +260,8 @@ class SandboxManager:
                         print(f"[manager] hydrated {sandbox_id} from S3")
 
                 state.status = "ready"
+                if gateway_token:
+                    state.token_issued = time.time()
                 state.touch()
                 return state
             except Exception as exc:  # noqa: BLE001
@@ -249,6 +270,22 @@ class SandboxManager:
                 logs = await self.docker.container_logs(state.container_id, tail=40)
                 print(f"[manager] sandbox {sandbox_id} failed to start: {exc!r}\n{logs}")
                 raise
+
+    async def _needs_new_token(self, state: SandboxState) -> bool:
+        """Whether to restart a running sandbox so it picks up a fresh token.
+
+        opencode reads its key once per process: rewriting the config, patching
+        it over the API and disposing the instance all leave an open session on
+        the old one. So a sandbox kept warm past the token's lifetime had every
+        model call refused, and only a restart cures it. Never mid-run.
+        """
+        if time.time() - state.token_issued < settings.gateway_token_max_age_seconds:
+            return False
+        try:
+            resp = await self._http.get(f"{state.opencode_url}/api/session/active", timeout=5.0)
+            return resp.status_code < 400 and not resp.json().get("data")
+        except (httpx.HTTPError, ValueError):
+            return False
 
     async def _is_alive(self, state: SandboxState) -> bool:
         if not state.addressable:

@@ -130,7 +130,7 @@ check("no protocol control frames leak into the terminal", !/\{"cursor"/.test(ro
       `rows: ${JSON.stringify(rows.slice(0, 160))}`);
 
 console.log("\n== agent: prompt -> approval card -> file lands ==");
-const input = page.getByPlaceholder(/Queue another message/i);
+const input = page.getByLabel("Message the agent");
 await input.waitFor({ timeout: 60000 });
 // Playwright's post-action navigation wait never settles against the streaming
 // dev server, so drive the field directly and dispatch the events React needs.

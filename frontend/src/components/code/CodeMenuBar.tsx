@@ -60,7 +60,7 @@ export default function CodeMenuBar({ menus }: Props) {
             <button
               onClick={() => setOpen((o) => (o === menu.name ? null : menu.name))}
               onMouseEnter={() => { if (open) setOpen(menu.name); }}
-              className="rounded-[5px] px-2.5 py-1.5 text-[12px] leading-none"
+              className="rounded-[5px] px-2.5 py-1.5 text-[13px] leading-none"
               style={{
                 color: isOpen ? "var(--c-ink)" : "var(--c-dim)",
                 background: isOpen ? "var(--c-elev-2)" : "transparent",
@@ -89,14 +89,14 @@ export default function CodeMenuBar({ menus }: Props) {
                       className="flex items-center gap-2.5 rounded-[5px] px-2 py-[7px] text-left disabled:opacity-40 enabled:hover:bg-[var(--c-elev-2)]"
                     >
                       <span
-                        className="whitespace-nowrap text-[12px] leading-none"
+                        className="whitespace-nowrap text-[13px] leading-none"
                         style={{ color: "var(--c-ink)" }}
                       >
                         {item.label}
                       </span>
                       {item.keys && (
                         <span
-                          className="c-mono ml-auto text-[10.5px] leading-none"
+                          className="c-mono ml-auto text-[11.5px] leading-none"
                           style={{ color: "var(--c-faint)" }}
                         >
                           {item.keys}

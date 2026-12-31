@@ -17,22 +17,41 @@ registries, and deny the rest of the VPC.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
 import httpx
 import sentry_sdk
 from fastapi import APIRouter, Header, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.config import settings
 from app.services import usage_tracker
+from app.services.openrouter_extras import openrouter_extra_body
 from app.services.sandbox_client import verify_gateway_token
 
 router = APIRouter(prefix="/llm", tags=["llm-gateway"])
 
 # Requests are forwarded verbatim apart from these, which we own.
 _STRIPPED = {"authorization", "host", "content-length", "connection", "accept-encoding"}
+
+
+def _stream_error(message: str) -> bytes:
+    payload = json.dumps({"error": {"message": message, "code": 502}})
+    return f"data: {payload}\n\n".encode()
+
+
+def _provider_message(raw: bytes) -> str:
+    """The human-readable part of a provider's error body."""
+    try:
+        error = json.loads(raw).get("error")
+        message = error.get("message") if isinstance(error, dict) else error
+        if message:
+            return str(message)[:500]
+    except (ValueError, AttributeError):
+        pass
+    return "The model provider returned an error."
 
 
 def _authorize(authorization: str) -> dict:
@@ -90,10 +109,15 @@ async def chat_completions(request: Request, authorization: str = Header(default
     if not allowed:
         # 402 rather than 429: this is "out of credit", not "too fast", and
         # opencode surfaces the body text to the user.
-        raise HTTPException(
-            status_code=402,
-            detail=f"Out of credits ({reason}). Top up to keep using code mode.",
-        )
+        return JSONResponse(status_code=402, content={"error": {
+            "message": f"Out of credits ({reason}). Top up to keep using code mode.",
+            "code": 402,
+        }})
+
+    # Same provider routing and thinking limits as every other mode. Without
+    # them DeepSeek lands on slow hosts and can think for minutes per step.
+    for key, value in openrouter_extra_body(model).items():
+        body.setdefault(key, value)
 
     if streaming:
         # Ask the provider to report usage on the final chunk; otherwise a
@@ -112,7 +136,7 @@ async def chat_completions(request: Request, authorization: str = Header(default
             headers.setdefault(k, v)
 
     upstream = f"{settings.openrouter_base_url.rstrip('/')}/chat/completions"
-    client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, read=None))
+    client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0))
 
     if not streaming:
         try:
@@ -138,32 +162,88 @@ async def chat_completions(request: Request, authorization: str = Header(default
         await usage_tracker.void_reservation(reservation_id)
         return payload
 
-    async def relay():
-        prompt_tokens = completion_tokens = 0
+    # Open the upstream call before answering, so a refusal reaches the sandbox
+    # as the HTTP error it is. Relaying an error body under a 200 made the agent
+    # end its turn with no event at all: the user saw "Thinking…" forever.
+    async def open_upstream() -> httpx.Response:
+        return await client.send(
+            client.build_request("POST", upstream, json=body, headers=headers), stream=True
+        )
+
+    try:
+        resp = await open_upstream()
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        await usage_tracker.void_reservation(reservation_id)
+        sentry_sdk.capture_exception(exc)
+        raise HTTPException(status_code=502, detail="model provider unreachable")
+    if resp.status_code >= 400:
         try:
-            async with client.stream("POST", upstream, json=body, headers=headers) as resp:
-                if resp.status_code >= 400:
-                    raw = await resp.aread()
-                    yield raw
-                    return
-                async for line in resp.aiter_lines():
-                    if line.startswith("data: "):
-                        chunk = line[6:].strip()
-                        if chunk and chunk != "[DONE]":
-                            try:
-                                parsed = json.loads(chunk)
-                                if usage := parsed.get("usage"):
-                                    # Trust the provider's count, never the
-                                    # sandbox's — the sandbox never sees this.
-                                    prompt_tokens = usage.get("prompt_tokens", prompt_tokens)
-                                    completion_tokens = usage.get("completion_tokens", completion_tokens)
-                            except json.JSONDecodeError:
-                                pass
-                    yield f"{line}\n".encode()
+            raw = await resp.aread()
+        except httpx.HTTPError:
+            raw = b""
+        finally:
+            await resp.aclose()
+            await client.aclose()
+            await usage_tracker.void_reservation(reservation_id)
+        message = _provider_message(raw)
+        print(f"[llm_gateway] {model} refused: {resp.status_code} {message[:200]}")
+        return JSONResponse(
+            status_code=resp.status_code,
+            content={"error": {"message": message, "code": resp.status_code}},
+        )
+
+    async def relay():
+        nonlocal resp
+        prompt_tokens = completion_tokens = 0
+        started = retried = False
+        # OpenRouter keeps a dead generation's connection alive with comment
+        # lines, so a socket timeout never fires. Time the gap between real
+        # chunks instead.
+        stall = settings.llm_stall_timeout_s
+        last_data = time.monotonic()
+        lines = resp.aiter_lines()
+        try:
+            while True:
+                left = stall - (time.monotonic() - last_data)
+                try:
+                    line = await asyncio.wait_for(anext(lines), timeout=max(left, 0.01))
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    print(f"[llm_gateway] {model} stalled for {stall:.0f}s")
+                    if not started and not retried:
+                        # Nothing has reached the agent yet, so asking again is
+                        # invisible, and usually lands on a healthy provider.
+                        retried = True
+                        await resp.aclose()
+                        resp = await open_upstream()
+                        if resp.status_code < 400:
+                            last_data = time.monotonic()
+                            lines = resp.aiter_lines()
+                            continue
+                    yield _stream_error("The model stopped responding. Please try again.")
+                    break
+                if line.startswith("data: "):
+                    started = True
+                    last_data = time.monotonic()
+                    chunk = line[6:].strip()
+                    if chunk and chunk != "[DONE]":
+                        try:
+                            parsed = json.loads(chunk)
+                            if usage := parsed.get("usage"):
+                                # Trust the provider's count, never the
+                                # sandbox's — the sandbox never sees this.
+                                prompt_tokens = usage.get("prompt_tokens", prompt_tokens)
+                                completion_tokens = usage.get("completion_tokens", completion_tokens)
+                        except json.JSONDecodeError:
+                            pass
+                yield f"{line}\n".encode()
         except httpx.HTTPError as exc:
             sentry_sdk.capture_exception(exc)
-            yield b'data: {"error":{"message":"model provider stream failed"}}\n\n'
+            yield _stream_error("The connection to the model dropped. Please try again.")
         finally:
+            await resp.aclose()
             await client.aclose()
             # Bill whatever the provider reported, even on a client disconnect
             # or a mid-stream failure — the tokens were spent either way.

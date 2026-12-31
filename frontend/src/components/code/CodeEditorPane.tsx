@@ -26,7 +26,11 @@ import { originalFromPatch } from "./diffOriginal";
 export interface OpenTab {
   path: string;
   content: string;
+  /** What is on disk, as far as we know. */
+  saved: string;
   dirty: boolean;
+  /** A newer version on disk that clashes with unsaved edits here. */
+  conflict?: string;
 }
 
 interface Props {
@@ -40,6 +44,8 @@ interface Props {
   onChange: (path: string, content: string) => void;
   onToggleDiff: () => void;
   onCursor: (pos: { line: number; col: number } | null) => void;
+  /** Settle a clash between unsaved edits and a newer file on disk. */
+  onResolveConflict: (path: string, keepMine: boolean) => void;
   /** Rendered at the right of the tab strip, as in the mockup's single row. */
   actions?: React.ReactNode;
 }
@@ -127,7 +133,7 @@ const theme = EditorView.theme({
 
 export default function CodeEditorPane({
   tabs, activePath, diffs, showDiff, agentEditing,
-  onSelect, onClose, onChange, onToggleDiff, onCursor, actions,
+  onSelect, onClose, onChange, onToggleDiff, onCursor, onResolveConflict, actions,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -140,10 +146,13 @@ export default function CodeEditorPane({
   // it the view is never created once the content lands.
   const hasDoc = active !== null;
 
+  const onDisk = active?.saved;
   const original = useMemo(() => {
-    if (!showDiff || !active || !diff?.patch) return null;
-    return originalFromPatch(active.content, diff.patch);
-  }, [showDiff, active, diff]);
+    if (!showDiff || onDisk === undefined || !diff?.patch) return null;
+    // From the saved text, which is what the patch describes. Using the live
+    // text rebuilt the editor on each keystroke, losing the cursor.
+    return originalFromPatch(onDisk, diff.patch);
+  }, [showDiff, onDisk, diff]);
 
   useEffect(() => {
     let cancelled = false;
@@ -268,14 +277,14 @@ export default function CodeEditorPane({
                   }}
                 />
                 <span
-                  className="truncate text-[12.5px]"
+                  className="truncate text-[13px]"
                   style={{ color: isActive ? "var(--c-ink)" : "var(--c-dim)" }}
                 >
                   {tab.path.split("/").pop()}
                 </span>
                 {isActive && hasDiff && showDiff && (
                   <span
-                    className="c-mono flex-none rounded px-1 py-[1px] text-[9.5px]"
+                    className="c-mono flex-none rounded px-1 py-[1px] text-[10.5px]"
                     style={{ background: "var(--c-acc-dim)", color: "var(--c-acc)" }}
                   >
                     diff
@@ -283,7 +292,7 @@ export default function CodeEditorPane({
                 )}
                 <button
                   onClick={(e) => closeTab(e, tab.path)}
-                  className="flex-none opacity-0 transition-opacity group-hover:opacity-100"
+                  className={`c-hover flex-none rounded p-0.5 transition-opacity group-hover:opacity-100 ${isActive ? "" : "opacity-0"}`}
                   style={{ color: "var(--c-faint)" }}
                   aria-label={`Close ${tab.path}`}
                 >
@@ -298,15 +307,16 @@ export default function CodeEditorPane({
           <button
             onClick={onToggleDiff}
             disabled={!hasDiff}
-            className="c-mono rounded border px-2 py-1 text-[10.5px] disabled:opacity-30"
+            className="c-hover rounded-md border px-2 py-1 text-[12.5px] disabled:opacity-40"
             style={{
               borderColor: "var(--c-line-2)",
               color: showDiff && hasDiff ? "var(--c-acc)" : "var(--c-dim)",
               background: "var(--c-bg)",
             }}
-            title={hasDiff ? "Toggle diff against HEAD" : "No changes against HEAD"}
+            title={hasDiff ? "Highlight what changed in this file" : "This file has no changes"}
+            aria-pressed={showDiff && hasDiff}
           >
-            diff {showDiff ? "on" : "off"}
+            Changes
           </button>
           {actions}
         </div>
@@ -318,7 +328,7 @@ export default function CodeEditorPane({
         style={{ borderColor: "var(--c-line)" }}
       >
         {crumbs.length === 0 ? (
-          <span className="c-mono text-[11px]" style={{ color: "var(--c-faint)" }}>
+          <span className="c-mono text-[12px]" style={{ color: "var(--c-faint)" }}>
             No file open
           </span>
         ) : crumbs.map((crumb, i) => (
@@ -328,7 +338,7 @@ export default function CodeEditorPane({
               <FileCode className="h-3 w-3" style={{ color: "var(--c-acc)" }} />
             )}
             <span
-              className="c-mono text-[11px]"
+              className="c-mono text-[12px]"
               style={{ color: i === crumbs.length - 1 ? "var(--c-dim)" : "var(--c-faint)" }}
             >
               {crumb}
@@ -337,13 +347,33 @@ export default function CodeEditorPane({
         ))}
         {agentEditing && (
           <span className="ml-auto flex items-center gap-1.5">
-            <span className="c-mono text-[10.5px]" style={{ color: "var(--c-acc)" }}>
-              agent editing
+            <span className="c-mono text-[11.5px]" style={{ color: "var(--c-acc)" }}>
+              Agent working
             </span>
             <span className="c-pulse h-1.5 w-1.5 rounded-full" style={{ background: "var(--c-acc)" }} />
           </span>
         )}
       </div>
+
+      {active?.conflict !== undefined && (
+        <div
+          role="alert"
+          className="flex flex-none flex-wrap items-center gap-2 px-4 py-2 text-[12.5px]"
+          style={{ background: "var(--c-del)" }}
+        >
+          <span className="mr-auto">This file changed on disk while you had unsaved edits.</span>
+          {[{ label: "Load new version", mine: false }, { label: "Keep mine", mine: true }].map((o) => (
+            <button
+              key={o.label}
+              onClick={() => onResolveConflict(active.path, o.mine)}
+              className="c-hover rounded-md border px-2 py-1"
+              style={{ borderColor: "var(--c-line-2)" }}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* surface */}
       <div className="min-h-0 flex-1 overflow-hidden">
@@ -351,8 +381,8 @@ export default function CodeEditorPane({
           <div ref={hostRef} className="h-full" />
         ) : (
           <div className="flex h-full items-center justify-center">
-            <p className="text-[12.5px]" style={{ color: "var(--c-faint)" }}>
-              Select a file to edit
+            <p className="text-[13px]" style={{ color: "var(--c-faint)" }}>
+              Pick a file from the list to start editing.
             </p>
           </div>
         )}

@@ -8,15 +8,17 @@
  * Folder open/closed state is local and keyed by path, which means a refresh
  * (the agent writing a file, say) does not collapse what the user expanded.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown, ChevronRight, CopyMinus, FilePlus2, FolderPlus,
-  Folder, FolderOpen, RefreshCw, Search,
+  Folder, FolderOpen, MoreHorizontal, RefreshCw, Search,
   FileCode2, FileJson2, FileText, FileTerminal, FileCog, FileType2, File as FileIcon,
   type LucideIcon,
 } from "lucide-react";
 
 import type { CodeFile, SandboxStats, VcsFileStatus } from "@/lib/codeApi";
+
+import { isInside, parentDir } from "@/lib/codePaths";
 
 import type { RailView } from "./CodeRail";
 
@@ -25,11 +27,18 @@ interface Props {
   projectName: string;
   branch: string | null;
   files: CodeFile[];
+  dirs: string[];
+  /** The list has been fetched at least once, so "empty" can be believed. */
+  loaded: boolean;
+  /** Why the list could not be refreshed, if it couldn't. */
+  error: string | null;
   changes: VcsFileStatus[];
   openPath: string | null;
   onOpen: (path: string) => void;
   onNewFile: (dir?: string) => void;
   onNewFolder: (dir?: string) => void;
+  onRename: (path: string) => void;
+  onDelete: (path: string, isDir: boolean) => void;
   onRefresh: () => void;
   stats: SandboxStats | null;
   sandboxStatus: string;
@@ -38,35 +47,36 @@ interface Props {
 interface TreeNode {
   name: string;
   path: string;
+  isDir: boolean;
   children: Map<string, TreeNode>;
-  file?: CodeFile;
 }
 
-function buildTree(files: CodeFile[]): TreeNode {
-  const root: TreeNode = { name: "", path: "", children: new Map() };
-  for (const file of files) {
-    const parts = file.path.split("/");
+function buildTree(files: string[], dirs: string[]): TreeNode {
+  const root: TreeNode = { name: "", path: "", isDir: true, children: new Map() };
+  const add = (full: string, isDir: boolean) => {
+    const parts = full.split("/");
     let node = root;
     parts.forEach((part, i) => {
-      const path = parts.slice(0, i + 1).join("/");
       let next = node.children.get(part);
       if (!next) {
-        next = { name: part, path, children: new Map() };
+        next = {
+          name: part, path: parts.slice(0, i + 1).join("/"),
+          isDir: isDir || i < parts.length - 1, children: new Map(),
+        };
         node.children.set(part, next);
       }
-      if (i === parts.length - 1) next.file = file;
       node = next;
     });
-  }
+  };
+  for (const dir of dirs) add(dir, true);
+  for (const file of files) add(file, false);
   return root;
 }
 
 /** Directories first, then files, each alphabetical — the usual IDE ordering. */
 function sortedChildren(node: TreeNode): TreeNode[] {
   return [...node.children.values()].sort((a, b) => {
-    const aDir = a.children.size > 0;
-    const bDir = b.children.size > 0;
-    if (aDir !== bDir) return aDir ? -1 : 1;
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
 }
@@ -117,9 +127,12 @@ function formatBytes(n: number): string {
 }
 
 export default function CodeExplorer({
-  view, projectName, branch, files, changes, openPath, onOpen,
-  onNewFile, onNewFolder, onRefresh, stats, sandboxStatus,
+  view, projectName, branch, files, dirs, loaded, error, changes, openPath, onOpen,
+  onNewFile, onNewFolder, onRename, onDelete, onRefresh, stats, sandboxStatus,
 }: Props) {
+  const [menu, setMenu] = useState<{ node: TreeNode; x: number; y: number } | null>(null);
+  /** The folder last clicked: where "new file" goes, as in other editors. */
+  const [pickedDir, setPickedDir] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
 
@@ -128,19 +141,17 @@ export default function CodeExplorer({
     [changes],
   );
 
-  const visibleFiles = useMemo(() => {
-    if (view === "git") {
-      const changed = new Set(changes.map((c) => c.file));
-      return files.filter((f) => changed.has(f.path));
-    }
-    if (view === "search" && query.trim()) {
-      const q = query.toLowerCase();
-      return files.filter((f) => f.path.toLowerCase().includes(q));
-    }
-    return files;
+  const visiblePaths = useMemo(() => {
+    // Deleted files are changes too, though they are no longer in the listing.
+    if (view === "git") return changes.map((c) => c.file);
+    const q = view === "search" ? query.trim().toLowerCase() : "";
+    return files.map((f) => f.path).filter((p) => p.toLowerCase().includes(q));
   }, [view, files, changes, query]);
 
-  const tree = useMemo(() => buildTree(visibleFiles), [visibleFiles]);
+  const tree = useMemo(
+    () => buildTree(visiblePaths, view === "files" ? dirs : []),
+    [visiblePaths, view, dirs],
+  );
 
   // A filtered view is only useful fully expanded.
   const forceExpanded = view !== "files" || query.trim().length > 0;
@@ -154,23 +165,55 @@ export default function CodeExplorer({
     });
 
   const collapseAll = () => {
-    const dirs = new Set<string>();
+    const closed = new Set<string>();
     const walk = (node: TreeNode) => {
       for (const child of node.children.values()) {
-        if (child.children.size > 0) { dirs.add(child.path); walk(child); }
+        if (child.isDir) { closed.add(child.path); walk(child); }
       }
     };
     walk(tree);
-    setCollapsed(dirs);
+    setCollapsed(closed);
   };
 
-  /** The folder that "new file/folder" should default into: the open file's. */
-  const activeDir = openPath?.includes("/")
-    ? openPath.slice(0, openPath.lastIndexOf("/"))
-    : undefined;
+  const activeDir = pickedDir ?? (openPath ? parentDir(openPath) || undefined : undefined);
+
+  // Show the file being opened even if its folders were collapsed. Adjusted
+  // while rendering, so it applies once per change and can be collapsed again.
+  const [shownPath, setShownPath] = useState(openPath);
+  if (openPath !== shownPath) {
+    setShownPath(openPath);
+    setPickedDir(null);
+    if (openPath) {
+      setCollapsed((prev) => new Set([...prev].filter((dir) => !isInside(openPath, dir))));
+    }
+  }
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+
+  const openMenu = (e: React.MouseEvent, node: TreeNode) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({
+      node,
+      x: Math.min(e.clientX, window.innerWidth - 190),
+      y: Math.min(e.clientY, window.innerHeight - 170),
+    });
+  };
 
   const renderNode = (node: TreeNode, depth: number): React.ReactNode => {
-    const isDir = node.children.size > 0;
+    const { isDir } = node;
     const guides = Array.from({ length: depth }, (_, i) => (
       <span key={i} className="c-guide" aria-hidden />
     ));
@@ -180,8 +223,11 @@ export default function CodeExplorer({
       return (
         <div key={node.path}>
           <button
-            onClick={() => toggle(node.path)}
-            className="c-tree-row flex w-full items-center pr-2 text-left"
+            onClick={() => { toggle(node.path); setPickedDir(node.path); }}
+            onContextMenu={(e) => openMenu(e, node)}
+            aria-expanded={isOpen}
+            title={node.path}
+            className="c-tree-row group flex w-full items-center pr-1 text-left"
             style={{ color: "var(--c-ink)" }}
           >
             {guides}
@@ -191,7 +237,8 @@ export default function CodeExplorer({
             {isOpen
               ? <FolderOpen className="mx-1 h-3.5 w-3.5 flex-none" style={{ color: "var(--c-folder)" }} />
               : <Folder className="mx-1 h-3.5 w-3.5 flex-none" style={{ color: "var(--c-folder)" }} />}
-            <span className="truncate text-[12.5px]">{node.name}</span>
+            <span className="truncate text-[13px]">{node.name}</span>
+            <RowMenuButton onClick={(e) => openMenu(e, node)} />
           </button>
           {isOpen && sortedChildren(node).map((child) => renderNode(child, depth + 1))}
         </div>
@@ -199,13 +246,16 @@ export default function CodeExplorer({
     }
 
     const change = changeByPath.get(node.path);
+    const gone = change?.status === "deleted" && !files.some((f) => f.path === node.path);
     const active = openPath === node.path;
     const { icon: Icon, tint } = iconFor(node.name);
     return (
       <button
         key={node.path}
-        onClick={() => onOpen(node.path)}
-        className="c-tree-row flex w-full items-center pr-2 text-left"
+        onClick={() => { if (!gone) onOpen(node.path); }}
+        onContextMenu={(e) => { if (gone) e.preventDefault(); else openMenu(e, node); }}
+        title={gone ? `${node.path} (deleted)` : node.path}
+        className="c-tree-row group flex w-full items-center pr-1 text-left"
         style={{
           background: active ? "var(--c-elev-2)" : undefined,
           color: active ? "var(--c-ink)" : "var(--c-dim)",
@@ -215,17 +265,18 @@ export default function CodeExplorer({
         {/* files sit one chevron-width deeper than their folder's name */}
         <span className="w-3.5 flex-none" />
         <Icon className="mx-1 h-3.5 w-3.5 flex-none" style={{ color: tint }} />
-        <span className="truncate text-[12.5px]">{node.name}</span>
+        <span className={`truncate text-[13px] ${gone ? "line-through opacity-70" : ""}`}>{node.name}</span>
         {change && (
           <span
-            className="c-mono ml-auto flex-none pl-1.5 text-[10px]"
+            className="c-mono ml-auto flex-none pl-1.5 text-[11px]"
             style={{ color: STATUS_BADGE_COLOR[change.status] }}
           >
             {change.additions > 0
               ? `+${change.additions}`
-              : change.status === "deleted" ? "D" : "M"}
+              : change.status === "deleted" ? "deleted" : "edited"}
           </span>
         )}
+        {!gone && <RowMenuButton onClick={(e) => openMenu(e, node)} afterBadge={Boolean(change)} />}
       </button>
     );
   };
@@ -242,7 +293,7 @@ export default function CodeExplorer({
     >
       <div className="flex items-center justify-between py-2 pl-3 pr-1.5">
         <span
-          className="text-[11px] font-semibold uppercase tracking-[0.08em]"
+          className="text-[12px] font-semibold uppercase tracking-[0.08em]"
           style={{ color: "var(--c-dim)" }}
         >
           {view === "git" ? "Changes" : view === "search" ? "Search" : "Explorer"}
@@ -273,9 +324,9 @@ export default function CodeExplorer({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter by path…"
+              placeholder="Find a file by name…"
               autoFocus
-              className="c-mono w-full bg-transparent text-[11.5px] outline-none"
+              className="c-mono w-full bg-transparent text-[12.5px] outline-none"
               style={{ color: "var(--c-ink)" }}
             />
           </div>
@@ -286,10 +337,10 @@ export default function CodeExplorer({
             className="flex items-center gap-2 rounded border px-2.5 py-1.5"
             style={{ borderColor: "var(--c-line-2)", background: "var(--c-bg)" }}
           >
-            <span className="c-mono flex-none text-[11px]" style={{ color: "var(--c-acc)" }}>
+            <span className="c-mono flex-none text-[12px]" style={{ color: "var(--c-acc)" }}>
               {branch ?? "—"}
             </span>
-            <span className="c-mono truncate text-[11px]" style={{ color: "var(--c-faint)" }}>
+            <span className="c-mono truncate text-[12px]" style={{ color: "var(--c-faint)" }}>
               {projectName}
             </span>
           </div>
@@ -297,32 +348,80 @@ export default function CodeExplorer({
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-2 pl-1.5">
-        {visibleFiles.length === 0 && (
-          <p className="px-3 py-2 text-[11.5px]" style={{ color: "var(--c-faint)" }}>
-            {view === "git"
-              ? "No changes against HEAD."
-              : view === "search"
-                ? (query ? "Nothing matches." : "Type to filter files.")
-                : "Empty project. Ask the agent to scaffold something."}
-          </p>
+        {error && (
+          <div className="mx-1.5 mb-2 rounded-md px-2.5 py-2 text-[12.5px]" style={{ background: "var(--c-del)" }}>
+            Couldn&apos;t load your files. {error}{" "}
+            <button onClick={onRefresh} className="font-medium underline">Try again</button>
+          </div>
+        )}
+        {!loaded && !error && (
+          <p className="px-3 py-2 text-[12.5px]" style={{ color: "var(--c-faint)" }}>Loading files…</p>
+        )}
+        {loaded && tree.children.size === 0 && (
+          view === "files" ? (
+            <div className="px-3 py-2 text-[12.5px] leading-relaxed" style={{ color: "var(--c-faint)" }}>
+              <p>No files yet.</p>
+              <button
+                onClick={() => onNewFile()}
+                className="c-hover mt-2 flex items-center gap-1.5 rounded-md border px-2.5 py-1.5"
+                style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+              >
+                <FilePlus2 className="h-3.5 w-3.5" /> Create a file
+              </button>
+              <p className="mt-2">or ask the agent to build something.</p>
+            </div>
+          ) : (
+            <p className="px-3 py-2 text-[12.5px]" style={{ color: "var(--c-faint)" }}>
+              {view === "git" ? "No changes yet." : `No file names match “${query}”.`}
+            </p>
+          )
         )}
         {sortedChildren(tree).map((child) => renderNode(child, 0))}
       </div>
+
+      {menu && (
+        <div
+          role="menu"
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed z-[60] w-[180px] rounded-lg border p-1 shadow-2xl"
+          style={{ left: menu.x, top: menu.y, background: "var(--c-elev)", borderColor: "var(--c-line-2)" }}
+        >
+          {[
+            ...(menu.node.isDir ? [
+              { label: "New file here…", run: () => onNewFile(menu.node.path) },
+              { label: "New folder here…", run: () => onNewFolder(menu.node.path) },
+            ] : [{ label: "Open", run: () => onOpen(menu.node.path) }]),
+            { label: "Rename…", run: () => onRename(menu.node.path) },
+            { label: "Copy path", run: () => void navigator.clipboard?.writeText(menu.node.path) },
+            { label: "Delete…", run: () => onDelete(menu.node.path, menu.node.isDir), danger: true },
+          ].map((item) => (
+            <button
+              key={item.label}
+              role="menuitem"
+              onClick={() => { setMenu(null); item.run(); }}
+              className="c-hover block w-full rounded px-2.5 py-1.5 text-left text-[13px]"
+              style={{ color: "danger" in item ? "var(--c-red)" : "var(--c-ink)" }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* sandbox meters */}
       <div className="border-t px-3 py-2.5" style={{ borderColor: "var(--c-line)" }}>
         <div className="mb-2 flex items-center justify-between">
           <span
-            className="text-[10.5px] font-semibold uppercase tracking-[0.08em]"
+            className="text-[11.5px] font-semibold uppercase tracking-[0.08em]"
             style={{ color: "var(--c-faint)" }}
           >
             Sandbox
           </span>
           <span
-            className={`c-mono text-[10.5px] ${sandboxStatus === "ready" ? "c-pulse" : ""}`}
+            className="text-[11.5px]"
             style={{ color: sandboxStatus === "ready" ? "var(--c-acc)" : "var(--c-faint)" }}
           >
-            {sandboxStatus === "ready" ? "live" : sandboxStatus}
+            {sandboxStatus === "ready" ? "running" : sandboxStatus}
           </span>
         </div>
         <div className="grid grid-cols-2 gap-2">
@@ -340,6 +439,21 @@ export default function CodeExplorer({
         </div>
       </div>
     </aside>
+  );
+}
+
+/** A span, because it sits inside the row's button. */
+function RowMenuButton({
+  onClick, afterBadge,
+}: { onClick: (e: React.MouseEvent) => void; afterBadge?: boolean }) {
+  return (
+    <span
+      onClick={onClick}
+      title="More actions"
+      className={`flex h-5 w-5 flex-none items-center justify-center rounded opacity-0 hover:bg-[var(--c-line-2)] group-hover:opacity-100 ${afterBadge ? "" : "ml-auto"}`}
+    >
+      <MoreHorizontal className="h-3.5 w-3.5" />
+    </span>
   );
 }
 
@@ -367,10 +481,10 @@ function Meter({
       style={{ borderColor: "var(--c-line-2)", background: "var(--c-bg)" }}
     >
       <div className="mb-1.5 flex items-baseline justify-between gap-1">
-        <span className="c-mono text-[9.5px] tracking-wide" style={{ color: "var(--c-faint)" }}>
+        <span className="c-mono text-[10.5px] tracking-wide" style={{ color: "var(--c-faint)" }}>
           {label}
         </span>
-        <span className="c-mono truncate text-[9.5px]" style={{ color: "var(--c-dim)" }}>
+        <span className="c-mono truncate text-[10.5px]" style={{ color: "var(--c-dim)" }}>
           {value ?? "—"}
         </span>
       </div>

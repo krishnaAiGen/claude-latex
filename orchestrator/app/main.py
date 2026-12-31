@@ -194,13 +194,14 @@ async def delete_sandbox(sandbox_id: str, delete_workspace: bool = False) -> dic
 
 
 # ── in-sandbox access ───────────────────────────────────────────────────────
-def _ready(sandbox_id: str):
+def _ready(sandbox_id: str, *, passive: bool = False):
     state = mgr().get(sandbox_id)
     if not state:
         raise HTTPException(status_code=404, detail="no such sandbox")
     if state.status != "ready":
         raise HTTPException(status_code=409, detail=f"sandbox is {state.status}")
-    state.touch()
+    if not passive:
+        state.touch()
     return state
 
 
@@ -226,12 +227,13 @@ async def exec_in_sandbox(sandbox_id: str, body: ExecRequest) -> dict:
 # Proxies. Two targets inside each sandbox: the supervisor (fast filesystem and
 # git operations) and opencode (the agent). Both are reached only by container
 # IP on the private sandbox network.
+PASSIVE_HEADER = "x-sandbox-passive"
 _PROXY_TARGETS = {"supervisor": "supervisor_url", "opencode": "opencode_url"}
 
 # Hop-by-hop headers must not be forwarded, and we set our own auth downstream.
 _STRIPPED_REQUEST_HEADERS = {
     "host", "content-length", "connection", "keep-alive", "transfer-encoding",
-    "upgrade", "proxy-authorization", "authorization",
+    "upgrade", "proxy-authorization", "authorization", PASSIVE_HEADER,
 }
 _STRIPPED_RESPONSE_HEADERS = {
     "content-length", "connection", "keep-alive", "transfer-encoding", "upgrade",
@@ -252,7 +254,10 @@ async def proxy(sandbox_id: str, target: str, path: str, request: Request):
     """
     if target not in _PROXY_TARGETS:
         raise HTTPException(status_code=404, detail="unknown proxy target")
-    state = _ready(sandbox_id)
+    # An open tab watches its sandbox constantly. Those reads must not count as
+    # use, or a forgotten tab would hold a sandbox slot forever.
+    passive = request.headers.get(PASSIVE_HEADER) == "1"
+    state = _ready(sandbox_id, passive=passive)
     base = getattr(state, _PROXY_TARGETS[target])
     url = f"{base}/{path}"
 
@@ -279,7 +284,8 @@ async def proxy(sandbox_id: str, target: str, path: str, request: Request):
         # run is never reaped out from under the user mid-turn.
         try:
             async for chunk in resp.aiter_raw():
-                state.touch()
+                if not passive:
+                    state.touch()
                 yield chunk
         finally:
             await resp.aclose()

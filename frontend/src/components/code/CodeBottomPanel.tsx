@@ -19,26 +19,32 @@ interface Props {
   projectId: string;
   ready: boolean;
   output: string;
+  /** A program started with Run is still going. */
+  running: boolean;
+  section: BottomSection;
+  onSection: (section: BottomSection) => void;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   /** Expanded height, driven by the pane resizer above the dock. */
   height: number;
 }
 
-type Section = "terminal" | "output";
+export type BottomSection = "terminal" | "output";
 
 export default function CodeBottomPanel({
-  projectId, ready, output, collapsed, onToggleCollapsed, height,
+  projectId, ready, output, running, section, onSection: setSection,
+  collapsed, onToggleCollapsed, height,
 }: Props) {
   const [terminals, setTerminals] = useState<number[]>([1]);
-  const [section, setSection] = useState<Section>("terminal");
   const [activeShell, setActiveShell] = useState(1);
   const nextId = useRef(2);
+  const expand = () => { if (collapsed) onToggleCollapsed(); };
 
   const addTerminal = () => {
     const id = nextId.current++;
     setTerminals((prev) => [...prev, id]);
     setSection("terminal");
+    expand();
     setActiveShell(id);
   };
 
@@ -65,14 +71,14 @@ export default function CodeBottomPanel({
         style={{ borderColor: "var(--c-line)", background: "var(--c-panel)" }}
       >
         <SectionTab
-          label="TERMINAL"
+          label="Terminal"
           active={section === "terminal"}
-          onClick={() => setSection("terminal")}
+          onClick={() => { setSection("terminal"); expand(); }}
         />
         <SectionTab
-          label="OUTPUT"
+          label={running ? "Output · running" : "Output"}
           active={section === "output"}
-          onClick={() => setSection("output")}
+          onClick={() => { setSection("output"); expand(); }}
         />
 
         <div className="ml-auto flex min-w-0 items-center gap-1.5">
@@ -85,13 +91,13 @@ export default function CodeBottomPanel({
                 className="group flex items-center gap-1.5 rounded-[4px] border px-1.5 py-[5px]"
                 style={{
                   borderColor: active ? "var(--c-acc-dim)" : "var(--c-line-2)",
-                  background: active ? "var(--c-add)" : "transparent",
+                  background: active ? "var(--c-elev-2)" : "transparent",
                   color: active ? "var(--c-acc)" : "var(--c-dim)",
                 }}
               >
                 <SquareTerminal className="h-3 w-3 flex-none" />
-                <span className="c-mono text-[10px] leading-none">
-                  {i === 0 ? "zsh" : `zsh ${i + 1}`}
+                <span className="c-mono text-[11px] leading-none">
+                  {i === 0 ? "bash" : `bash ${i + 1}`}
                 </span>
                 {terminals.length > 1 && (
                   <span
@@ -131,8 +137,8 @@ export default function CodeBottomPanel({
         </div>
       </div>
 
-      {!collapsed && (
-        <div className="min-h-0 flex-1">
+      {/* Hidden, not removed: unmounting would kill every shell in it. */}
+      <div className={collapsed ? "hidden" : "min-h-0 flex-1"}>
           {terminals.map((id) => (
             <div
               key={id}
@@ -143,14 +149,13 @@ export default function CodeBottomPanel({
           ))}
           {section === "output" && (
             <pre
-              className="c-mono h-full overflow-auto px-4 py-3 text-[12px] leading-[1.6]"
+              className="c-mono h-full overflow-auto px-4 py-3 text-[13px] leading-[1.6]"
               style={{ color: "var(--c-dim)" }}
             >
-              {output || "Run a file to see its output here."}
+              {output || "Press Run on an open file to see its output here."}
             </pre>
           )}
-        </div>
-      )}
+      </div>
     </section>
   );
 }
@@ -164,7 +169,7 @@ function SectionTab({
       className="relative px-2 py-[9px]"
       style={{ color: active ? "var(--c-ink)" : "var(--c-faint)" }}
     >
-      <span className="c-mono text-[10.5px] font-medium leading-none tracking-[0.06em]">
+      <span className="text-[12.5px] font-medium leading-none">
         {label}
       </span>
       {active && (

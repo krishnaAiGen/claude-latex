@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 // The JS half is still loaded lazily below — that is what needs `window`.
 import "@xterm/xterm/css/xterm.css";
 
-import { createPty, ptySocketUrl, resizePty } from "@/lib/codeApi";
+import { createPty, errorText, ptySocketUrl, resizePty } from "@/lib/codeApi";
 
 interface Props {
   projectId: string;
@@ -95,6 +95,8 @@ export default function CodeTerminal({ projectId, active }: Props) {
   const cleanupRef = useRef<(() => void) | null>(null);
   const startedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  // Bumped to open a new shell after the last one ended.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!active || startedRef.current || !hostRef.current) return;
@@ -110,6 +112,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
           import("@xterm/addon-fit"),
         ]);
         if (disposed || !hostRef.current) return;
+        hostRef.current.replaceChildren(); // left over if the last try failed
 
         const term = new Terminal({
           fontSize: 12.5,
@@ -151,18 +154,29 @@ export default function CodeTerminal({ projectId, active }: Props) {
           if (bytes.length > 0 && bytes[0] === CONTROL_FRAME_TAG) return;
           term.write(bytes);
         };
-        socket.onerror = () => setError("Terminal connection failed.");
+        let ended = false;
         socket.onclose = () => {
-          if (!disposed) term.writeln("\r\n\x1b[90m[session ended]\x1b[0m");
+          if (disposed) return;
+          ended = true;
+          term.writeln("\r\n\x1b[90m[This shell has ended. Press Enter to open a new one.]\x1b[0m");
         };
 
         const dataSub = term.onData((chunk) => {
           if (socket.readyState === WebSocket.OPEN) socket.send(chunk);
+          else if (ended && chunk === "\r") setAttempt((n) => n + 1);
         });
 
+        let resizeTimer: ReturnType<typeof setTimeout> | undefined;
         const onResize = () => {
+          // Hidden panels measure as zero; fitting to that would rewrap
+          // everything in the shell to a couple of columns.
+          if (!hostRef.current || hostRef.current.clientHeight < 20) return;
           fit.fit();
-          void resizePty(projectId, ptyId, term.rows, term.cols);
+          // Dragging a divider fires this per frame; the shell needs the end.
+          clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(
+            () => void resizePty(projectId, ptyId, term.rows, term.cols), 150,
+          );
         };
         const observer = new ResizeObserver(onResize);
         observer.observe(hostRef.current);
@@ -180,6 +194,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
         });
 
         cleanupRef.current = () => {
+          clearTimeout(resizeTimer);
           observer.disconnect();
           themeObserver.disconnect();
           dataSub.dispose();
@@ -187,7 +202,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
           term.dispose();
         };
       } catch (err) {
-        if (!disposed) setError((err as Error).message);
+        if (!disposed) setError(errorText(err));
       }
     })();
 
@@ -197,13 +212,22 @@ export default function CodeTerminal({ projectId, active }: Props) {
       cleanupRef.current = null;
       startedRef.current = false;
     };
-  }, [projectId, active]);
+  }, [projectId, active, attempt]);
 
   return (
     <div className="relative h-full w-full" style={{ background: "var(--c-bg)" }}>
       {error && (
-        <div className="absolute inset-x-0 top-0 z-10 bg-red-950/80 px-3 py-1.5 text-xs text-red-200">
-          {error}
+        <div
+          className="absolute inset-x-0 top-0 z-10 px-3.5 py-2 text-[12.5px]"
+          style={{ background: "var(--c-del)" }}
+        >
+          Couldn&apos;t open a terminal. {error}{" "}
+          <button
+            className="font-medium underline"
+            onClick={() => { setError(null); setAttempt((n) => n + 1); }}
+          >
+            Try again
+          </button>
         </div>
       )}
       <div ref={hostRef} className="h-full w-full px-3.5 py-2" />

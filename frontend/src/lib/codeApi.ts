@@ -49,6 +49,20 @@ export interface PermissionRequest {
   action: string;
   resources: string[];
   sessionID?: string;
+  source?: { callID?: string };
+}
+
+/** Something the agent has stopped to ask the user. */
+export interface AgentQuestion {
+  id: string;
+  questions: {
+    question: string;
+    header: string;
+    options: { label: string; description: string }[];
+    multiple?: boolean;
+    /** Whether a typed answer is allowed. Absent means yes. */
+    custom?: boolean;
+  }[];
 }
 
 function headers(json = false): Record<string, string> {
@@ -57,6 +71,12 @@ function headers(json = false): Record<string, string> {
   if (token) h["Authorization"] = `Bearer ${token}`;
   if (json) h["Content-Type"] = "application/json";
   return h;
+}
+
+/** Words for a failed request. The browser's own say only "Failed to fetch". */
+export function errorText(err: unknown): string {
+  if (err instanceof TypeError) return "Can't reach the server. Check your connection and try again.";
+  return (err as Error)?.message || "Something went wrong.";
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -112,10 +132,10 @@ export async function stopSandbox(projectId: string): Promise<void> {
 }
 
 // ── filesystem ──────────────────────────────────────────────────────────────
-export async function listFiles(projectId: string): Promise<CodeFile[]> {
+export async function listFiles(projectId: string): Promise<{ files: CodeFile[]; dirs: string[] }> {
   const res = await fetch(`${base(projectId)}/files`, { headers: headers() });
-  const body = await handle<{ files: CodeFile[] }>(res);
-  return body.files;
+  const body = await handle<{ files: CodeFile[]; dirs?: string[] }>(res);
+  return { files: body.files, dirs: body.dirs ?? [] };
 }
 
 export async function readFile(projectId: string, path: string): Promise<string> {
@@ -126,9 +146,18 @@ export async function readFile(projectId: string, path: string): Promise<string>
   return body.content;
 }
 
-export async function writeFile(projectId: string, path: string, content: string): Promise<void> {
+/** Save a file. With `create`, fails if the path is already taken. */
+export async function writeFile(
+  projectId: string, path: string, content: string, create = false,
+): Promise<void> {
   await handle(await fetch(`${base(projectId)}/file`, {
-    method: "PUT", headers: headers(true), body: JSON.stringify({ path, content }),
+    method: "PUT", headers: headers(true), body: JSON.stringify({ path, content, create }),
+  }));
+}
+
+export async function createFolder(projectId: string, path: string): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/folder`, {
+    method: "POST", headers: headers(true), body: JSON.stringify({ path }),
   }));
 }
 
@@ -225,37 +254,46 @@ export async function execCommand(
 export async function sendMessage(
   projectId: string,
   text: string,
-  editMode: "manual" | "autonomous" = "manual",
+  opts: { autonomous: boolean; model: string; queue: boolean },
 ): Promise<{ session_id: string }> {
   const res = await fetch(`${base(projectId)}/chat/send`, {
     method: "POST",
     headers: headers(true),
-    // delivery "steer" would interrupt a turn already in flight; the UI blocks
-    // sending while the agent is running, so this only ever starts a new turn.
-    body: JSON.stringify({ text, edit_mode: editMode, delivery: "steer" }),
+    body: JSON.stringify({
+      text,
+      edit_mode: opts.autonomous ? "autonomous" : "manual",
+      model: opts.model || null,
+      // "steer" would abort whatever a running turn is in the middle of.
+      delivery: opts.queue ? "queue" : "steer",
+    }),
   });
   return handle<{ session_id: string }>(res);
 }
 
+/** Switch a run in progress between automatic and manual approval. */
+export async function setAgentMode(projectId: string, autonomous: boolean): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/chat/mode`, {
+    method: "POST", headers: headers(true), body: JSON.stringify({ autonomous }),
+  }));
+}
+
+/** The whole conversation, oldest event first. */
 export async function loadHistory(
   projectId: string,
 ): Promise<{ events: AgentEvent[]; sessionId: string | null }> {
-  const res = await fetch(`${base(projectId)}/chat/history?limit=100`, { headers: headers() });
+  const res = await fetch(`${base(projectId)}/chat/history`, { headers: headers() });
   const body = await handle<{ data: AgentEvent[]; session_id: string | null }>(res);
   return { events: body.data ?? [], sessionId: body.session_id ?? null };
 }
 
-/**
- * Permission requests currently awaiting an answer.
- *
- * Permission asks are live-only — they never appear in the durable history —
- * so a client that reconnects must reconcile against this rather than assume
- * it caught the event. Missing one means a permanently stalled agent.
- */
-export async function listPendingPermissions(projectId: string): Promise<PermissionRequest[]> {
-  const res = await fetch(`${base(projectId)}/chat/permissions`, { headers: headers() });
-  const body = await handle<{ data: PermissionRequest[] }>(res);
-  return body.data ?? [];
+/** Answer the agent's questions, or pass null to decline. */
+export async function answerQuestion(
+  projectId: string, requestId: string, answers: string[][] | null,
+): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/chat/question`, {
+    method: "POST", headers: headers(true),
+    body: JSON.stringify({ request_id: requestId, answers }),
+  }));
 }
 
 export async function replyPermission(
