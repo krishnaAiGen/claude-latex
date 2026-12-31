@@ -162,3 +162,15 @@ describe("research", () => {
     expect(S().researchChatMessages.at(-1)?.content).toMatch(/Couldn't start/);
   });
 });
+
+describe("in a hidden browser tab", () => {
+  it("keeps adding text even though no frames run", async () => {
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1); // never fires
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    api.batches = [[{ type: "agent_message_delta", content: "one " }, { type: "agent_message_delta", content: "two" }]];
+    renderHook(() => useChatStream(true));
+    await waitFor(() => expect(S().streamingContent).toBe("one two"));
+    raf.mockRestore();
+    hidden.mockRestore();
+  });
+});

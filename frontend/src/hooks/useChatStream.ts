@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import * as Y from "yjs";
 import { useEditorStore } from "@/store/editorStore";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
@@ -79,9 +79,12 @@ function makeDeltaBatcher(apply: (chunk: string) => void) {
     push(s: string) {
       if (!s) return;
       backlog += s;
-      if (raf) return;
-      if (typeof requestAnimationFrame === "undefined") {
-        const chunk = backlog; // SSR / no rAF: apply immediately
+      const hidden = typeof document !== "undefined" && document.hidden;
+      if (raf && !hidden) return;
+      if (hidden || typeof requestAnimationFrame === "undefined") {
+        // No frames run in a hidden tab, so the text would stand still until the user
+        // came back. Nobody is watching the typewriter there: apply it right away.
+        const chunk = backlog;
         backlog = "";
         apply(chunk);
       } else {
@@ -462,6 +465,53 @@ export async function stopChatSSE(projectId: string): Promise<void> {
   }
 }
 
+/** Wait before reconnecting, but not past the moment the user comes back or the
+ *  network does — that is exactly when they are looking at a stalled answer. */
+function reconnectDelay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", done);
+      document.removeEventListener("visibilitychange", onVisible);
+      resolve();
+    };
+    const onVisible = () => { if (!document.hidden) done(); };
+    const timer = setTimeout(done, ms);
+    window.addEventListener("online", done);
+    document.addEventListener("visibilitychange", onVisible);
+  });
+}
+
+/** Hold one mode's SSE stream open, reconnecting with backoff. Returns the closer. */
+function holdStream(
+  projectId: string,
+  kind: "writing" | "research" | "review",
+  dispatch: (data: Record<string, unknown>) => void,
+): () => void {
+  let stopped = false;
+  const ac = new AbortController();
+  (async function loop() {
+    let delay = 1000;
+    while (!stopped) {
+      try {
+        for await (const ev of openChatStream(projectId, kind, ac.signal)) {
+          delay = 1000; // connected — the next drop starts the backoff over
+          dispatch(ev);
+        }
+      } catch {
+        /* stream dropped — reconnect below */
+      }
+      if (stopped) break;
+      await reconnectDelay(delay);
+      delay = Math.min(delay * 2, 8000);
+    }
+  })();
+  return () => {
+    stopped = true;
+    ac.abort();
+  };
+}
+
 /**
  * Holds the long-lived SSE stream open for the writing-mode chat thread and
  * dispatches events. Reconnects with backoff; the run lives server-side, and on
@@ -470,36 +520,9 @@ export async function stopChatSSE(projectId: string): Promise<void> {
  */
 export function useChatStream(enabled: boolean): void {
   const currentProjectId = useEditorStore((s) => s.currentProjectId);
-  const abortRef = useRef<AbortController | null>(null);
-
   useEffect(() => {
     if (!enabled || !currentProjectId) return;
-    let stopped = false;
-    const ac = new AbortController();
-    abortRef.current = ac;
-
-    (async function loop() {
-      let delay = 1000;
-      while (!stopped) {
-        try {
-          for await (const ev of openChatStream(currentProjectId, "writing", ac.signal)) {
-            delay = 1000; // connected — the next drop starts the backoff over
-            dispatchChatSSE(ev);
-          }
-        } catch {
-          /* stream dropped — reconnect below */
-        }
-        if (stopped) break;
-        await new Promise((r) => setTimeout(r, delay));
-        delay = Math.min(delay * 2, 8000);
-      }
-    })();
-
-    return () => {
-      stopped = true;
-      ac.abort();
-      abortRef.current = null;
-    };
+    return holdStream(currentProjectId, "writing", dispatchChatSSE);
   }, [enabled, currentProjectId]);
 }
 
@@ -724,28 +747,7 @@ function useModeSSEStream(
   const currentProjectId = useEditorStore((s) => s.currentProjectId);
   useEffect(() => {
     if (!enabled || !currentProjectId) return;
-    let stopped = false;
-    const ac = new AbortController();
-    (async function loop() {
-      let delay = 1000;
-      while (!stopped) {
-        try {
-          for await (const ev of openChatStream(currentProjectId, kind, ac.signal)) {
-            delay = 1000; // connected — the next drop starts the backoff over
-            dispatch(ev);
-          }
-        } catch {
-          /* dropped — reconnect */
-        }
-        if (stopped) break;
-        await new Promise((r) => setTimeout(r, delay));
-        delay = Math.min(delay * 2, 8000);
-      }
-    })();
-    return () => {
-      stopped = true;
-      ac.abort();
-    };
+    return holdStream(currentProjectId, kind, dispatch);
   }, [enabled, currentProjectId, kind, dispatch, scope]);
 }
 

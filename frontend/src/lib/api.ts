@@ -208,6 +208,8 @@ export async function postReviewRun(projectId: string, reviewId: string, content
 
 /** Three missed 15s heartbeats → treat the stream as dead and reconnect. */
 const STREAM_IDLE_MS = 45_000;
+/** On returning to the tab, one missed heartbeat is enough to stop trusting it. */
+const STREAM_STALE_ON_RETURN_MS = 20_000;
 
 /** Open the long-lived SSE stream for a project's chat thread and yield each
  *  event. The run lives server-side, so the caller can simply re-open this on
@@ -227,6 +229,12 @@ export async function* openChatStream(
   if (signal?.aborted) abort();
   signal?.addEventListener("abort", abort);
   let idle = setTimeout(abort, STREAM_IDLE_MS);
+  // Browsers slow or freeze timers in a hidden tab, so the check above can be late.
+  let lastByte = Date.now();
+  const onVisible = () => {
+    if (!document.hidden && Date.now() - lastByte > STREAM_STALE_ON_RETURN_MS) abort();
+  };
+  document.addEventListener("visibilitychange", onVisible);
 
   try {
     const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stream?kind=${kind}`, {
@@ -245,6 +253,7 @@ export async function* openChatStream(
       if (done) break;
       clearTimeout(idle);
       idle = setTimeout(abort, STREAM_IDLE_MS);
+      lastByte = Date.now();
       buffer += decoder.decode(value, { stream: true });
       const parts = buffer.split("\n\n");
       buffer = parts.pop() ?? "";
@@ -258,6 +267,7 @@ export async function* openChatStream(
     }
   } finally {
     clearTimeout(idle);
+    document.removeEventListener("visibilitychange", onVisible);
     signal?.removeEventListener("abort", abort);
     ac.abort();
   }
@@ -1507,7 +1517,8 @@ export async function fetchResearchChatHistory(
   const url = new URL(`${API_BASE}/api/projects/${projectId}/research/chat/history`);
   if (conversationId) url.searchParams.set("conversation_id", conversationId);
   const res = await fetch(url.toString(), { headers: authHeaders() });
-  check401(res); if (!res.ok) return { messages: [] };
+  // Not an empty chat: the caller would then save over the transcript it couldn't read.
+  check401(res); if (!res.ok) throw new Error("Failed to load chat history");
   return res.json();
 }
 

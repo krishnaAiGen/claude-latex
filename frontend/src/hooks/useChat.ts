@@ -5,6 +5,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { useWebSocketContext } from "@/components/WebSocketProvider";
 import { fetchChatMessages, saveChatMessage } from "@/lib/api";
 import { CHAT_SSE } from "@/lib/features";
+import { mergeHistory } from "@/lib/mergeHistory";
 import { useChatStream, sendChatMessageSSE, stopChatSSE, toChatMessages } from "@/hooks/useChatStream";
 import type { ChatAttachment, ChatMessageData } from "@/lib/types";
 
@@ -33,11 +34,16 @@ export function useChat() {
   useEffect(() => {
     if (!token || !currentProjectId) return;
 
+    let cancelled = false;
+    const before = useEditorStore.getState().messages;
     fetchChatMessages(currentProjectId)
       .then((data) => {
-        setMessages(toChatMessages(data));
+        if (cancelled) return;
+        const s = useEditorStore.getState();
+        setMessages(mergeHistory(toChatMessages(data), before, s.messages, s.isAgentProcessing));
       })
       .catch(console.error);
+    return () => { cancelled = true; };
   }, [token, currentProjectId, setMessages]);
 
   const sendMessage = useCallback(

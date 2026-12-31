@@ -13,6 +13,9 @@ import PaperGraph from "./PaperGraph";
 import ConversationTabs from "./ConversationTabs";
 import ConversationSeedModal from "./ConversationSeedModal";
 import { useResearchConversations } from "@/hooks/useResearchConversations";
+import { useResearchChatStream } from "@/hooks/useChatStream";
+import { useResearchHistory } from "@/hooks/useResearchHistory";
+import { CHAT_SSE } from "@/lib/features";
 import { importIntoResearchConversation, type ConversationSeed } from "@/lib/api";
 import { useEntitlements } from "@/hooks/useEntitlements";
 
@@ -33,6 +36,9 @@ export default function ResearchModeWrapper({ projectId }: Props) {
   // PaperLibrary / PaperGraph / ReadMode all need the active chat too.
   const { conversations, activeId, select, create, rename, remove } =
     useResearchConversations(projectId);
+  // Also here so a run keeps streaming while the user is in Read or Search.
+  useResearchChatStream(CHAT_SSE);
+  useResearchHistory(projectId);
   const { canUseCollections } = useEntitlements();
   // The seed dialog. `create` = New chat (nothing exists yet — cancelling leaves
   // nothing behind); `import` = bring things into an existing chat.
