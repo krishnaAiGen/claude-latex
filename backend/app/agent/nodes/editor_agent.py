@@ -1164,6 +1164,7 @@ async def editor_agent(state: AgentState) -> dict:
         final_text = "Done."
     from app.agent import thinking
 
+    thoughts = thinking.of_messages(messages, answer=final_text)
     aloud, final_text = thinking.split(final_text)
     # Added here rather than by the model, so what the user pastes is exactly what
     # was checked.
@@ -1204,7 +1205,7 @@ async def editor_agent(state: AgentState) -> dict:
         "response_reasoning": thinking.join(
             # A repair pass adds to what the first pass thought.
             state.get("response_reasoning") if state.get("verify_feedback") else None,
-            thinking.of_messages(messages), aloud,
+            thoughts, aloud,
         ),
         "response_previews": [*earlier, *previews] or None,
         "messages": [AIMessage(content=final_text)],

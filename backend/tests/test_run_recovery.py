@@ -79,6 +79,8 @@ class TestLiveRun:
         r.record({"type": "agent_message_delta", "content": "lo"})
         r.record({"type": "tool_status", "step": "Search", "message": "x"})
         assert r.snapshot()["partial"] == "Hello" and len(r.snapshot()["steps"]) == 1
+        r.record({"type": "agent_working"})
+        assert (r.snapshot()["partial"], r.snapshot()["thinking"].strip(), r.snapshot()["worked"]) == ("", "Hello", True)
         r.record({"type": "agent_response"})
         r.record({"type": "tool_status", "step": "Collection", "message": "pruned"})
         assert r.ended == "answered" and r.steps == []

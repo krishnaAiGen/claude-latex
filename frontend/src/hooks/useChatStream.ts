@@ -212,6 +212,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
         store.clearStreamingContent();
         store.clearToolSteps();
         for (const s of (data.steps as RunStep[]) || []) store.addToolStep(toStoreStep(s));
+        if (data.worked) store.foldStreamingContent();
         if (data.partial) store.appendStreamingContent(data.partial as string);
         if (data.thinking) store.appendStreamingReasoning(data.thinking as string);
         if (!store.pendingResponseStartedAt) store.setPendingResponseStartedAt(Date.now());
@@ -239,6 +240,10 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
       reasoningBatcher.push((data.content as string) || "");
       break;
 
+    case "agent_working":
+      store.foldStreamingContent();
+      break;
+
     case "tool_status":
       store.addToolStep({
         label: (data.step as string) || "Tool",
@@ -259,7 +264,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
     case "edit_review": {
       // Persist any narration streamed before the edit so the flow reads
       // explanation → card → (accept) → next (mirrors the WS handler).
-      const narration = store.streamingContent?.trim();
+      const narration = store.takeNarration();
       if (narration) {
         store.addMessage({
           id: crypto.randomUUID(),
@@ -268,7 +273,6 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
           timestamp: new Date(),
         });
       }
-      store.clearStreamingContent();
       // Lock the rewind baseline to the first edited file's pre-edit content.
       const review = reviewFromEvent(data);
       for (const [path, content] of Object.entries(textBefore(review))) {
