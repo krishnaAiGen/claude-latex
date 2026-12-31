@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -11,6 +11,7 @@ import type { ChatMessageData } from "@/lib/types";
 import { preprocessLatex } from "@/lib/preprocessLatex";
 import { formatDuration } from "@/lib/formatDuration";
 import FeedbackButtons from "./FeedbackButtons";
+import ThinkingBlock from "./ThinkingBlock";
 
 // Highlight /research[/<proj>[/<paper>]] tokens inline. Used in the plain-text user
 // message body so the mention stands out visually without changing the wire format.
@@ -111,13 +112,13 @@ function LaTeXPreview({ code }: { code: string }) {
         style={{ background: "var(--bg-3)", borderBottom: "1px solid var(--rule)" }}
       >
         <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-3)" }}>
-          LaTeX · {code.split("\n").length} lines
+          LaTeX · {code.split("\n").length} {code.includes("\n") ? "lines" : "line"}
         </span>
         <div className="flex items-center gap-1">
-          <button onClick={copy} className="btn ghost icon sm" title="Copy source">
+          <button onClick={copy} className="btn ghost sm" style={{ fontSize: 11, gap: 4 }}>
             {copied
-              ? <Check size={11} style={{ color: "var(--ok)" }} />
-              : <Copy size={11} />}
+              ? <><Check size={11} style={{ color: "var(--ok)" }} /> Copied</>
+              : <><Copy size={11} /> Copy TeX</>}
           </button>
           <button onClick={() => setShowSource(s => !s)} className="btn ghost sm" style={{ fontSize: 11, gap: 4 }}>
             {showSource
@@ -315,6 +316,12 @@ interface ChatMessageProps {
   onRewind?: (messageId: string) => Promise<void>;
 }
 
+/** `preview:N` is a picture sent with the message; every other URL gets the usual check. */
+function previewUrl(url: string, previews?: string[]): string {
+  const n = /^preview:(\d+)$/.exec(url);
+  return n ? previews?.[Number(n[1])] ?? "" : defaultUrlTransform(url);
+}
+
 // Markdown component map for assistant messages — extracted so we don't recompute on each render.
 const ASSISTANT_MD_COMPONENTS = {
   h1: ({ children }: { children?: React.ReactNode }) => (
@@ -362,6 +369,14 @@ const ASSISTANT_MD_COMPONENTS = {
   a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
     <a href={href} target="_blank" rel="noopener noreferrer" className="underline hover:opacity-80" style={{ color: "var(--accent)" }}>{children}</a>
   ),
+  img: ({ src, alt }: { src?: string | Blob; alt?: string }) =>
+    typeof src === "string" && src ? (
+      <span className="block my-2">
+        {/* eslint-disable-next-line @next/next/no-img-element -- a data: URL */}
+        <img src={src} alt={alt || ""} className="rounded" style={{ maxWidth: "100%", border: "1px solid var(--rule)", background: "white" }} />
+        <span className="block text-xs mt-1" style={{ color: "var(--ink-3)" }}>{alt}</span>
+      </span>
+    ) : null,
   hr: () => <hr className="my-3" style={{ borderColor: "var(--rule)" }} />,
   table: ({ children }: { children?: React.ReactNode }) => (
     <div className="my-3 overflow-x-auto">
@@ -479,6 +494,7 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
           </div>
         ) : (
           <div className="text-sm chat-markdown" style={{ width: "100%" }}>
+            {message.reasoning && <ThinkingBlock text={message.reasoning} />}
             {(() => {
               const { text, patches } = extractPatches(message.content);
               const parts = text.split(/%%PATCH_(\d+)%%/);
@@ -488,7 +504,8 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
                 }
                 if (!part.trim()) return null;
                 return (
-                  <ReactMarkdown key={i} remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={ASSISTANT_MD_COMPONENTS}>
+                  <ReactMarkdown key={i} remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { strict: "ignore" }]]} components={ASSISTANT_MD_COMPONENTS}
+                    urlTransform={(url) => previewUrl(url, message.previews)}>
                     {preprocessLatex(part)}
                   </ReactMarkdown>
                 );

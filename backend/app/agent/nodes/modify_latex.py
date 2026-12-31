@@ -27,7 +27,8 @@ def _resolve_model(state: AgentState) -> str:
 def _build_llm(model: str, max_tokens: int = 32_768, reasoning: bool | None = None, callbacks: list | None = None) -> ChatOpenAI:
     from app.services.llm import build_chat_llm
 
-    return build_chat_llm(model, max_tokens=max_tokens, reasoning=reasoning, callbacks=callbacks)
+    return build_chat_llm(model, max_tokens=max_tokens, reasoning=reasoning, callbacks=callbacks,
+                          keep_reasoning=True)
 
 
 SYSTEM_PROMPT = """You are an expert LaTeX editor. Output your edits as unified diffs.

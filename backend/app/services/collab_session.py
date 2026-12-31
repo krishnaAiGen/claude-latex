@@ -70,6 +70,33 @@ MAX_CLIENTS_PER_PROJECT = 25
 EVICTION_GRACE_SECONDS = 60.0
 
 
+def _clear(ytext: Text) -> None:
+    """Empty a Y.Text. `len(str(ytext))` is NOT its length: see `_splice`."""
+    if len(ytext):
+        del ytext[0 : len(ytext)]
+
+
+def _splice(ytext: Text, current: str, edits: list[tuple[int, int, str]]) -> None:
+    """Apply (start, end, replacement) edits given in CHARACTER positions of `current`.
+
+    pycrdt addresses text by UTF-8 BYTE. The two only agree while everything before
+    the edit is ASCII: one "é" or "–" earlier in the file used to shift every later
+    splice, which scrambled the paragraph being edited.
+    """
+    plain = current.isascii()
+
+    def byte(i: int) -> int:
+        return i if plain else len(current[:i].encode("utf-8"))
+
+    # High offsets first, so earlier ones stay valid.
+    for start, end, repl in sorted(edits, reverse=True):
+        at = byte(start)
+        if end > start:
+            del ytext[at : byte(end)]
+        if repl:
+            ytext.insert(at, repl)
+
+
 @dataclass
 class CollabClient:
     ws: "WebSocket"
@@ -132,8 +159,7 @@ class CollabSession:
             return None
         state_before = self.ydoc.get_state()
         with self.ydoc.transaction():
-            if len(current) > 0:
-                del ytext[0 : len(current)]
+            _clear(ytext)
             if new_text:
                 ytext.insert(0, new_text)
         self.pending_updates += 1
@@ -156,8 +182,7 @@ class CollabSession:
         with self.ydoc.transaction():
             if file_path in files:
                 ytext = files[file_path]
-                if len(current) > 0:
-                    del ytext[0:len(current)]
+                _clear(ytext)
                 if new_text:
                     ytext.insert(0, new_text)
             else:
@@ -204,7 +229,7 @@ class CollabSession:
             for key in doomed:
                 del files[key]
             if legacy is not None and legacy_len:
-                del legacy[0:legacy_len]
+                _clear(legacy)
         self.pending_updates += 1
         return self.ydoc.get_update(state_before)
 
@@ -264,16 +289,7 @@ class CollabSession:
         state_before = self.ydoc.get_state()
         with self.ydoc.transaction():
             if in_map:
-                ytext = files[file_path]
-                # Localized splices, applied high-offset-first so earlier offsets
-                # stay valid as later spans are edited.
-                for start, end, repl in sorted(
-                    minimal_char_edits(current, new_text), reverse=True
-                ):
-                    if end > start:
-                        del ytext[start:end]
-                    if repl:
-                        ytext.insert(start, repl)
+                _splice(files[file_path], current, minimal_char_edits(current, new_text))
             else:
                 # Not live yet → no concurrent editors; seed the whole file.
                 files[file_path] = Text(new_text)

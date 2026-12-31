@@ -166,7 +166,10 @@ class _PublisherWS:
         return None
 
 
-async def _save_answer(user_id: str, project_id: str, content: str) -> str | None:
+async def _save_answer(
+    user_id: str, project_id: str, content: str, reasoning: str | None = None,
+    previews: list[str] | None = None,
+) -> str | None:
     """Persist the assistant's message server-side; returns its id.
 
     The browser used to do this on receiving `agent_response`, so closing the tab or
@@ -175,9 +178,11 @@ async def _save_answer(user_id: str, project_id: str, content: str) -> str | Non
     """
     if not content:
         return None
+    extras = {k: v for k, v in (("reasoning", reasoning), ("previews", previews)) if v}
     try:
         async with AsyncSessionLocal() as db:
-            msg = ChatMessage(user_id=user_id, project_id=project_id, role="assistant", content=content)
+            msg = ChatMessage(user_id=user_id, project_id=project_id, role="assistant", content=content,
+                              context=extras or None)
             db.add(msg)
             await db.commit()
             return str(msg.id)
@@ -248,7 +253,9 @@ async def _run_segment(
             await _send_edit_review(shim, suspended)
         else:
             message_id = await _save_answer(
-                user_id, project_id, (final_state or {}).get("response_message") or ""
+                user_id, project_id, (final_state or {}).get("response_message") or "",
+                (final_state or {}).get("response_reasoning"),
+                (final_state or {}).get("response_previews"),
             )
             await _finalize_unified(
                 shim, graph, project_id, user_id, config, final_state, message_id=message_id
@@ -480,6 +487,8 @@ async def _launch_run(
         "diff": None,
         "compilation_result": None,
         "response_message": None,
+        "response_reasoning": None,
+        "response_previews": None,
         "retry_count": 0,
         "active_file_path": context.get("active_file_path") or primary_path,
         "pending_file_edits": None,

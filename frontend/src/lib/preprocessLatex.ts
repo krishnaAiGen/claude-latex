@@ -3,6 +3,15 @@
  * Shared between editor ChatMessage and review ReviewChat.
  */
 export function preprocessLatex(content: string): string {
+  // Code is for copying. Rewriting it dropped \\label, turned \\ref into "(x)" and
+  // \\cite into "[x]", so TeX pasted back from the chat no longer compiled.
+  return content
+    .split(/(^[ \t]*```[\s\S]*?(?:^[ \t]*```[ \t]*$|(?![\s\S]))|`[^`\n]+`)/m)
+    .map((part, i) => (i % 2 ? part : convertLatex(part)))
+    .join("");
+}
+
+function convertLatex(content: string): string {
   let r = content;
 
   // Convert LaTeX math environments to $$ blocks

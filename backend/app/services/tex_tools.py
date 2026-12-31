@@ -134,6 +134,19 @@ async def page_of(pdf: str, source: str, line: int) -> tuple[int, float, float] 
     return int(got["Page"]), float(got.get("x", 0)), float(got.get("y", 0))
 
 
+async def boxes_of(pdf: str, source: str, line: int) -> list[tuple[int, tuple[float, float, float, float]]]:
+    """[(page, box)] for everything a source line typeset, in PDF points."""
+    run = await run_tool("synctex", "view", "-i", f"{line}:0:{source}", "-o", pdf, timeout=8)
+    out, got = [], {}
+    for key, value in re.findall(r"^(Page|h|v|W|H):(-?[\d.]+)$", run.out, re.MULTILINE):
+        got[key] = float(value)
+        if key == "H" and len(got) == 5:
+            x, y = got["h"], got["v"]
+            out.append((int(got["Page"]), (x, y - got["H"], x + got["W"], y)))
+            got = {}
+    return out
+
+
 # ── latexdiff ─────────────────────────────────────────────────────────────────
 
 

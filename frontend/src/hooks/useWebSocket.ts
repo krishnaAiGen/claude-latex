@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useCallback } from "react";
 import { createWebSocket } from "@/lib/ws";
+import { messageExtras } from "@/lib/messageExtras";
 import { reviewFromEvent, rewindEffect, textBefore } from "@/lib/editReview";
 import { useEditorStore } from "@/store/editorStore";
 import { saveChatMessage, getPdfUrl, saveSnapshot, API_BASE } from "@/lib/api";
@@ -323,7 +324,7 @@ export function useWebSocket() {
           break;
 
         case "agent_reasoning_delta":
-          store.appendStreamingContent(data.content);
+          store.appendStreamingReasoning(data.content);
           break;
 
         // ── AI Paraphraser, Mode 1 (on-demand). Guard on request_id so a stale
@@ -362,6 +363,7 @@ export function useWebSocket() {
             id: crypto.randomUUID(),
             role: "assistant",
             content: data.message,
+            ...messageExtras(data),
             timestamp: new Date(),
             durationMs: startedAt ? Date.now() - startedAt : undefined,
           };
@@ -376,7 +378,7 @@ export function useWebSocket() {
             const baseline = editTurnBaselineRef.current;
             const touched = { ...editTurnFilesRef.current };
             editAppliedThisTurnRef.current = false;
-            saveChatMessage(pid, "assistant", data.message)
+            saveChatMessage(pid, "assistant", data.message, messageExtras(data))
               .then(({ id: serverMsgId }) => {
                 store.setMessageServerId(assistantMsg.id, serverMsgId);
                 // Rewind point: snapshot the PRE-edit baseline (captured at turn

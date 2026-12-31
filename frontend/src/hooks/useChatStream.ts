@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import * as Y from "yjs";
+import { messageExtras } from "@/lib/messageExtras";
 import { reviewFromEvent, rewindEffect, textBefore } from "@/lib/editReview";
 import { useEditorStore } from "@/store/editorStore";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
@@ -117,7 +118,8 @@ export function toChatMessages(data: {
     role: m.role,
     content: m.content,
     timestamp: new Date(m.created_at),
-    context: (m.context as ChatMessageData["context"]) || undefined,
+    context: m.role === "user" ? (m.context as ChatMessageData["context"]) || undefined : undefined,
+    ...(m.role === "assistant" ? messageExtras(m.context) : undefined),
     hasSnapshot: m.has_snapshot ?? false,
   }));
 }
@@ -177,6 +179,7 @@ async function settleWritingRun(): Promise<void> {
 }
 
 const writingBatcher = makeDeltaBatcher((c) => useEditorStore.getState().appendStreamingContent(c));
+const reasoningBatcher = makeDeltaBatcher((c) => useEditorStore.getState().appendStreamingReasoning(c));
 const researchBatcher = makeDeltaBatcher((c) => useEditorStore.getState().appendResearchStreaming(c));
 const reviewBatcher = makeDeltaBatcher((c) => useEditorStore.getState().appendReviewChatStreaming(c));
 
@@ -191,7 +194,10 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
   const type = data.type as string;
   // Land buffered streaming text before any non-delta event so finalize /
   // edit_review (reads streamingContent as narration) / error see it.
-  if (type !== "agent_message_delta" && type !== "agent_reasoning_delta") writingBatcher.flush();
+  if (type !== "agent_message_delta" && type !== "agent_reasoning_delta") {
+    writingBatcher.flush();
+    reasoningBatcher.flush();
+  }
   const store = useEditorStore.getState();
 
   switch (type) {
@@ -207,6 +213,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
         store.clearToolSteps();
         for (const s of (data.steps as RunStep[]) || []) store.addToolStep(toStoreStep(s));
         if (data.partial) store.appendStreamingContent(data.partial as string);
+        if (data.thinking) store.appendStreamingReasoning(data.thinking as string);
         if (!store.pendingResponseStartedAt) store.setPendingResponseStartedAt(Date.now());
         store.setAgentProcessing(true);
       } else if (!data.awaiting_review && store.isAgentProcessing && _writingPosts === 0) {
@@ -225,8 +232,11 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
       break;
 
     case "agent_message_delta":
-    case "agent_reasoning_delta":
       writingBatcher.push((data.content as string) || "");
+      break;
+
+    case "agent_reasoning_delta":
+      reasoningBatcher.push((data.content as string) || "");
       break;
 
     case "tool_status":
@@ -288,6 +298,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
         id: savedId || crypto.randomUUID(),
         role: "assistant",
         content: message,
+        ...messageExtras(data),
         timestamp: new Date(),
         durationMs: startedAt ? Date.now() - startedAt : undefined,
       };
@@ -299,7 +310,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
         const baseline = _turnBaseline;
         const touched = _turnFiles;
         _editAppliedThisTurn = false;
-        (savedId ? Promise.resolve({ id: savedId }) : saveChatMessage(pid, "assistant", message))
+        (savedId ? Promise.resolve({ id: savedId }) : saveChatMessage(pid, "assistant", message, messageExtras(data)))
           .then(({ id: serverMsgId }) => {
             store.setMessageServerId(assistantMsg.id, serverMsgId);
             if (didEdit && baseline) {

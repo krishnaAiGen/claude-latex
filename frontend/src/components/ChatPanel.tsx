@@ -6,6 +6,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { useChat } from "@/hooks/useChat";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import ChatMessage from "./ChatMessage";
+import ThinkingBlock from "./ThinkingBlock";
 import ChatInput from "./ChatInput";
 import ToolTimeline, { ScholarStatus } from "./ToolTimeline";
 import AgentTodoList from "./AgentTodoList";
@@ -21,7 +22,7 @@ const SUGGESTIONS = [
 ];
 
 export default function ChatPanel() {
-  const { messages, isAgentProcessing, streamingContent, toolSteps, selectedModel, currentProjectId, messageServerIds, startReview, agentTodos, queuedSteering } = useEditorStore();
+  const { messages, isAgentProcessing, streamingContent, streamingReasoning, toolSteps, selectedModel, currentProjectId, messageServerIds, startReview, agentTodos, queuedSteering } = useEditorStore();
   const { sendMessage, stopStream } = useChat();
   // canUseAI = role allows AI AND owner pays (paid plan). aiTooltip is the
   // user-facing reason — populated only when canUseAI is false, so we wire
@@ -231,6 +232,12 @@ export default function ChatPanel() {
                 <ToolTimeline entries={toolSteps} isRunning={isAgentProcessing && !streamingContent} />
               </div>
             </div>
+          </div>
+        )}
+
+        {isAgentProcessing && streamingReasoning && (
+          <div className="px-4 pt-3" style={{ paddingLeft: 50 }}>
+            <ThinkingBlock text={streamingReasoning} live />
           </div>
         )}
 

@@ -676,3 +676,65 @@ async def test_accept_all_still_stops_for_a_card_only_the_user_may_answer(monkey
     resume = Command(resume={"decision": "accept_all", "edit_id": "b", "feedback": "Method"})
     held, final = await ws._drive_run(Socket(), graph, resume, config, "pq", auto_accept=True)
     assert held is None and final["response_message"] == "Method"
+
+
+# ── seeing one place, and TeX to paste ────────────────────────────────────────
+
+
+@pytest.fixture
+def eyes(monkeypatch):
+    """The vision model: records what it was shown, answers from `says`."""
+    from app.services import side_calls
+
+    class Eyes:
+        shown: list = []
+        says = "OK"
+
+    e = Eyes()
+    e.shown = []
+
+    async def look(system, user, images, **k):
+        e.shown += images
+        return e.says
+
+    monkeypatch.setattr(side_calls, "ask_vision", look)
+    return e
+
+
+@needs_tex
+async def test_screenshot_finds_a_misquoted_place_and_its_source(compiled, eyes):
+    import base64
+
+    import pymupdf
+
+    out = await r.screenshot_pdf.ainvoke({"text": "gating netwrk selects the two experts"})
+    assert "Page 1" in out and "main.tex:11" in out and out.endswith("OK")
+    pic = pymupdf.Pixmap(base64.b64decode(eyes.shown[0].split(",")[1]))
+    assert pic.width > 2 * pic.height  # a strip of the page, not the whole of it
+    assert "resembles" in await r.screenshot_pdf.ainvoke({"text": "zebra umbrella marmalade"})
+    assert "Page 1" in await r.screenshot_pdf.ainvoke({"path": "chapters/results.tex", "line": 2})
+
+
+@needs_tex
+async def test_manual_fix_is_compiled_pictured_and_changes_nothing(project, eyes):
+    before = project.text("main.tex")
+    args = {"path": "main.tex", "start_line": 11, "end_line": 11}
+    assert "does NOT compile" in await r.manual_fix.ainvoke({**args, "tex": r"Broken $x^{2$ text."})
+    assert base.manual_fixes("proj") == ([], [])
+    out = await r.manual_fix.ainvoke({**args, "tex": r"The gate picks $k=2$ experts \label{x}."})
+    blocks, pictures = base.manual_fixes("proj", first=3)
+    assert "Checked: the document compiles" in blocks[0] and "replacing line 11" in blocks[0]
+    assert "```latex\nThe gate picks $k=2$ experts \\label{x}.\n```" in blocks[0]
+    assert "(preview:3)" in blocks[0] and pictures[0].startswith("data:image/png")
+    assert project.text("main.tex") == before and not project.cards, out
+
+
+@needs_tex
+async def test_a_visible_fault_is_reported_and_the_corrected_tex_replaces_it(project, eyes):
+    eyes.says = "The superscript overlaps the bracket."
+    args = {"path": "main.tex", "start_line": 11, "end_line": 11}
+    assert "overlaps the bracket" in await r.manual_fix.ainvoke({**args, "tex": "First."})
+    eyes.says = "OK"
+    await r.manual_fix.ainvoke({**args, "tex": "Second."})
+    blocks, _ = base.manual_fixes("proj")
+    assert len(blocks) == 1 and "Second." in blocks[0]

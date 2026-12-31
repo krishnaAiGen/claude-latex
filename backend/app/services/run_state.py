@@ -27,11 +27,12 @@ _MAX_STEPS = 60
 class LiveRun:
     """Accumulates the events a late joiner would have missed."""
 
-    __slots__ = ("text", "steps", "ended", "user_id")
+    __slots__ = ("text", "thinking", "steps", "ended", "user_id")
 
     def __init__(self, user_id: str = "") -> None:
         self.user_id = user_id  # whose stream this run's events go to
         self.text = ""
+        self.thinking = ""
         self.steps: list[dict] = []
         self.ended: str | None = None
 
@@ -39,8 +40,10 @@ class LiveRun:
         kind = event.get("type")
         if self.ended is not None:
             return  # post-answer housekeeping (prune notices) isn't part of the run
-        if kind in ("agent_message_delta", "agent_reasoning_delta"):
+        if kind == "agent_message_delta":
             self.text += event.get("content") or ""
+        elif kind == "agent_reasoning_delta":
+            self.thinking += event.get("content") or ""
         elif kind == "tool_status":
             self.steps.append(
                 {k: event.get(k) for k in ("step", "message", "color", "is_sub_item")}
@@ -53,10 +56,10 @@ class LiveRun:
         """Keep only how it ended; a finished run's text is in the transcript."""
         if self.ended is None:
             self.ended = how
-        self.text, self.steps = "", []
+        self.text, self.thinking, self.steps = "", "", []
 
     def snapshot(self) -> dict:
-        return {"partial": self.text, "steps": list(self.steps)}
+        return {"partial": self.text, "thinking": self.thinking, "steps": list(self.steps)}
 
 
 class RunStalled(Exception):

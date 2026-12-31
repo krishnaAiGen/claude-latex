@@ -16,7 +16,7 @@ from app.agent.tools import toolkit_read as r
 from app.agent.tools import toolkit_write as w
 from app.services import editor_sandbox
 
-CORE = ("view_file", "create_table", "create_scientific_image", "run_python", "manage_files", "ask_user")
+CORE = ("screenshot_pdf", "view_file", "create_table", "create_scientific_image", "run_python", "manage_files", "ask_user", "manual_fix")
 
 GROUPS: dict[str, tuple[str, tuple[str, ...]]] = {
     "citations": ("check references are real papers; read a web page", ("verify_citations", "fetch_url")),
@@ -79,11 +79,14 @@ def note(tools: list) -> str:
     names = {t.name for t in tools}
     lines = ["MORE TOOLS. Available now:"]
     about = {
+        "screenshot_pdf": "SEE one place in the compiled PDF, close up. Do it whenever the user says something looks "
+                          "wrong: spacing, overlap, a broken equation or stray characters often leave no trace in the source.",
         "view_file": "look at an image or PDF figure in the project. Do it before captioning or describing one.",
         "create_table": "booktabs table from a .csv/.tsv, values copied by code. Prefer it to typing numbers.",
         "create_scientific_image": "a figure planned from the paper's own text: method, mechanism, concept, graphical abstract.",
         "run_python": "run Python in a sandbox for analysis, statistics and data plots. Real data only: never invent results.",
         "manage_files": "rename, move or delete files. Renames update every reference.",
+        "manual_fix": "TeX for the user to paste in themself, compiled first. For when they ask for it, or an edit has failed twice.",
         "ask_user": "one multiple-choice question, only when different answers mean different work.",
     }
     lines += [f"- {n}: {about[n]}" for n in CORE if n in names]

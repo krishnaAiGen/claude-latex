@@ -20,7 +20,21 @@ class StreamingChatOpenAI(ChatOpenAI):
     but only by raising. Before the first chunk a retry is invisible to the user and
     usually lands on a healthy provider. After it, text is already on screen and a
     retry would repeat it, so the error stands.
+
+    With `keep_reasoning`, the thinking OpenRouter sends beside the answer is kept in
+    `additional_kwargs["reasoning_content"]`. LangChain drops that field otherwise.
     """
+
+    keep_reasoning: bool = False
+
+    def _convert_chunk_to_generation_chunk(self, chunk: dict, *args: Any, **kwargs: Any):
+        out = super()._convert_chunk_to_generation_chunk(chunk, *args, **kwargs)
+        if out is not None and self.keep_reasoning:
+            choices = chunk.get("choices") or [{}]
+            said = (choices[0].get("delta") or {}).get("reasoning")
+            if isinstance(said, str) and said:
+                out.message.additional_kwargs["reasoning_content"] = said
+        return out
 
     async def _astream(self, *args: Any, **kwargs: Any):
         for attempt in (1, 2):
@@ -39,6 +53,7 @@ class StreamingChatOpenAI(ChatOpenAI):
 
 def build_chat_llm(
     model: str, *, max_tokens: int, reasoning: bool | None = None, callbacks: list | None = None,
+    keep_reasoning: bool = False,
 ) -> ChatOpenAI:
     """The agents' streaming chat client: provider routing + stall handling."""
     from app.services.openrouter_extras import openrouter_extra_body
@@ -51,5 +66,6 @@ def build_chat_llm(
         max_tokens=max_tokens,
         stream_chunk_timeout=settings.llm_stall_timeout_s,
         callbacks=callbacks,
+        keep_reasoning=keep_reasoning,
         **({"extra_body": extras} if extras else {}),
     )

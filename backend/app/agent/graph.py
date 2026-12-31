@@ -4,6 +4,7 @@ from langchain_openai import ChatOpenAI
 from langchain_core.messages import AIMessage, SystemMessage
 from langgraph.graph import StateGraph, END
 
+from app.agent import repeats, thinking
 from app.agent.attachments import format_attachment_blocks, image_content_parts
 from app.agent.state import AgentState
 from app.agent.nodes.parse_instruction import parse_instruction
@@ -280,8 +281,12 @@ async def _answer_with_lookup(
         answer = "I could not determine an answer from the project."
 
     print(f"[ANSWER] lookup loop: {len(messages)} messages")
+    aloud, answer = thinking.split(answer)
     answer = await _maybe_paraphrase(state, answer, model)
-    return {"response_message": answer, "messages": [AIMessage(content=answer)]}
+    return {
+        "response_message": answer, "messages": [AIMessage(content=answer)],
+        "response_reasoning": thinking.join(thinking.of_messages(messages), aloud),
+    }
 
 
 async def _maybe_paraphrase(state: AgentState, answer: str, model: str) -> str:
@@ -456,10 +461,12 @@ async def answer_question(state: AgentState) -> dict:
     # Mode 2: when the AI Paraphraser toggle is on, run the generated prose through
     # the paraphraser as a precise second pass. `agent_response` on the client
     # replaces the streamed draft with this final message. Disabled → bypassed.
-    answer = await _maybe_paraphrase(state, response.content, model)
+    aloud, answer = thinking.split(_message_text(response))
+    answer = await _maybe_paraphrase(state, answer, model)
 
     return {
         "response_message": answer,
+        "response_reasoning": thinking.join(thinking.of_messages([response]), aloud),
         "messages": [AIMessage(content=answer)],
     }
 
@@ -626,7 +633,10 @@ def route_after_analyze(state: AgentState) -> str:
         # the classifier's verdict cannot change where it goes, so skip it.
         if state.get("plan_mode"):
             return "editor_agent"
-        if explicit or _looks_like_edit(instruction) or _looks_like_lookup(instruction):
+        # A repeated complaint, or "give me the TeX", needs the loop that can read
+        # the file and check the TeX it hands over.
+        if (explicit or repeats.note(state)
+                or _looks_like_edit(instruction) or _looks_like_lookup(instruction)):
             # Autonomous mode still needs its one-shot gather first.
             if state.get("edit_mode") == "autonomous":
                 return "autonomous_gather"
