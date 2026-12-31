@@ -11,20 +11,35 @@ export function preprocessLatex(content: string): string {
     .join("");
 }
 
+// $$...$$, or $...$ as a person means it: no space inside the dollars, and no digit after
+// the closing one. So "from $10 to $11" is money.
+const MATH = /(\$\$[\s\S]*?\$\$|(?<![\\$])\$(?![\s$])(?:\\[\s\S]|[^$\\])*?(?<!\s)\$(?![\d$]))/;
+
+function displayMath(inner: string): string {
+  const body = inner.replace(/\\label\{[^}]*\}/g, "").trim();
+  // KaTeX takes line breaks and alignment only inside an environment.
+  const bare = body.replace(/\\begin\{(\w+\*?)\}[\s\S]*?\\end\{\1\}/g, "");
+  return `\n$$\n${/\\\\|(?<!\\)&/.test(bare) ? `\\begin{aligned}\n${body}\n\\end{aligned}` : body}\n$$\n`;
+}
+
 function convertLatex(content: string): string {
-  let r = content;
+  return content
+    .replace(
+      /\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}([\s\S]*?)\\end\{\1\2\}/g,
+      (_m: string, _e: string, _s: string, inner: string) => displayMath(inner)
+    )
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_m: string, inner: string) => displayMath(inner))
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_m: string, inner: string) => `$${inner.trim()}$`)
+    .split(MATH)
+    // Text commands mean something else inside a formula: "\\" ends a matrix row.
+    .map((part, i) => (i % 2 ? part : convertText(part)))
+    .join("")
+    .replace(/\n{4,}/g, "\n\n\n");
+}
 
-  // Convert LaTeX math environments to $$ blocks
-  r = r.replace(
-    /\\begin\{(equation|align|gather|multline)\*?\}([\s\S]*?)\\end\{\1\*?\}/g,
-    (_m: string, _e: string, inner: string) => `\n$$\n${inner.trim()}\n$$\n`
-  );
-
-  // Convert \[ ... \] to $$
-  r = r.replace(/\\\[([\s\S]*?)\\\]/g, (_m: string, inner: string) => `\n$$\n${inner.trim()}\n$$\n`);
-
-  // Convert \( ... \) to inline $
-  r = r.replace(/\\\(([^)]*?)\\\)/g, (_m: string, inner: string) => `$${inner.trim()}$`);
+function convertText(content: string): string {
+  // A dollar that opened no formula.
+  let r = content.replace(/(?<!\\)\$/g, "\\$");
 
   // Convert LaTeX text commands to markdown equivalents
   r = r.replace(/\\textbf\{([^}]*)\}/g, "**$1**");
@@ -52,15 +67,11 @@ function convertLatex(content: string): string {
   r = r.replace(/\\item\s*/g, "- ");
 
   // Clean up remaining LaTeX commands
-  r = r.replace(/\\qed/g, "\\square");
-  r = r.replace(/\\quad/g, "  ");
-  r = r.replace(/\\qquad/g, "    ");
+  r = r.replace(/\\qed\b/g, "∎");
+  r = r.replace(/\\q?quad\b/g, "  ");
   r = r.replace(/\\noindent\s*/g, "");
   r = r.replace(/\\hfill/g, "");
   r = r.replace(/\\\\(?!\n)/g, "\n");
-
-  // Clean up excessive newlines
-  r = r.replace(/\n{4,}/g, "\n\n\n");
 
   return r;
 }

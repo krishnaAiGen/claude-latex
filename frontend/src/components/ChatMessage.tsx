@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
+import "katex/contrib/mhchem"; // \ce{H2O}
 import { User, Sparkles, Code, Copy, Check, ChevronDown, ChevronUp, RotateCcw, Loader2 } from "lucide-react";
 import type { ChatMessageData } from "@/lib/types";
 import { preprocessLatex } from "@/lib/preprocessLatex";

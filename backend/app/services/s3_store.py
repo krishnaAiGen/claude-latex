@@ -97,7 +97,13 @@ def read_file(user_id: str, project_id: str, path: str) -> bytes:
 
 
 def read_file_text(user_id: str, project_id: str, path: str) -> str:
-    return read_file(user_id, project_id, path).decode("utf-8")
+    return unix_newlines(read_file(user_id, project_id, path).decode("utf-8"))
+
+
+def unix_newlines(text: str) -> str:
+    """The browser editor counts a Windows line ending as one character and the shared
+    document counts two, so whatever was typed landed one further off on every line."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def write_file(user_id: str, project_id: str, path: str, data: bytes) -> None:

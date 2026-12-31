@@ -42,6 +42,8 @@ _EXEMPT = {"remember_constraint", "edit_file", "apply_patch", "create_file", "ge
 _calls: dict[str, dict[str, int]] = {}
 # project_id -> total tool calls this turn
 _totals: dict[str, int] = {}
+# project_id -> names of the tools called this turn
+_names: dict[str, set[str]] = {}
 
 # Advisory soft ceiling, in TOOL CALLS. Must sit below the run's real ceiling so
 # the model is warned while it still has room to finish cleanly rather than being
@@ -77,7 +79,13 @@ def clear(project_id: str | None) -> None:
     if project_id is not None:
         _calls.pop(project_id, None)
         _totals.pop(project_id, None)
+        _names.pop(project_id, None)
         _ceilings.pop(project_id, None)
+
+
+def called(project_id: str | None, *tools: str) -> bool:
+    """Whether any of `tools` has been called this turn."""
+    return not _names.get(project_id or "", set()).isdisjoint(tools)
 
 
 def note_call(project_id: str | None, tool_name: str, args: dict) -> str:
@@ -88,6 +96,7 @@ def note_call(project_id: str | None, tool_name: str, args: dict) -> str:
     if not project_id:
         return ""
     _totals[project_id] = _totals.get(project_id, 0) + 1
+    _names.setdefault(project_id, set()).add(tool_name)
     total = _totals[project_id]
 
     notes: list[str] = []

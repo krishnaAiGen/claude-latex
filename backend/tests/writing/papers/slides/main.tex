@@ -1,0 +1,40 @@
+\documentclass{beamer}
+\usetheme{Madrid}
+\usepackage{booktabs}
+\title{Océan et climat – Résultats}
+\author{Chloé Lefèvre}
+\begin{document}
+\begin{frame}
+\titlepage
+\end{frame}
+\section{Motivation}
+\begin{frame}{Why the ocean?}
+\begin{itemize}
+\item<1-> It stores 90\% of the excess heat
+\item<2-> It is warming by $0.11\,^\circ$C per decade
+\end{itemize}
+\end{frame}
+\section{Results}
+\begin{frame}[fragile]
+\frametitle{Heat content}
+\begin{columns}
+\column{0.5\textwidth}
+\begin{block}{Trend}
+$\Delta Q = \rho c_p \int_0^h \Delta T\,dz$
+\end{block}
+\column{0.5\textwidth}
+\begin{tabular}{lr}
+\toprule
+Decade & ZJ \\
+\midrule
+1990s & 60 \\
+2010s & 110 \\
+\bottomrule
+\end{tabular}
+\end{columns}
+\pause
+\begin{verbatim}
+trend = np.polyfit(t, q, 1)  # 100%
+\end{verbatim}
+\end{frame}
+\end{document}

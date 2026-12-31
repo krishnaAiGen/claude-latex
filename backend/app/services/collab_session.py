@@ -32,6 +32,7 @@ from app.services.udiff import (
     minimal_char_edits,
     parse_udiff,
 )
+from app.services.s3_store import unix_newlines
 
 if TYPE_CHECKING:
     from fastapi import WebSocket
@@ -174,6 +175,7 @@ class CollabSession:
         """
         if self.kind != "latex":
             return None
+        new_text = unix_newlines(new_text)
         files = self.ydoc.get(LATEX_FILES_KEY, type=Map)
         current = self.materialize_file_text(file_path)
         if current == new_text:
@@ -189,6 +191,15 @@ class CollabSession:
                 files[file_path] = Text(new_text)
         self.pending_updates += 1
         return self.ydoc.get_update(state_before)
+
+    def use_unix_newlines(self) -> None:
+        """Convert files saved before `unix_newlines` existed. Only safe before anyone
+        has joined, which is when `get_or_create_session` calls it."""
+        if self.kind != "latex":
+            return
+        for path, text in list(self.ydoc.get(LATEX_FILES_KEY, type=Map).items()):
+            if "\r" in str(text):
+                self.replace_file_text(path, str(text))
 
     def has_file(self, path: str) -> bool:
         """Whether the latex files Y.Map holds a live Y.Text for this path."""
@@ -286,6 +297,7 @@ class CollabSession:
         mechanics are the CRDT-safety-critical part and must not diverge between
         the two edit formats.
         """
+        new_text = unix_newlines(new_text)
         state_before = self.ydoc.get_state()
         with self.ydoc.transaction():
             if in_map:
@@ -613,6 +625,7 @@ async def get_or_create_session(
             kind=kind,
             last_snapshot_at=time.monotonic(),
         )
+        session.use_unix_newlines()
         _sessions[reg_key] = session
         return session
 

@@ -121,6 +121,18 @@ def preamble_requirements(body: str) -> list[str]:
         libs.add("fit")
     if re.search(r"\$\(", body):
         libs.add("calc")
+    # `render` loads every default library, so one missed here passes the check and then
+    # breaks the user's paper.
+    if re.search(r"\bpattern(?: color)?\s*=|\\pattern\b|postaction=\{?pattern", body):
+        libs.add("patterns")
+    if "background layer" in body:
+        libs.add("backgrounds")
+    if re.search(r"decoration\s*=|\bdecorate\b", body):
+        libs.add("decorations.pathreplacing")
+    if re.search(r"\bchain\b|on chain", body):
+        libs.add("chains")
+    if re.search(r"matrix of|\\matrix\b", body):
+        libs.add("matrix")
     for lib in sorted(libs):
         needed.append(rf"\usetikzlibrary{{{lib}}}")
     return needed

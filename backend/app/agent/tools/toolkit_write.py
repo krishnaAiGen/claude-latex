@@ -408,16 +408,39 @@ async def run_python(code: str, inputs: list[str] | None = None, outputs: list[s
 _SPECIAL = {"&": r"\&", "%": r"\%", "$": r"\$", "#": r"\#", "_": r"\_", "{": r"\{", "}": r"\}",
             "~": r"\textasciitilde{}", "^": r"\textasciicircum{}", "\\": r"\textbackslash{}",
             "<": r"\textless{}", ">": r"\textgreater{}", "±": r"$\pm$", "−": "$-$"}
+_GREEK = dict(zip("αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩ", (
+    "alpha beta gamma delta varepsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon varphi chi "
+    "psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega").split()))
+_SPECIAL |= {c: f"$\\{name}$" for c, name in _GREEK.items()}
+_SPECIAL |= {c: f"$\\{name}$" for c, name in {
+    "µ": "mu", "×": "times", "·": "cdot", "≤": "leq", "≥": "geq", "≠": "neq", "≈": "approx", "∞": "infty",
+    "→": "rightarrow", "←": "leftarrow", "∼": "sim", "∂": "partial", "√": "surd", "∈": "in", "Ω": "Omega", "∆": "Delta"}.items()}
+_SPECIAL |= {c: f"$_{n}$" for n, c in enumerate("₀₁₂₃₄₅₆₇₈₉")} | {c: f"$^{n}$" for n, c in enumerate("⁰¹²³⁴⁵⁶⁷⁸⁹")}
+_SPECIAL |= {"⁻": "$^-$", "⁺": "$^+$", "₋": "$_-$", "₊": "$_+$", "°": r"$^\circ$", "′": "$'$", "\u202f": "~", "\u2009": "~", "\xa0": "~"}
 _COLUMN_PT = {"column": 240.0, "page": 469.0}
 
 
 def escape(text: str) -> str:
-    return "".join(_SPECIAL.get(c, c) for c in text)
+    # A cell that is already maths, like $R^2$, is meant as maths.
+    return "".join(
+        part if i % 2 else "".join(_SPECIAL.get(c, c) for c in part)
+        for i, part in enumerate(re.split(r"(\$(?=[^$\s])[^$]*[\\^_][^$]*\$)", text)))
+
+
+def _read_rows(raw: str) -> list[list[str]]:
+    """A spreadsheet's rows. Where the decimal mark is a comma, columns are split by ";"."""
+    raw = raw.lstrip("\ufeff")
+    first = raw.split("\n")[0]
+    mark = max("\t;,", key=lambda c: (first.count(c), c == ","))
+    return [r for r in csv.reader(io.StringIO(raw), delimiter=mark) if any(x.strip() for x in r)]
 
 
 def _number(text: str) -> float | None:
+    text = text.strip().replace("−", "-")
+    if re.fullmatch(r"-?\d+,\d+\s*%?", text) and not re.fullmatch(r"-?[1-9]\d{0,2},\d{3}\s*%?", text):
+        text = text.replace(",", ".")  # 3,14 in most of Europe
     try:
-        return float(text.replace(",", "").strip().rstrip("%"))
+        return float(text.replace(",", "").rstrip("% "))
     except ValueError:
         return None
 
@@ -482,7 +505,7 @@ async def create_table(data_path: str, path: str, caption: str, label: str = "",
         raw = await approval._read_current_text(owner, project, data_path)
         if not raw.strip():
             return f"{data_path} does not exist or is empty."
-        rows = [r for r in csv.reader(io.StringIO(raw.lstrip("\ufeff")), delimiter="\t" if "\t" in raw.split("\n")[0] else ",") if any(x.strip() for x in r)]
+        rows = _read_rows(raw)
         names, rows = [h.strip() for h in rows[0]], rows[1:]
         want = columns or names
         asked = [*want, *(bold_max or []), *(bold_min or [])]
@@ -501,7 +524,9 @@ async def create_table(data_path: str, path: str, caption: str, label: str = "",
         from app.services import tikz
 
         built = await tikz.render(tabular, preamble="\\usepackage{booktabs}")
-        if not built.ok:
+        # Chinese or Arabic needs the fonts of the user's document, which the test page lacks.
+        foreign = built.errors and all("Unicode character" in e for e in built.errors)
+        if not built.ok and not foreign:
             return f"The table does not compile: {built.first_error}. Nothing was written."
         wide = (built.width_pt or 0) > _COLUMN_PT[width]
         env = "table*" if width == "page" else "table"

@@ -1,0 +1,41 @@
+\documentclass{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{longtable,booktabs,multirow,amsmath,siunitx,tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\title{Metformin in Prediabetes – A Randomised Controlled Trial}
+\author{Siobhán Ó Briain \and Nguyen Van An}
+\begin{document}
+\maketitle
+\section*{Abstract}
+\textbf{Background:} Prediabetes affects 38\% of adults. \textbf{Methods:} We randomised 412 patients (1:1). \textbf{Results:} HbA\textsubscript{1c} fell by 0.4\% (95\% CI 0.2 to 0.6; $P<0.001$).
+\section{Methods}
+Patients aged $\ge 18$ years with BMI $> 25$~kg/m\textsuperscript{2} were eligible. The sample size gave 80\% power at $\alpha = 0.05$.
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[box/.style={draw,align=center,minimum width=4cm},>=Stealth]
+\node[box] (a) {Assessed ($n=560$)};
+\node[box,below=of a] (b) {Randomised ($n=412$)};
+\node[box,below left=of b] (c) {Metformin ($n=206$)};
+\node[box,below right=of b] (d) {Placebo ($n=206$)};
+\draw[->] (a) -- (b); \draw[->] (b) -- (c); \draw[->] (b) -- (d);
+\end{tikzpicture}
+\caption{CONSORT flow.}\label{fig:consort}
+\end{figure}
+\section{Results}
+Figure~\ref{fig:consort} shows enrolment and Table~\ref{tab:base} the baseline.
+\begin{longtable}{llrr}
+\caption{Baseline characteristics}\label{tab:base}\\
+\toprule
+ & & Metformin & Placebo \\
+\midrule
+\endfirsthead
+\toprule
+ & & Metformin & Placebo \\
+\midrule
+\endhead
+\multirow{2}{*}{Sex, $n$ (\%)} & Female & 110 (53.4) & 104 (50.5) \\
+ & Male & 96 (46.6) & 102 (49.5) \\
+Age, mean (SD) & & 54.2 (9.1) & 53.8 (8.7) \\
+\bottomrule
+\end{longtable}
+\end{document}
