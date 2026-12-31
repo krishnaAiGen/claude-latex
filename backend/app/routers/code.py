@@ -20,7 +20,8 @@ import codecs
 import contextlib
 import json
 import uuid
-from typing import AsyncIterator
+from typing import Annotated, AsyncIterator
+from weakref import WeakValueDictionary
 
 import httpx
 import sentry_sdk
@@ -35,7 +36,8 @@ from fastapi import (
 )
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import HTTPConnection
 
@@ -46,7 +48,7 @@ from app.models.code import CodeSession, SandboxAuditLog
 from app.models.user import Project
 from app.services.auth import decode_token
 from app.services.collaboration import require_role
-from app.services import code_sync
+from app.services import code_chats, code_sync
 from app.services.computers import computers, workspaces
 from app.services.sandbox_client import (
     SandboxNotRunning,
@@ -75,6 +77,14 @@ router = APIRouter(prefix="/code", tags=["code"], dependencies=[Depends(_owner_o
 # Autonomous runs are driven server-side so they survive the browser closing.
 # One driver per opencode session; the key is the session id.
 _autonomous_drivers: dict[str, asyncio.Task] = {}
+# Hand over a chat's waiting messages, one per free agent. Keyed by chat id.
+_dispatchers: dict[str, asyncio.Task] = {}
+# Held while deciding whether a message goes to the agent or waits, so that
+# sending, handing over and stopping can't interleave. Keyed by chat id.
+_chat_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+# Which of the project's chats a request is about; the first when left out.
+ChatId = Annotated[str | None, Query(max_length=36)]
 
 
 def _require_enabled() -> None:
@@ -111,13 +121,6 @@ class SendBody(BaseModel):
     # auto-approves via the server-side driver. Same switch writing mode uses.
     edit_mode: str = "manual"
     model: str | None = None
-    # What happens when a message arrives while the agent is still working.
-    # "steer" interrupts the running turn and redirects it — what a user
-    # expects when they type a correction mid-run. "queue" lets the turn finish
-    # first. This is deliberately explicit: steering aborts in-flight tool
-    # calls, so a client that resends (a retry, a double-click) with the
-    # default would destroy work it did not mean to.
-    delivery: str = Field(default="steer", pattern="^(steer|queue)$")
 
 
 class ModeBody(BaseModel):
@@ -246,21 +249,26 @@ _DELTA_FLUSH_SECONDS = 0.1
 _WATCH_INTERVAL = 2.0
 
 
-async def _session_id_of(project_id) -> str | None:
-    async with AsyncSessionLocal() as db:
-        return (await db.execute(
-            select(CodeSession.opencode_session_id).where(CodeSession.project_id == project_id)
-        )).scalar_one_or_none()
+async def _chats(project: Project) -> list[CodeSession]:
+    return await code_chats.list_chats(project.id, await computers.is_linked(_sandbox_id(project)))
 
 
-async def _is_active(sandbox_id: str, session_id: str, *, passive: bool = True) -> bool:
-    """Whether opencode is working on this session right now.
+async def _chat_of(project: Project, chat: str | None) -> CodeSession | None:
+    return code_chats.pick(await _chats(project), chat)
+
+
+def _lock_of(chat_id: uuid.UUID) -> asyncio.Lock:
+    return _chat_locks.setdefault(str(chat_id), asyncio.Lock())
+
+
+async def _active_sessions(sandbox_id: str, *, passive: bool = True) -> set[str]:
+    """The sessions opencode is working on right now.
 
     The events alone cannot answer that: a turn cut short by a declined
     permission, an interrupt or a crash simply stops producing any.
     """
     resp = await workspaces.call(sandbox_id, "opencode", "api/session/active", passive=passive)
-    return resp.status_code < 400 and session_id in (resp.json().get("data") or {})
+    return set(resp.json().get("data") or {}) if resp.status_code < 400 else set()
 
 
 async def _pending(sandbox_id: str, session_id: str, kind: str) -> list[dict]:
@@ -275,20 +283,22 @@ async def _files_version(sandbox_id: str) -> str | None:
     return resp.json().get("version") if resp.status_code < 400 else None
 
 
-async def _workspace_events(project: Project, session_id: str | None, after: str | None = None):
+async def _workspace_events(project: Project, chat_id: str | None, after: str | None = None):
     """Everything the workspace needs to stay current, as one feed.
 
       * the session's own durable events, resumable from `after`;
       * live typing and human-facing requests, from opencode's global feed;
       * `workspace.state`, every couple of seconds: whether the agent is
         working, what is waiting for an answer, and a marker that changes when
-        any file does.
+        any file does; plus the messages waiting for it, and whether the
+        project's other chats are working or need the user.
 
     The last one is what makes the UI self-correcting. A missed or absent event
     used to leave it wrong for good — an agent that had stopped still showing
     "Thinking…", an approval nobody was shown, a file that never appeared.
     """
     sandbox_id = _sandbox_id(project)
+    session_id: str | None = None
     queue: asyncio.Queue = asyncio.Queue(maxsize=5000)
     tasks: list[asyncio.Task] = []
     deltas: dict[tuple[str, str], dict] = {}
@@ -325,25 +335,41 @@ async def _workspace_events(project: Project, session_id: str | None, after: str
         nonlocal session_id
         failures = 0
         while True:
-            if session_id is None:
+            chats = await _chats(project)
+            chat = code_chats.pick(chats, chat_id)
+            if session_id is None and chat:
                 # Opening the page before ever messaging the agent is the normal
                 # first visit; attach as soon as the first prompt creates one.
-                session_id = await _session_id_of(project.id)
+                session_id = chat.opencode_session_id
             if session_id and len(tasks) == 1:
                 tasks.extend(asyncio.create_task(run(f)) for f in (session_feed, global_feed, flush_deltas))
+            for c in chats:
+                if code_chats.waiting(c):
+                    # Normally running already; not after a restart.
+                    _start_dispatcher(project, c.id)
             try:
                 version = await _files_version(sandbox_id)
-                active = bool(session_id) and await _is_active(sandbox_id, session_id)
-                permissions = questions = []
-                if active:
-                    permissions, questions = await asyncio.gather(
-                        _pending(sandbox_id, session_id, "permission"),
-                        _pending(sandbox_id, session_id, "question"),
+                working = await _active_sessions(sandbox_id) if any(c.opencode_session_id for c in chats) else set()
+
+                async def asks(session: str) -> tuple[list[dict], list[dict]]:
+                    return await asyncio.gather(
+                        _pending(sandbox_id, session, "permission"),
+                        _pending(sandbox_id, session, "question"),
                     )
+
+                busy = [c.opencode_session_id for c in chats if c.opencode_session_id in working]
+                open_asks = dict(zip(busy, await asyncio.gather(*map(asks, busy))))
+                permissions, questions = open_asks.get(session_id, ([], []))
                 failures = 0
                 await queue.put({"type": "workspace.state", "data": {
-                    "active": active, "files": version,
+                    "active": session_id in working, "files": version,
                     "permissions": permissions, "questions": questions,
+                    "queue": code_chats.public_queue(chat),
+                    "chats": [{
+                        "id": str(c.id), "title": c.title,
+                        "active": c.opencode_session_id in working,
+                        "asking": any(open_asks.get(c.opencode_session_id, ())),
+                    } for c in chats],
                 }})
             except SandboxNotRunning:
                 raise
@@ -603,6 +629,7 @@ async def vcs_diff(
 @router.get("/projects/{project_id}/chat/todo")
 async def chat_todo(
     project_id: str,
+    chat: ChatId = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("viewer")),
     db: AsyncSession = Depends(get_db),
@@ -610,10 +637,8 @@ async def chat_todo(
     """The agent's own task list, for the plan card."""
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    row = (await db.execute(
-        select(CodeSession).where(CodeSession.project_id == project.id)
-    )).scalar_one_or_none()
-    if not row:
+    row = await _chat_of(project, chat)
+    if not row or not row.opencode_session_id:
         return {"todos": []}
     resp = await workspaces.call(
         _sandbox_id(project), "opencode", f"session/{row.opencode_session_id}/todo"
@@ -833,48 +858,188 @@ def _model_ref(model: str | None) -> dict:
     return {"providerID": provider, "id": slug}
 
 
-async def _get_or_create_session(db: AsyncSession, project: Project, model: dict | None) -> CodeSession:
-    row = (await db.execute(
-        select(CodeSession).where(CodeSession.project_id == project.id)
-    )).scalar_one_or_none()
-    # Same idle-in-transaction discipline as _project_or_404: the calls below
-    # go to the sandbox and can stall; don't sit in a transaction meanwhile.
-    await db.commit()
-
-    if row:
+async def _open_session(project: Project, chat: CodeSession, model: dict | None) -> str:
+    """The chat's opencode session, started if it has none that still exists."""
+    if session_id := chat.opencode_session_id:
         # Confirm the session still exists in the sandbox. A reaped-and-restarted
         # sandbox keeps its state volume, so it usually does — but if the volume
         # was rebuilt, a stale pointer would make every prompt 404 forever.
-        resp = await workspaces.call(
-            _sandbox_id(project), "opencode", f"api/session/{row.opencode_session_id}"
-        )
+        resp = await workspaces.call(_sandbox_id(project), "opencode", f"api/session/{session_id}")
         if resp.status_code < 400:
             # A session keeps the model it was created with, so a different
             # choice in the picker has to be applied to it.
             current = (resp.json().get("data") or {}).get("model") or {}
             if model and any(current.get(k) != v for k, v in model.items()):
-                await _opencode(project, f"api/session/{row.opencode_session_id}/model",
+                await _opencode(project, f"api/session/{session_id}/model",
                                 method="POST", json_body={"model": model})
-            return row
-        print(f"[code] opencode session {row.opencode_session_id} is gone; starting a new one")
+            return session_id
+        print(f"[code] opencode session {session_id} is gone; starting a new one")
 
     created = await _opencode(project, "api/session", method="POST",
                               json_body={"model": model or _model_ref(None)})
     session_id = (created.get("data") or {}).get("id")
     if not session_id:
         raise HTTPException(status_code=502, detail="agent did not return a session")
+    async with AsyncSessionLocal() as db:
+        if row := await db.get(CodeSession, chat.id):
+            row.opencode_session_id = session_id
+            row.last_seq = 0
+            await db.commit()
+    return session_id
 
-    if row:
-        row.opencode_session_id = session_id
-        row.last_seq = 0
+
+async def _deliver(project: Project, chat: CodeSession, message: dict) -> str:
+    """Give the agent one message. Returns the session it went to."""
+    session_id = await _open_session(project, chat, _model_ref(message["model"]) if message["model"] else None)
+    # Before the prompt, not after: the agent can raise its first permission
+    # request before a driver started afterwards is listening. A manual message
+    # also has to end any driver left from an autonomous one, or it would go on
+    # approving things the user asked to be consulted about.
+    if message["edit_mode"] == "autonomous":
+        _start_autonomous_driver(project, session_id, message["user_id"])
     else:
-        row = CodeSession(
-            id=uuid.uuid4(), project_id=project.id, user_id=project.user_id,
-            opencode_session_id=session_id, last_seq=0,
-        )
-        db.add(row)
+        _stop_autonomous_driver(session_id)
+    try:
+        await _opencode(project, f"api/session/{session_id}/prompt", method="POST",
+                        json_body={"prompt": {"text": message["text"]}, "delivery": "steer"})
+    except Exception:
+        _stop_autonomous_driver(session_id)
+        raise
+    return session_id
+
+
+def _start_dispatcher(project: Project, chat_id: uuid.UUID) -> None:
+    key = str(chat_id)
+    if key not in _dispatchers:
+        _dispatchers[key] = asyncio.create_task(_dispatch_waiting(project, chat_id))
+
+
+async def _dispatch_waiting(project: Project, chat_id: uuid.UUID) -> None:
+    """Hand over a chat's waiting messages, each once the agent is free.
+
+    Runs here rather than in the browser so they still go out if the page is
+    closed. They are saved, so whoever opens the page after a restart, or after
+    a computer has reconnected, sets this going again.
+    """
+    sandbox_id = _sandbox_id(project)
+    now = asyncio.get_running_loop().time
+    last_contact = now()
+    try:
+        while now() - last_contact < _DRIVER_LOST_SECONDS:
+            async with _lock_of(chat_id):
+                # Looked up through the project, so a chat left behind in the
+                # sandbox is not delivered to a computer connected since.
+                chat = await _chat_of(project, str(chat_id))
+                messages = code_chats.waiting(chat)
+                if not messages:
+                    # Inside the lock: a message added next must find no
+                    # dispatcher, not one that is about to leave.
+                    _dispatchers.pop(str(chat_id), None)
+                    return
+                try:
+                    working = await _active_sessions(sandbox_id, passive=False)
+                    if chat.opencode_session_id not in working:
+                        await _deliver(project, chat, messages[0])
+                        await code_chats.change_queue(
+                            chat_id, lambda items: [i for i in items if i["id"] != messages[0]["id"]])
+                    last_contact = now()
+                except SandboxNotRunning:
+                    return
+                except (SandboxUnavailable, HTTPException, ValueError) as exc:
+                    print(f"[code] waiting message for chat {chat_id} not delivered yet: {exc!r}")
+            await asyncio.sleep(_DISPATCH_POLL_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        sentry_sdk.capture_exception(exc)
+        print(f"[code] dispatcher for chat {chat_id} died: {exc!r}")
+    finally:
+        if _dispatchers.get(str(chat_id)) is asyncio.current_task():
+            del _dispatchers[str(chat_id)]
+
+
+@router.get("/projects/{project_id}/chats")
+async def chat_list(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """The project's chats, oldest first. There is always at least one: the
+    first is listed before it is saved, which its first message does."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    linked = await computers.is_linked(_sandbox_id(project))
+    chats = await code_chats.list_chats(project.id, linked)
+    return {"chats": [{"id": str(c.id), "title": c.title} for c in chats]
+            or [{"id": str(code_chats.default_id(project.id, linked)), "title": None}]}
+
+
+@router.post("/projects/{project_id}/chats")
+async def chat_create(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Open another chat: a second agent on the same files."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    linked = await computers.is_linked(_sandbox_id(project))
+    chats = await code_chats.list_chats(project.id, linked)
+    if len(chats) >= code_chats.MAX_CHATS:
+        raise HTTPException(status_code=409, detail=f"A project can have {code_chats.MAX_CHATS} chats. Close one first.")
+    if not chats:
+        # The first one has only been shown so far, never saved.
+        db.add(code_chats.new_chat(project, linked, code_chats.default_id(project.id, linked)))
+        await db.flush()
+    chat = code_chats.new_chat(project, linked)
+    db.add(chat)
     await db.commit()
-    await db.refresh(row)
+    return {"chat": {"id": str(chat.id), "title": None}}
+
+
+@router.delete("/projects/{project_id}/chats/{chat_id}")
+async def chat_close(
+    project_id: str,
+    chat_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Close a chat for good, stopping its agent."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    if not (row := await _chat_of(project, chat_id)):
+        return {"ok": True}
+    async with _lock_of(row.id):
+        row = await _chat_of(project, chat_id)
+        if row and row.opencode_session_id:
+            _stop_autonomous_driver(row.opencode_session_id)
+            # An agent nobody can see must not be left working. One that can't
+            # be reached isn't.
+            with contextlib.suppress(SandboxUnavailable):
+                await _opencode(project, f"api/session/{row.opencode_session_id}/interrupt", method="POST")
+        await db.execute(delete(CodeSession).where(CodeSession.id == uuid.UUID(chat_id)))
+        await db.commit()
+    await _audit(user["id"], project_id, "chat.close", chat_id)
+    return {"ok": True}
+
+
+async def _chat_to_send_to(project: Project, chat: str | None) -> CodeSession:
+    linked = await computers.is_linked(_sandbox_id(project))
+    chats = await code_chats.list_chats(project.id, linked)
+    if row := code_chats.pick(chats, chat):
+        return row
+    first = code_chats.default_id(project.id, linked)
+    if chats or chat not in (None, str(first)):
+        raise HTTPException(status_code=404, detail="This chat was closed")
+    async with AsyncSessionLocal() as db:
+        row = code_chats.new_chat(project, linked, first)
+        db.add(row)
+        try:
+            await db.commit()
+        except IntegrityError:  # two first messages at once
+            await db.rollback()
+            row = await db.get(CodeSession, first)
     return row
 
 
@@ -882,35 +1047,66 @@ async def _get_or_create_session(db: AsyncSession, project: Project, model: dict
 async def chat_send(
     project_id: str,
     body: SendBody,
+    chat: ChatId = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("editor")),
     db: AsyncSession = Depends(get_db),
 ):
+    """Give the agent a message, or keep it until the agent is free.
+
+    A working agent is never interrupted by one: that would abort whatever
+    command it is in the middle of.
+    """
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    model = _model_ref(body.model) if body.model else None
+    if body.model:
+        _model_ref(body.model)  # refuse an unknown model now, not on delivery
     await _ensure_sandbox(project)
-    session = await _get_or_create_session(db, project, model)
-    session_id = session.opencode_session_id
+    chat_id = (await _chat_to_send_to(project, chat)).id
+    message = {"id": uuid.uuid4().hex, "text": body.text, "model": body.model,
+               "edit_mode": body.edit_mode, "user_id": user["id"]}
 
-    # Before the prompt, not after: the agent can raise its first permission
-    # request before a driver started afterwards is listening. A manual message
-    # also has to end any driver left from an autonomous one, or it would go on
-    # approving things the user asked to be consulted about.
-    if body.edit_mode == "autonomous":
-        _start_autonomous_driver(project, session_id, user["id"])
-    else:
-        _stop_autonomous_driver(session_id)
-
-    try:
-        await _opencode(project, f"api/session/{session_id}/prompt", method="POST",
-                        json_body={"prompt": {"text": body.text}, "delivery": body.delivery})
-    except Exception:
-        _stop_autonomous_driver(session_id)
-        raise
+    async with _lock_of(chat_id):
+        row = await _chat_of(project, str(chat_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="This chat was closed")
+        waiting = code_chats.waiting(row)
+        session_id = row.opencode_session_id
+        if waiting or (session_id and session_id in await _active_sessions(_sandbox_id(project))):
+            if len(waiting) >= code_chats.MAX_WAITING:
+                raise HTTPException(status_code=409, detail="Too many messages are waiting already")
+            queue = await code_chats.change_queue(chat_id, lambda items: [*items, message])
+            _start_dispatcher(project, chat_id)
+        else:
+            session_id = await _deliver(project, row, message)
+            queue = code_chats.public_queue(row)
+            message = None
+        if not row.title:
+            if saved := await db.get(CodeSession, chat_id):
+                saved.title = code_chats.title_from(body.text)
+                await db.commit()
     await _audit(user["id"], project_id, "chat.send", body.text[:200])
 
-    return {"session_id": session.opencode_session_id, "last_seq": session.last_seq}
+    return {"session_id": session_id, "queued": message is not None, "queue": queue}
+
+
+@router.delete("/projects/{project_id}/chat/queue/{message_id}")
+async def chat_unqueue(
+    project_id: str,
+    message_id: str,
+    chat: ChatId = None,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Take back a message the agent has not been given yet."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    if not (row := await _chat_of(project, chat)):
+        return {"queue": code_chats.public_queue(None)}
+    async with _lock_of(row.id):
+        return {"queue": await code_chats.change_queue(
+            row.id, lambda items: [i for i in items if i["id"] != message_id])}
 
 
 @router.get("/projects/{project_id}/chat/stream")
@@ -918,6 +1114,7 @@ async def chat_stream(
     project_id: str,
     request: Request,
     after: str | None = None,
+    chat: ChatId = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("viewer")),
 ):
@@ -936,10 +1133,9 @@ async def chat_stream(
     _require_enabled()
     async with AsyncSessionLocal() as db:
         project = await _project_or_404(db, project_id)
-    session_id = await _session_id_of(project.id)
 
     async def relay() -> AsyncIterator[bytes]:
-        async for event in _workspace_events(project, session_id, after):
+        async for event in _workspace_events(project, chat, after):
             if await request.is_disconnected():
                 break
             yield f"data: {json.dumps(event)}\n\n".encode()
@@ -954,6 +1150,7 @@ async def chat_stream(
 @router.get("/projects/{project_id}/chat/history")
 async def chat_history(
     project_id: str,
+    chat: ChatId = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("viewer")),
     db: AsyncSession = Depends(get_db),
@@ -965,7 +1162,8 @@ async def chat_history(
     """
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    session_id = await _session_id_of(project.id)
+    row = await _chat_of(project, chat)
+    session_id = row.opencode_session_id if row else None
     events: list[dict] = []
     if not session_id:
         return {"data": events, "session_id": None}
@@ -996,6 +1194,7 @@ async def chat_history(
 @router.get("/projects/{project_id}/chat/permissions")
 async def chat_pending_permissions(
     project_id: str,
+    chat: ChatId = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("viewer")),
     db: AsyncSession = Depends(get_db),
@@ -1013,10 +1212,8 @@ async def chat_pending_permissions(
     """
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    row = (await db.execute(
-        select(CodeSession).where(CodeSession.project_id == project.id)
-    )).scalar_one_or_none()
-    if not row:
+    row = await _chat_of(project, chat)
+    if not row or not row.opencode_session_id:
         return {"data": []}
     result = await _opencode(project, f"api/session/{row.opencode_session_id}/permission")
     return {"data": result.get("data") or []}
@@ -1026,16 +1223,15 @@ async def chat_pending_permissions(
 async def chat_permission(
     project_id: str,
     body: PermissionBody,
+    chat: ChatId = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("editor")),
     db: AsyncSession = Depends(get_db),
 ):
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    row = (await db.execute(
-        select(CodeSession).where(CodeSession.project_id == project.id)
-    )).scalar_one_or_none()
-    if not row:
+    row = await _chat_of(project, chat)
+    if not row or not row.opencode_session_id:
         raise HTTPException(status_code=404, detail="No agent session for this project")
 
     await _opencode(
@@ -1051,6 +1247,7 @@ async def chat_permission(
 async def chat_question(
     project_id: str,
     body: QuestionBody,
+    chat: ChatId = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("editor")),
     db: AsyncSession = Depends(get_db),
@@ -1058,7 +1255,8 @@ async def chat_question(
     """Answer (or dismiss) a question the agent has stopped to ask."""
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    session_id = await _session_id_of(project.id)
+    row = await _chat_of(project, chat)
+    session_id = row.opencode_session_id if row else None
     if not session_id:
         raise HTTPException(status_code=404, detail="No agent session for this project")
     path = f"api/session/{session_id}/question/{body.request_id}"
@@ -1078,39 +1276,59 @@ async def chat_mode(
     _role: str = Depends(require_project_role("editor")),
     db: AsyncSession = Depends(get_db),
 ):
-    """Switch a run between automatic and manual approval while it is going.
+    """Switch the project between automatic and manual approval mid-run.
+
+    Every chat at once: the switch reads as "stop acting without asking", which
+    has to include an agent working in a tab that is not on screen.
 
     Also how a run gets its driver back after a backend restart: drivers live
     in memory, so without this the agent would wait on approvals for ever.
     """
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    if session_id := await _session_id_of(project.id):
-        if body.autonomous:
-            _start_autonomous_driver(project, session_id, user["id"])
-        else:
+    chats = await _chats(project)
+    edit_mode = "autonomous" if body.autonomous else "manual"
+    for row in chats:
+        if code_chats.waiting(row):
+            async with _lock_of(row.id):
+                await code_chats.change_queue(
+                    row.id, lambda items: [{**i, "edit_mode": edit_mode} for i in items])
+    sessions = [c.opencode_session_id for c in chats if c.opencode_session_id]
+    if not body.autonomous:
+        for session_id in sessions:
             _stop_autonomous_driver(session_id)
+    elif sessions:
+        working = await _active_sessions(_sandbox_id(project))
+        for session_id in sessions:
+            if session_id in working:
+                _start_autonomous_driver(project, session_id, user["id"])
     return {"ok": True}
 
 
 @router.post("/projects/{project_id}/chat/interrupt")
 async def chat_interrupt(
     project_id: str,
+    chat: ChatId = None,
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("editor")),
     db: AsyncSession = Depends(get_db),
 ):
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    row = (await db.execute(
-        select(CodeSession).where(CodeSession.project_id == project.id)
-    )).scalar_one_or_none()
-    if not row:
+    row = await _chat_of(project, chat)
+    if not row or not row.opencode_session_id:
         return {"ok": True}
 
-    _stop_autonomous_driver(row.opencode_session_id)
-    await _opencode(project, f"api/session/{row.opencode_session_id}/interrupt", method="POST")
-    return {"ok": True}
+    async with _lock_of(row.id):
+        row = await _chat_of(project, str(row.id))
+        if not row:
+            return {"ok": True}
+        _stop_autonomous_driver(row.opencode_session_id)
+        await _opencode(project, f"api/session/{row.opencode_session_id}/interrupt", method="POST")
+        # Stop means stop: what was waiting goes back to the user, unsent.
+        returned = [i["text"] for i in code_chats.waiting(row)]
+        queue = await code_chats.change_queue(row.id, lambda _: []) if returned else code_chats.public_queue(row)
+    return {"ok": True, "returned": returned, "queue": queue}
 
 
 # ── autonomous driver ───────────────────────────────────────────────────────
@@ -1120,6 +1338,7 @@ _DRIVER_POLL_SECONDS = 1.5
 _DRIVER_IDLE_SECONDS = 15.0
 # Give up on a sandbox that has not answered for this long.
 _DRIVER_LOST_SECONDS = 120.0
+_DISPATCH_POLL_SECONDS = 0.7
 
 
 def _start_autonomous_driver(project: Project, session_id: str, user_id: str) -> None:
@@ -1195,7 +1414,7 @@ async def _drive_autonomous(project: Project, session_id: str, user_id: str) -> 
                     await approve(request)
                 # Not passive: a run in progress is use, and must not be reaped
                 # just because nobody has the page open.
-                active = await _is_active(sandbox_id, session_id, passive=False)
+                active = session_id in await _active_sessions(sandbox_id, passive=False)
                 last_contact = now()
                 if active:
                     last_active = last_contact

@@ -238,8 +238,8 @@ export async function vcsDiff(projectId: string): Promise<VcsFileDiff[]> {
   return body.files ?? [];
 }
 
-export async function loadTodos(projectId: string): Promise<AgentTodo[]> {
-  const res = await fetch(`${base(projectId)}/chat/todo`, { headers: headers() });
+export async function loadTodos(projectId: string, chatId: string): Promise<AgentTodo[]> {
+  const res = await fetch(chatUrl(projectId, chatId, "todo"), { headers: headers() });
   const body = await handle<{ todos: AgentTodo[] }>(res);
   return body.todos ?? [];
 }
@@ -267,26 +267,75 @@ export async function execCommand(
 }
 
 // ── agent ───────────────────────────────────────────────────────────────────
+/** One agent conversation. A project can have several, working side by side. */
+export interface Chat {
+  id: string;
+  title: string | null;
+}
+
+/** What a chat's agent is doing, for the tabs that are not on screen. */
+export interface ChatStatus extends Chat {
+  active: boolean;
+  /** It is waiting for an approval or an answer. */
+  asking: boolean;
+}
+
+/** Messages the agent has not been given yet. A higher `rev` is newer. */
+export interface MessageQueue {
+  rev: number;
+  items: { id: string; text: string }[];
+}
+
+const chatUrl = (projectId: string, chatId: string, path: string) =>
+  `${base(projectId)}/chat/${path}?chat=${encodeURIComponent(chatId)}`;
+
+export async function listChats(projectId: string): Promise<Chat[]> {
+  const res = await fetch(`${base(projectId)}/chats`, { headers: headers() });
+  return (await handle<{ chats: Chat[] }>(res)).chats;
+}
+
+export async function createChat(projectId: string): Promise<Chat> {
+  const res = await fetch(`${base(projectId)}/chats`, { method: "POST", headers: headers() });
+  return (await handle<{ chat: Chat }>(res)).chat;
+}
+
+/** Stop a chat's agent and delete the conversation. */
+export async function closeChat(projectId: string, chatId: string): Promise<void> {
+  await handle(await fetch(`${base(projectId)}/chats/${chatId}`, {
+    method: "DELETE", headers: headers(),
+  }));
+}
+
+/** Send a message. The server keeps it (`queued`) while the agent is busy. */
 export async function sendMessage(
   projectId: string,
+  chatId: string,
   text: string,
-  opts: { autonomous: boolean; model: string; queue: boolean },
-): Promise<{ session_id: string }> {
-  const res = await fetch(`${base(projectId)}/chat/send`, {
+  opts: { autonomous: boolean; model: string },
+): Promise<{ session_id: string | null; queued: boolean; queue: MessageQueue }> {
+  const res = await fetch(chatUrl(projectId, chatId, "send"), {
     method: "POST",
     headers: headers(true),
     body: JSON.stringify({
       text,
       edit_mode: opts.autonomous ? "autonomous" : "manual",
       model: opts.model || null,
-      // "steer" would abort whatever a running turn is in the middle of.
-      delivery: opts.queue ? "queue" : "steer",
     }),
   });
-  return handle<{ session_id: string }>(res);
+  return handle(res);
 }
 
-/** Switch a run in progress between automatic and manual approval. */
+/** Take back a message the agent has not been given yet. */
+export async function unqueueMessage(
+  projectId: string, chatId: string, messageId: string,
+): Promise<MessageQueue> {
+  const res = await fetch(chatUrl(projectId, chatId, `queue/${messageId}`), {
+    method: "DELETE", headers: headers(),
+  });
+  return (await handle<{ queue: MessageQueue }>(res)).queue;
+}
+
+/** Switch every run in progress between automatic and manual approval. */
 export async function setAgentMode(projectId: string, autonomous: boolean): Promise<void> {
   await handle(await fetch(`${base(projectId)}/chat/mode`, {
     method: "POST", headers: headers(true), body: JSON.stringify({ autonomous }),
@@ -295,34 +344,37 @@ export async function setAgentMode(projectId: string, autonomous: boolean): Prom
 
 /** The whole conversation, oldest event first. */
 export async function loadHistory(
-  projectId: string,
+  projectId: string, chatId: string,
 ): Promise<{ events: AgentEvent[]; sessionId: string | null }> {
-  const res = await fetch(`${base(projectId)}/chat/history`, { headers: headers() });
+  const res = await fetch(chatUrl(projectId, chatId, "history"), { headers: headers() });
   const body = await handle<{ data: AgentEvent[]; session_id: string | null }>(res);
   return { events: body.data ?? [], sessionId: body.session_id ?? null };
 }
 
 /** Answer the agent's questions, or pass null to decline. */
 export async function answerQuestion(
-  projectId: string, requestId: string, answers: string[][] | null,
+  projectId: string, chatId: string, requestId: string, answers: string[][] | null,
 ): Promise<void> {
-  await handle(await fetch(`${base(projectId)}/chat/question`, {
+  await handle(await fetch(chatUrl(projectId, chatId, "question"), {
     method: "POST", headers: headers(true),
     body: JSON.stringify({ request_id: requestId, answers }),
   }));
 }
 
 export async function replyPermission(
-  projectId: string, requestId: string, reply: "once" | "always" | "reject",
+  projectId: string, chatId: string, requestId: string, reply: "once" | "always" | "reject",
 ): Promise<void> {
-  await handle(await fetch(`${base(projectId)}/chat/permission`, {
+  await handle(await fetch(chatUrl(projectId, chatId, "permission"), {
     method: "POST", headers: headers(true),
     body: JSON.stringify({ request_id: requestId, reply }),
   }));
 }
 
-export async function interrupt(projectId: string): Promise<void> {
-  await handle(await fetch(`${base(projectId)}/chat/interrupt`, {
+/** Stop the agent. Messages that were waiting come back, unsent. */
+export async function interrupt(
+  projectId: string, chatId: string,
+): Promise<{ returned?: string[]; queue?: MessageQueue }> {
+  return handle(await fetch(chatUrl(projectId, chatId, "interrupt"), {
     method: "POST", headers: headers(),
   }));
 }
@@ -339,6 +391,7 @@ export async function interrupt(projectId: string): Promise<void> {
  */
 export function streamAgent(
   projectId: string,
+  chatId: string,
   onEvent: (event: AgentEvent) => void,
   opts: {
     after?: number;
@@ -351,7 +404,7 @@ export function streamAgent(
   const controller = new AbortController();
 
   (async () => {
-    const url = new URL(`${base(projectId)}/chat/stream`);
+    const url = new URL(chatUrl(projectId, chatId, "stream"));
     if (opts.after != null) url.searchParams.set("after", String(opts.after));
 
     try {

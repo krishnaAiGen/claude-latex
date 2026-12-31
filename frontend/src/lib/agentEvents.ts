@@ -10,7 +10,7 @@
  * it is waiting for. The second corrects the first, because a turn that is
  * declined, stopped or crashes simply goes quiet without a closing event.
  */
-import type { AgentEvent, AgentQuestion, PermissionRequest } from "@/lib/codeApi";
+import type { AgentEvent, AgentQuestion, MessageQueue, PermissionRequest } from "@/lib/codeApi";
 
 export type ChatItem =
   | { kind: "user"; id: string; text: string; state?: "sending" | "queued" }
@@ -37,6 +37,8 @@ export interface AgentState {
   items: ChatItem[];
   permissions: PermissionRequest[];
   questions: AgentQuestion[];
+  /** Messages waiting for the agent. A "local:" id has not reached the server. */
+  queue: MessageQueue;
   running: boolean;
   /** A message is on its way to the server; the agent cannot look busy yet. */
   sending: boolean;
@@ -58,7 +60,7 @@ export interface AgentState {
 }
 
 export const EMPTY_AGENT: AgentState = {
-  items: [], permissions: [], questions: [], running: false, sending: false,
+  items: [], permissions: [], questions: [], queue: { rev: 0, items: [] }, running: false, sending: false,
   firstSeen: {}, answered: [], declined: [], idleSnapshots: 0, endedAt: 0,
 };
 
@@ -176,7 +178,18 @@ function seen(state: AgentState, ids: string[], now: number): Record<string, num
   return { ...state.firstSeen, ...Object.fromEntries(fresh.map((id) => [id, now])) };
 }
 
-function applySnapshot(state: AgentState, data: Record<string, unknown>, now: number): AgentState {
+/** Take the server's word for what is waiting, unless we know better already. */
+export function withQueue(state: AgentState, queue: MessageQueue | undefined): AgentState {
+  if (!queue || queue.rev < state.queue.rev) return state;
+  const unsent = state.queue.items.filter((i) => i.id.startsWith("local:"));
+  const items = [...queue.items, ...unsent];
+  const same = queue.rev === state.queue.rev && items.length === state.queue.items.length
+    && items.every((item, i) => item.id === state.queue.items[i].id);
+  return same ? state : { ...state, queue: { rev: queue.rev, items } };
+}
+
+function applySnapshot(before: AgentState, data: Record<string, unknown>, now: number): AgentState {
+  const state = withQueue(before, data.queue as MessageQueue | undefined);
   const files = str(data.files) || state.filesVersion;
   const open = <T extends { id: string }>(list: unknown): T[] =>
     (Array.isArray(list) ? (list as T[]) : []).filter((r) => !state.answered.includes(r.id));
@@ -230,6 +243,12 @@ export function reduceAgent(state: AgentState, event: AgentEvent, now = Date.now
         next.items = next.items.slice();
         next.items[local] = item;
       } else next.items = upsert(next.items, item);
+      // It is no longer waiting. The new `rev` keeps a snapshot taken just
+      // before this from putting it back.
+      const sent = next.queue.items.findIndex((i) => i.text === text);
+      if (sent >= 0) {
+        next.queue = { rev: next.queue.rev + 1, items: next.queue.items.filter((_, i) => i !== sent) };
+      }
       next.running = true;
       next.idleSnapshots = 0;
       return next;

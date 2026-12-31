@@ -325,18 +325,14 @@ class Computers:
         if not await self.is_linked(sandbox_id):
             self._capture(pending["user_id"], pending["project_id"])
         async with AsyncSessionLocal() as db:
+            # Chats held on a computer connected before mean nothing to this one.
+            # The sandbox's stay, for when the project goes back to it.
+            await db.execute(delete(CodeSession).where(
+                CodeSession.project_id == project_id, CodeSession.on_computer))
             row = await db.get(CodeComputer, project_id)
-            session = (await db.execute(
-                select(CodeSession).where(CodeSession.project_id == project_id)
-            )).scalar_one_or_none()
             if row is None:
-                row = CodeComputer(project_id=project_id, user_id=uuid.UUID(pending["user_id"]),
-                                   cloud_session_id=session.opencode_session_id if session else None)
+                row = CodeComputer(project_id=project_id, user_id=uuid.UUID(pending["user_id"]))
                 db.add(row)
-            if session:
-                # It lives in the other place; keeping it would point the agent
-                # at a conversation this computer has never heard of.
-                await db.delete(session)
             row.token_hash = _hash(token)
             row.computer_name = name[:120]
             row.folder = folder[:2000]
@@ -386,10 +382,13 @@ class Computers:
             return
         async with AsyncSessionLocal() as db:
             if row := await db.get(CodeComputer, project.id):
-                await db.execute(delete(CodeSession).where(CodeSession.project_id == project.id))
+                await db.execute(delete(CodeSession).where(
+                    CodeSession.project_id == project.id, CodeSession.on_computer))
+                # Connected before a project could have several chats, when its
+                # only one was set aside here.
                 if row.cloud_session_id:
                     db.add(CodeSession(id=uuid.uuid4(), project_id=project.id, user_id=project.user_id,
-                                       opencode_session_id=row.cloud_session_id, last_seq=0))
+                                       opencode_session_id=row.cloud_session_id))
                 await db.delete(row)
                 await db.commit()
         # The newest files, while the computer can still be asked for them.

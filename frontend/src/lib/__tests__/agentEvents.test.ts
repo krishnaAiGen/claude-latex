@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { EMPTY_AGENT, friendlyAgentError, reduceAgent, replayAgent, type AgentState } from "@/lib/agentEvents";
+import { EMPTY_AGENT, friendlyAgentError, reduceAgent, replayAgent, type AgentState, withQueue } from "@/lib/agentEvents";
 import type { AgentEvent } from "@/lib/codeApi";
 
 const ev = (type: string, data: Record<string, unknown>, seq?: number) =>
@@ -75,6 +75,25 @@ describe("reduceAgent", () => {
       ev("prompted", { messageID: "b" }, 4),
     ]);
     expect(texts(s)).toEqual(["one", "first", "two"]);
+  });
+
+  it("keeps waiting messages out of the conversation until the agent gets them", () => {
+    const queue = { rev: 3, items: [{ id: "q1", text: "two" }] };
+    const held = run([admitted("a", "one", 1), snapshot(true, { queue })]);
+    expect(texts(held)).toEqual(["one"]);
+    expect(held.queue.items).toHaveLength(1);
+
+    const sent = run([admitted("b", "two", 2)], held);
+    expect(texts(sent)).toEqual(["one", "two"]);
+    expect(sent.queue.items).toHaveLength(0);
+    // A snapshot from a moment earlier must not bring it back.
+    expect(run([snapshot(true, { queue })], sent).queue.items).toHaveLength(0);
+  });
+
+  it("keeps a waiting message that has not reached the server yet", () => {
+    const local = { ...EMPTY_AGENT, queue: { rev: 1, items: [{ id: "local:1", text: "new" }] } };
+    const next = withQueue(local, { rev: 2, items: [{ id: "q1", text: "old" }] });
+    expect(next.queue.items.map((i) => i.text)).toEqual(["old", "new"]);
   });
 
   it("ends the turn with a readable message when a step fails", () => {

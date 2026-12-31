@@ -10,9 +10,9 @@
  * Approval cards are the load-bearing part: a mutating tool call blocks inside
  * the sandbox until one is answered, so an unanswered card is a stalled agent.
  */
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  AtSign, Check, ChevronDown, ChevronRight, CircleAlert, CircleHelp, Loader2, Square,
+  AtSign, Check, ChevronDown, ChevronRight, CircleAlert, CircleHelp, Loader2, Square, X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -21,7 +21,14 @@ import type { AgentQuestion, AgentTodo, CodeFile, PermissionRequest } from "@/li
 import type { ChatItem } from "@/lib/hooks/useCodeAgent";
 
 interface Props {
+  /** The row of chats above the conversation. */
+  tabs: ReactNode;
   items: ChatItem[];
+  /** Sent, but not given to the agent yet. */
+  waitingMessages: { id: string; text: string }[];
+  /** The message being written. Kept by the owner, per chat. */
+  draft: string;
+  setDraft: (update: (prev: string) => string) => void;
   permissions: PermissionRequest[];
   questions: AgentQuestion[];
   running: boolean;
@@ -29,7 +36,6 @@ interface Props {
   waiting?: string;
   connectionError?: string;
   todos: AgentTodo[];
-  modelLabel: string;
   files: CodeFile[];
   ready: boolean;
   autonomous: boolean;
@@ -37,6 +43,7 @@ interface Props {
   /** Resolves to false if the message was not accepted. */
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
+  onUnqueue: (messageId: string) => void;
   onAnswer: (requestId: string, reply: "once" | "always" | "reject") => void;
   onAnswerQuestion: (requestId: string, answers: string[][] | null) => void;
   /** Open a file the agent touched, showing what changed. */
@@ -255,11 +262,11 @@ const MODES = [
 ] as const;
 
 export default function CodeAgentPanel({
-  items, permissions, questions, running, waiting, connectionError, todos, modelLabel,
-  files, ready, autonomous, onAutonomousChange, onSend, onStop, onAnswer,
+  tabs, items, waitingMessages, draft, setDraft, permissions, questions, running, waiting,
+  connectionError, todos,
+  files, ready, autonomous, onAutonomousChange, onSend, onStop, onUnqueue, onAnswer,
   onAnswerQuestion, onOpenFile,
 }: Props) {
-  const [draft, setDraft] = useState("");
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
   const [modeOpen, setModeOpen] = useState(false);
@@ -303,7 +310,7 @@ export default function CodeAgentPanel({
   const send = () => {
     const text = draft.trim();
     if (!text || !ready) return;
-    setDraft("");
+    setDraft(() => "");
     followRef.current = true;
     // Give the text back if it didn't go, unless they have started another.
     void onSend(text).then((sent) => { if (!sent) setDraft((d) => d || text); });
@@ -323,20 +330,7 @@ export default function CodeAgentPanel({
       className="flex h-full min-h-0 flex-col border-l"
       style={{ background: "var(--c-panel)", borderColor: "var(--c-line)" }}
     >
-      {/* header */}
-      <div
-        className="flex h-11 flex-none items-center gap-2 border-b px-3.5"
-        style={{ borderColor: "var(--c-line)" }}
-      >
-        <span
-          className={`h-1.5 w-1.5 rounded-full ${running ? "c-pulse" : ""}`}
-          style={{ background: running ? "var(--c-acc)" : "var(--c-faint)" }}
-        />
-        <span className="text-[13.5px] font-semibold">Agent</span>
-        <span className="ml-auto truncate text-[12.5px]" style={{ color: "var(--c-faint)" }}>
-          {modelLabel}
-        </span>
-      </div>
+      {tabs}
 
       {/* transcript */}
       <div
@@ -357,7 +351,7 @@ export default function CodeAgentPanel({
               {STARTERS.map((text) => (
                 <button
                   key={text}
-                  onClick={() => { setDraft(text); inputRef.current?.focus(); }}
+                  onClick={() => { setDraft(() => text); inputRef.current?.focus(); }}
                   className="c-hover block w-full rounded-lg border px-3 py-2.5 text-left text-[13px]"
                   style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
                 >
@@ -567,6 +561,35 @@ export default function CodeAgentPanel({
 
       {/* composer */}
       <div className="flex-none px-3 pb-3 pt-2">
+        {waitingMessages.length > 0 && (
+          <div
+            className="mb-2 max-h-40 overflow-y-auto rounded-[10px] border px-3 py-2"
+            style={{ borderColor: "var(--c-line-2)", background: "var(--c-elev-2)" }}
+          >
+            <p className="text-[12px]" style={{ color: "var(--c-dim)" }}>
+              Sent when the agent finishes
+            </p>
+            <ul>
+              {waitingMessages.map((m) => (
+                <li key={m.id} className="mt-1 flex items-start gap-2">
+                  <span className="line-clamp-2 min-w-0 flex-1 text-[13px] leading-relaxed [overflow-wrap:anywhere]">
+                    {m.text}
+                  </span>
+                  <button
+                    onClick={() => onUnqueue(m.id)}
+                    disabled={m.id.startsWith("local:")}
+                    aria-label="Remove waiting message"
+                    title="Don't send this"
+                    className="c-hover mt-0.5 flex-none rounded p-1 disabled:opacity-30"
+                    style={{ color: "var(--c-dim)" }}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div
           className="c-composer relative rounded-[10px] border"
           style={{
@@ -610,7 +633,7 @@ export default function CodeAgentPanel({
           <textarea
             ref={inputRef}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => { const { value } = e.target; setDraft(() => value); }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();

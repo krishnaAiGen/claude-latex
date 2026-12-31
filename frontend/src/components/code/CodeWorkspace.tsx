@@ -17,12 +17,15 @@ import { Loader2, Play, Save } from "lucide-react";
 
 import { getStoredUser } from "@/lib/auth";
 import {
+  type Chat,
   type CodeFile,
   type CodeProject,
   type SandboxState,
   type SandboxStats,
   type VcsFileDiff,
   type VcsFileStatus,
+  closeChat,
+  createChat,
   createCodeProject,
   createFolder,
   deleteFile,
@@ -30,6 +33,7 @@ import {
   errorText,
   execCommand,
   getSandbox,
+  listChats,
   listCodeProjects,
   listFiles,
   listModels,
@@ -44,10 +48,11 @@ import {
   writeFile,
 } from "@/lib/codeApi";
 import { useCodeAgent } from "@/lib/hooks/useCodeAgent";
-import { cleanPath, isInside, modelName, movedPath, toProjectPath } from "@/lib/codePaths";
+import { cleanPath, isInside, movedPath, toProjectPath } from "@/lib/codePaths";
 import { useEditorStore } from "@/store/editorStore";
 
 import CodeAgentPanel from "./CodeAgentPanel";
+import CodeChatTabs, { type ChatTab } from "./CodeChatTabs";
 import CodeBottomPanel, { type BottomSection } from "./CodeBottomPanel";
 import CodeConnectDialog, { CopyableCommand, RECONNECT_COMMAND } from "./CodeConnectDialog";
 import CodeDialog, { type DialogRequest } from "./CodeDialog";
@@ -161,10 +166,47 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
-  const agent = useCodeAgent(projectId, ready, {
+  // Several agents can work on the project, each in its own chat. One is on
+  // screen; the rest carry on, and the feed says what they are up to.
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [rememberedChat, setRememberedChat] = useRemembered(`code.chat.${projectId}`, "");
+  const chatId = (chats.find((c) => c.id === rememberedChat) ?? chats[0])?.id ?? "";
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const setDraft = useCallback((update: (prev: string) => string) => {
+    setDrafts((all) => ({ ...all, [chatId]: update(all[chatId] ?? "") }));
+  }, [chatId]);
+
+  const agent = useCodeAgent(projectId, chatId, ready, {
     autonomous,
     onStopped: (status) => setSandbox((prev) => ({ ...prev, status })),
   });
+
+  // Listed again whenever the feed reports different ones: opened or closed in
+  // another window, or named after their first message.
+  const chatsKey = agent.chats.map((c) => `${c.id}:${c.title}`).join("|");
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      listChats(projectId)
+        .then((list) => { if (!cancelled) setChats(list); })
+        .catch(() => { if (!cancelled) timer = setTimeout(load, 3000); });
+    };
+    load();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [projectId, ready, chatsKey]);
+
+  const chatTabs = useMemo<ChatTab[]>(() => chats.map((chat, i) => {
+    const status = agent.chats.find((c) => c.id === chat.id);
+    const shown = chat.id === chatId;
+    return {
+      id: chat.id,
+      name: chat.title || `Chat ${i + 1}`,
+      running: shown ? agent.running : !!status?.active,
+      asking: shown ? agent.permissions.length + agent.questions.length > 0 : !!status?.asking,
+    };
+  }), [chats, chatId, agent.chats, agent.running, agent.permissions.length, agent.questions.length]);
 
   // ── boot ────────────────────────────────────────────────────────────────
   // Start, then poll. The start POST is not trusted to be the answer: it can
@@ -414,15 +456,15 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   const lastWrite = agent.items.findLast((i) =>
     i.kind === "tool" && i.status === "success" && EDIT_TOOLS.has(i.name));
   const lastWriteId = lastWrite?.id;
-  const shownWrite = useRef<string | undefined>(undefined);
+  const shownWrite = useRef({ chatId: "", id: "" });
   useEffect(() => {
-    if (!lastWriteId || shownWrite.current === lastWriteId || lastWrite?.kind !== "tool") return;
-    const first = shownWrite.current === undefined && !agent.running;
-    shownWrite.current = lastWriteId;
+    if (!lastWriteId || shownWrite.current.id === lastWriteId || lastWrite?.kind !== "tool") return;
+    const first = shownWrite.current.chatId !== chatId && !agent.running;
+    shownWrite.current = { chatId, id: lastWriteId };
     const path = lastWrite.input.filePath ?? lastWrite.input.path;
     // `first` is the stored conversation loading, not something happening now.
     if (!first && typeof path === "string" && tabsRef.current.length === 0) void openFile(path);
-  }, [lastWriteId, lastWrite, agent.running, openFile]);
+  }, [chatId, lastWriteId, lastWrite, agent.running, openFile]);
 
   const activeTab = tabs.find((t) => t.path === activePath) ?? null;
 
@@ -652,7 +694,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   ]);
 
   // ── agent ───────────────────────────────────────────────────────────────
-  const { send: sendToAgent, stop: stopAgent } = agent;
+  const { send: sendToAgent, stop: stopAgent, unqueue: unqueueFromAgent } = agent;
   const send = useCallback(async (text: string) => {
     try {
       // The agent reads the disk, so unsaved edits would be invisible to it.
@@ -667,16 +709,58 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   }, [sendToAgent, model, saveTabs]);
 
   const stop = useCallback(() => {
-    stopAgent().catch((err) => setToast(`Couldn't stop the agent. ${errorText(err)}`));
-  }, [stopAgent]);
+    stopAgent()
+      // Back into the message box, so nothing is sent unasked or lost.
+      .then((unsent) => {
+        if (unsent.length) setDraft((draft) => [...unsent, draft].filter(Boolean).join("\n\n"));
+      })
+      .catch((err) => setToast(`Couldn't stop the agent. ${errorText(err)}`));
+  }, [stopAgent, setDraft]);
+
+  const unqueue = useCallback((messageId: string) => {
+    unqueueFromAgent(messageId).catch((err) => setToast(errorText(err)));
+  }, [unqueueFromAgent]);
+
+  const newChat = useCallback(async () => {
+    try {
+      const chat = await createChat(projectId);
+      setRememberedChat(chat.id);
+      setChats(await listChats(projectId));
+    } catch (err) {
+      setToast(errorText(err));
+    }
+  }, [projectId, setRememberedChat]);
+
+  const removeChat = useCallback((id: string) => {
+    const tab = chatTabs.find((c) => c.id === id);
+    if (!tab) return;
+    const close = async () => {
+      try {
+        await closeChat(projectId, id);
+        setChats(await listChats(projectId));
+      } catch (err) {
+        setToast(`Couldn't close the chat. ${errorText(err)}`);
+      }
+    };
+    // Nothing has been said in it, so there is nothing to lose.
+    if (!chats.find((c) => c.id === id)?.title && !tab.running && (id !== chatId || !agent.items.length)) {
+      void close();
+      return;
+    }
+    setDialog({
+      title: `Close “${tab.name}”?`,
+      body: `${tab.running ? "Its agent will be stopped and the" : "The"} conversation will be deleted. Your files stay as they are.`,
+      confirmLabel: "Close chat",
+      danger: true,
+      onConfirm: close,
+    });
+  }, [projectId, chatTabs, chats, chatId, agent.items.length]);
 
   const applyMode = useCallback((auto: boolean) => {
     setMode(auto ? "auto" : "manual");
-    // Applies to the run in progress too, including any request now on screen.
-    if (agent.running) {
-      setAgentMode(projectId, auto).catch((err) => setToast(errorText(err)));
-    }
-  }, [setMode, agent.running, projectId]);
+    // Applies to every run in progress too, including any request now on screen.
+    setAgentMode(projectId, auto).catch((err) => setToast(errorText(err)));
+  }, [setMode, projectId]);
 
   const changeMode = useCallback((auto: boolean) => {
     if (!auto || !computer) { applyMode(auto); return; }
@@ -800,8 +884,8 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
       <CodeTopBar
         projects={tabProjects}
         activeId={projectId}
-        agentRunning={agent.running}
-        needsApproval={agent.permissions.length + agent.questions.length > 0}
+        agentRunning={chatTabs.some((c) => c.running)}
+        needsApproval={chatTabs.some((c) => c.asking)}
         elapsedLabel={elapsedLabel}
         models={models}
         model={model}
@@ -936,20 +1020,34 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
 
         <div className="min-h-0 flex-none" style={{ width: agentW }}>
           <CodeAgentPanel
+            key={chatId}
+            tabs={(
+              <CodeChatTabs
+                chats={chatTabs}
+                activeId={chatId}
+                ready={ready}
+                onSelect={setRememberedChat}
+                onNew={() => void newChat()}
+                onClose={removeChat}
+              />
+            )}
             items={agent.items}
+            waitingMessages={agent.waitingMessages}
+            draft={drafts[chatId] ?? ""}
+            setDraft={setDraft}
             permissions={agent.permissions}
             questions={agent.questions}
             running={agent.running}
             waiting={agent.waiting}
             connectionError={agent.connectionError}
             todos={agent.todos}
-            modelLabel={model ? modelName(model) : ""}
             files={files}
-            ready={ready}
+            ready={ready && !!chatId}
             autonomous={autonomous}
             onAutonomousChange={changeMode}
             onSend={send}
             onStop={stop}
+            onUnqueue={unqueue}
             onAnswer={(id, reply) => {
               agent.answerPermission(id, reply).catch((err) => setToast(errorText(err)));
             }}
