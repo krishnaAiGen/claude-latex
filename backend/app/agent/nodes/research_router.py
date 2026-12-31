@@ -29,6 +29,7 @@ tier — so a router outage degrades to today's behaviour rather than breaking.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -131,11 +132,18 @@ async def classify_corpus(
     client = AsyncOpenAI(
         api_key=settings.openrouter_api_key,
         base_url=settings.openrouter_base_url,
+        max_retries=1,
     )
     model = model or settings.research_router_model
-    extras = openrouter_extra_body(model) or {}
+    # Reasoning OFF. The cap is 200 tokens for a one-line JSON verdict; with
+    # chain-of-thought on (the default for deepseek-v4) the reasoning ate the whole
+    # allowance, the JSON came back cut off, and every turn silently fell back to the
+    # full search path — including "what is a p-value?".
+    extras = openrouter_extra_body(model, reasoning=False) or {}
     try:
-        resp = await client.chat.completions.create(
+        # wait_for, not the client timeout: OpenRouter sends keep-alive bytes while a
+        # provider is queued, which resets a read timeout indefinitely.
+        resp = await asyncio.wait_for(client.chat.completions.create(
             model=model,
             messages=[
                 {"role": "system", "content": ROUTER_PROMPT},
@@ -145,7 +153,7 @@ async def classify_corpus(
             temperature=0,
             response_format={"type": "json_object"},
             extra_body=extras or None,
-        )
+        ), timeout=15)
         raw = (resp.choices[0].message.content or "").strip()
     except Exception as e:
         logger.warning("[research-router] call failed: %s", e)

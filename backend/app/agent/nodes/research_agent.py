@@ -17,7 +17,6 @@ from uuid import uuid4
 
 import httpx
 
-from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
@@ -26,6 +25,8 @@ from app.config import settings
 from app.db import AsyncSessionLocal, with_deadlock_retry
 from app.models.research import ResearchPaper, ResearchConversationPaper
 from app.services import research_conversations as _convs
+from app.services.llm import build_chat_llm
+from app.services.run_state import RunStalled, with_stall_limit
 from app.services.paper_search import (
     search_semantic_scholar_bulk,
     search_openalex_bulk,
@@ -212,6 +213,8 @@ DEEP_RESEARCH_FALLBACK_MODELS = {"deepseek/deepseek-v4-pro"}
 # steps (LLM + tool), so the deep ceiling = research_react_max_rounds_deep × 2 tool
 # rounds. Normal (compiler-disabled) ReAct keeps the tighter ceiling.
 _REACT_RECURSION_LIMIT = 20
+# Above this many papers get_collection_summary returns titles without abstracts.
+_SUMMARY_ABSTRACT_LIMIT = 15
 
 
 class GraphRecursionError(Exception):
@@ -710,21 +713,30 @@ async def backfill_venue_metrics(pid: str, papers: list[dict]) -> int:
     if pending_llm:
         _llm_sem = _asyncio.Semaphore(4)
 
-        async def _resolve(item: dict) -> None:
+        # One question per VENUE, not per paper: a batch of 15 papers is often a
+        # handful of venues, and each repeat was another LLM call for the same answer.
+        by_venue: dict[str, list[dict]] = {}
+        for item in pending_llm:
+            by_venue.setdefault(item["venue_name"], []).append(item)
+
+        async def _resolve(items: list[dict]) -> None:
+            first = items[0]
             async with _llm_sem:
                 try:
-                    info = await llm_disambiguate_venue(item["venue_name"], item["candidates"])
+                    info = await llm_disambiguate_venue(first["venue_name"], first["candidates"])
                 except Exception as e:  # pragma: no cover — defensive
-                    logger.debug("llm_disambiguate_venue failed for %r: %s", item["venue_name"], e)
+                    logger.debug("llm_disambiguate_venue failed for %r: %s", first["venue_name"], e)
                     return
-            if info:
+            if not info:
+                return
+            for item in items:
                 patch = item["patch"]
                 patch["sjr"] = _sjr_float(info)
                 patch["h_index"] = _h_int(info)
                 patch["sjr_quartile"] = info.get("quartile") or None
                 patch["publisher"] = patch["publisher"] or info.get("publisher") or None
 
-        await _asyncio.gather(*(_resolve(i) for i in pending_llm))
+        await _asyncio.gather(*(_resolve(i) for i in by_venue.values()))
 
     # Only UPDATE rows enrichment actually improved (skip all-None to save writes).
     _METRIC_KEYS = ("sjr", "h_index", "sjr_quartile", "publisher", "paper_type", "core_rank")
@@ -1434,6 +1446,11 @@ async def get_collection_summary() -> str:
     if not papers:
         return json.dumps({"total": 0, "papers": [], "message": "Collection is empty. Use search_and_index to add papers."})
 
+    # A big collection goes out as a catalogue. With every abstract attached one call
+    # returned 342k characters (~85k tokens), which each later step then re-read.
+    # Abstracts are never shortened: the model picks papers from the catalogue and
+    # gets those few in full from search_collection.
+    catalogue = len(papers) > _SUMMARY_ABSTRACT_LIMIT
     summaries = []
     for p in papers:
         abstract = p.abstract or ""
@@ -1447,10 +1464,17 @@ async def get_collection_summary() -> str:
             "year": p.year,
             "venue": p.venue or "",
             "citations": p.citations,
-            "abstract": abstract,  # full abstract — the LLM needs the complete text
+            # full abstract — the LLM needs the complete text
+            **({} if catalogue else {"abstract": abstract}),
         })
 
-    return json.dumps({"total": len(summaries), "papers": summaries})
+    out: dict = {"total": len(summaries), "papers": summaries}
+    if catalogue:
+        out["message"] = (
+            "Titles only. Call search_collection(query, top_k) to get the full abstracts "
+            "of the papers relevant to your question."
+        )
+    return json.dumps(out)
 
 
 @tool
@@ -2497,16 +2521,7 @@ async def synthesize_from_collection(
                 rlog=rlog,
             )
         else:
-            from app.services.openrouter_extras import openrouter_extra_body
-            extras = openrouter_extra_body(model_name)
-            llm_kwargs: dict = {"extra_body": extras} if extras else {}
-            llm = ChatOpenAI(
-                model=model_name,
-                api_key=settings.openrouter_api_key,
-                base_url=settings.openrouter_base_url,
-                max_tokens=settings.research_max_tokens,
-                **llm_kwargs,
-            )
+            llm = build_chat_llm(model_name, max_tokens=settings.research_max_tokens)
             async for event in llm.astream_events(
                 [SystemMessage(content=_SYNTH_SYSTEM_PROMPT), HumanMessage(content=synth_human)],
                 version="v2",
@@ -2581,18 +2596,9 @@ async def _stream_synthesis(
     ``image_parts``: multimodal image_url parts from attached images. The caller
     is responsible for having picked a vision-capable ``model_name``.
     """
-    from app.services.openrouter_extras import openrouter_extra_body
     from app.services.usage_tracker import track_llm_response
 
-    extras = openrouter_extra_body(model_name)
-    llm_kwargs: dict = {"extra_body": extras} if extras else {}
-    llm = ChatOpenAI(
-        model=model_name,
-        api_key=settings.openrouter_api_key,
-        base_url=settings.openrouter_base_url,
-        max_tokens=settings.research_max_tokens,
-        **llm_kwargs,
-    )
+    llm = build_chat_llm(model_name, max_tokens=settings.research_max_tokens)
     if image_parts:
         human_msg = HumanMessage(content=[{"type": "text", "text": user_content}, *image_parts])
     else:
@@ -3259,18 +3265,9 @@ async def run_research_agent(
     # the loop — it must be the real underlying model, NOT the virtual hybrid id
     # (the hybrid id has no MODEL_PRICING entry and would silently overcharge).
     loop_model = LOOP_MODEL if is_hybrid else model_name
-    from app.services.openrouter_extras import openrouter_extra_body
-    extras = openrouter_extra_body(loop_model)
-    llm_kwargs: dict = {}
-    if extras:
-        llm_kwargs["extra_body"] = extras
-    llm = ChatOpenAI(
-        model=loop_model,
-        api_key=settings.openrouter_api_key,
-        base_url=settings.openrouter_base_url,
-        max_tokens=settings.research_max_tokens,
-        **llm_kwargs,
-    )
+    # Low effort: with thinking unbounded, picking the next search took up to 11,000
+    # reasoning tokens (250s) — that, not searching, was where slow turns went.
+    llm = build_chat_llm(loop_model, max_tokens=settings.research_max_tokens, effort="low")
 
     # Inject existing collection so LLM knows what's already indexed. Select the
     # id too so each paper gets a stable citation number ([n]) the model can cite
@@ -3580,10 +3577,13 @@ async def run_research_agent(
     else:
         _opening_msg = HumanMessage(content=user_content)
     try:
-        async for event in react_agent.astream_events(
-            {"messages": [_opening_msg]},
-            config=agent_config,
-            version="v2",
+        async for event in with_stall_limit(
+            react_agent.astream_events(
+                {"messages": [_opening_msg]},
+                config=agent_config,
+                version="v2",
+            ),
+            settings.run_stall_timeout_s,
         ):
             kind = event.get("event")
             # Event-time logging — fires while the loop runs so timestamps
@@ -3699,7 +3699,9 @@ async def run_research_agent(
         #   _BudgetExceeded / GraphRecursionError → pause card (A/B follow-up)
         #   _AnswerNowRequested → synthesise directly and stream the answer
         is_budget_exceeded = isinstance(exc, _BudgetExceeded)
-        is_answer_now = isinstance(exc, _AnswerNowRequested)
+        # A stalled loop ends the same way: a hung search shouldn't cost the user the
+        # papers already gathered, so write up what's there.
+        is_answer_now = isinstance(exc, (_AnswerNowRequested, RunStalled))
         if is_answer_now or type(exc).__name__ == "GraphRecursionError" or is_budget_exceeded:
             # ─── Answer Now branch ─────────────────────────────────────────
             # User clicked "Answer Now" mid-run. Bill the in-flight loop

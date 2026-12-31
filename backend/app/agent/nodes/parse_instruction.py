@@ -5,12 +5,17 @@ from langchain_core.messages import SystemMessage, HumanMessage
 
 from app.agent.state import AgentState
 from app.config import settings
+from app.services.openrouter_extras import openrouter_extra_body
 
+# Reasoning OFF: this returns a small JSON routing verdict under a 512-token cap. With
+# chain-of-thought on (deepseek-v4's default) the reasoning could use up the cap, the
+# JSON arrived truncated, and the turn paid for a second, far dearer fallback call.
 llm = ChatOpenAI(
     model=settings.light_model,
     api_key=settings.openrouter_api_key,
     base_url=settings.openrouter_base_url,
     max_tokens=512,
+    extra_body=openrouter_extra_body(settings.light_model, reasoning=False) or None,
 )
 
 # Short replies that resume a HITL pause card. Only honored when
