@@ -388,6 +388,13 @@ class Settings(BaseSettings):
     # ceiling is a backstop; `loop_guard` does the actual pacing by telling the
     # model how much room is left while it still has room to finish cleanly.
     editor_recursion_limit: int = 50
+    # Longest a run may go without producing ANY event before it is ended with a
+    # message the user can act on. The step ceilings bound work, not waiting. Must sit
+    # above the slowest legitimately silent tool (compile 90s, figure render 120s).
+    run_stall_timeout_s: float = 180.0
+    # Longest gap between two streamed chunks from the model. Applies per LLM call; a
+    # call that stalls before its first chunk is retried once (see services/llm.py).
+    llm_stall_timeout_s: float = 45.0
     editor_recursion_limit_autonomous: int = 160
 
     # Firecrawl — page scraping. Google Patents results from SerpAPI carry only a

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import * as Y from "yjs";
 import { useEditorStore } from "@/store/editorStore";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
@@ -15,6 +15,7 @@ import {
   postResearchAnswerFromCollection,
   postReviewRun,
   saveChatMessage,
+  fetchChatMessages,
   saveSnapshot,
   type ChatRunContext,
 } from "@/lib/api";
@@ -72,12 +73,18 @@ function makeDeltaBatcher(apply: (chunk: string) => void) {
       : 0;
   };
   return {
+    discard() {
+      backlog = "";
+    },
     push(s: string) {
       if (!s) return;
       backlog += s;
-      if (raf) return;
-      if (typeof requestAnimationFrame === "undefined") {
-        const chunk = backlog; // SSR / no rAF: apply immediately
+      const hidden = typeof document !== "undefined" && document.hidden;
+      if (raf && !hidden) return;
+      if (hidden || typeof requestAnimationFrame === "undefined") {
+        // No frames run in a hidden tab, so the text would stand still until the user
+        // came back. Nobody is watching the typewriter there: apply it right away.
+        const chunk = backlog;
         backlog = "";
         apply(chunk);
       } else {
@@ -96,6 +103,74 @@ function makeDeltaBatcher(apply: (chunk: string) => void) {
       }
     },
   };
+}
+
+/** Map the persisted transcript into store messages. */
+export function toChatMessages(data: {
+  messages: { id: string; role: "user" | "assistant"; content: string; created_at: string; context?: object; has_snapshot?: boolean }[];
+}): ChatMessageData[] {
+  return data.messages.map((m) => ({
+    id: m.id,
+    role: m.role,
+    content: m.content,
+    timestamp: new Date(m.created_at),
+    context: (m.context as ChatMessageData["context"]) || undefined,
+    hasSnapshot: m.has_snapshot ?? false,
+  }));
+}
+
+// ── Reconnect reconciliation ─────────────────────────────────────────────────
+// The stream is a live tail: anything published while it was down is gone. If the
+// run FINISHED in that window, the terminal event that clears the spinner never
+// arrives and the chat says "AI is processing" forever. So the server opens every
+// stream with `run_status` (is a run live? what has it produced so far?) and the
+// client trusts that over its own flag.
+//
+// The one time the client knows better is while its own POST is in flight: the run
+// isn't registered server-side yet, so "nothing running" is not news.
+let _writingPosts = 0;
+let _researchPosts = 0;
+
+const RUN_LOST_MSG =
+  "That request didn't finish, so there is no answer to show. Any edits you already accepted are in your document. Please send it again.";
+
+const RELOAD_FAILED_MSG =
+  "That request has ended, but I couldn't load the result. Refresh the page to see it.";
+
+const RESEARCH_LOST_MSG =
+  "That request didn't finish, so there is no answer to show. Any papers it found are in your collection. Please send it again.";
+
+type RunStep = { step?: string; message?: string; color?: string; is_sub_item?: boolean };
+const toStoreStep = (s: RunStep) => ({
+  label: s.step || "Tool",
+  message: s.message || "",
+  color: s.color || "var(--accent-2)",
+  isSubItem: s.is_sub_item || false,
+});
+
+/** The run we were waiting on is over and we missed how it ended — reload the
+ *  transcript (the server persists every answer) and release the composer. */
+async function settleWritingRun(): Promise<void> {
+  const pid = useEditorStore.getState().currentProjectId;
+  if (!pid) return;
+  let msgs: ChatMessageData[] | null = null;
+  try {
+    msgs = toChatMessages(await fetchChatMessages(pid));
+  } catch {
+    /* still offline-ish: release the UI anyway, a refresh will show the answer */
+  }
+  const store = useEditorStore.getState();
+  // The user switched project, or something newer started, while we were fetching.
+  if (store.currentProjectId !== pid || _writingPosts > 0) return;
+  store.clearStreamingContent();
+  store.clearToolSteps();
+  store.setPendingResponseStartedAt(null);
+  store.setAgentProcessing(false);
+  if (msgs?.length) store.setMessages(msgs);
+  const last = useEditorStore.getState().messages.at(-1);
+  if (last?.role === "user") {
+    store.addMessage({ id: crypto.randomUUID(), role: "assistant", content: msgs ? RUN_LOST_MSG : RELOAD_FAILED_MSG, timestamp: new Date() });
+  }
 }
 
 const writingBatcher = makeDeltaBatcher((c) => useEditorStore.getState().appendStreamingContent(c));
@@ -120,6 +195,30 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
     case "stream_ready":
       // Stream is live; the run may be POSTed. (The stream opens on chat-panel
       // mount, well before the user sends, so no explicit gating is needed.)
+      break;
+
+    case "run_status": {
+      if (data.in_progress) {
+        // Mid-run (re)connect: pick up where the run is instead of a blank panel.
+        store.clearStreamingContent();
+        store.clearToolSteps();
+        for (const s of (data.steps as RunStep[]) || []) store.addToolStep(toStoreStep(s));
+        if (data.partial) store.appendStreamingContent(data.partial as string);
+        if (!store.pendingResponseStartedAt) store.setPendingResponseStartedAt(Date.now());
+        store.setAgentProcessing(true);
+      } else if (!data.awaiting_review && store.isAgentProcessing && _writingPosts === 0) {
+        void settleWritingRun();
+      }
+      break;
+    }
+
+    case "edit_decided":
+      // Decided in another tab: this one still shows the card. (The tab that decided
+      // has already cleared its own, so this does nothing there.)
+      if (store.unifiedReview?.editId === data.edit_id) {
+        store.setUnifiedReview(null);
+        store.setAgentProcessing(true);
+      }
       break;
 
     case "agent_message_delta":
@@ -188,8 +287,15 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
       const startedAt = store.pendingResponseStartedAt;
       store.setPendingResponseStartedAt(null);
       const message = (data.message as string) || "";
+      // The server persists the answer and tells us its id. Reusing that id makes
+      // delivery idempotent: a history load that already has it isn't duplicated.
+      const savedId = (data.message_id as string) || "";
+      if (savedId && store.messages.some((m) => m.id === savedId)) {
+        store.setAgentProcessing(false);
+        break;
+      }
       const assistantMsg: ChatMessageData = {
-        id: crypto.randomUUID(),
+        id: savedId || crypto.randomUUID(),
         role: "assistant",
         content: message,
         timestamp: new Date(),
@@ -202,7 +308,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
         const didEdit = _editAppliedThisTurn;
         const baseline = _turnBaseline;
         _editAppliedThisTurn = false;
-        saveChatMessage(pid, "assistant", message)
+        (savedId ? Promise.resolve({ id: savedId }) : saveChatMessage(pid, "assistant", message))
           .then(({ id: serverMsgId }) => {
             store.setMessageServerId(assistantMsg.id, serverMsgId);
             if (didEdit && baseline) {
@@ -235,6 +341,8 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
       const msg =
         code === "owner_no_credits"
           ? (data.message as string) || "Project owner is out of credits."
+          : code === "run_stalled" && data.message
+          ? (data.message as string)
           : "Something went wrong. Please try again later.";
       store.clearStreamingContent();
       store.clearToolSteps();
@@ -279,6 +387,7 @@ export async function sendChatMessageSSE(
   store.setPendingResponseStartedAt(Date.now());
   store.clearStreamingContent();
   seedTurnBaseline();
+  _writingPosts++;
   try {
     // planMode is sent per-turn; autoAcceptEdits deliberately is NOT. That toggle
     // lives on the review card and says "the rest of this run", so it takes
@@ -291,8 +400,13 @@ export async function sendChatMessageSSE(
   } catch (e) {
     // 402 redirects inside postChatRun; other failures surface as an error bubble.
     store.setAgentProcessing(false);
-    const text = e instanceof Error ? e.message : "Failed to start chat";
+    // fetch() rejects with a bare "Failed to fetch" when offline — say what to do.
+    const text = e instanceof TypeError
+      ? "Couldn't reach the server, so your message wasn't sent. Check your connection and try again."
+      : e instanceof Error ? e.message : "Failed to start chat";
     store.addMessage({ id: crypto.randomUUID(), role: "assistant", content: text, timestamp: new Date() });
+  } finally {
+    _writingPosts--;
   }
 }
 
@@ -304,17 +418,39 @@ export async function decideChatSSE(
   decision: "accept" | "reject" | "accept_all",
 ): Promise<void> {
   const store = useEditorStore.getState();
+  const card = store.unifiedReview;
   if (decision !== "reject") _editAppliedThisTurn = true;
   store.setUnifiedReview(null);
   store.setAgentProcessing(true);
+  _writingPosts++;
+  let outcome: "ok" | "stale" | "resumed" | "failed" = "ok";
   try {
     // Forward accept_all VERBATIM. Collapsing it to "accept" here threw away the
     // only signal that tells the server to stop suspending for the rest of the
     // turn, so the user kept being asked after asking not to be.
-    await postChatDecision(projectId, editId, decision);
+    outcome = await postChatDecision(projectId, editId, decision);
   } catch {
-    /* benign — the run may have already moved on; stream events reconcile */
+    outcome = "failed";
+  } finally {
+    _writingPosts--;
   }
+  if (outcome === "ok" || outcome === "resumed") return;
+  if (outcome === "stale") {
+    // Already decided (double click, second tab). Nothing was resumed by THIS call,
+    // so no event is coming for it — resync instead of spinning.
+    void settleWritingRun();
+    return;
+  }
+  // The decision never reached the server: the edit is still pending there, so put
+  // the card back rather than leaving a spinner over a proposal nobody can answer.
+  store.setAgentProcessing(false);
+  if (card && card.editId === editId) store.setUnifiedReview(card);
+  store.addMessage({
+    id: crypto.randomUUID(),
+    role: "assistant",
+    content: "Couldn't send your decision, so the edit is still waiting for you. Check your connection and try again.",
+    timestamp: new Date(),
+  });
 }
 
 /** Stop the current turn over HTTP. */
@@ -329,42 +465,64 @@ export async function stopChatSSE(projectId: string): Promise<void> {
   }
 }
 
+/** Wait before reconnecting, but not past the moment the user comes back or the
+ *  network does — that is exactly when they are looking at a stalled answer. */
+function reconnectDelay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", done);
+      document.removeEventListener("visibilitychange", onVisible);
+      resolve();
+    };
+    const onVisible = () => { if (!document.hidden) done(); };
+    const timer = setTimeout(done, ms);
+    window.addEventListener("online", done);
+    document.addEventListener("visibilitychange", onVisible);
+  });
+}
+
+/** Hold one mode's SSE stream open, reconnecting with backoff. Returns the closer. */
+function holdStream(
+  projectId: string,
+  kind: "writing" | "research" | "review",
+  dispatch: (data: Record<string, unknown>) => void,
+): () => void {
+  let stopped = false;
+  const ac = new AbortController();
+  (async function loop() {
+    let delay = 1000;
+    while (!stopped) {
+      try {
+        for await (const ev of openChatStream(projectId, kind, ac.signal)) {
+          delay = 1000; // connected — the next drop starts the backoff over
+          dispatch(ev);
+        }
+      } catch {
+        /* stream dropped — reconnect below */
+      }
+      if (stopped) break;
+      await reconnectDelay(delay);
+      delay = Math.min(delay * 2, 8000);
+    }
+  })();
+  return () => {
+    stopped = true;
+    ac.abort();
+  };
+}
+
 /**
  * Holds the long-lived SSE stream open for the writing-mode chat thread and
- * dispatches events. Reconnects with backoff; the run lives server-side so a drop
- * loses nothing (the server replays the pending proposal on reconnect).
+ * dispatches events. Reconnects with backoff; the run lives server-side, and on
+ * every (re)connect the server replays the pending proposal or a `run_status`
+ * that lets us recover whatever we missed.
  */
 export function useChatStream(enabled: boolean): void {
   const currentProjectId = useEditorStore((s) => s.currentProjectId);
-  const abortRef = useRef<AbortController | null>(null);
-
   useEffect(() => {
     if (!enabled || !currentProjectId) return;
-    let stopped = false;
-    const ac = new AbortController();
-    abortRef.current = ac;
-
-    (async function loop() {
-      let delay = 1000;
-      while (!stopped) {
-        try {
-          for await (const ev of openChatStream(currentProjectId, "writing", ac.signal)) {
-            dispatchChatSSE(ev);
-          }
-        } catch {
-          /* stream dropped — reconnect below */
-        }
-        if (stopped) break;
-        await new Promise((r) => setTimeout(r, delay));
-        delay = Math.min(delay * 2, 15000);
-      }
-    })();
-
-    return () => {
-      stopped = true;
-      ac.abort();
-      abortRef.current = null;
-    };
+    return holdStream(currentProjectId, "writing", dispatchChatSSE);
   }, [enabled, currentProjectId]);
 }
 
@@ -383,7 +541,7 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
   // chats by definition.
   const eventConv = (data.conversation_id as string) || "";
   const activeConv = store0.activeResearchConversationId || "";
-  const alwaysApply = type === "research_conversation_titled" || type === "research_status";
+  const alwaysApply = type === "research_conversation_titled" || type === "research_status" || type === "run_status";
   if (!alwaysApply && eventConv && activeConv && eventConv !== activeConv) return;
 
   if (type !== "agent_message_delta") researchBatcher.flush();
@@ -394,6 +552,35 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
       break;
     case "stream_ready":
       break;
+    case "run_status": {
+      const runs = (data.runs as Record<string, { partial?: string; steps?: RunStep[] }>) || {};
+      store.setRunningResearchConversationIds(Object.keys(runs));
+      const mine = runs[activeConv];
+      if (mine) {
+        store.clearResearchStreaming();
+        store.clearResearchToolSteps();
+        for (const s of mine.steps || []) store.addResearchToolStep(toStoreStep(s));
+        if (mine.partial) store.appendResearchStreaming(mine.partial);
+        if (!store.pendingResponseStartedAt) store.setPendingResponseStartedAt(Date.now());
+        store.setResearchProcessing(true);
+      } else if (store.isResearchProcessing && _researchPosts === 0) {
+        // Ended while we were disconnected. An answer is in the saved transcript;
+        // anything else (failure, server restart) has nothing to load, so say so.
+        const ended = ((data.ended as Record<string, string>) || {})[activeConv];
+        store.clearResearchToolSteps();
+        store.clearResearchStreaming();
+        store.setPendingResponseStartedAt(null);
+        store.setResearchProcessing(false);
+        if (ended === "answered") {
+          store.bumpResearchHistoryVersion();
+        } else if (ended !== "stopped") {
+          store.addResearchChatMessage({
+            id: crypto.randomUUID(), role: "assistant", content: RESEARCH_LOST_MSG, timestamp: new Date(),
+          });
+        }
+      }
+      break;
+    }
     case "agent_thinking":
       store.setResearchProcessing(true);
       store.clearResearchToolSteps();
@@ -416,8 +603,14 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
       store.clearResearchStreaming();
       const startedAt = store.pendingResponseStartedAt;
       store.setPendingResponseStartedAt(null);
+      const mid = (data.message_id as string) || undefined;
+      if (mid && store.researchChatMessages.some((m) => m.mid === mid)) {
+        store.setResearchProcessing(false);
+        break;
+      }
       store.addResearchChatMessage({
         id: crypto.randomUUID(),
+        mid,
         role: "assistant",
         content: (data.message as string) || "",
         timestamp: new Date(),
@@ -481,12 +674,17 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
           id: crypto.randomUUID(), role: "assistant", content: (data.message as string) || "",
           timestamp: new Date(),
         });
-        store.setResearchProcessing(true);
+        // Only THIS chat's own run will ever send this chat an ending. When the slot
+        // is held by a sibling chat, locking the composer here locks it for good.
+        const busy = data.busy_conversation_id as string | undefined;
+        store.setResearchProcessing(!busy || busy === activeConv);
         break;
       }
       const msg =
         code === "owner_no_credits"
           ? (data.message as string) || "Project owner is out of credits."
+          : code === "run_stalled" && data.message
+          ? (data.message as string)
           : "Something went wrong. Please try again later.";
       store.clearResearchStreaming();
       store.addResearchChatMessage({ id: crypto.randomUUID(), role: "assistant", content: msg, timestamp: new Date() });
@@ -544,36 +742,27 @@ function useModeSSEStream(
   kind: "research" | "review",
   enabled: boolean,
   dispatch: (data: Record<string, unknown>) => void,
+  scope?: string | null,
 ): void {
   const currentProjectId = useEditorStore((s) => s.currentProjectId);
   useEffect(() => {
     if (!enabled || !currentProjectId) return;
-    let stopped = false;
-    const ac = new AbortController();
-    (async function loop() {
-      let delay = 1000;
-      while (!stopped) {
-        try {
-          for await (const ev of openChatStream(currentProjectId, kind, ac.signal)) {
-            dispatch(ev);
-          }
-        } catch {
-          /* dropped — reconnect */
-        }
-        if (stopped) break;
-        await new Promise((r) => setTimeout(r, delay));
-        delay = Math.min(delay * 2, 15000);
-      }
-    })();
-    return () => {
-      stopped = true;
-      ac.abort();
-    };
-  }, [enabled, currentProjectId, kind, dispatch]);
+    return holdStream(currentProjectId, kind, dispatch);
+  }, [enabled, currentProjectId, kind, dispatch, scope]);
 }
 
 export function useResearchChatStream(enabled: boolean): void {
-  useModeSSEStream("research", enabled, dispatchResearchSSE);
+  // Reconnect when the open chat changes: the server's snapshot only means something
+  // once we know which chat is showing. On page load it otherwise arrives first, and a
+  // run that was in progress before the refresh looked idle.
+  const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
+  useEffect(() => {
+    // Text still buffered belongs to the previous chat, as does any frame of it that
+    // was painted between the switch and this effect.
+    researchBatcher.discard();
+    useEditorStore.getState().clearResearchStreaming();
+  }, [activeConversationId]);
+  useModeSSEStream("research", enabled, dispatchResearchSSE, activeConversationId);
 }
 
 export function useReviewChatStream(enabled: boolean): void {
@@ -594,6 +783,7 @@ export async function sendResearchMessageSSE(
   const history = store.researchChatMessages
     .slice(-6)
     .map((m) => ({ role: m.role, content: m.content.slice(0, 500) }));
+  _researchPosts++;
   try {
     await postResearchRun(projectId, {
       content,
@@ -608,7 +798,18 @@ export async function sendResearchMessageSSE(
       attachments: attachments?.length ? attachments : undefined,
     });
   } catch {
+    // This used to just drop the spinner: the question sat there unanswered with no
+    // sign that it had never been sent.
     store.setResearchProcessing(false);
+    store.setPendingResponseStartedAt(null);
+    store.addResearchChatMessage({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      content: "Couldn't start the research run. Check your connection and try again.",
+      timestamp: new Date(),
+    });
+  } finally {
+    _researchPosts--;
   }
 }
 

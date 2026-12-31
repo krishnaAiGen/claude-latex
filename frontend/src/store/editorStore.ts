@@ -748,11 +748,17 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   // the papers version so every pane refetches for the new chat. Messages are
   // reloaded from S3 by ResearchChat rather than cached per chat — a background run's
   // final answer is saved server-side, so nothing is lost.
-  setActiveResearchConversation: (id) => set((s) => ({
+  // Re-selecting the open chat happens every time its project is reopened. Clearing it
+  // then blanked the chat and dropped the rest of a live answer.
+  setActiveResearchConversation: (id) => set((s) => (s.activeResearchConversationId === id ? {} : {
     activeResearchConversationId: id,
     researchChatMessages: [],
     researchStreaming: "",
     researchToolSteps: [],
+    // Belongs to the chat being left. Kept, it locked the one being opened behind a
+    // spinner for a run it doesn't have; reconnecting restores it if there is one.
+    isResearchProcessing: false,
+    pendingResponseStartedAt: null,
     researchPapers: [],
     researchPapersVersion: s.researchPapersVersion + 1,
   })),

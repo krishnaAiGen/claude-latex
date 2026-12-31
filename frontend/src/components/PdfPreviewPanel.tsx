@@ -730,6 +730,9 @@ export default function PdfPreviewPanel() {
               setNumPages(n);
             }}
             onLoadError={handlePdfLoadError}
+            // While a failed load is being retried this isn't a failure yet — and for a
+            // project that has never been compiled it never was one.
+            error={<p className="text-sm" style={{ color: "var(--ink-3)" }}>Loading PDF…</p>}
             className="flex flex-col items-center py-4 gap-4"
           >
             {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNumber) => (

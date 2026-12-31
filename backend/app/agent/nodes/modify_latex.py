@@ -24,20 +24,10 @@ def _resolve_model(state: AgentState) -> str:
     return state.get("model") or settings.editor_model or settings.heavy_model
 
 
-def _build_llm(model: str, max_tokens: int = 32_768, reasoning: bool | None = None) -> ChatOpenAI:
-    from app.services.openrouter_extras import openrouter_extra_body
+def _build_llm(model: str, max_tokens: int = 32_768, reasoning: bool | None = None, callbacks: list | None = None) -> ChatOpenAI:
+    from app.services.llm import build_chat_llm
 
-    extras = openrouter_extra_body(model, reasoning=reasoning)
-    kwargs: dict = {}
-    if extras:
-        kwargs["extra_body"] = extras
-    return ChatOpenAI(
-        model=model,
-        api_key=settings.openrouter_api_key,
-        base_url=settings.openrouter_base_url,
-        max_tokens=max_tokens,
-        **kwargs,
-    )
+    return build_chat_llm(model, max_tokens=max_tokens, reasoning=reasoning, callbacks=callbacks)
 
 
 SYSTEM_PROMPT = """You are an expert LaTeX editor. Output your edits as unified diffs.

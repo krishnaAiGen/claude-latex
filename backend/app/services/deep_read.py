@@ -33,6 +33,7 @@ from app.services.paper_indexer import (
     get_or_build_text_sections,
     rerank_chunks,
     retrieve_sections,
+    session_lock,
 )
 from app.services.s3_store import aget_object_bytes
 
@@ -86,6 +87,11 @@ def is_indexed(paper: ResearchPaper) -> bool:
     return bool(paper.sections_json)
 
 
+# Finding a free copy means several lookups on slow third-party sites per paper.
+_PDF_FETCH_PARALLEL = 4
+_PDF_FETCH_TIMEOUT_S = 40.0
+
+
 async def ensure_readable(
     papers: list[ResearchPaper],
     db: AsyncSession,
@@ -125,27 +131,51 @@ async def ensure_readable(
     from app.services.pdf_quota import pdf_slot_available
     from app.services.s3_store import aput_object_bytes
 
+    # Look the papers up together, and with no transaction open. One at a time it took
+    # minutes for a handful, all inside the caller's transaction, which Postgres kills
+    # after 60s idle — losing the entire answer, not just the PDFs.
+    allowed, plan, limit = await pdf_slot_available(db, str(missing[0].project_id))
+    await db.commit()
+    if not allowed:
+        logger.info("[deep-read] pdf quota reached (%s, limit=%s) — not fetching", plan, limit)
+        return [p.title or "?" for p in missing]
+
+    sem = asyncio.Semaphore(_PDF_FETCH_PARALLEL)
+
+    async def _fetch(paper: ResearchPaper) -> bytes | None:
+        title = paper.title or "?"
+        async with sem:
+            await step("Fetching", f"Looking for the full text of “{title[:60]}”", "var(--accent-3)")
+            try:
+                async with asyncio.timeout(_PDF_FETCH_TIMEOUT_S):
+                    url = await resolve_pdf_url(paper.doi, paper.title) or await resolve_arxiv_pdf(paper.title)
+                    if not url:
+                        return None
+                    return await (download_pdf(url) if is_openalex_content_url(url)
+                                  else download_arxiv_pdf(url))
+            except Exception:
+                logger.warning("[deep-read] on-demand PDF fetch failed for %s", paper.id, exc_info=True)
+                return None
+
+    fetched = await asyncio.gather(*(_fetch(p) for p in missing))
+
     still_missing: list[str] = []
-    for paper in missing:
+    for paper, data in zip(missing, fetched):
+        title = paper.title or "?"
+        # A paywall page returns 200 with HTML — the magic bytes are the check.
+        if not data or data[:5] != b"%PDF-":
+            still_missing.append(title)
+            continue
+        # Again per paper: each one stored uses up a slot.
         allowed, plan, limit = await pdf_slot_available(db, str(paper.project_id))
         if not allowed:
             logger.info("[deep-read] pdf quota reached (%s, limit=%s) — not fetching", plan, limit)
             still_missing.extend(
-                p.title or "?" for p in missing if (p.title or "?") not in still_missing
+                p.title or "?" for p in missing
+                if not p.has_pdf and (p.title or "?") not in still_missing
             )
             break
-        title = paper.title or "?"
         try:
-            await step("Fetching", f"Looking for the full text of “{title[:60]}”", "var(--accent-3)")
-            url = await resolve_pdf_url(paper.doi, paper.title) or await resolve_arxiv_pdf(paper.title)
-            data = None
-            if url:
-                data = await (download_pdf(url) if is_openalex_content_url(url)
-                              else download_arxiv_pdf(url))
-            # A paywall page returns 200 with HTML — the magic bytes are the check.
-            if not data or data[:5] != b"%PDF-":
-                still_missing.append(title)
-                continue
             await aput_object_bytes(pdf_key(str(paper.id)), data, "application/pdf")
             paper.has_pdf = True
             await db.commit()
@@ -153,7 +183,12 @@ async def ensure_readable(
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.warning("[deep-read] on-demand PDF fetch failed for %s", paper.id, exc_info=True)
+            logger.warning("[deep-read] could not store the PDF for %s", paper.id, exc_info=True)
+            # Rolling back expires every loaded row, and touching an expired one
+            # raises under async — so reload what the caller goes on to use.
+            await db.rollback()
+            for p in papers:
+                await db.refresh(p)
             still_missing.append(title)
     return still_missing
 
@@ -403,6 +438,7 @@ async def deep_read_papers(
     # paper reaches this function only because someone NAMED it — the caller's own
     # triage query already filters to readable papers when it is choosing for itself
     # — so a fetch here is always answering an explicit request, never speculation.
+    await db.commit()  # close the caller's read transaction before any slow work
     await ensure_readable(papers, db, on_step=step)
 
     readable = [p for p in papers if is_readable(p)]
@@ -459,7 +495,9 @@ async def deep_read_papers(
 
     async def _load(paper: ResearchPaper):
         async with sem:
-            stored = await load_stored_text(paper, db)
+            async with session_lock(db):
+                stored = await load_stored_text(paper, db)
+                await db.commit()  # don't sit in a transaction while embedding
             return await load_payload(paper, db, stored_text=stored, on_step=on_step)
 
     loaded = await asyncio.gather(*[_load(p) for p in readable], return_exceptions=True)

@@ -12,7 +12,6 @@ import { useEntitlements } from "@/hooks/useEntitlements";
 import { useWebSocketContext } from "@/components/WebSocketProvider";
 import { CHAT_SSE } from "@/lib/features";
 import {
-  useResearchChatStream,
   sendResearchMessageSSE,
   stopResearchSSE,
   answerNowResearchSSE,
@@ -22,7 +21,7 @@ import { useThrottledValue } from "@/hooks/useThrottledValue";
 import ToolTimeline from "@/components/ToolTimeline";
 import FigureLightbox from "@/components/research/FigureLightbox";
 import FeedbackButtons from "@/components/FeedbackButtons";
-import { fetchResearchChatHistory, saveResearchChatHistory, getSkills, setActiveSkill as setActiveSkillApi, readFileAsBlobUrl, uploadChatAttachment, MAX_CHAT_ATTACHMENTS } from "@/lib/api";
+import { getSkills, setActiveSkill as setActiveSkillApi, readFileAsBlobUrl, uploadChatAttachment, MAX_CHAT_ATTACHMENTS } from "@/lib/api";
 import { formatDuration } from "@/lib/formatDuration";
 import { marked } from "marked";
 import type { AnswerSource, ChatAttachment, ChatMessageData, CitationRef, Skill } from "@/lib/types";
@@ -511,15 +510,12 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
 
   // Every research action and every history read/write is scoped to this chat.
   const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
-  // Bumped when a transcript is copied into the chat we're already showing.
-  const researchHistoryVersion = useEditorStore((s) => s.researchHistoryVersion);
   // ⊕ opens the New-chat dialog owned by ResearchModeWrapper — signalled through the
   // store because this component is mounted from two places.
 
   const ws = useWebSocketContext();
-  // Hold the research SSE stream open when CHAT_SSE is on (no-op otherwise); the
-  // four actions below route to HTTP POSTs in that case, else the WebSocket.
-  useResearchChatStream(CHAT_SSE);
+  // With CHAT_SSE the four actions below are HTTP POSTs, else the WebSocket. The stream
+  // and the transcript live in ResearchModeWrapper, so they outlast this pane.
 
   // Per-message file uploads — pre-send chips only, cleared on send (parity
   // with writing chat). Works on every effort tier, min included.
@@ -679,22 +675,6 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
   const [configOpen, setConfigOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const saveTimerRef = useRef<NodeJS.Timeout>(undefined);
-  // Keyed `${projectId}:${conversationId}` — a project holds many chats.
-  const loadedProjectRef = useRef<string | null>(null);
-  // What a debounced save would have written. Lets `flushPendingSave` persist the
-  // transcript of the chat we're leaving instead of dropping its last message.
-  const pendingSaveRef = useRef<{ projectId: string; conversationId: string; payload: Parameters<typeof saveResearchChatHistory>[1] } | null>(null);
-
-  // Write out a pending debounced save immediately. Called when switching chats and on
-  // unmount; a no-op when nothing is pending.
-  const flushPendingSave = useCallback(() => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    const pending = pendingSaveRef.current;
-    pendingSaveRef.current = null;
-    if (!pending) return;
-    saveResearchChatHistory(pending.projectId, pending.payload, pending.conversationId);
-  }, []);
   const skillsLoaded = useRef(false);
   const configRef = useRef<HTMLDivElement>(null);
 
@@ -843,63 +823,6 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       return kept.length === prev.length ? prev : kept;
     });
   }, [ensureSkillsLoaded]);
-
-  // Load history whenever the project OR the active chat changes. Keyed on the pair
-  // because a project holds many chats and each has its own transcript blob.
-  useEffect(() => {
-    if (!activeConversationId) return; // wait for the conversation list to resolve
-    const key = `${projectId}:${activeConversationId}:${researchHistoryVersion}`;
-    if (loadedProjectRef.current === key) return; // already loaded this chat
-    // Leaving a chat: flush its pending debounced save before the timer is cleared,
-    // otherwise the last message of the chat you're switching away from is lost.
-    flushPendingSave();
-    loadedProjectRef.current = key;
-    setResearchChatMessages([]); // clear the previous chat's messages immediately
-    fetchResearchChatHistory(projectId, activeConversationId).then((r) => {
-      if (r.messages.length > 0) {
-        setResearchChatMessages(r.messages.map((m) => ({
-          id: crypto.randomUUID(),
-          role: m.role as "user" | "assistant",
-          content: m.content,
-          timestamp: new Date(m.timestamp),
-          citations: m.citations,   // restore [n]→paperId map so old citations still resolve
-          toolSteps: m.toolSteps,   // restore frozen timeline from stopped/paused messages
-          images: m.images,         // generated illustrations (the figure: refs in content)
-          sources: m.sources,       // [Sn] anchors — without these the markers go inert
-        })));
-      }
-    }).catch(() => { });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, activeConversationId, researchHistoryVersion, setResearchChatMessages]);
-
-  // Persist chat history whenever messages change (debounced)
-  useEffect(() => {
-    // Only save when we're fully loaded for this chat and have messages
-    if (!activeConversationId) return;
-    if (loadedProjectRef.current !== `${projectId}:${activeConversationId}:${researchHistoryVersion}`) return;
-    if (researchChatMessages.length === 0) return;
-    const payload = researchChatMessages.map((m) => ({
-      role: m.role,
-      content: m.content,
-      timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
-      ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
-      ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
-      ...(m.images && m.images.length > 0 ? { images: m.images } : {}),
-      ...(m.sources && m.sources.length > 0 ? { sources: m.sources } : {}),
-    }));
-    // Stash what a flush would need to send, so switching chats mid-debounce still
-    // persists the transcript we're leaving.
-    pendingSaveRef.current = { projectId, conversationId: activeConversationId, payload };
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      saveResearchChatHistory(projectId, payload, activeConversationId);
-      pendingSaveRef.current = null;
-    }, 1000);
-    return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current); };
-  }, [projectId, activeConversationId, researchHistoryVersion, researchChatMessages]);
-
-  // Flush on unmount too (navigating away from research mode entirely).
-  useEffect(() => () => { flushPendingSave(); }, [flushPendingSave]);
 
   // Auto-scroll
   useEffect(() => {

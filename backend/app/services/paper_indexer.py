@@ -21,6 +21,7 @@ import json
 import logging
 import pickle
 import re
+from weakref import WeakKeyDictionary
 
 import fitz  # PyMuPDF
 import httpx
@@ -390,6 +391,19 @@ async def get_or_build_sections(paper: ResearchPaper, pdf_bytes: bytes, db: Asyn
     return await _index_sections(paper, sections, db)
 
 
+_session_locks: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def session_lock(db: AsyncSession) -> asyncio.Lock:
+    """Serialises use of one AsyncSession by coroutines running in parallel.
+
+    A session is not concurrency-safe. Several papers are indexed at once against the
+    caller's session, and two commits that overlapped raised — which surfaced as a
+    paper that "could not be read".
+    """
+    return _session_locks.setdefault(db, asyncio.Lock())
+
+
 async def _index_sections(paper: ResearchPaper, sections: list[dict], db: AsyncSession) -> dict:
     """Chunk → embed → BM25 → persist. The half of indexing that doesn't care
     where the sections came from (PDF pages or scraped markdown)."""
@@ -412,8 +426,9 @@ async def _index_sections(paper: ResearchPaper, sections: list[dict], db: AsyncS
         "index_version": INDEX_VERSION,
         "embed_model": settings.embed_model,
     }
-    paper.sections_json = json.dumps(payload)
-    await db.commit()
+    async with session_lock(db):
+        paper.sections_json = json.dumps(payload)
+        await db.commit()
 
     logger.info("Indexed %d chunks for paper %s", len(chunks), paper.id)
     return payload

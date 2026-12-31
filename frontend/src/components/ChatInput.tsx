@@ -1147,7 +1147,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
           {configOpen && (
             <div
               className="card animate-fadeIn"
-              style={{ position: "absolute", left: 0, bottom: "calc(100% + 6px)", width: 250, padding: 0, zIndex: 50, overflow: "hidden", fontFamily: "var(--font-ui)" }}
+              style={{ position: "absolute", right: 0, bottom: "calc(100% + 6px)", width: 250, padding: 0, zIndex: 50, overflow: "hidden", fontFamily: "var(--font-ui)" }}
             >
               <ConfigSection label="Edit mode">
                 <Segmented

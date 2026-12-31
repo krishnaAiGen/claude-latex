@@ -461,10 +461,14 @@ async def generate_conversation_title(
     try:
         from openai import AsyncOpenAI
 
+        from app.services.openrouter_extras import openrouter_extra_body
+
         client = AsyncOpenAI(
             api_key=settings.openrouter_api_key, base_url=settings.openrouter_base_url
         )
         resp = await client.chat.completions.create(
+            # 40 tokens leaves no room for chain-of-thought.
+            extra_body=openrouter_extra_body(settings.light_model, reasoning=False) or None,
             model=settings.light_model,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,

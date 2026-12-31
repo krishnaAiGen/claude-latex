@@ -43,6 +43,17 @@ async def _ss_throttle() -> None:
         _ss_last_request_time = time.monotonic()
 
 
+async def _ss_cooldown() -> None:
+    """Call on a 429, then retry. Holds back EVERY queued request, not just this one:
+    when only the refused caller waited, the rest of a parallel batch kept hitting the
+    limit in the meantime, so its retry was usually refused as well.
+    """
+    global _ss_last_request_time
+    async with _ss_throttle_lock:
+        _ss_last_request_time = max(_ss_last_request_time, time.monotonic() + 2 - _SS_MIN_GAP)
+    await _ss_throttle()
+
+
 # OpenAlex authenticated pool allows ~10 req/s — a separate, much looser gate than
 # Semantic Scholar's 1 RPS. Because it's an independent lock, an OpenAlex search
 # runs CONCURRENTLY with an SS search instead of queuing behind the SS throttle —
@@ -116,8 +127,7 @@ async def search_semantic_scholar_bulk(
             resp = await client.get(_SS_SEARCH_URL, params=params, headers=headers)
             if resp.status_code == 429:
                 logger.warning("[SS-search] Rate limited, retrying in 2s")
-                await asyncio.sleep(2)
-                await _ss_throttle()
+                await _ss_cooldown()
                 resp = await client.get(_SS_SEARCH_URL, params=params, headers=headers)
             resp.raise_for_status()
             data = resp.json()
@@ -317,8 +327,7 @@ async def _ss_get(url: str, params: dict, headers: dict) -> dict:
             resp = await client.get(url, params=params, headers=headers)
             if resp.status_code == 429:
                 logger.warning("[SS-ui] Rate limited, retrying in 2s")
-                await asyncio.sleep(2)
-                await _ss_throttle()
+                await _ss_cooldown()
                 resp = await client.get(url, params=params, headers=headers)
             resp.raise_for_status()
             return resp.json()

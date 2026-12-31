@@ -12,6 +12,7 @@ Both persist the row, then fire a best-effort notification email. Email failure
 never fails the request — the DB row is the durable record.
 """
 
+import asyncio
 import logging
 from pathlib import Path
 from uuid import uuid4
@@ -86,7 +87,8 @@ async def create_support_request(
 
         attachment_content_type = _CONTENT_TYPES.get(ext, "application/octet-stream")
         attachment_s3_key = f"support_requests/{user['id']}/{request_id}_{attachment_filename}"
-        get_s3().put_object(
+        await asyncio.to_thread(
+            get_s3().put_object,
             Bucket=settings.s3_bucket,
             Key=attachment_s3_key,
             Body=attachment_bytes,

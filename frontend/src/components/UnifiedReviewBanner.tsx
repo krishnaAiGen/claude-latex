@@ -35,8 +35,9 @@ export default function UnifiedReviewBanner() {
       className="flex flex-col border-b"
       style={{ borderColor: "var(--accent)", borderBottomWidth: "2px", backgroundColor: "var(--bg-3)" }}
     >
-      <div className="flex items-center justify-between px-4 py-2">
-        <div className="flex items-center gap-2">
+      {/* Wraps: in a narrow editor column a single row pushed Accept out of view. */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isFigure ? (
             <ImageIcon size={16} style={{ color: "var(--accent)" }} />
           ) : (

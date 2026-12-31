@@ -5,7 +5,8 @@ import { useEditorStore } from "@/store/editorStore";
 import { useWebSocketContext } from "@/components/WebSocketProvider";
 import { fetchChatMessages, saveChatMessage } from "@/lib/api";
 import { CHAT_SSE } from "@/lib/features";
-import { useChatStream, sendChatMessageSSE, stopChatSSE } from "@/hooks/useChatStream";
+import { mergeHistory } from "@/lib/mergeHistory";
+import { useChatStream, sendChatMessageSSE, stopChatSSE, toChatMessages } from "@/hooks/useChatStream";
 import type { ChatAttachment, ChatMessageData } from "@/lib/types";
 
 export function useChat() {
@@ -33,19 +34,16 @@ export function useChat() {
   useEffect(() => {
     if (!token || !currentProjectId) return;
 
+    let cancelled = false;
+    const before = useEditorStore.getState().messages;
     fetchChatMessages(currentProjectId)
       .then((data) => {
-        const msgs: ChatMessageData[] = data.messages.map((m: { id: string; role: "user" | "assistant"; content: string; created_at: string; context?: object; has_snapshot?: boolean }) => ({
-          id: m.id,
-          role: m.role,
-          content: m.content,
-          timestamp: new Date(m.created_at),
-          context: m.context || undefined,
-          hasSnapshot: m.has_snapshot ?? false,
-        }));
-        setMessages(msgs);
+        if (cancelled) return;
+        const s = useEditorStore.getState();
+        setMessages(mergeHistory(toChatMessages(data), before, s.messages, s.isAgentProcessing));
       })
       .catch(console.error);
+    return () => { cancelled = true; };
   }, [token, currentProjectId, setMessages]);
 
   const sendMessage = useCallback(
