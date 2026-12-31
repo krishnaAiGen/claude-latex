@@ -358,14 +358,16 @@ class TestAutonomousLiteratureParity:
     async def test_same_tools_as_manual_on_the_index_path(self, editor_run, effort):
         manual = set((await editor_run(effort=effort, edit_mode="manual"))["tools"])
         auto = set((await editor_run(effort=effort, edit_mode="autonomous"))["tools"])
-        assert manual == auto
+        assert manual - auto == {"ask_user"}  # nobody is there to answer
+        assert auto <= manual
 
     @pytest.mark.parametrize("effort", ["medium", "max"])
     async def test_same_tools_as_manual_on_the_closed_corpus_path(self, editor_run, effort):
         kw = {"effort": effort, "collection_refs": self._COLLECTION}
         manual = set((await editor_run(edit_mode="manual", **kw))["tools"])
         auto = set((await editor_run(edit_mode="autonomous", **kw))["tools"])
-        assert manual == auto
+        assert manual - auto == {"ask_user"}
+        assert auto <= manual
 
     async def test_autonomous_medium_binds_search_and_collection(self, editor_run):
         cap = await editor_run(effort="medium", edit_mode="autonomous")

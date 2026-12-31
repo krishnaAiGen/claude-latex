@@ -27,6 +27,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       unzip \
     && rm -rf /var/lib/apt/lists/*
 
+# Data and plotting, used by the LaTeX editor's run_python and by code mode.
+RUN pip install numpy pandas scipy matplotlib seaborn openpyxl
+
 # opencode ships prebuilt binaries per-platform via npm.
 RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" \
     && npm cache clean --force \

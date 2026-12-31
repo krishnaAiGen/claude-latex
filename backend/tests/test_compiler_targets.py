@@ -235,13 +235,16 @@ class TestRunDirectory:
             assert env[var].endswith(os.pathsep), var
 
     async def test_root_level_target_is_unchanged(self, spawned, tmp_path):
-        """No subdirectory, no behaviour change — and no env override at all."""
+        """No subdirectory: nothing is added to TeX's search path."""
         tex = _write(tmp_path, "main.tex", "\\begin{document}x")
 
         await compiler._run_pdflatex(str(tmp_path), tex)
 
         assert spawned["cwd"] == str(tmp_path)
-        assert spawned["env"] is None
+        for var in ("TEXINPUTS", "BIBINPUTS", "BSTINPUTS"):
+            assert spawned["env"].get(var) == os.environ.get(var), var
+        # Unwrapped log lines, so paths and messages can be parsed.
+        assert spawned["env"]["max_print_line"] == "1000"
 
 
 class TestTimeoutKillsProcessTree:

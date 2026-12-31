@@ -117,11 +117,13 @@ export async function postChatDecision(
   projectId: string,
   editId: string,
   decision: "accept" | "reject" | "accept_all",
+  /** Why it was rejected, or the answer to a question card. */
+  feedback = "",
 ): Promise<"ok" | "stale" | "resumed"> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/decision`, {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ edit_id: editId, decision }),
+    body: JSON.stringify({ edit_id: editId, decision, feedback }),
   });
   check401(res);
   // 409 (no_pending_edit / stale_edit): the run already moved on. Not an error, but

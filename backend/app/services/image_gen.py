@@ -146,8 +146,11 @@ async def generate(
     *,
     model: str | None = None,
     client: httpx.AsyncClient | None = None,
+    reference: str | None = None,
 ) -> GeneratedImage:
     """Render `prompt` into an image. Raises ImageGenUnavailable on any failure.
+
+    `reference` is a data: URL of an image to revise or to match in style.
 
     Deliberately raises rather than returning None: unlike a scrape, there is no
     "carry on with what we had" fallback — the caller asked for a picture and
@@ -162,10 +165,14 @@ async def generate(
         raise ImageGenUnavailable("No prompt was given for the image.")
 
     model = model or settings.image_model
+    content: str | list = prompt if not reference else [
+        {"type": "text", "text": prompt},
+        {"type": "image_url", "image_url": {"url": reference}},
+    ]
     body = {
         "model": model,
         "modalities": ["image", "text"],
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [{"role": "user", "content": content}],
     }
     headers = {
         "Authorization": f"Bearer {settings.openrouter_api_key}",

@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import * as Y from "yjs";
+import { reviewFromEvent, rewindEffect, textBefore } from "@/lib/editReview";
 import { useEditorStore } from "@/store/editorStore";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
 import {
@@ -37,6 +38,8 @@ import type { ChatAttachment, ChatMessageData } from "@/lib/types";
  */
 let _editAppliedThisTurn = false;
 let _turnBaseline: { content: string; filePath: string; locked: boolean } | null = null;
+// {path: text before this turn} for every file a card has shown.
+let _turnFiles: Record<string, string> = {};
 
 // ── rAF-batched streaming deltas ─────────────────────────────────────────────
 // Typewriter pacer for streamed tokens.
@@ -257,25 +260,12 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
       }
       store.clearStreamingContent();
       // Lock the rewind baseline to the first edited file's pre-edit content.
-      if (!_turnBaseline?.locked) {
-        _turnBaseline = {
-          content: (data.original as string) || "",
-          filePath: data.file_path as string,
-          locked: true,
-        };
+      const review = reviewFromEvent(data);
+      for (const [path, content] of Object.entries(textBefore(review))) {
+        if (!_turnBaseline?.locked) _turnBaseline = { content, filePath: path, locked: true };
+        if (!(path in _turnFiles)) _turnFiles[path] = content;
       }
-      store.setUnifiedReview({
-        editId: data.edit_id as string,
-        tool: data.tool as string,
-        filePath: data.file_path as string,
-        diff: (data.diff as never) || [],
-        original: (data.original as string) || "",
-        proposed: (data.proposed as string) || "",
-        isNew: !!data.is_new,
-        failedHunks: (data.failed_hunks as number) ?? null,
-        previewImage: (data.preview_image as string) ?? null,
-        caption: (data.caption as string) ?? null,
-      });
+      store.setUnifiedReview(review);
       store.setAgentProcessing(false);
       break;
     }
@@ -307,12 +297,13 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
       if (pid) {
         const didEdit = _editAppliedThisTurn;
         const baseline = _turnBaseline;
+        const touched = _turnFiles;
         _editAppliedThisTurn = false;
         (savedId ? Promise.resolve({ id: savedId }) : saveChatMessage(pid, "assistant", message))
           .then(({ id: serverMsgId }) => {
             store.setMessageServerId(assistantMsg.id, serverMsgId);
             if (didEdit && baseline) {
-              saveSnapshot(pid, serverMsgId, baseline.content, baseline.filePath)
+              saveSnapshot(pid, serverMsgId, baseline.content, baseline.filePath, touched)
                 .then(() => store.markMessageHasSnapshot(assistantMsg.id))
                 .catch(console.error);
             }
@@ -366,6 +357,7 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
 function seedTurnBaseline(): void {
   _editAppliedThisTurn = false;
   _turnBaseline = null;
+  _turnFiles = {};
   const provider = activeCollabProviders.latex;
   if (!provider) return;
   const ap = useEditorStore.getState().activeFilePath;
@@ -416,10 +408,19 @@ export async function decideChatSSE(
   projectId: string,
   editId: string,
   decision: "accept" | "reject" | "accept_all",
+  feedback = "",
 ): Promise<void> {
   const store = useEditorStore.getState();
   const card = store.unifiedReview;
-  if (decision !== "reject") _editAppliedThisTurn = true;
+  if (decision !== "reject") {
+    const effect = rewindEffect(card?.tool);
+    if (effect === "text") _editAppliedThisTurn = true;
+    else if (effect === "reset") {
+      _editAppliedThisTurn = false;
+      _turnBaseline = null;
+      _turnFiles = {};
+    }
+  }
   store.setUnifiedReview(null);
   store.setAgentProcessing(true);
   _writingPosts++;
@@ -428,7 +429,7 @@ export async function decideChatSSE(
     // Forward accept_all VERBATIM. Collapsing it to "accept" here threw away the
     // only signal that tells the server to stop suspending for the rest of the
     // turn, so the user kept being asked after asking not to be.
-    outcome = await postChatDecision(projectId, editId, decision);
+    outcome = await postChatDecision(projectId, editId, decision, feedback);
   } catch {
     outcome = "failed";
   } finally {

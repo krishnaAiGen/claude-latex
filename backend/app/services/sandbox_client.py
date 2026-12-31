@@ -150,12 +150,16 @@ class OrchestratorClient:
         resp.raise_for_status()
         return resp.json()
 
-    async def ensure_sandbox(self, user_id: str, project_id: str, *, model: str | None = None) -> dict:
+    async def ensure_sandbox(
+        self, user_id: str, project_id: str, *, model: str | None = None, gateway: bool = True
+    ) -> dict:
+        """`gateway=False` starts it with no LLM credential inside, for callers that
+        only need to run code."""
         try:
             resp = await self._http().post("/sandboxes", json={
                 "user_id": user_id,
                 "project_id": project_id,
-                "gateway_token": mint_gateway_token(user_id, project_id),
+                "gateway_token": mint_gateway_token(user_id, project_id) if gateway else None,
                 "model": model or settings.code_model,
                 # The allowlist is the backend's, not the sandbox's — see
                 # llm_gateway._check_model.

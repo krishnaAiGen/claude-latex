@@ -1,11 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { Check, X, Sparkles, FileText, Zap, Image as ImageIcon } from "lucide-react";
+import { Check, X, Sparkles, FileText, Zap, Image as ImageIcon, HelpCircle } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { useEntitlements } from "@/hooks/useEntitlements";
 import { sendEditDecision } from "@/hooks/useWebSocket";
 import { decideChatSSE } from "@/hooks/useChatStream";
+import { reviewTitle } from "@/lib/editReview";
 import { CHAT_SSE } from "@/lib/features";
 import type { UnifiedReview } from "@/lib/types";
 
@@ -20,15 +21,13 @@ export default function UnifiedReviewBanner() {
   const { unifiedReview, autoAcceptEdits, setAutoAcceptEdits } = useEditorStore();
 
   if (!unifiedReview) return null;
+  if (unifiedReview.question) return <QuestionCard key={unifiedReview.editId} review={unifiedReview} />;
 
   // A figure is approved by LOOKING at it, not by reading a diff. Keyed on the
   // preview rather than the tool name: create_diagram sends a rendered PNG of
   // TikZ it has already compiled, and a name check would have shown the user
   // \draw commands instead of the picture those commands make.
   const isFigure = !!unifiedReview.previewImage;
-  // A diagram previews like a figure but the artifact is SOURCE, so the wording
-  // differs: what gets saved is .tex you can edit, not a picture.
-  const isDiagram = unifiedReview.tool === "create_diagram";
 
   return (
     <div
@@ -44,11 +43,7 @@ export default function UnifiedReviewBanner() {
             <Sparkles size={16} style={{ color: "var(--accent)" }} />
           )}
           <span className="text-sm font-medium" style={{ color: "var(--ink)" }}>
-            {isDiagram
-              ? "AI drew a diagram (TikZ — it compiles)"
-              : isFigure
-                ? "AI generated an image"
-                : `AI proposes ${unifiedReview.isNew ? "a new file" : "an edit"}`}
+            {reviewTitle(unifiedReview)}
           </span>
           <span
             className="flex items-center gap-1 text-xs px-2 py-0.5 rounded"
@@ -64,14 +59,25 @@ export default function UnifiedReviewBanner() {
             </span>
           ) : null}
         </div>
-        <ReviewActions review={unifiedReview} autoAccept={autoAcceptEdits} onToggleAuto={setAutoAcceptEdits} />
+        <ReviewActions
+          key={unifiedReview.editId}
+          review={unifiedReview}
+          autoAccept={autoAcceptEdits}
+          onToggleAuto={setAutoAcceptEdits}
+        />
       </div>
+
+      {unifiedReview.note ? (
+        <p className="px-4 pb-2 text-xs" style={{ color: "var(--ink-2)" }}>
+          {unifiedReview.note}
+        </p>
+      ) : null}
 
       {isFigure ? (
         <FigurePreview review={unifiedReview} />
       ) : unifiedReview.diff.length > 0 ? (
         <DiffView review={unifiedReview} />
-      ) : (
+      ) : unifiedReview.note ? null : (
         <p className="px-4 pb-2 text-xs" style={{ color: "var(--ink-3)" }}>
           No line-level changes detected.
         </p>
@@ -108,6 +114,8 @@ function FigurePreview({ review }: { review: UnifiedReview }) {
             Accept to save the TikZ source to {review.filePath} — editable LaTeX, not
             an image. It was compiled before this preview, so it builds.
           </>
+        ) : review.tool !== "generate_figure" && review.tool !== "create_scientific_image" ? (
+          <>Accept to save it to {review.filePath}.</>
         ) : (
           <>
             Accept to save it to {review.filePath}. The image is already generated, so
@@ -147,15 +155,10 @@ function DiffView({ review }: { review: UnifiedReview }) {
   );
 }
 
-function ReviewActions({
-  review,
-  autoAccept,
-  onToggleAuto,
-}: {
-  review: UnifiedReview;
-  autoAccept: boolean;
-  onToggleAuto: (on: boolean) => void;
-}) {
+type Decision = "accept" | "reject" | "accept_all";
+
+/** Sends exactly one decision per card, over whichever transport is in use. */
+function useDecide(review: UnifiedReview) {
   const { canEditText, effectiveRole } = useEntitlements();
   const setUnifiedReview = useEditorStore((s) => s.setUnifiedReview);
   const setAgentProcessing = useEditorStore((s) => s.setAgentProcessing);
@@ -173,7 +176,7 @@ function ReviewActions({
     ? "Viewers can't apply AI edits."
     : "Your role doesn't include editing.";
 
-  const decide = (decision: "accept" | "reject" | "accept_all") => {
+  const decide = (decision: Decision, feedback = "") => {
     if (decidedFor.current === review.editId) return;  // already decided this card
     if (CHAT_SSE) {
       // Hybrid path: decision is an HTTP POST. decideChatSSE clears the card and
@@ -181,10 +184,10 @@ function ReviewActions({
       // A POST can't be silently dropped like a WS frame, so no retry state needed.
       decidedFor.current = review.editId;
       const pid = useEditorStore.getState().currentProjectId;
-      if (pid) decideChatSSE(pid, review.editId, decision);
+      if (pid) decideChatSSE(pid, review.editId, decision, feedback);
       return;
     }
-    const result = sendEditDecision(review.editId, decision);
+    const result = sendEditDecision(review.editId, decision, feedback);
     if (result === "not_sent") {
       // Frame dropped — socket wasn't OPEN. Do NOT clear the card or set the decided
       // guard: the queued decision flushes on reconnect, and the user can retry. This
@@ -202,14 +205,133 @@ function ReviewActions({
     // The next edit_review or agent_response will flip it back off.
     setAgentProcessing(true);
   };
-  const reject = () => decide("reject");
+  return { decide, retrying, canEditText, tooltip };
+}
+
+const RETRY_HINT = "Reconnecting — will apply automatically, or tap again";
+const FIELD_STYLE = { backgroundColor: "var(--paper)", color: "var(--ink)", border: "1px solid var(--rule)" };
+
+/** ask_user: pick an answer, type one, or let the agent decide. */
+function QuestionCard({ review }: { review: UnifiedReview }) {
+  const { decide, retrying, canEditText, tooltip } = useDecide(review);
+  const [own, setOwn] = useState("");
+  // Answering must not switch off an "accept the rest" the user already chose.
+  const autoAccept = useEditorStore((s) => s.autoAcceptEdits);
+  const answer = (text: string) => decide(autoAccept ? "accept_all" : "accept", text);
+  return (
+    <div
+      className="flex flex-col gap-2 border-b px-4 py-3"
+      style={{ borderColor: "var(--accent)", borderBottomWidth: "2px", backgroundColor: "var(--bg-3)" }}
+    >
+      <p className="flex items-start gap-2 text-sm font-medium" style={{ color: "var(--ink)" }}>
+        <HelpCircle size={16} className="mt-0.5 shrink-0" style={{ color: "var(--accent)" }} />
+        {review.question}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {(review.options ?? []).map((o) => (
+          <button
+            key={o}
+            onClick={() => answer(o)}
+            disabled={!canEditText}
+            title={tooltip}
+            className="rounded px-3 py-1.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-40"
+            style={FIELD_STYLE}
+          >
+            {o}
+          </button>
+        ))}
+      </div>
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (own.trim()) answer(own.trim());
+        }}
+      >
+        <input
+          value={own}
+          onChange={(e) => setOwn(e.target.value)}
+          disabled={!canEditText}
+          maxLength={4000}
+          aria-label="Your own answer"
+          placeholder="Or type your own answer"
+          className="min-w-0 flex-1 rounded px-2 py-1.5 text-sm"
+          style={FIELD_STYLE}
+        />
+        <button
+          type="submit"
+          disabled={!canEditText || !own.trim()}
+          className="rounded px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40"
+          style={{ backgroundColor: "var(--accent)", color: "white" }}
+        >
+          Send
+        </button>
+        <button
+          type="button"
+          onClick={() => decide("reject")}
+          disabled={!canEditText}
+          className="px-2 py-1.5 text-xs disabled:opacity-40"
+          style={{ color: "var(--ink-3)" }}
+        >
+          Skip, you decide
+        </button>
+      </form>
+      {retrying && <span className="text-xs" style={{ color: "var(--warn, #b45309)" }}>{RETRY_HINT}</span>}
+    </div>
+  );
+}
+
+function ReviewActions({
+  review,
+  autoAccept,
+  onToggleAuto,
+}: {
+  review: UnifiedReview;
+  autoAccept: boolean;
+  onToggleAuto: (on: boolean) => void;
+}) {
+  const { decide, retrying, canEditText, tooltip } = useDecide(review);
+  // Reject opens a box asking what to change. Leaving it empty is a plain reject.
+  const [rejecting, setRejecting] = useState(false);
+  const [why, setWhy] = useState("");
   const accept = () => decide(autoAccept ? "accept_all" : "accept");
+
+  if (rejecting) {
+    return (
+      <form
+        className="flex flex-1 flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          decide("reject", why.trim());
+        }}
+      >
+        <input
+          autoFocus
+          value={why}
+          onChange={(e) => setWhy(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setRejecting(false)}
+          maxLength={4000}
+          aria-label="What should change"
+          placeholder="What should change? (optional)"
+          className="min-w-0 flex-1 rounded px-2 py-1.5 text-sm"
+          style={{ ...FIELD_STYLE, minWidth: 180 }}
+        />
+        <button type="submit" className="rounded px-3 py-1.5 text-sm font-medium" style={FIELD_STYLE}>
+          {why.trim() ? "Reject and revise" : "Reject"}
+        </button>
+        <button type="button" onClick={() => setRejecting(false)} className="px-2 py-1.5 text-xs" style={{ color: "var(--ink-3)" }}>
+          Cancel
+        </button>
+        {retrying && <span className="text-xs" style={{ color: "var(--warn, #b45309)" }}>{RETRY_HINT}</span>}
+      </form>
+    );
+  }
 
   return (
     <div className="flex items-center gap-2">
       {retrying && (
         <span className="text-xs" style={{ color: "var(--warn, #b45309)" }}>
-          Reconnecting — will apply automatically, or tap again
+          {RETRY_HINT}
         </span>
       )}
       <button
@@ -225,7 +347,7 @@ function ReviewActions({
         Auto
       </button>
       <button
-        onClick={reject}
+        onClick={() => setRejecting(true)}
         disabled={!canEditText}
         title={tooltip}
         className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed"

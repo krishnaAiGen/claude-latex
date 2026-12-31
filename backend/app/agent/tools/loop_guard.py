@@ -34,7 +34,9 @@ REMINDER_AT = (3, 5, 8)
 # Tools exempt from the repeat guard: repeating them is normal and the reminder
 # would be noise. `remember_constraint` is idempotent; the approval-gated tools
 # re-execute by design on an interrupt resume.
-_EXEMPT = {"remember_constraint", "edit_file", "apply_patch", "create_file", "generate_figure", "create_diagram"}
+_EXEMPT = {"remember_constraint", "edit_file", "apply_patch", "create_file", "generate_figure", "create_diagram",
+           "manage_files", "rename_symbol", "restore_version", "create_table", "create_scientific_image",
+           "latex_diff", "switch_template", "build_submission_zip", "ask_user"}
 
 # project_id -> {call_signature: count}
 _calls: dict[str, dict[str, int]] = {}

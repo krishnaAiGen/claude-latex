@@ -193,6 +193,13 @@ export interface UnifiedReview {
   // diff" — the banner renders the image instead of a diff.
   previewImage?: string | null;
   caption?: string | null;
+  // Something to know before accepting: what is overwritten, that a picture is AI-made.
+  note?: string | null;
+  // ask_user only. The card is a question, and the answer goes back as `feedback`.
+  question?: string | null;
+  options?: string[] | null;
+  // One card that changes several files: {path: text before the change}.
+  files?: Record<string, string> | null;
 }
 
 export interface SelectionContext {
@@ -605,8 +612,12 @@ export type WSMessage =
       // generate_figure only — the render to approve (data: URL) + its caption.
       preview_image?: string | null;
       caption?: string | null;
+      note?: string | null;
+      question?: string | null;
+      options?: string[] | null;
+      files?: Record<string, string> | null;
     }
-  | { type: "edit_applied"; edit_id: string; file_path: string; auto?: boolean }
+  | { type: "edit_applied"; edit_id: string; file_path: string; auto?: boolean; tool?: string }
   | { type: "edit_rejected"; edit_id: string; file_path: string }
   | { type: "chat_status"; in_progress: boolean }
   // The agent's plan for the current turn, resent whole on every change.

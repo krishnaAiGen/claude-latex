@@ -218,8 +218,9 @@ def clear_resolved(project_id: str) -> None:
     _staleness_cleared.pop(project_id, None)
 
     # Per-turn loop hygiene + plan state.
-    from app.agent.tools import loop_guard, steering, todo
+    from app.agent.tools import loop_guard, steering, todo, toolkit_base
 
+    toolkit_base.clear(project_id)
     loop_guard.clear(project_id)
     todo.clear(project_id)
     # Anything still queued belongs to the turn that just ended; carrying it
@@ -255,6 +256,28 @@ def stable_edit_id(tool_name: str, args: dict) -> str:
 
 
 # ── Current-text + apply helpers (live Y.Doc first, S3 fallback) ──────────────
+
+
+def _flatten_files(nodes: list) -> list[dict]:
+    """Every FILE in a listing, folders walked.
+
+    `file_store.list_files` returns a nested tree. Looping over it directly sees
+    only the project's top level, so grep, check_references and the pre-compile
+    flush were blind to anything in a subfolder.
+    """
+    out: list[dict] = []
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "folder":
+            out.extend(_flatten_files(node.get("children") or []))
+        elif node.get("path"):
+            out.append(node)
+    return out
+
+
+async def _project_files(owner_id: str, project_id: str) -> list[dict]:
+    return _flatten_files(await file_store.alist_files(owner_id, project_id))
 
 
 async def _read_current_text(owner_id: str, project_id: str, path: str) -> str:
@@ -466,8 +489,15 @@ async def _gated(review: dict, apply_fn) -> str:
 
     decision = interrupt(review)
     dec = decision.get("decision") if isinstance(decision, dict) else decision
+    feedback = (decision.get("feedback") or "").strip() if isinstance(decision, dict) else ""
     resolved.add(edit_id)  # mark resolved on accept OR reject
 
+    if dec == "reject" and feedback:
+        return (
+            f"The user REJECTED the proposed change to {fp} and said:\n\"\"\"\n{feedback}\n\"\"\"\n"
+            "Nothing was applied. Revise the proposal to do what they asked and "
+            "propose it again."
+        )
     if dec == "reject":
         return (
             f"The user REJECTED the proposed change to {fp}. Do NOT re-apply the "
@@ -702,7 +732,7 @@ async def grep(
     ]
 
     try:
-        files = await file_store.alist_files(owner_id, project_id)
+        files = await _project_files(owner_id, project_id)
     except Exception as e:  # pragma: no cover - defensive
         return f"Could not list project files: {e}"
 
@@ -796,7 +826,7 @@ async def grep(
 async def _project_text_files(owner_id: str, project_id: str) -> dict[str, str]:
     """Every .tex/.bib in the project, read from the LIVE doc where open."""
     try:
-        listed = await file_store.alist_files(owner_id, project_id)
+        listed = await _project_files(owner_id, project_id)
     except Exception:
         return {}
     out: dict[str, str] = {}
@@ -891,7 +921,7 @@ async def _flush_live_text_to_s3(owner_id: str, project_id: str) -> None:
     if sess is None:
         return  # nothing live; S3 is already authoritative
     try:
-        listed = await file_store.alist_files(owner_id, project_id)
+        listed = await _project_files(owner_id, project_id)
     except Exception:
         return
     for f in listed:
@@ -1003,12 +1033,20 @@ async def compile_check(clean: bool = False) -> str:
 
     undef_cites, undef_refs = parse_undefined(result.log or "")
     parts: list[str] = []
+    # `success` only means a PDF exists. latexmk runs with -f, so TeX skips past an
+    # error and prints what is left — with the failing command silently missing.
+    clean_build = result.success and not result.errors
 
     if result.success:
         pages = f"{result.pages} page(s)" if result.pages is not None else "page count unknown"
-        parts.append(f"COMPILED OK — {pages}.")
+        parts.append(
+            f"COMPILED OK — {pages}." if clean_build
+            else f"BUILT WITH ERRORS — {pages}. A PDF exists, but LaTeX skipped over "
+            "the error(s) below, so content is missing or wrong in it."
+        )
     else:
         parts.append("COMPILE FAILED.")
+    if result.errors:
         shown = result.errors[:_COMPILE_MAX_ERRORS]
         for e in shown:
             loc = f"{e.file}:{e.line}" if e.file and e.line else (f"line {e.line}" if e.line else "")
@@ -1052,8 +1090,8 @@ async def compile_check(clean: bool = False) -> str:
 
     await _emit_status(
         "Compile",
-        "Compiled OK" if result.success and not undef_cites else "Problems found",
-        "var(--ok)" if result.success and not undef_cites else "var(--warn)",
+        "Compiled OK" if clean_build and not undef_cites else "Problems found",
+        "var(--ok)" if clean_build and not undef_cites else "var(--warn)",
     )
     if result.success:
         parts.append(
@@ -1068,10 +1106,13 @@ async def _load_compiled_pdf(owner_id: str, project_id: str, active: str) -> byt
     (the cache is empty after a restart or on a fresh replica)."""
     import os
 
-    from app.services.compiler import get_cache_dir
+    from app.services.compiler import get_cache_dir, resolve_root_document
 
-    rel_pdf = os.path.splitext(active)[0] + ".pdf"
-    local = os.path.join(get_cache_dir(owner_id, project_id), rel_pdf)
+    # A chapter has no PDF of its own: what was built is the document including it.
+    cache = os.path.realpath(get_cache_dir(owner_id, project_id))
+    root = await asyncio.to_thread(resolve_root_document, cache, os.path.join(cache, active))
+    rel_pdf = os.path.splitext(os.path.relpath(root, cache))[0] + ".pdf"
+    local = os.path.join(cache, rel_pdf)
     if os.path.exists(local):
         return await asyncio.to_thread(_read_bytes, local)
     try:
@@ -1717,7 +1758,7 @@ async def generate_figure(prompt: str, path: str, caption: str = "") -> str:
         # then refuse. (read_file can't be used: it swallows the UTF-8 decode
         # failure on a PNG and returns "", so an existing image looks absent.)
         try:
-            existing = await file_store.alist_files(owner_id, project_id)
+            existing = await _project_files(owner_id, project_id)
             if any(f.get("path") == path for f in existing):
                 return (
                     f"{path} already exists. Choose a different filename — "

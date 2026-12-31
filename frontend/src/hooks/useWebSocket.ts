@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useCallback } from "react";
 import { createWebSocket } from "@/lib/ws";
+import { reviewFromEvent, rewindEffect, textBefore } from "@/lib/editReview";
 import { useEditorStore } from "@/store/editorStore";
 import { saveChatMessage, getPdfUrl, saveSnapshot, API_BASE } from "@/lib/api";
 import { activeCollabProviders, DOC_FILES_KEY } from "@/hooks/useCollab";
@@ -26,7 +27,7 @@ const _decidedEdits = new Set<string>();
 // onopen handler after reconnect, so a click that lands in a reconnect window isn't
 // silently lost (the bug this fixes). Idempotency on resend is the _decidedEdits guard.
 let _pendingDecision:
-  | { editId: string; decision: "accept" | "reject" | "accept_all" }
+  | { editId: string; decision: "accept" | "reject" | "accept_all"; feedback: string }
   | null = null;
 
 export type EditDecisionResult = "sent" | "duplicate" | "not_sent";
@@ -43,21 +44,22 @@ export type EditDecisionResult = "sent" | "duplicate" | "not_sent";
 export function sendEditDecision(
   editId: string,
   decision: "accept" | "reject" | "accept_all",
+  feedback = "",
 ): EditDecisionResult {
   if (_decidedEdits.has(editId)) return "duplicate";  // already decided — safe to clear UI
   const ws = activeWebSocket.current;
   if (!ws || ws.readyState !== WebSocket.OPEN) {
-    _pendingDecision = { editId, decision };  // queue → flushed in onopen after reconnect
+    _pendingDecision = { editId, decision, feedback };  // queue → flushed in onopen after reconnect
     return "not_sent";
   }
   try {
-    ws.send(JSON.stringify({ type: "edit_decision", edit_id: editId, decision }));
+    ws.send(JSON.stringify({ type: "edit_decision", edit_id: editId, decision, feedback }));
     _decidedEdits.add(editId);
     if (_decidedEdits.size > 100) _decidedEdits.clear();  // bound memory
     if (_pendingDecision?.editId === editId) _pendingDecision = null;  // sent → drop queue
     return "sent";
   } catch {
-    _pendingDecision = { editId, decision };  // not sent → flush on reconnect
+    _pendingDecision = { editId, decision, feedback };  // not sent → flush on reconnect
     return "not_sent";
   }
 }
@@ -84,6 +86,8 @@ export function useWebSocket() {
   // the citation flow edits the .tex and the .bib together, and autonomous mode
   // applies both with no review step.
   const editTurnFilesRef = useRef<Record<string, string>>({});
+  // The last card shown: `edit_applied` names the edit, not the tool behind it.
+  const lastCardRef = useRef<{ editId: string; tool: string } | null>(null);
   // The project this socket is bound to. Subscribed (not getState) so the
   // connect effect re-fires when the id becomes available / changes. The hook is
   // owned by a stable provider mounted just above the editor tree; gating connect
@@ -155,6 +159,7 @@ export function useWebSocket() {
               type: "edit_decision",
               edit_id: _pendingDecision.editId,
               decision: _pendingDecision.decision,
+              feedback: _pendingDecision.feedback,
             }));
             _decidedEdits.add(_pendingDecision.editId);
           }
@@ -695,30 +700,17 @@ export function useWebSocket() {
           store.clearStreamingContent();
           // Lock the rewind baseline to the first edited file's PRE-edit content,
           // once per turn — this is the true "before the turn" state we restore to.
-          if (!editTurnBaselineRef.current?.locked) {
-            editTurnBaselineRef.current = {
-              content: data.original || "",
-              filePath: data.file_path,
-              locked: true,
-            };
+          const review = reviewFromEvent(data);
+          lastCardRef.current = { editId: review.editId, tool: review.tool };
+          for (const [path, content] of Object.entries(textBefore(review))) {
+            if (!editTurnBaselineRef.current?.locked) {
+              editTurnBaselineRef.current = { content, filePath: path, locked: true };
+            }
+            // First-write-wins per path, so the recorded state is genuinely
+            // "before the turn" even when a file is edited more than once.
+            if (!(path in editTurnFilesRef.current)) editTurnFilesRef.current[path] = content;
           }
-          // First-write-wins per path, so the recorded state is genuinely
-          // "before the turn" even when a file is edited more than once.
-          if (data.file_path && !(data.file_path in editTurnFilesRef.current)) {
-            editTurnFilesRef.current[data.file_path] = data.original || "";
-          }
-          store.setUnifiedReview({
-            editId: data.edit_id,
-            tool: data.tool,
-            filePath: data.file_path,
-            diff: data.diff || [],
-            original: data.original || "",
-            proposed: data.proposed || "",
-            isNew: !!data.is_new,
-            failedHunks: data.failed_hunks ?? null,
-            previewImage: data.preview_image ?? null,
-            caption: data.caption ?? null,
-          });
+          store.setUnifiedReview(review);
           store.setAgentProcessing(false);
           break;
         }
@@ -732,7 +724,16 @@ export function useWebSocket() {
           if (data.type === "edit_applied") {
             // Mark the turn as having applied an edit so agent_response saves a
             // rewind snapshot against the final assistant message.
-            editAppliedThisTurnRef.current = true;
+            const tool = data.tool
+              ?? (lastCardRef.current?.editId === data.edit_id ? lastCardRef.current?.tool : undefined);
+            const effect = rewindEffect(tool);
+            if (effect === "text") {
+              editAppliedThisTurnRef.current = true;
+            } else if (effect === "reset") {
+              editAppliedThisTurnRef.current = false;
+              editTurnBaselineRef.current = null;
+              editTurnFilesRef.current = {};
+            }
             // AUTO-APPLIED edits have no Accept card, so without this the change
             // lands silently — the user never clicked anything and sees nothing.
             // Autonomous is the default mode, so "silent" would be the common
@@ -745,7 +746,9 @@ export function useWebSocket() {
                 color: "var(--ok, var(--accent-3))",
               });
             }
-            if (data.file_path?.toLowerCase().endsWith(".tex")) {
+            // Not after a rename or a delete: that path is gone.
+            if (tool !== "rename_file" && tool !== "delete_file"
+                && data.file_path?.toLowerCase().endsWith(".tex")) {
               store.setActiveFile(data.file_path);
             }
           }

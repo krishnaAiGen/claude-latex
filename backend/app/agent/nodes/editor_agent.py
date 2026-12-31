@@ -564,7 +564,8 @@ async def autonomous_verify(state: AgentState) -> dict:
         }
 
     pages = result.pages
-    if not result.success:
+    # Errors count even when a PDF came out: latexmk -f prints a page around them.
+    if not result.success or result.errors:
         ok = False
         shown = result.errors[:8]
         lines = []
@@ -572,7 +573,8 @@ async def autonomous_verify(state: AgentState) -> dict:
             loc = f"{e.file}:{e.line}" if e.file and e.line else (f"line {e.line}" if e.line else "")
             lines.append(f"  - {loc + ': ' if loc else ''}{e.message}")
         more = "" if len(result.errors) <= 8 else f"\n  - … and {len(result.errors) - 8} more"
-        problems.append("COMPILE FAILED:\n" + "\n".join(lines) + more)
+        verdict = "COMPILE FAILED" if not result.success else "BUILT, BUT WITH LATEX ERRORS"
+        problems.append(f"{verdict}:\n" + "\n".join(lines) + more)
 
     undef_cites, undef_refs = parse_undefined(result.log or "")
     if undef_cites:
@@ -950,6 +952,13 @@ async def editor_agent(state: AgentState) -> dict:
         ] + cite_tools
     else:
         tools = approval.FILE_TOOLS + (approval.IMAGE_TOOLS if can_images else []) + cite_tools
+    from app.agent.tools import toolkit, toolkit_base
+
+    toolkit_base.set_run(toolkit_base.RunSettings(
+        autonomous=autonomous, can_images=can_images, cite_tools=tuple(cite_tools),
+    ))
+    extra_tools = toolkit.select(plan_mode=plan_mode, autonomous=autonomous, minimal=minimal)
+    tools = tools + extra_tools
     # Step ceiling for this run. Autonomous gets a much larger one: it never
     # pauses, so reads, every edit, verification and the fixes that follow all
     # have to fit in a SINGLE run, where manual is naturally split into a segment
@@ -975,6 +984,7 @@ async def editor_agent(state: AgentState) -> dict:
         system = f"{system}\n\n{_MEDIUM_DEPTH_NOTE}"
     if can_images and not plan_mode:
         system = f"{system}\n\n{_FIGURE_NOTE}"
+    system = f"{system}\n\n{toolkit.note(extra_tools)}"
     # Writing-mode skill: user constraint appended AFTER the base prompt (recency
     # reinforces precedence). Already precedence-wrapped server-side, so it wins on
     # style/content but never overrides the diff/approval/anti-hallucination invariants.
@@ -1000,8 +1010,14 @@ async def editor_agent(state: AgentState) -> dict:
     # hitting recursion_limit with a 200k-char message list.
     from app.agent.tools import compaction
 
+    # Every tool can run; the model is shown only the groups opened so far.
+    instruction = state.get("user_instruction") or ""
+
+    def pick_model(agent_state, _runtime):
+        return llm.bind_tools(toolkit.visible(tools, agent_state["messages"], instruction))
+
     react = create_react_agent(
-        llm, tools=tools,
+        pick_model, tools=tools,
         prompt=SystemMessage(content=cacheable_system(system, model)),
         pre_model_hook=compaction.make_pre_model_hook(lambda: project_id),
     )
