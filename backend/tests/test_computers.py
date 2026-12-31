@@ -155,3 +155,114 @@ def test_missing_table_leaves_cloud_projects_working(monkeypatch):
 
     monkeypatch.setattr(module, "AsyncSessionLocal", NoTable)
     assert asyncio.run(module.Computers().is_linked("abc")) is False
+
+
+# ── copying files between the cloud and the computer ─────────────────────────
+@pytest.fixture
+def sides(tmp_path):
+    from app.connector import files
+    cloud, mine = tmp_path / "cloud", tmp_path / "mine"
+    cloud.mkdir()
+    mine.mkdir()
+    return files, cloud, mine
+
+
+def test_cloud_files_arrive_and_nothing_here_is_overwritten(sides):
+    files, cloud, mine = sides
+    (cloud / "src").mkdir()
+    (cloud / "src" / "a.py").write_text("cloud")
+    (cloud / "run.sh").write_text("x")
+    (cloud / "run.sh").chmod(0o755)
+    (mine / "src").mkdir()
+    (mine / "src" / "a.py").write_text("mine")
+    report = files.apply(str(mine), files.archive(str(cloud))[0], {}, True)
+    assert (mine / "src" / "a.py").read_text() == "mine"
+    assert (mine / "src" / "a.cloud.py").read_text() == "cloud"
+    assert os.access(mine / "run.sh", os.X_OK)
+    assert report["both"] == ["src/a.cloud.py"]
+
+
+def test_second_copy_updates_and_removes_only_untouched_files(sides):
+    files, cloud, mine = sides
+    for name in ("same", "gone", "gone_but_edited", "edited_here"):
+        (cloud / name).write_text("v1")
+    first = files.archive(str(cloud))[0]
+    files.apply(str(mine), first, {}, True)
+    last = files.manifest(first)
+    (cloud / "same").write_text("v2")
+    (cloud / "gone").unlink()
+    (cloud / "gone_but_edited").unlink()
+    (mine / "gone_but_edited").write_text("mine")
+    (mine / "edited_here").write_text("mine")
+    for mine_wins in (True, False):
+        files.apply(str(mine), files.archive(str(cloud))[0], last, mine_wins)
+        assert (mine / "same").read_text() == "v2"
+        assert not (mine / "gone").exists()
+        assert (mine / "gone_but_edited").read_text() == "mine"
+        # Changed only here: no needless duplicate.
+        assert (mine / "edited_here").read_text() == "mine"
+        assert not list(mine.glob("*.cloud*"))
+
+
+def test_an_empty_or_partial_copy_never_deletes(sides, monkeypatch):
+    files, cloud, mine = sides
+    (mine / "a").write_text("v1")
+    (mine / "big").write_text("v1")
+    last = {n: files.digest(b"v1") for n in ("a", "big")}
+    files.apply(str(mine), files.archive(str(cloud))[0], last, False)
+    assert (mine / "a").exists()
+    monkeypatch.setattr(files, "MAX_FILE", 10)
+    (cloud / "a").write_text("v1")
+    (cloud / "big").write_text("grown far too large")
+    files.apply(str(mine), files.archive(str(cloud))[0], last, False)
+    assert (mine / "big").exists()
+
+
+def test_archive_cannot_write_outside_or_change_agent_settings(sides, tmp_path):
+    import io
+    import tarfile
+    files, _, mine = sides
+    (tmp_path / "outside").mkdir()
+    (mine / "link").symlink_to(tmp_path / "outside")
+    buf = io.BytesIO()
+    bad = ["../evil", "/tmp/evil-abs", "link/evil", ".git/hooks/pre-commit", "opencode.json", "a/.opencode/x"]
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name in [*bad, "ok.py"]:
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+    report = files.apply(str(mine), buf.getvalue(), {}, True, ("opencode.json", ".opencode"))
+    assert sorted(report["refused"]) == sorted(bad)
+    assert report["written"] == ["ok.py"]
+    assert not (tmp_path / "evil").exists() and not list((tmp_path / "outside").iterdir())
+
+
+def test_secrets_and_junk_stay_on_the_computer(sides):
+    files, _, mine = sides
+    for name in (".env", ".env.example", "server.pem", "a.py"):
+        (mine / name).write_text("x")
+    (mine / "node_modules").mkdir()
+    (mine / "node_modules" / "m.js").write_text("x")
+    data, left_out = files.archive(str(mine), with_secrets=False)
+    assert set(files.manifest(data)) == {".env.example", "a.py"}
+    assert left_out == [".env", "server.pem"]
+
+
+def test_yes_at_the_folder_question_means_the_suggested_folder(connector, monkeypatch, tmp_path):
+    answers = iter(["claude-latex/x", "yes"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    default = str(tmp_path / "Sagitra" / "p")
+    assert connector.ask_folder(default) == os.path.realpath(default)
+
+
+def test_new_folder_inside_another_project_is_refused(connector, tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path / "repo")], check=True)
+    with pytest.raises(connector.Problem, match="inside another"):
+        connector.check_folder(str(tmp_path / "repo" / "new"))
+
+
+def test_projects_with_the_same_name_get_their_own_folders(connector):
+    first = connector.default_folder("1", "My Paper")
+    connector.save_link({"project_id": "1", "folder": first})
+    assert connector.default_folder("1", "My Paper") == first
+    assert connector.default_folder("2", "My Paper") == first + "-2"

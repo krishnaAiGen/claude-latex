@@ -13,10 +13,11 @@ import { Check, Copy, Loader2 } from "lucide-react";
 import { CODE_API, errorText, getSandbox, requestComputerCode } from "@/lib/codeApi";
 
 const POLL_MS = 2000;
-export const RECONNECT_COMMAND = "python3 ~/.sagitra/sagitra.pyz";
-const CONNECT_COMMAND =
+// Fetches the program each time, so a reconnecting computer is never outdated.
+export const RECONNECT_COMMAND =
   `mkdir -p ~/.sagitra && curl -fsSL "${CODE_API}/connector/app" -o ~/.sagitra/sagitra.pyz` +
-  ` && python3 ~/.sagitra/sagitra.pyz --server "${CODE_API.replace(/\/code$/, "")}"`;
+  " && python3 ~/.sagitra/sagitra.pyz";
+const CONNECT_COMMAND = `${RECONNECT_COMMAND} --server "${CODE_API.replace(/\/code$/, "")}"`;
 
 export function CopyableCommand({ command, label }: { command: string; label: string }) {
   const [copied, setCopied] = useState(false);
@@ -156,10 +157,9 @@ export default function CodeConnectDialog({ projectId, pairedAt, onConnected, on
             before each change or command. A command you approve can reach files outside the folder.
           </p>
           <p className="mt-1.5">
-            {pairedAt
-              ? "Files stay on the computer they are on now."
-              : "Files in the cloud version of this project stay there and aren't copied across."}{" "}
-            Only you can open a project that runs on your computer.
+            This project&apos;s files are copied to that folder, and changes there are copied back here,
+            so you can still read your code when the computer is off. Very large files and secrets such
+            as .env are not copied back. Only you can open a project that runs on your computer.
           </p>
         </div>
 

@@ -44,6 +44,8 @@ interface Props {
   onChange: (path: string, content: string) => void;
   onToggleDiff: () => void;
   onCursor: (pos: { line: number; col: number } | null) => void;
+  /** Files can be looked at but not changed (their computer is off). */
+  readOnly?: boolean;
   /** Settle a clash between unsaved edits and a newer file on disk. */
   onResolveConflict: (path: string, keepMine: boolean) => void;
   /** Rendered at the right of the tab strip, as in the mockup's single row. */
@@ -133,7 +135,7 @@ const theme = EditorView.theme({
 
 export default function CodeEditorPane({
   tabs, activePath, diffs, showDiff, agentEditing,
-  onSelect, onClose, onChange, onToggleDiff, onCursor, onResolveConflict, actions,
+  readOnly = false, onSelect, onClose, onChange, onToggleDiff, onCursor, onResolveConflict, actions,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -202,6 +204,7 @@ export default function CodeEditorPane({
       }),
     ];
     if (langExt) extensions.push(langExt);
+    if (readOnly) extensions.push(EditorState.readOnly.of(true));
     if (original != null) {
       extensions.push(
         unifiedMergeView({
@@ -225,7 +228,7 @@ export default function CodeEditorPane({
     // changes are pushed in by the effect below. `hasDoc` is what fires the
     // build once a freshly-opened file's content arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePath, langExt, original, hasDoc]);
+  }, [activePath, langExt, original, hasDoc, readOnly]);
 
   // Push external content changes (agent edits, a reload) into a live view.
   useEffect(() => {

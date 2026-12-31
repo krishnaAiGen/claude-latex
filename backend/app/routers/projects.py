@@ -305,7 +305,7 @@ async def delete_project(
     await asyncio.to_thread(delete_project_files, user["id"], project_id)
     if project.source == "code" and settings.code_mode:
         # Files on the user's own computer are theirs; only the link goes.
-        await computers.unlink(project)
+        await computers.unlink(project, keep_files=False)
         # Otherwise its container keeps running with nothing left to open it.
         with contextlib.suppress(httpx.HTTPError):
             await orchestrator.delete_sandbox(

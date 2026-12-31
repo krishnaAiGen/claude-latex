@@ -46,6 +46,7 @@ from app.models.code import CodeSession, SandboxAuditLog
 from app.models.user import Project
 from app.services.auth import decode_token
 from app.services.collaboration import require_role
+from app.services import code_sync
 from app.services.computers import computers, workspaces
 from app.services.sandbox_client import (
     SandboxNotRunning,
@@ -202,6 +203,14 @@ async def _supervisor(project: Project, path: str, *, method: str = "GET",
             detail = "sandbox error"
         raise HTTPException(status_code=resp.status_code, detail=detail)
     return resp.json()
+
+
+async def _computer_copy(project: Project) -> bytes | None:
+    """The last copy of a project whose computer is off, to look at meanwhile."""
+    sandbox_id = _sandbox_id(project)
+    if not await computers.is_linked(sandbox_id) or computers.is_online(sandbox_id):
+        return None
+    return await code_sync.load(*_owner_scope(project), code_sync.MIRROR)
 
 
 async def _iter_sse(sandbox_id: str, path: str, params: dict | None = None):
@@ -438,6 +447,8 @@ async def list_files(
 ):
     _require_enabled()
     project = await _project_or_404(db, project_id)
+    if (copy := await _computer_copy(project)) is not None:
+        return await asyncio.to_thread(code_sync.listing, copy)
     return await _supervisor(project, "fs/tree")
 
 
@@ -451,6 +462,11 @@ async def read_file(
 ):
     _require_enabled()
     project = await _project_or_404(db, project_id)
+    if (copy := await _computer_copy(project)) is not None:
+        content, problem = await asyncio.to_thread(code_sync.read, copy, path)
+        if problem:
+            raise HTTPException(status_code=404, detail=problem)
+        return {"path": path, "content": content, "size": len(content)}
     return await _supervisor(project, "fs/read", params={"path": path})
 
 

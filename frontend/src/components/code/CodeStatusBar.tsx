@@ -34,7 +34,7 @@ export default function CodeStatusBar({
           style={{ background: live ? "var(--c-acc)" : "var(--c-faint)" }}
         />
         <span className="c-mono text-[11.5px]" style={{ color: live ? "var(--c-acc)" : "var(--c-faint)" }}>
-          {computerName ? `Running on ${computerName}` : `Sandbox ${live ? "running" : sandboxStatus}`}
+          {computerName ? (live ? `Running on ${computerName}` : `${computerName} is offline`) : `Sandbox ${live ? "running" : sandboxStatus}`}
         </span>
       </span>
 
