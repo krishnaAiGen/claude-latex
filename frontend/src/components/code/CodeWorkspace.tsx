@@ -26,6 +26,7 @@ import {
   createCodeProject,
   createFolder,
   deleteFile,
+  disconnectComputer,
   errorText,
   execCommand,
   getSandbox,
@@ -48,6 +49,7 @@ import { useEditorStore } from "@/store/editorStore";
 
 import CodeAgentPanel from "./CodeAgentPanel";
 import CodeBottomPanel, { type BottomSection } from "./CodeBottomPanel";
+import CodeConnectDialog, { CopyableCommand, RECONNECT_COMMAND } from "./CodeConnectDialog";
 import CodeDialog, { type DialogRequest } from "./CodeDialog";
 import CodeEditorPane, { type OpenTab, languageLabel } from "./CodeEditorPane";
 import CodeExplorer from "./CodeExplorer";
@@ -65,6 +67,7 @@ interface Props {
 
 /** How often the resource meters refresh. Each poll costs a ~1s Docker read. */
 const STATS_INTERVAL_MS = 5000;
+const OFFLINE_POLL_MS = 3000;
 
 const EDIT_TOOLS = new Set(["write", "edit"]);
 
@@ -88,7 +91,15 @@ function useRemembered(key: string, fallback: string): [string, (value: string) 
   return [value, set];
 }
 
-export default function CodeWorkspace({ projectId, projectName }: Props) {
+/** Remounted when the project moves between the cloud and a computer: the files
+    and the conversation are different ones, so nothing should carry over. */
+export default function CodeWorkspace(props: Props) {
+  const [moves, setMoves] = useState(0);
+  const onMoved = useCallback(() => setMoves((n) => n + 1), []);
+  return <Workspace key={moves} {...props} onMoved={onMoved} />;
+}
+
+function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () => void }) {
   const router = useRouter();
 
   const [sandbox, setSandbox] = useState<SandboxState>({ status: "stopped" });
@@ -136,14 +147,20 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
   const model = models.some((m) => m.id === chosenModel) ? chosenModel : defaultModel;
   // Auto by default — the agent works in a disposable sandbox, so the cost of
   // an unwanted edit is low and the permission-prompt friction is high.
-  const [mode, setMode] = useRemembered(`code.mode.${projectId}`, "auto");
+  const [cloudMode, setCloudMode] = useRemembered(`code.mode.${projectId}`, "auto");
+  // On a real computer the reasoning is reversed, so asking is the default and
+  // a choice made for the sandbox does not carry over.
+  const [computerMode, setComputerMode] = useRemembered(`code.mode.computer.${projectId}`, "manual");
+  const { computer } = sandbox;
+  const [mode, setMode] = computer ? [computerMode, setComputerMode] : [cloudMode, setCloudMode];
   const autonomous = mode === "auto";
+  const [connecting, setConnecting] = useState(false);
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const agent = useCodeAgent(projectId, ready, {
     autonomous,
-    onStopped: (status) => setSandbox({ status }),
+    onStopped: (status) => setSandbox((prev) => ({ ...prev, status })),
   });
 
   // ── boot ────────────────────────────────────────────────────────────────
@@ -168,7 +185,8 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
 
     try {
       const existing = await getSandbox(projectId);
-      if (existing.status === "ready") return finish(existing);
+      // An offline computer can only be started from that computer.
+      if (existing.status === "ready" || existing.status === "offline") return finish(existing);
     } catch {
       /* status probe failed — the start call below is the real attempt */
     }
@@ -189,7 +207,7 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
       if (!current()) return;
       try {
         const state = await getSandbox(projectId);
-        if (state.status === "ready") return finish(state);
+        if (state.status === "ready" || state.status === "offline") return finish(state);
         if (state.status === "error") {
           return finish(null, state.error || startError || "The sandbox failed to start.");
         }
@@ -210,6 +228,18 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
   useEffect(() => {
     if (sandbox.status === "starting") void boot();
   }, [sandbox.status, boot]);
+
+  // Pick up again by itself once the computer is back.
+  useEffect(() => {
+    if (sandbox.status !== "offline") return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      getSandbox(projectId)
+        .then((state) => { if (!cancelled && state.status !== "offline") setSandbox(state); })
+        .catch(() => { /* still waiting */ });
+    }, OFFLINE_POLL_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [sandbox.status, projectId]);
 
   useEffect(() => {
     void listCodeProjects().then(setProjects).catch(() => { /* tabs are a nicety */ });
@@ -549,6 +579,25 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
     await boot();
   }, [projectId, boot]);
 
+  // ── the user's own computer ─────────────────────────────────────────────
+  const connectComputer = useCallback(async () => {
+    // The page switches to other files once connected, so nothing may be lost.
+    const unsaved = tabsRef.current.filter((t) => t.dirty);
+    if (unsaved.length && ready && !(await saveTabs(unsaved))) return;
+    setConnecting(true);
+  }, [ready, saveTabs]);
+
+  const switchToCloud = useCallback(() => setDialog({
+    title: "Use the cloud instead?",
+    body: "This project will go back to its cloud sandbox and the files there. "
+      + "Files on your computer stay where they are, but the agent can no longer reach them.",
+    confirmLabel: "Use the cloud",
+    onConfirm: async () => {
+      await disconnectComputer(projectId);
+      onMoved();
+    },
+  }), [projectId, onMoved]);
+
   // ── menu bar ────────────────────────────────────────────────────────────
   const isDark = DARK_SET.has(theme);
   const menus: Menu[] = useMemo(() => [
@@ -581,14 +630,21 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
       items: [
         { label: "Run Active File", disabled: !activePath || programRunning, onSelect: () => void run() },
         "divider",
-        { label: "Restart Sandbox", onSelect: () => void restartSandbox() },
-        { label: "Stop Sandbox", onSelect: () => void stopSandboxNow() },
+        ...(computer ? [
+          { label: "Move to Another Computer…", onSelect: () => void connectComputer() },
+          { label: "Use the Cloud Instead…", onSelect: switchToCloud },
+        ] : [
+          { label: "Use My Computer…", onSelect: () => void connectComputer() },
+          { label: "Restart Sandbox", onSelect: () => void restartSandbox() },
+          { label: "Stop Sandbox", onSelect: () => void stopSandboxNow() },
+        ]),
       ],
     },
   ], [
     activeTab?.dirty, anyDirty, tabs, activePath, bottomCollapsed, showDiff, isDark,
     programRunning, newFile, newFolder, save, saveTabs, renamePath, deletePath,
-    closeTab, setTheme, run, restartSandbox, stopSandboxNow,
+    closeTab, setTheme, run, restartSandbox, stopSandboxNow, computer,
+    connectComputer, switchToCloud,
   ]);
 
   // ── agent ───────────────────────────────────────────────────────────────
@@ -610,13 +666,25 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
     stopAgent().catch((err) => setToast(`Couldn't stop the agent. ${errorText(err)}`));
   }, [stopAgent]);
 
-  const changeMode = useCallback((auto: boolean) => {
+  const applyMode = useCallback((auto: boolean) => {
     setMode(auto ? "auto" : "manual");
     // Applies to the run in progress too, including any request now on screen.
     if (agent.running) {
       setAgentMode(projectId, auto).catch((err) => setToast(errorText(err)));
     }
   }, [setMode, agent.running, projectId]);
+
+  const changeMode = useCallback((auto: boolean) => {
+    if (!auto || !computer) { applyMode(auto); return; }
+    setDialog({
+      title: `Let the agent act on ${computer.name} without asking?`,
+      body: "It will run commands on your real computer on its own, including installing software, "
+        + "using the internet and changing files outside the project folder.",
+      confirmLabel: "Allow without asking",
+      danger: true,
+      onConfirm: () => applyMode(true),
+    });
+  }, [applyMode, computer]);
 
   // In auto mode an approval should never reach the screen. One that does has
   // lost its approver (the server restarted), so ask for a new one.
@@ -652,6 +720,20 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
       : [{ id: projectId, name: projectName ?? "Project" }, ...known];
   }, [projects, projectId, projectName]);
 
+  const dialogs = (
+    <>
+      {connecting && (
+        <CodeConnectDialog
+          projectId={projectId}
+          pairedAt={computer?.paired_at}
+          onConnected={onMoved}
+          onClose={() => setConnecting(false)}
+        />
+      )}
+      {dialog && <CodeDialog request={dialog} onClose={() => setDialog(null)} />}
+    </>
+  );
+
   // ── gates ───────────────────────────────────────────────────────────────
   if (booting) {
     return (
@@ -659,7 +741,7 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
         <div className="text-center">
           <Loader2 className="mx-auto h-5 w-5 animate-spin" style={{ color: "var(--c-acc)" }} />
           <p className="mt-3 text-[13.5px]" style={{ color: "var(--c-ink)" }}>
-            Starting your sandbox…
+            {computer ? "Connecting…" : "Starting your sandbox…"}
           </p>
           <p className="mt-1 text-[12.5px]" style={{ color: "var(--c-faint)" }}>
             First start takes a few seconds while the container boots.
@@ -669,9 +751,41 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
     );
   }
 
+  if (sandbox.status === "offline") {
+    return (
+      <div className="code-root relative flex h-full items-center justify-center p-6">
+        <div className="w-full max-w-md text-center">
+          <p className="text-[15px] font-semibold">{computer?.name ?? "Your computer"} isn&apos;t connected</p>
+          <p className="mb-3 mt-2 text-[13px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
+            This project runs on that computer. Make sure it&apos;s awake and online, then run this there.
+            This page will carry on by itself.
+          </p>
+          <CopyableCommand command={RECONNECT_COMMAND} label="Copy command" />
+          <div className="mt-4 flex flex-wrap justify-center gap-2 text-[13px]">
+            {[
+              { label: "Connect another way", run: () => setConnecting(true) },
+              { label: "Use the cloud instead", run: switchToCloud },
+              { label: "All projects", run: () => router.push("/dashboard") },
+            ].map((action) => (
+              <button
+                key={action.label}
+                onClick={action.run}
+                className="c-hover rounded-md border px-3 py-2"
+                style={{ borderColor: "var(--c-line-2)" }}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {dialogs}
+      </div>
+    );
+  }
+
   if (!ready) {
     return (
-      <div className="code-root flex h-full items-center justify-center p-6">
+      <div className="code-root relative flex h-full items-center justify-center p-6">
         <div className="max-w-md text-center">
           <p className="text-[15px] font-semibold">
             {bootError ? "Couldn't start the sandbox" : "The sandbox is stopped"}
@@ -689,6 +803,13 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
               {bootError ? "Try again" : "Start sandbox"}
             </button>
             <button
+              onClick={() => setConnecting(true)}
+              className="c-hover rounded-md border px-3.5 py-2 text-[13px]"
+              style={{ borderColor: "var(--c-line-2)" }}
+            >
+              Use my computer
+            </button>
+            <button
               onClick={() => router.push("/dashboard")}
               className="c-hover rounded-md border px-3.5 py-2 text-[13px]"
               style={{ borderColor: "var(--c-line-2)" }}
@@ -697,6 +818,7 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
             </button>
           </div>
         </div>
+        {dialogs}
       </div>
     );
   }
@@ -740,6 +862,8 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
             onRefresh={() => void refreshTree()}
             stats={stats}
             sandboxStatus={sandbox.status}
+            computer={computer}
+            onUseComputer={() => void connectComputer()}
           />
         </div>
 
@@ -834,6 +958,7 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
 
       <CodeStatusBar
         sandboxStatus={sandbox.status}
+        computerName={computer?.name}
         branch={branch}
         changeCount={changes.length}
         cursor={cursor}
@@ -841,7 +966,7 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
         contextTokens={agent.contextTokens}
       />
 
-      {dialog && <CodeDialog request={dialog} onClose={() => setDialog(null)} />}
+      {dialogs}
 
       {toast && (
         <div
