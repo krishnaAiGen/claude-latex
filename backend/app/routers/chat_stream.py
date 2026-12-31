@@ -30,7 +30,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 import app.agent.graph as agent_module
@@ -297,6 +297,8 @@ class ChatRunBody(BaseModel):
 class ChatDecisionBody(BaseModel):
     edit_id: str
     decision: str = "reject"  # "accept" | "reject" | "accept_all"
+    # Why it was rejected, or the answer to an ask_user card.
+    feedback: str = Field(default="", max_length=4000)
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -558,7 +560,9 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
                              "in_progress": True,
                              "message": "That edit was already decided."}, status_code=409)
 
-    resume = Command(resume={"decision": decision, "edit_id": body.edit_id})
+    resume = Command(resume={
+        "decision": decision, "edit_id": body.edit_id, "feedback": body.feedback,
+    })
     # Resume billed separately; no new reservation for the (cheap) apply — mirrors ws.py.
     _start_segment(
         thread_id,

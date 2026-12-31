@@ -67,13 +67,15 @@ class TikzRender:
     png: bytes | None = None
     log: str = ""
     errors: list[str] = field(default_factory=list)
+    # Natural width in points, without the 4pt border. None when it did not render.
+    width_pt: float | None = None
 
     @property
     def first_error(self) -> str:
         return self.errors[0] if self.errors else ""
 
 
-def standalone_document(body: str) -> str:
+def standalone_document(body: str, preamble: str = "") -> str:
     """Wrap a tikzpicture in the smallest document that renders just the figure.
 
     `standalone` crops the page to the drawing, so the PNG we hand back is the
@@ -81,7 +83,7 @@ def standalone_document(body: str) -> str:
     """
     return (
         "\\documentclass[border=4pt]{standalone}\n"
-        f"{_PREAMBLE}\n"
+        f"{_PREAMBLE}\n{preamble}\n"
         "\\begin{document}\n"
         f"{body.strip()}\n"
         "\\end{document}\n"
@@ -137,7 +139,8 @@ def _tex_errors(log: str) -> list[str]:
 
 
 async def render(
-    body: str, *, dpi: int = 150, data_files: dict[str, str] | None = None
+    body: str, *, dpi: int = 150, data_files: dict[str, str] | None = None,
+    preamble: str = "",
 ) -> TikzRender:
     """Compile `body` standalone and rasterize it. Never raises.
 
@@ -156,7 +159,7 @@ async def render(
     try:
         tex_path = os.path.join(tmp, "diagram.tex")
         await asyncio.to_thread(
-            _write_text, tex_path, standalone_document(body)
+            _write_text, tex_path, standalone_document(body, preamble)
         )
         for rel, content in (data_files or {}).items():
             # Traversal guard: these paths come from a model, and this writes to
@@ -191,9 +194,12 @@ async def render(
 
         pdf_bytes = await asyncio.to_thread(_read_bytes, pdf_path)
         png: bytes | None = None
+        width_pt: float | None = None
         try:
             from app.services import pdf_inspect
 
+            width_pt = await asyncio.to_thread(pdf_inspect.page_width, pdf_bytes)
+            width_pt = max(0.0, width_pt - 8)
             urls = await asyncio.to_thread(pdf_inspect.render_pages, pdf_bytes, [1], dpi)
             if urls:
                 import base64
@@ -201,7 +207,7 @@ async def render(
                 png = base64.b64decode(urls[0].split(",", 1)[1])
         except Exception:  # a preview is a nicety; a validated diagram is not
             logger.warning("tikz preview render failed", exc_info=True)
-        return TikzRender(ok=True, body=body, png=png, log=log)
+        return TikzRender(ok=True, body=body, png=png, log=log, width_pt=width_pt)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

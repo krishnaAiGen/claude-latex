@@ -40,6 +40,11 @@ class CompilationResult:
     # (None = object absent). Lets the writeback skip its S3 write when a
     # concurrent save changed the object mid-compile (compare-and-swap).
     s3_etag_before: str | None = None
+    # Project-relative path of the file `latex_content` belongs to. Differs from
+    # `tex_rel_path` when a chapter was open and its ROOT document was compiled.
+    # The source writeback must use this one: writing the chapter's text to
+    # `tex_rel_path` would overwrite the root document with it.
+    content_rel_path: str | None = None
 
 
 _PAGES_RE = re.compile(r"Output written on\s+\S+\s+\((\d+)\s+pages?", re.IGNORECASE)
@@ -147,6 +152,30 @@ def parse_undefined(log: str) -> tuple[list[str], list[str]]:
     return cites, refs
 
 
+_ERROR_LINE_RE = re.compile(r"^l\.(\d+)\s?(.*)$")
+
+
+def _error_context(lines: list[str], i: int, message: str) -> tuple[str, int | None]:
+    """(message, line) for the error at lines[i], read from TeX's `l.<n> <source>`
+    echo a few lines below it.
+
+    "Undefined control sequence." does not say WHICH one. TeX prints the source up
+    to the point of failure, so its last token is the culprit.
+    """
+    for follow in lines[i + 1:i + 14]:
+        if follow.startswith("!"):
+            break
+        m = _ERROR_LINE_RE.match(follow)
+        if m:
+            source = m.group(2).strip()
+            if "Undefined control sequence" in message and source:
+                tokens = re.findall(r"\\(?:[A-Za-z@]+|.)", source)
+                if tokens:
+                    message = f"{message.rstrip('.')}: {tokens[-1]}"
+            return message, int(m.group(1))
+    return message, None
+
+
 def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
     """Errors and warnings from a compile log, DE-DUPLICATED.
 
@@ -160,10 +189,12 @@ def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
     seen_errors: set[tuple] = set()
     seen_warnings: set[str] = set()
 
-    for line in log.split("\n"):
+    lines = log.split("\n")
+    for i, line in enumerate(lines):
         error_match = re.match(r"^!\s+(.+)", line)
         if error_match:
-            err = CompilationError(line=None, message=error_match.group(1))
+            message, at = _error_context(lines, i, error_match.group(1))
+            err = CompilationError(line=at, message=message)
             key = (err.file, err.line, err.message)
             if key not in seen_errors:
                 seen_errors.add(key)
@@ -172,10 +203,11 @@ def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
 
         line_error = re.match(r"^(.+):(\d+):\s+(.+)", line)
         if line_error:
+            message, _ = _error_context(lines, i, line_error.group(3))
             err = CompilationError(
-                file=line_error.group(1),
+                file=line_error.group(1).removeprefix("./"),
                 line=int(line_error.group(2)),
-                message=line_error.group(3),
+                message=message,
             )
             key = (err.file, err.line, err.message)
             if key not in seen_errors:
@@ -270,6 +302,119 @@ def _find_main_tex(work_dir: str) -> str:
     return main_path  # will fail with "not found" — expected
 
 
+_INCLUDE_RE = re.compile(r"\\(?:input|include|subfile)\s*\{([^}]+)\}")
+_MAGIC_ROOT_RE = re.compile(r"^\s*%\s*!\s*T[eE]X\s+root\s*=\s*(\S.*?)\s*$", re.MULTILINE)
+_MAGIC_PROGRAM_RE = re.compile(
+    r"^\s*%\s*!\s*T[eE]X\s+(?:TS-)?program\s*=\s*(\w+)", re.MULTILINE | re.IGNORECASE
+)
+_PACKAGE_RE = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
+_LUA_ONLY = {"luacode", "luatexja", "luamplib", "lua-ul", "luatexbase"}
+_XE_OR_LUA = {"fontspec", "xecjk", "polyglossia", "unicode-math", "mathspec", "xltxtra"}
+# A document that tests for its engine already handles pdfLaTeX; leave it there.
+_ENGINE_TEST_RE = re.compile(r"\\if(?:xetex|luatex|pdftex|tutex|XeTeX|LuaTeX|PDFTeX|TUTeX)\b")
+
+
+def _read_tex(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _uncomment(text: str) -> str:
+    return re.sub(r"(?<!\\)%.*", "", text)
+
+
+def _is_root_document(text: str) -> bool:
+    body = _uncomment(text)
+    return "\\documentclass" in body or "\\begin{document}" in body
+
+
+def _included_files(root: str, project_dir: str) -> dict[str, str]:
+    """{absolute path: text} of `root` and every .tex it pulls in, transitively.
+    Never follows a path out of the project."""
+    base = os.path.abspath(project_dir)
+    root = os.path.abspath(root)
+    root_dir = os.path.dirname(root)
+    out: dict[str, str] = {}
+    queue = [root]
+    while queue:
+        path = queue.pop()
+        if path in out or not os.path.isfile(path):
+            continue
+        out[path] = _read_tex(path)
+        for name in _INCLUDE_RE.findall(_uncomment(out[path])):
+            name = name.strip()
+            for d in (root_dir, os.path.dirname(path), base):
+                for cand in (os.path.join(d, name), os.path.join(d, name + ".tex")):
+                    cand = os.path.abspath(cand)
+                    if cand.startswith(base + os.sep) and os.path.isfile(cand):
+                        queue.append(cand)
+                        break
+                else:
+                    continue
+                break
+    return out
+
+
+def resolve_root_document(cache_dir: str, tex_path: str) -> str:
+    """The document that has to be compiled for `tex_path` to appear in a PDF.
+
+    A chapter has no \\documentclass, so compiling it alone can only fail with
+    "Missing \\begin{document}". Order: the file itself when it is a document; its
+    `% !TEX root` comment; a document that \\inputs it; the project's main
+    document; otherwise the file unchanged.
+    """
+    base = os.path.abspath(cache_dir)
+    tex_path = os.path.abspath(tex_path)
+    text = _read_tex(tex_path)
+    if not text or _is_root_document(text):
+        return tex_path
+
+    magic = _MAGIC_ROOT_RE.search(text)
+    if magic:
+        cand = os.path.abspath(os.path.join(os.path.dirname(tex_path), magic.group(1)))
+        if cand.startswith(base + os.sep) and os.path.isfile(cand):
+            return cand
+
+    main = os.path.abspath(_find_main_tex(base))
+    roots = [main] if _is_root_document(_read_tex(main)) else []
+    for folder, _, names in os.walk(base):
+        for name in sorted(names):
+            path = os.path.join(folder, name)
+            if name.endswith(".tex") and path != main and _is_root_document(_read_tex(path)):
+                roots.append(path)
+    for root in roots:
+        if tex_path in _included_files(root, base):
+            return root
+    return roots[0] if roots and roots[0] == main else tex_path
+
+
+def detect_engine(tex_path: str, project_dir: str) -> str:
+    """"pdflatex", "xelatex" or "lualatex" for this document.
+
+    pdfLaTeX unless the document says otherwise: a `% !TEX program` comment, or a
+    package that refuses to run on pdfLaTeX (fontspec and friends abort at once).
+    """
+    files = _included_files(tex_path, project_dir)
+    magic = _MAGIC_PROGRAM_RE.search(files.get(os.path.abspath(tex_path), ""))
+    if magic and magic.group(1).lower() in ("pdflatex", "xelatex", "lualatex"):
+        return magic.group(1).lower()
+    text = "\n".join(_uncomment(t) for t in files.values())
+    if _ENGINE_TEST_RE.search(text):
+        return "pdflatex"
+    packages = {
+        p.strip().lower() for group in _PACKAGE_RE.findall(text) for p in group.split(",")
+    }
+    if packages & _LUA_ONLY:
+        return "lualatex"
+    return "xelatex" if packages & _XE_OR_LUA else "pdflatex"
+
+
+_LATEXMK_ENGINE_FLAG = {"pdflatex": "-pdf", "xelatex": "-pdfxe", "lualatex": "-pdflua"}
+
+
 def _search_path_env(run_dir: str, project_root: str) -> dict[str, str] | None:
     """Environment that keeps the PROJECT ROOT on kpathsea's search path when the
     compile runs in a subdirectory.
@@ -331,8 +476,11 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
     target = tex_file or await asyncio.to_thread(_find_main_tex, abs_dir)
     # For a root-level target this is exactly the old behaviour (run_dir == abs_dir).
     run_dir = os.path.dirname(os.path.abspath(target)) or abs_dir
+    engine = await asyncio.to_thread(detect_engine, os.path.join(run_dir, os.path.basename(target)), abs_dir)
     target = os.path.basename(target)
-    env = _search_path_env(run_dir, abs_dir)
+    # TeX wraps log lines at 79 columns, which cuts paths and messages in half and
+    # makes them unparseable. This only affects the log.
+    env = {**(_search_path_env(run_dir, abs_dir) or os.environ), "max_print_line": "1000"}
     latexmk_bin = shutil.which("latexmk")
 
     # `-no-shell-escape` is the safe default: `\write18{cmd}` becomes a TeX error
@@ -348,10 +496,13 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
     if latexmk_bin:
         proc = await asyncio.create_subprocess_exec(
             latexmk_bin,
-            "-pdf",
+            _LATEXMK_ENGINE_FLAG[engine],
             "-f",
             "-g",
             "-interaction=nonstopmode",
+            # Errors as `file:line: message` — otherwise the log never says which
+            # file of a multi-file project an error is in.
+            "-file-line-error",
             "-no-shell-escape",
             "-synctex=1",
             "-outdir=" + run_dir,
@@ -363,10 +514,11 @@ async def _run_pdflatex(work_dir: str, tex_file: str | None = None) -> tuple[int
             start_new_session=True,
         )
     else:
-        pdflatex_bin = shutil.which("pdflatex") or "/usr/bin/pdflatex"
+        pdflatex_bin = shutil.which(engine) or f"/usr/bin/{engine}"
         proc = await asyncio.create_subprocess_exec(
             pdflatex_bin,
             "-interaction=nonstopmode",
+            "-file-line-error",
             "-no-shell-escape",
             "-synctex=1",
             "-output-directory", run_dir,
@@ -446,9 +598,17 @@ async def compile_latex(
 
     try:
         # Resolve compile target: explicit file_path if safe, else auto-detect.
-        tex_path = _resolve_compile_target(cache_dir, file_path)
-        rel_tex = os.path.relpath(tex_path, cache_dir)
-        s3_etag_before = s3_state.get(rel_tex)
+        content_path = _resolve_compile_target(cache_dir, file_path)
+        content_rel = os.path.relpath(content_path, cache_dir)
+        # The ETag guards the SOURCE writeback, so it belongs to the edited file.
+        s3_etag_before = s3_state.get(content_rel)
+        if latex_content:
+            await asyncio.to_thread(_write_tex_file, content_path, latex_content)
+        # An open chapter is compiled through the document that includes it.
+        # Resolved after the write above, so a \\documentclass typed a moment ago
+        # counts.
+        tex_path = await asyncio.to_thread(resolve_root_document, cache_dir, content_path)
+        rel_tex = os.path.relpath(tex_path, os.path.abspath(cache_dir))
         # latexmk now runs IN the target's own directory (see _run_pdflatex), so
         # its outputs land next to the .tex — which is exactly the project-relative
         # path GET /pdf and the S3 sync address PDFs by.
@@ -466,9 +626,8 @@ async def compile_latex(
         # Empty/None latex_content means "use whatever sync_to_cache just put
         # on disk" — without this guard a cold-start compile (where the CRDT
         # entry for this file hasn't been seeded yet) would blank main.tex
-        # with an empty string and pdflatex would emergency-stop.
-        if latex_content:
-            await asyncio.to_thread(_write_tex_file, tex_path, latex_content)
+        # with an empty string and pdflatex would emergency-stop. (The write
+        # itself happens above, before the root document is resolved.)
 
         if not os.path.exists(tex_path):
             return CompilationResult(
@@ -489,6 +648,7 @@ async def compile_latex(
                 )],
                 tex_rel_path=rel_tex,
                 s3_etag_before=s3_etag_before,
+                content_rel_path=content_rel,
             )
 
         # Second pass only if needed — MUST reuse the pass-1 target. Passing
@@ -497,7 +657,14 @@ async def compile_latex(
         if "Rerun" in log_text or "rerun" in log_text:
             returncode, log_text = await _run_pdflatex(cache_dir, tex_path)
 
-        errors, warnings = parse_latex_log(log_text)
+        _, warnings = parse_latex_log(log_text)
+        # Errors from the LAST pass: that is the one that produced the PDF.
+        errors, _ = parse_latex_log(final_pass(log_text))
+        run_rel = os.path.dirname(rel_tex)
+        for e in errors:
+            # TeX names files relative to the directory it ran in.
+            if e.file and not os.path.isabs(e.file):
+                e.file = os.path.normpath(os.path.join(run_rel, e.file))
 
         # Back-compat only: a compile that still produced flat outputs (the bare
         # `pdflatex` fallback with an older cache, or a stale pre-change artifact)
@@ -520,6 +687,7 @@ async def compile_latex(
                 pages=parse_page_count(log_text),
                 tex_rel_path=rel_tex,
                 s3_etag_before=s3_etag_before,
+                content_rel_path=content_rel,
             )
         else:
             return CompilationResult(
@@ -529,6 +697,7 @@ async def compile_latex(
                 warnings=warnings,
                 tex_rel_path=rel_tex,
                 s3_etag_before=s3_etag_before,
+                content_rel_path=content_rel,
             )
 
     except FileNotFoundError:

@@ -128,6 +128,9 @@ _REVIEW_FIELDS = (
     "edit_id", "tool", "file_path", "udiff", "diff",
     "original", "proposed", "is_new", "failed_hunks",
     "preview_image", "caption",
+    # note: a line the user should read before accepting. question/options: ask_user.
+    # files: {path: text before the change} when one card changes several files.
+    "note", "question", "options", "files",
 )
 
 
@@ -141,6 +144,11 @@ def _is_user_facing(meta: dict) -> bool:
     (whose JSON must never leak) stays filtered out.
     """
     node = meta.get("langgraph_node", "")
+    # A model call made BY a tool (a diagram's TikZ, a figure brief, a review) is
+    # that tool's working material. It shares the agent's outer namespace, so
+    # without this it streams into the chat as if the assistant had said it.
+    if node == "tools":
+        return False
     if node in _USER_FACING_NODES:
         return True
     ns = meta.get("langgraph_checkpoint_ns", "") or ""
@@ -251,10 +259,13 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
                 # Time-to-first-review-card is the latency the user actually feels
                 # (only the first is recorded; see turn_metrics.review_card).
                 turn_metrics.review_card(project_id)
-                if auto_accept:
+                # Some cards are never answered on the user's behalf, even after
+                # "accept all": a question, or deleting a file.
+                if auto_accept and not payload.get("always_ask"):
                     await broadcast_to_project(project_id, {
                         "type": "edit_applied", "edit_id": payload.get("edit_id"),
                         "file_path": payload.get("file_path"), "auto": True,
+                        "tool": payload.get("tool"),
                     })
                     slog.decision("accept", payload.get("edit_id"))
                     # Count it here too: the auto path resumes INSIDE this loop
@@ -943,7 +954,10 @@ async def websocket_endpoint(
                     try:
                         suspended, final_state = await _drive_run(
                             ws, graph,
-                            Command(resume={"decision": decision, "edit_id": resolved_edit_id}),
+                            Command(resume={
+                                "decision": decision, "edit_id": resolved_edit_id,
+                                "feedback": str(data.get("feedback") or "")[:4000],
+                            }),
                             cfg, pr_project, auto_accept=pending_run.get("auto_accept", False),
                         )
                     except WebSocketDisconnect:

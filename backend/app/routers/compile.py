@@ -84,6 +84,7 @@ def _bg_sync_to_s3(
     latex_content: str | None,
     tex_rel_path: str | None,
     s3_etag_before: str | None = None,
+    source_rel_path: str | None = None,
 ):
     """Background task: sync the compiled .tex source and its .pdf back to S3.
 
@@ -99,23 +100,26 @@ def _bg_sync_to_s3(
     """
     if not tex_rel_path:
         return
+    # The PDF belongs to the compiled document, the source to the file being
+    # edited. They differ when a chapter was open (see CompilationResult).
+    source_rel = source_rel_path or tex_rel_path
     try:
         pdf_rel = os.path.splitext(tex_rel_path)[0] + ".pdf"
         if latex_content:
-            current_etag = s3_head_etag(owner_id, project_id, tex_rel_path)
+            current_etag = s3_head_etag(owner_id, project_id, source_rel)
             if current_etag != s3_etag_before:
                 logger.warning(
                     "[compile-sync] skipping S3 write of %s for project %s: "
                     "object changed during compile (etag %s -> %s)",
-                    tex_rel_path, project_id, s3_etag_before, current_etag,
+                    source_rel, project_id, s3_etag_before, current_etag,
                 )
             else:
-                s3_write(owner_id, project_id, tex_rel_path, latex_content)
+                s3_write(owner_id, project_id, source_rel, latex_content)
                 # Stamp the cache manifest with the bytes we just uploaded so
                 # the next sync_to_cache sees "hash matched" and skips this
                 # file. s3_upload below already does the same for the PDF.
                 s3_set_manifest_entry(
-                    cache_dir, tex_rel_path, s3_etag_for_bytes(latex_content.encode("utf-8"))
+                    cache_dir, source_rel, s3_etag_for_bytes(latex_content.encode("utf-8"))
                 )
         s3_upload(owner_id, project_id, cache_dir, pdf_rel)
     except Exception:
@@ -325,6 +329,7 @@ async def run_collab_compile(
                 owner_id, project_id,
                 get_cache_dir(owner_id, project_id),
                 latex_content, result.tex_rel_path, result.s3_etag_before,
+                result.content_rel_path,
             ))
 
 
@@ -364,6 +369,7 @@ async def compile_document(
         background_tasks.add_task(
             _bg_sync_to_s3, owner_id, project_id, cache_dir,
             latex_content, result.tex_rel_path, result.s3_etag_before,
+            result.content_rel_path,
         )
 
     pdf_url = _pdf_url_for(project_id, result.tex_rel_path) if result.success else None

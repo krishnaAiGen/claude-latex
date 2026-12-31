@@ -153,6 +153,15 @@ def analyze(pdf_bytes: bytes) -> PdfReport:
     return report
 
 
+def page_width(pdf_bytes: bytes) -> float:
+    """Width of the first page in points."""
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        return float(doc[0].rect.width)
+    finally:
+        doc.close()
+
+
 def render_pages(pdf_bytes: bytes, pages: list[int], dpi: int = _RENDER_DPI) -> list[str]:
     """Rasterize 1-based `pages` to PNG data URLs for the vision model."""
     out: list[str] = []

@@ -179,7 +179,7 @@ class TestClientSendsTheFlags:
         src = self._read("hooks/useChatStream.ts")
         fn = src[src.index("export async function decideChatSSE"):]
         fn = fn[:fn.index("\n}\n")]
-        assert "postChatDecision(projectId, editId, decision)" in fn
+        assert "postChatDecision(projectId, editId, decision, feedback)" in fn
         assert 'decision === "accept_all" ? "accept" : decision' not in fn
 
     def test_the_websocket_frame_still_carries_its_flags(self):

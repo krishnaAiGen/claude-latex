@@ -52,7 +52,9 @@ MIN_PRUNE_CHARS = 2_000
 # document rather than what the document contains.
 _PROTECTED_TOOLS = {
     "edit_file", "apply_patch", "create_file", "generate_figure",
-    "remember_constraint", "todo_write",
+    "remember_constraint", "todo_write", "create_diagram",
+    "manage_files", "rename_symbol", "restore_version", "create_table", "run_python",
+    "create_scientific_image", "latex_diff", "switch_template", "build_submission_zip", "ask_user",
 }
 
 
