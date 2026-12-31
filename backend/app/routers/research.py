@@ -1211,7 +1211,14 @@ async def save_chat_history(
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     key = _conv_chat_history_key(owner_id, project_id, str(conv.id))
-    await aput_object_bytes(key, json.dumps({"messages": body.messages}).encode("utf-8"), "application/json")
+    # Merge, don't overwrite: a client that was offline when its answer landed would
+    # otherwise erase the server's copy with its next autosave.
+    from app.services.research_transcript import merge_server_answers, transcript_lock
+
+    async with transcript_lock(str(conv.id)):
+        existing = await _load_chat_history(owner_id, project_id, str(conv.id), False)
+        messages = merge_server_answers(body.messages, existing)
+        await aput_object_bytes(key, json.dumps({"messages": messages}).encode("utf-8"), "application/json")
     # Keep the turn counter fresh so /api/stats can count conversations without
     # reading every blob.
     user_turns = sum(1 for m in body.messages if (m or {}).get("role") == "user")

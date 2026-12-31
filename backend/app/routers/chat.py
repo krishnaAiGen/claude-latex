@@ -77,6 +77,18 @@ async def save_message(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # The server now saves answers itself. A browser still running the previous build
+    # also posts its copy: hand back the row we have instead of storing it twice.
+    if body.role == "assistant":
+        last = await db.scalar(
+            select(ChatMessage)
+            .where(ChatMessage.user_id == user["id"], ChatMessage.project_id == project_id)
+            .order_by(ChatMessage.created_at.desc())
+            .limit(1)
+        )
+        if last is not None and last.role == "assistant" and last.content == body.content:
+            return {"id": str(last.id)}
+
     msg = ChatMessage(
         user_id=user["id"],
         project_id=project_id,

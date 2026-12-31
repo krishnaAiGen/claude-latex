@@ -1,0 +1,115 @@
+import { renderHook, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// Each connect yields the next scripted batch, then stays open.
+const api = vi.hoisted(() => ({
+  batches: [] as Record<string, unknown>[][],
+  fetchChatMessages: vi.fn(),
+  postChatDecision: vi.fn(),
+  postResearchRun: vi.fn(),
+  saveChatMessage: vi.fn(),
+}));
+
+vi.mock("@/lib/api", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api")>()),
+  ...api,
+  openChatStream: async function* (_p: string, _k: string, signal?: AbortSignal) {
+    yield* api.batches.shift() ?? [];
+    await new Promise<void>((r) => signal?.addEventListener("abort", () => r()));
+  },
+}));
+
+import { decideChatSSE, sendResearchMessageSSE, useChatStream, useResearchChatStream } from "@/hooks/useChatStream";
+import { useEditorStore } from "@/store/editorStore";
+
+const S = () => useEditorStore.getState();
+const user = { id: "u", role: "user" as const, content: "q", timestamp: new Date() };
+const row = (id: string, role: string, content: string) => ({ id, role, content, created_at: "2026-01-01T00:00:00Z" });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.batches = [];
+  useEditorStore.setState({
+    currentProjectId: "p", messages: [user], isAgentProcessing: true, streamingContent: "", toolSteps: [],
+    unifiedReview: null, researchChatMessages: [user], isResearchProcessing: true, researchStreaming: "",
+    activeResearchConversationId: "c", researchHistoryVersion: 0,
+  });
+});
+
+describe("writing: reconnecting", () => {
+  it("shows the answer that landed while the stream was down", async () => {
+    api.batches = [[{ type: "run_status", in_progress: false }]];
+    api.fetchChatMessages.mockResolvedValue({ messages: [row("1", "user", "q"), row("2", "assistant", "a")] });
+    renderHook(() => useChatStream(true));
+    await waitFor(() => expect(S().isAgentProcessing).toBe(false));
+    expect(S().messages.at(-1)?.content).toBe("a");
+  });
+
+  it("says so when the run ended with no answer", async () => {
+    api.batches = [[{ type: "run_status", in_progress: false }]];
+    api.fetchChatMessages.mockResolvedValue({ messages: [row("1", "user", "q")] });
+    renderHook(() => useChatStream(true));
+    await waitFor(() => expect(S().isAgentProcessing).toBe(false));
+    expect(S().messages.at(-1)?.content).toMatch(/didn't finish/);
+  });
+
+  it("resumes a live run after a refresh", async () => {
+    useEditorStore.setState({ isAgentProcessing: false });
+    api.batches = [[{ type: "run_status", in_progress: true, partial: "half", steps: [{ step: "Read", message: "m" }] }]];
+    renderHook(() => useChatStream(true));
+    await waitFor(() => expect(S().isAgentProcessing).toBe(true));
+    expect(S().streamingContent).toBe("half");
+    expect(S().toolSteps).toHaveLength(1);
+  });
+
+  it("doesn't re-save or duplicate an answer the server already stored", async () => {
+    const done = { type: "agent_response", message: "a", message_id: "2" };
+    api.batches = [[done, done]];
+    renderHook(() => useChatStream(true));
+    await waitFor(() => expect(S().isAgentProcessing).toBe(false));
+    expect(S().messages.filter((m) => m.id === "2")).toHaveLength(1);
+    expect(api.saveChatMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("writing: accept / reject", () => {
+  const card = { editId: "e", tool: "edit_file", filePath: "main.tex", diff: [], original: "", proposed: "" };
+
+  it("puts the card back when the decision never reached the server", async () => {
+    useEditorStore.setState({ unifiedReview: card as never, isAgentProcessing: false });
+    api.postChatDecision.mockRejectedValue(new TypeError("Failed to fetch"));
+    await decideChatSSE("p", "e", "accept");
+    expect(S().unifiedReview?.editId).toBe("e");
+    expect(S().isAgentProcessing).toBe(false);
+  });
+
+  it("releases the spinner when the edit was already decided", async () => {
+    api.postChatDecision.mockResolvedValue("stale");
+    api.fetchChatMessages.mockResolvedValue({ messages: [row("1", "user", "q"), row("2", "assistant", "a")] });
+    await decideChatSSE("p", "e", "accept");
+    await waitFor(() => expect(S().isAgentProcessing).toBe(false));
+  });
+});
+
+describe("research", () => {
+  it("reloads the transcript when the answer was missed", async () => {
+    api.batches = [[{ type: "run_status", runs: {}, ended: { c: "answered" } }]];
+    renderHook(() => useResearchChatStream(true));
+    await waitFor(() => expect(S().isResearchProcessing).toBe(false));
+    expect(S().researchHistoryVersion).toBe(1);
+  });
+
+  it("doesn't lock this chat because a sibling chat is running", async () => {
+    api.batches = [[{ type: "error", code: "research_in_progress", conversation_id: "c", busy_conversation_id: "other", message: "busy" }]];
+    renderHook(() => useResearchChatStream(true));
+    await waitFor(() => expect(S().isResearchProcessing).toBe(false));
+    expect(S().researchChatMessages.at(-1)?.content).toBe("busy");
+  });
+
+  it("tells the user when the question was never sent", async () => {
+    api.postResearchRun.mockRejectedValue(new TypeError("Failed to fetch"));
+    await sendResearchMessageSSE("p", "q");
+    expect(S().isResearchProcessing).toBe(false);
+    expect(S().researchChatMessages.at(-1)?.content).toMatch(/Couldn't start/);
+  });
+});

@@ -117,15 +117,18 @@ export async function postChatDecision(
   projectId: string,
   editId: string,
   decision: "accept" | "reject" | "accept_all",
-): Promise<void> {
+): Promise<"ok" | "stale"> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/decision`, {
     method: "POST",
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ edit_id: editId, decision }),
   });
   check401(res);
-  // 409 (no_pending_edit / stale_edit) is benign — the run already moved on.
-  if (!res.ok && res.status !== 409) throw new Error("Decision failed");
+  // 409 (no_pending_edit / stale_edit): the run already moved on. Not an error, but
+  // the caller must know — no resume was started, so no event will clear its spinner.
+  if (res.status === 409) return "stale";
+  if (!res.ok) throw new Error("Decision failed");
+  return "ok";
 }
 
 /** Cancel the current turn. */
@@ -199,6 +202,9 @@ export async function postReviewRun(projectId: string, reviewId: string, content
   if (!res.ok) throw new Error("Failed to start review chat");
 }
 
+/** Three missed 15s heartbeats → treat the stream as dead and reconnect. */
+const STREAM_IDLE_MS = 45_000;
+
 /** Open the long-lived SSE stream for a project's chat thread and yield each
  *  event. The run lives server-side, so the caller can simply re-open this on
  *  drop to resume (the server replays the pending interrupt on connect). Pass an
@@ -208,30 +214,48 @@ export async function* openChatStream(
   kind: "writing" | "research" | "review" = "writing",
   signal?: AbortSignal,
 ): AsyncGenerator<Record<string, unknown>> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stream?kind=${kind}`, {
-    headers: authHeaders(),
-    signal,
-  });
-  check401(res);
-  if (!res.ok || !res.body) throw new Error("Failed to open chat stream");
+  // The server heartbeats every 15s. Silence well beyond that means the connection
+  // is half-open (laptop slept, Wi-Fi changed, proxy vanished): `reader.read()`
+  // would then wait forever and the chat would spin with nobody listening. Abort
+  // it ourselves so the caller's reconnect loop takes over.
+  const ac = new AbortController();
+  const abort = () => ac.abort();
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort);
+  let idle = setTimeout(abort, STREAM_IDLE_MS);
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
+  try {
+    const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/stream?kind=${kind}`, {
+      headers: authHeaders(),
+      signal: ac.signal,
+    });
+    check401(res);
+    if (!res.ok || !res.body) throw new Error("Failed to open chat stream");
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split("\n\n");
-    buffer = parts.pop() ?? "";
-    for (const part of parts) {
-      // SSE comments (": keepalive") and non-data lines are ignored.
-      const line = part.split("\n").find((l) => l.startsWith("data: "));
-      if (line) {
-        try { yield JSON.parse(line.slice(6)); } catch { /* skip malformed */ }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      clearTimeout(idle);
+      idle = setTimeout(abort, STREAM_IDLE_MS);
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        // SSE comments (": keepalive") and non-data lines are ignored.
+        const line = part.split("\n").find((l) => l.startsWith("data: "));
+        if (line) {
+          try { yield JSON.parse(line.slice(6)); } catch { /* skip malformed */ }
+        }
       }
     }
+  } finally {
+    clearTimeout(idle);
+    signal?.removeEventListener("abort", abort);
+    ac.abort();
   }
 }
 
@@ -1461,6 +1485,7 @@ type SavedChatMessage = {
   role: string;
   content: string;
   timestamp: string;
+  mid?: string; // server-assigned id of a persisted answer (see ChatMessageData.mid)
   citations?: { n: number; id: string }[];
   toolSteps?: { label: string; message: string; color: string; isSubItem?: boolean }[];
   // Generated illustrations. `content` references them as figure:<path>, so they

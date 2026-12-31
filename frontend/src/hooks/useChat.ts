@@ -5,7 +5,7 @@ import { useEditorStore } from "@/store/editorStore";
 import { useWebSocketContext } from "@/components/WebSocketProvider";
 import { fetchChatMessages, saveChatMessage } from "@/lib/api";
 import { CHAT_SSE } from "@/lib/features";
-import { useChatStream, sendChatMessageSSE, stopChatSSE } from "@/hooks/useChatStream";
+import { useChatStream, sendChatMessageSSE, stopChatSSE, toChatMessages } from "@/hooks/useChatStream";
 import type { ChatAttachment, ChatMessageData } from "@/lib/types";
 
 export function useChat() {
@@ -35,15 +35,7 @@ export function useChat() {
 
     fetchChatMessages(currentProjectId)
       .then((data) => {
-        const msgs: ChatMessageData[] = data.messages.map((m: { id: string; role: "user" | "assistant"; content: string; created_at: string; context?: object; has_snapshot?: boolean }) => ({
-          id: m.id,
-          role: m.role,
-          content: m.content,
-          timestamp: new Date(m.created_at),
-          context: m.context || undefined,
-          hasSnapshot: m.has_snapshot ?? false,
-        }));
-        setMessages(msgs);
+        setMessages(toChatMessages(data));
       })
       .catch(console.error);
   }, [token, currentProjectId, setMessages]);

@@ -319,6 +319,9 @@ export interface ChatMessageData {
   // a subtle footer chip so model-vs-model latency is visible while benchmarking.
   durationMs?: number;
   hasSnapshot?: boolean;
+  // Research mode: id the server gave a persisted answer. Saved back with the
+  // transcript so a reconnect can tell "already have it" from "missed it".
+  mid?: string;
 }
 
 export interface AgentResponse {

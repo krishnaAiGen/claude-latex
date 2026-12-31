@@ -865,6 +865,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
           citations: m.citations,   // restore [n]→paperId map so old citations still resolve
           toolSteps: m.toolSteps,   // restore frozen timeline from stopped/paused messages
           images: m.images,         // generated illustrations (the figure: refs in content)
+          mid: m.mid,
           sources: m.sources,       // [Sn] anchors — without these the markers go inert
         })));
       }
@@ -882,6 +883,7 @@ export default function ResearchChat({ projectId, onCitationClick, onSourceClick
       role: m.role,
       content: m.content,
       timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp),
+      ...(m.mid ? { mid: m.mid } : {}),
       ...(m.citations && m.citations.length > 0 ? { citations: m.citations } : {}),
       ...(m.toolSteps && m.toolSteps.length > 0 ? { toolSteps: m.toolSteps } : {}),
       ...(m.images && m.images.length > 0 ? { images: m.images } : {}),

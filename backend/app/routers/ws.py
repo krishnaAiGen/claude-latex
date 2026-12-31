@@ -32,6 +32,7 @@ from app.services.collab_session import (
 from app.services.collaboration import get_member_role
 from app.services.deep_read import reset_turn_budget
 from app.services.diff import compute_diff
+from app.services.run_state import LiveRun, RunStalled, with_stall_limit
 from app.utils.slug import slugify
 from app.config import settings
 from langgraph.types import Command
@@ -46,6 +47,31 @@ _project_rooms: dict[str, set[WebSocket]] = defaultdict(set)
 
 # Active research agent tasks — keyed by project_id for cancellation via stop_research
 _active_research_tasks: dict[str, asyncio.Task] = {}
+# What each of those runs has emitted so far, plus how the last one ended — kept after
+# the run so a client that was disconnected at the end can find out what happened.
+_research_runs: dict[str, LiveRun] = {}
+
+
+def _awaiting_answer(rkey: str) -> bool:
+    """The run is live and its answer hasn't been delivered yet."""
+    task = _active_research_tasks.get(rkey)
+    run = _research_runs.get(rkey)
+    return bool(task and not task.done() and (run is None or run.ended is None))
+
+
+def research_run_status(project_id: str) -> dict:
+    """Snapshot for a (re)connecting research client: live runs and past endings."""
+    prefix = f"{project_id}:"
+    runs, ended = {}, {}
+    for rkey, run in _research_runs.items():
+        if not rkey.startswith(prefix):
+            continue
+        cid = rkey[len(prefix):]
+        if _awaiting_answer(rkey):
+            runs[cid] = run.snapshot()
+        else:
+            ended[cid] = run.ended or "failed"
+    return {"runs": runs, "ended": ended}
 
 # Thread ids whose in-flight turn the user abandoned via Stop. Stop hard-cancels
 # by rolling the thread back to the last completed turn (see the cancel_chat
@@ -53,6 +79,9 @@ _active_research_tasks: dict[str, asyncio.Task] = {}
 # re-surface (via get_chat_status) in the window before the next instruction
 # reconciles. It self-clears on that next instruction.
 _cancelled_proposals: set[str] = set()
+
+# asyncio holds only weak references to tasks; a fire-and-forget one needs an owner.
+_background_tasks: set[asyncio.Task] = set()
 
 
 class _MutedWS:
@@ -119,7 +148,9 @@ async def _stream_graph_events(ws: WebSocket, graph, stream_input, config) -> di
     """Stream one astream_events pass to the client. Returns the captured
     final_state (None/partial when the run suspends on an interrupt)."""
     final_state = None
-    async for event in graph.astream_events(stream_input, config, version="v2"):
+    async for event in with_stall_limit(
+        graph.astream_events(stream_input, config, version="v2"), settings.run_stall_timeout_s
+    ):
         kind = event.get("event")
         if kind == "on_chat_model_stream":
             if not _is_user_facing(event.get("metadata", {})):
@@ -257,7 +288,7 @@ async def _send_edit_review(ws: WebSocket, payload: dict) -> None:
         pass
 
 
-async def _finalize_unified(ws: WebSocket, graph, project_id: str, user_id: str, config, final_state: dict | None) -> None:
+async def _finalize_unified(ws: WebSocket, graph, project_id: str, user_id: str, config, final_state: dict | None, message_id: str | None = None) -> None:
     """Terminal handling for a COMPLETED unified run: the edits were already
     applied live by the tools on Accept, so just send the summary, mark done,
     and kick off background memory summarization."""
@@ -266,6 +297,8 @@ async def _finalize_unified(ws: WebSocket, graph, project_id: str, user_id: str,
         await ws.send_text(json.dumps({
             "type": "agent_response",
             "message": final_state.get("response_message", ""),
+            # Set when the server already saved this answer; the client then must not.
+            "message_id": message_id,
             "latex_content": None,
             "diff": None,
             "pdf_url": None,
@@ -2034,11 +2067,12 @@ class _ConvTaggedWS:
     real WebSocket anywhere the agent uses one.
     """
 
-    __slots__ = ("_ws", "_cid")
+    __slots__ = ("_ws", "_cid", "_run")
 
-    def __init__(self, ws, conversation_id: str):
+    def __init__(self, ws, conversation_id: str, run: LiveRun | None = None):
         self._ws = ws
         self._cid = conversation_id
+        self._run = run
 
     async def send_text(self, data: str) -> None:
         try:
@@ -2046,6 +2080,8 @@ class _ConvTaggedWS:
             if isinstance(payload, dict):
                 payload.setdefault("conversation_id", self._cid)
                 data = json.dumps(payload)
+                if self._run is not None:
+                    self._run.record(payload)
         except Exception:
             # Not JSON (shouldn't happen on this path) — forward untouched rather
             # than dropping a frame.
@@ -2124,6 +2160,17 @@ async def _spawn_research_task(
 
     rkey = _run_key(project_id, conversation_id)
 
+    # A run that has already delivered its answer is only tidying up (pruning uncited
+    # papers). The user sees an unlocked composer, so a quick follow-up is legitimate:
+    # wait the moment out rather than reject it. Rejecting it was worse than rude —
+    # the client locked itself waiting for a run that had nothing left to send.
+    tidying = {
+        t for k, t in _active_research_tasks.items()
+        if k.startswith(f"{project_id}:") and t and not t.done() and not _awaiting_answer(k)
+    }
+    if tidying:
+        await asyncio.wait(tidying, timeout=30)
+
     # Reject if a run is already in flight for THIS chat. Without this, two rapid
     # messages spawn parallel agent runs that race on research_papers inserts
     # (deadlock). `task.done()` covers crashed/cancelled prior tasks, so it self-heals.
@@ -2133,6 +2180,7 @@ async def _spawn_research_task(
             "type": "error",
             "code": "research_in_progress",
             "conversation_id": conversation_id or None,
+            "busy_conversation_id": conversation_id or None,
             "message": "This chat already has a research run in progress. Stop it first to start a new one.",
         }))
         return
@@ -2155,6 +2203,7 @@ async def _spawn_research_task(
             "type": "error",
             "code": "research_in_progress",
             "conversation_id": conversation_id or None,
+            "busy_conversation_id": live[0].split(":", 1)[1],
             "message": (
                 f'"{busy_title}" is still running. Stop it first to start another chat.'
                 if busy_title else
@@ -2196,7 +2245,8 @@ async def _spawn_research_task(
     # research_paused / research_stopped / error, because the agent's _send_status
     # reads the socket back out of ws_ctx. Without it, a background chat's tokens
     # would stream into whichever chat the user is currently looking at.
-    tagged_ws = _ConvTaggedWS(ws, conversation_id) if conversation_id else ws
+    run = _research_runs[rkey] = LiveRun()
+    tagged_ws = _ConvTaggedWS(ws, conversation_id, run) if conversation_id else ws
     ws_ctx.set(tagged_ws)
     ws = tagged_ws
 
@@ -2207,16 +2257,22 @@ async def _spawn_research_task(
     # owns sending the final response over the same socket.
     async def _run_and_respond():
         from app.agent.nodes.research_agent import clear_cancel_flag, prune_uncited_papers
+        from app.services.research_transcript import record_answer
         try:
             result = await runner()
             # A paused run already delivered its card via a `research_paused` event;
             # echoing response_message here too is what showed the pause card TWICE.
             if result.get("paused"):
                 print("[research-chat] paused — card already sent, skipping echo")
+                await record_answer(project_id, conversation_id, title_seed, result)
                 return
+            # Saved BEFORE it is announced: a client that misses the event is told
+            # "answered" on reconnect and goes straight to the transcript.
+            mid = await record_answer(project_id, conversation_id, title_seed, result)
             await ws.send_text(json.dumps({
                 "type": "research_chat_response",
                 "message": result.get("response_message", ""),
+                "message_id": mid,
                 # number→paper_id map so the client resolves [n] citations to the
                 # exact paper instead of fuzzy-matching author+year.
                 "citations": result.get("citations", []),
@@ -2257,11 +2313,15 @@ async def _spawn_research_task(
                 # Name the chat from its first exchange. After the answer, so it adds no
                 # latency, and inside the existing reservation so there's no second
                 # quota check. Never fatal — an unnamed chat is cosmetic.
+                # Its own task: it is an LLM call, and awaiting it here kept the chat's
+                # run slot occupied for seconds after the user already had the answer.
                 if conversation_id and title_seed:
-                    await _maybe_title_conversation(
+                    title_task = asyncio.create_task(_maybe_title_conversation(
                         ws, user_id, project_id, conversation_id, title_seed,
                         result.get("response_message", ""),
-                    )
+                    ))
+                    _background_tasks.add(title_task)
+                    title_task.add_done_callback(_background_tasks.discard)
         except asyncio.CancelledError:
             try:
                 await ws.send_text(json.dumps({"type": "research_stopped", "message": "Research stopped."}))
@@ -2276,7 +2336,10 @@ async def _spawn_research_task(
             except Exception:
                 pass
         finally:
-            _active_research_tasks.pop(rkey, None)
+            if run.ended is None:
+                run.ended = "failed"
+            if _active_research_tasks.get(rkey) is asyncio.current_task():
+                _active_research_tasks.pop(rkey, None)
             clear_cancel_flag(rkey)
             # Release the reservation. Real usage rows (including partial bills
             # from the agent's own CancelledError handler) are already written

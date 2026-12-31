@@ -86,7 +86,7 @@ class TestSSEPassesAutoAccept:
     def test_both_spawn_sites_pass_it(self):
         """Both the initial run and the resume spawn a segment; a flag threaded
         through only one of them breaks on the second edit of a turn."""
-        for fn in (chat_stream.chat_run, chat_stream.chat_decision):
+        for fn in (chat_stream._launch_run, chat_stream.chat_decision):
             src = _source(fn)
             assert "_run_segment(" in src
             assert "auto_accept=" in src, f"{fn.__name__} spawns a segment without auto_accept"
@@ -95,7 +95,7 @@ class TestSSEPassesAutoAccept:
         """Both transports derive it from edit_mode, an explicit override, and
         plan mode. Divergence here means the same toggle does different things
         depending on a rollout flag the user cannot see."""
-        sse = " ".join(_source(chat_stream.chat_run).split())
+        sse = " ".join(_source(chat_stream._launch_run).split())
         assert '_auto_apply = ( bool(body.auto_accept) or (body.edit_mode or "manual") == "autonomous" ) and not bool(body.plan_mode)' in sse
 
     def test_the_request_model_carries_every_flag(self):

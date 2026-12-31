@@ -28,7 +28,7 @@ import traceback
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -37,13 +37,12 @@ import app.agent.graph as agent_module
 from app.config import settings
 from app.db import AsyncSessionLocal
 from app.middleware.auth import get_current_user
-from app.models.user import Project, User
+from app.models.user import ChatMessage, Project, User
 from app.routers.ws import (
-    _MutedWS,
     _REVIEW_FIELDS,
     _active_research_tasks,
+    research_run_status,
     _cancelled_proposals,
-    _drain_reject,
     _drive_run,
     _finalize_unified,
     _handle_answer_from_collection,
@@ -61,6 +60,7 @@ from app.services.deep_read import reset_turn_budget
 from app.services.collaboration import get_member_role
 from app.services.document_store import aread_primary_document
 from app.services.entitlements import capabilities
+from app.services.run_state import LiveRun, RunStalled
 from app.services.usage_tracker import (
     check_quota,
     usage_billed_user_id_ctx,
@@ -76,6 +76,33 @@ router = APIRouter()
 _subscribers: dict[str, set[asyncio.Queue]] = {}
 # One active run-segment task per thread (initial run or a resume).
 _run_tasks: dict[str, asyncio.Task] = {}
+# What the current segment has emitted, for clients that connect mid-run.
+_live_runs: dict[str, LiveRun] = {}
+
+
+def _is_running(thread_id: str) -> bool:
+    """A segment is live AND hasn't delivered its ending yet. The task outlives its
+    terminal event by a few awaits; a client connecting in that gap missed the ending
+    and must be told the run is over, not to keep waiting for it."""
+    task = _run_tasks.get(thread_id)
+    live = _live_runs.get(thread_id)
+    return bool(task and not task.done() and (live is None or live.ended is None))
+
+
+async def _cancel_segment(thread_id: str) -> None:
+    """Cancel the thread's segment and wait for it to let go. Without the wait the old
+    segment is still writing checkpoints while the next one (or a rollback) starts on
+    the same thread."""
+    task = _run_tasks.get(thread_id)
+    if task is None or task.done():
+        return
+    task.cancel()
+    await asyncio.wait({task}, timeout=10)
+
+
+def _start_segment(thread_id: str, coro) -> None:
+    _live_runs[thread_id] = LiveRun()
+    _run_tasks[thread_id] = asyncio.create_task(coro)
 
 
 def _subscribe(thread_id: str) -> asyncio.Queue:
@@ -113,10 +140,54 @@ class _PublisherWS:
             event = json.loads(text)
         except Exception:
             return
+        live = _live_runs.get(self.thread_id)
+        if live is not None:
+            live.record(event)
         _publish(self.thread_id, event)
 
     async def send_bytes(self, _data: bytes) -> None:  # pragma: no cover - chat never sends binary
         return None
+
+
+async def _save_answer(user_id: str, project_id: str, content: str) -> str | None:
+    """Persist the assistant's message server-side; returns its id.
+
+    The browser used to do this on receiving `agent_response`, so closing the tab or
+    losing the connection mid-run threw away an answer the user had paid for. None on
+    failure: the client then saves it itself, exactly as before.
+    """
+    if not content:
+        return None
+    try:
+        async with AsyncSessionLocal() as db:
+            msg = ChatMessage(user_id=user_id, project_id=project_id, role="assistant", content=content)
+            db.add(msg)
+            await db.commit()
+            return str(msg.id)
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
+async def _abandon_proposal(graph, config: dict, project_id: str, payload: dict) -> None:
+    """Close a turn whose edit card the user walked away from.
+
+    This used to resume the graph with a reject and let the MODEL wind the turn down —
+    up to four full LLM passes, inside the POST, before the new message even started.
+    Writing the outcome in as the editor node's own output ends the turn just as
+    cleanly, keeps it in the conversation, and costs one checkpoint write.
+    """
+    from app.agent.tools import approval
+
+    path = payload.get("file_path") or "the document"
+    note = (
+        f"(The proposed edit to {path} was not applied — the user moved on without "
+        "accepting it.)"
+    )
+    await graph.aupdate_state(
+        config, {"messages": [AIMessage(content=note)], "response_message": note}, as_node="editor_agent",
+    )
+    approval.clear_resolved(project_id)
 
 
 # ── Run-segment driver (reuses the WS driver through the shim) ────────────────
@@ -158,19 +229,34 @@ async def _run_segment(
             # concurrency reservation during the (possibly long) human review.
             # The resume is cheap and billed separately. Mirrors ws.py.
             await _send_edit_review(shim, suspended)
-            if reservation_id:
-                await void_reservation(reservation_id)
         else:
-            await _finalize_unified(shim, graph, project_id, user_id, config, final_state)
-            if reservation_id:
-                await void_reservation(reservation_id)
+            message_id = await _save_answer(
+                user_id, project_id, (final_state or {}).get("response_message") or ""
+            )
+            await _finalize_unified(
+                shim, graph, project_id, user_id, config, final_state, message_id=message_id
+            )
+    except RunStalled as e:
+        print(f"[RUN] stalled project={project_id}: {e}")
+        await shim.send_text(json.dumps({
+            "type": "error", "code": "run_stalled",
+            "message": "The AI stopped responding, so I ended this request. Any edits already "
+                       "applied are in your document. Please try again.",
+        }))
     except Exception:
         traceback.print_exc()
-        _publish(thread_id, {"type": "error", "message": "Something went wrong. Please try again later."})
-        if reservation_id:
-            await void_reservation(reservation_id)
+        await shim.send_text(json.dumps(
+            {"type": "error", "message": "Something went wrong. Please try again later."}
+        ))
     finally:
-        _run_tasks.pop(thread_id, None)
+        # Only drop OUR registration. A segment cancelled by a newer message finishes
+        # after the newer one registered; popping blindly left that run un-stoppable.
+        if _run_tasks.get(thread_id) is asyncio.current_task():
+            _run_tasks.pop(thread_id, None)
+        # In `finally`, not per-branch: cancellation (Stop, or a newer message) is a
+        # BaseException, so it skipped every void and the sweeper then turned the
+        # hold into a real 50-credit charge for a run the user had stopped.
+        await void_reservation(reservation_id)
 
 
 # ── Request bodies ────────────────────────────────────────────────────────────
@@ -279,19 +365,40 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
             code, msg = "out_of_credits", "You've used all your credits. Top up or enter a new coupon code to continue."
         return JSONResponse({"type": "error", "code": code, "reason": reason, "message": msg}, status_code=402)
 
+    try:
+        return await _launch_run(
+            project_id, body, user_id, user_name, owner_id, caller_plan, content, context,
+            model, collection_refs, tool_shortcut, reservation_id, billed_uid,
+        )
+    except BaseException:
+        # Nothing took ownership of the hold, so nothing else would ever release it.
+        await void_reservation(reservation_id)
+        raise
+
+
+async def _launch_run(
+    project_id: str, body: ChatRunBody, user_id: str, user_name: str, owner_id: str,
+    caller_plan: str, content: str, context: dict, model: str, collection_refs,
+    tool_shortcut: str | None, reservation_id: str | None, billed_uid: str,
+) -> dict:
+    """Everything between "the credits are held" and "the segment owns them"."""
     thread_id = f"{user_id}_{project_id}"
     config = {"configurable": {"thread_id": thread_id}}
 
+    # Stop any in-flight segment BEFORE touching the thread's checkpoint.
+    await _cancel_segment(thread_id)
+
     # A new instruction abandons any pending proposal still parked in the
-    # checkpoint (drain-reject, silent) so the run starts clean. Mirrors ws.py.
+    # checkpoint so the run starts clean.
     _cancelled_proposals.discard(thread_id)
     graph = agent_module.agent_graph
     try:
         stale = await graph.aget_state(config) if graph is not None else None
         stale_interrupts = getattr(stale, "interrupts", None) if stale else None
         if stale_interrupts:
-            drain_edit_id = (getattr(stale_interrupts[0], "value", None) or {}).get("edit_id")
-            await _drain_reject(_MutedWS(), graph, config, drain_edit_id)
+            await _abandon_proposal(
+                graph, config, project_id, getattr(stale_interrupts[0], "value", None) or {}
+            )
     except Exception:
         traceback.print_exc()
 
@@ -359,11 +466,6 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         "created_files": None,
     }
 
-    # Cancel any previous in-flight segment for this thread before starting fresh.
-    prev = _run_tasks.get(thread_id)
-    if prev is not None and not prev.done():
-        prev.cancel()
-
     # Autonomous mode is no-human-in-the-loop: it IMPLIES auto-apply. Computed
     # identically to ws.py — the two transports must agree on this or the same
     # toggle means different things depending on a flag the user cannot see.
@@ -372,13 +474,15 @@ async def chat_run(project_id: str, body: ChatRunBody, user: dict = Depends(get_
         bool(body.auto_accept) or (body.edit_mode or "manual") == "autonomous"
     ) and not bool(body.plan_mode)
 
-    task = asyncio.create_task(
+    # A second send may have started while we were awaiting the document above.
+    await _cancel_segment(thread_id)
+    _start_segment(
+        thread_id,
         _run_segment(
             thread_id, project_id, user_id, billed_uid, reservation_id,
             initial_state, config, auto_accept=_auto_apply,
-        )
+        ),
     )
-    _run_tasks[thread_id] = task
     return {"thread_id": thread_id}
 
 
@@ -419,15 +523,27 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
     if auto_accept:
         decision = "accept"
 
+    # The turn's usage is billed when it completes, which after an Accept is THIS
+    # segment — so it needs the same payer as the first one (the project owner).
+    async with AsyncSessionLocal() as db:
+        owner_id = await db.scalar(select(Project.user_id).where(Project.id == project_id))
+    billed_uid = str(owner_id) if owner_id else None
+
+    # No await between this check and the start: a double click (or a second tab)
+    # otherwise resumes the same interrupt twice and applies the edit twice.
+    if _is_running(thread_id):
+        return JSONResponse({"type": "error", "code": "no_pending_edit",
+                             "message": "That edit was already decided."}, status_code=409)
+
     resume = Command(resume={"decision": decision, "edit_id": body.edit_id})
     # Resume billed separately; no new reservation for the (cheap) apply — mirrors ws.py.
-    task = asyncio.create_task(
+    _start_segment(
+        thread_id,
         _run_segment(
-            thread_id, project_id, user_id, None, None, resume, config,
+            thread_id, project_id, user_id, billed_uid, None, resume, config,
             auto_accept=auto_accept,
-        )
+        ),
     )
-    _run_tasks[thread_id] = task
     return {"ok": True, "decision": decision, "edit_id": body.edit_id}
 
 
@@ -442,9 +558,7 @@ async def chat_stop(project_id: str, user: dict = Depends(get_current_user)):
     thread_id = f"{user_id}_{project_id}"
     config = {"configurable": {"thread_id": thread_id}}
 
-    task = _run_tasks.pop(thread_id, None)
-    if task is not None and not task.done():
-        task.cancel()
+    await _cancel_segment(thread_id)
 
     _cancelled_proposals.add(thread_id)
     graph = agent_module.agent_graph
@@ -485,12 +599,20 @@ async def chat_stream(
 
     async def gen():
         q = _subscribe(channel)
+        # Snapshot in the same tick as the subscribe: nothing can be published in
+        # between, so partial + queue is exactly the run, with no gap and no repeat.
+        running = kind == "writing" and _is_running(thread_id)
+        partial = _live_runs[thread_id].snapshot() if running and thread_id in _live_runs else {}
+        research_status = research_run_status(project_id) if kind == "research" else {}
         try:
             # Per-kind reconnect replay so a (re)connecting client recovers in-flight
             # state instead of a blank screen.
             if kind == "writing":
+                awaiting_review = False
                 graph = agent_module.agent_graph
-                if graph is not None:
+                # Mid-resume the checkpoint still shows the interrupt being resumed;
+                # replaying it then would re-ask about an edit already accepted.
+                if graph is not None and not running:
                     try:
                         snap = await graph.aget_state(config)
                         interrupts = getattr(snap, "interrupts", None) if snap else None
@@ -499,20 +621,26 @@ async def chat_stream(
                             review = {"type": "edit_review"}
                             for k in _REVIEW_FIELDS:
                                 review[k] = payload.get(k)
+                            awaiting_review = True
                             yield f"data: {json.dumps(review)}\n\n"
                     except Exception:
                         traceback.print_exc()
+                # A run that started during that await has its events in `q` already.
+                status = {
+                    "type": "run_status",
+                    "in_progress": running or _is_running(thread_id),
+                    "awaiting_review": awaiting_review,
+                    **partial,
+                }
+                yield f"data: {json.dumps(status)}\n\n"
             elif kind == "research":
                 # Re-surface still-running research tasks (ghost-run recovery). Keyed
                 # per chat now, so report the ids — the client badges those tabs and
                 # leaves the others' composers usable.
-                running = [
-                    k.split(":", 1)[1] if ":" in k else ""
-                    for k, t in _active_research_tasks.items()
-                    if (k == project_id or k.startswith(f"{project_id}:")) and t and not t.done()
-                ]
-                if running:
-                    yield f"data: {json.dumps({'type': 'research_status', 'in_progress': True, 'running_conversation_ids': [c for c in running if c]})}\n\n"
+                running_ids = list(research_status["runs"])
+                if running_ids:
+                    yield f"data: {json.dumps({'type': 'research_status', 'in_progress': True, 'running_conversation_ids': running_ids})}\n\n"
+                yield f"data: {json.dumps({'type': 'run_status', **research_status})}\n\n"
 
             # Tell the client the stream is live (lets it safely POST a run).
             yield f"data: {json.dumps({'type': 'stream_ready'})}\n\n"
