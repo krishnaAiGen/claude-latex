@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     # Where sandboxes send model traffic. NEVER the raw OpenRouter URL: that
     # would put the real key inside untrusted containers.
     llm_gateway_url: str = ""
+    # Restart a running, idle sandbox once its gateway token is this old. Must
+    # stay below the backend's SANDBOX_GATEWAY_TOKEN_TTL_SECONDS (6h): the gap
+    # is the longest a single agent run can last.
+    gateway_token_max_age_seconds: int = 14400
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 

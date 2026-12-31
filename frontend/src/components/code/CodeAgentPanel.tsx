@@ -10,30 +10,36 @@
  * Approval cards are the load-bearing part: a mutating tool call blocks inside
  * the sandbox until one is answered, so an unanswered card is a stalled agent.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  AtSign, Check, ChevronDown, ChevronRight, CircleAlert, Loader2, Square,
+  AtSign, Check, ChevronDown, ChevronRight, CircleAlert, CircleHelp, Loader2, Square,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import type { AgentTodo, CodeFile, PermissionRequest } from "@/lib/codeApi";
+import type { AgentQuestion, AgentTodo, CodeFile, PermissionRequest } from "@/lib/codeApi";
 import type { ChatItem } from "@/lib/hooks/useCodeAgent";
 
 interface Props {
   items: ChatItem[];
-  pending: PermissionRequest[];
+  permissions: PermissionRequest[];
+  questions: AgentQuestion[];
   running: boolean;
-  streamError?: string;
+  /** What the agent is held up by, if not its own work. */
+  waiting?: string;
+  connectionError?: string;
   todos: AgentTodo[];
   modelLabel: string;
   files: CodeFile[];
   ready: boolean;
   autonomous: boolean;
   onAutonomousChange: (value: boolean) => void;
-  onSend: (text: string) => void;
+  /** Resolves to false if the message was not accepted. */
+  onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onAnswer: (requestId: string, reply: "once" | "always" | "reject") => void;
+  onAnswerQuestion: (requestId: string, answers: string[][] | null) => void;
+  /** Open a file the agent touched, showing what changed. */
   onOpenFile: (path: string) => void;
 }
 
@@ -42,7 +48,9 @@ type ToolItem = Extract<ChatItem, { kind: "tool" }>;
 const ACTION_VERB: Record<string, string> = {
   edit: "wants to edit",
   bash: "wants to run",
-  webfetch: "wants to fetch",
+  webfetch: "wants to read this page",
+  websearch: "wants to search the web for",
+  external_directory: "wants to use files outside the project",
 };
 
 const EDIT_TOOLS = new Set(["edit", "write", "patch", "apply_patch", "applypatch", "apply-patch"]);
@@ -185,14 +193,14 @@ const MARKDOWN = {
   ),
   code: (props: React.ComponentProps<"code">) => (
     <code
-      className="c-mono rounded px-1 py-[1px] text-[11px]"
+      className="c-mono rounded px-1 py-[1px] text-[12px]"
       style={{ background: "var(--c-elev-2)", color: "var(--c-orange)" }}
       {...props}
     />
   ),
   pre: (props: React.ComponentProps<"pre">) => (
     <pre
-      className="c-mono mb-2 max-h-56 overflow-auto rounded p-2 text-[11px]"
+      className="c-mono mb-2 max-h-56 overflow-auto rounded p-2 text-[12px]"
       style={{ background: "var(--c-bg)", border: "1px solid var(--c-line-2)" }}
       {...props}
     />
@@ -204,7 +212,7 @@ const MARKDOWN = {
   // wall of pipe characters.
   table: (props: React.ComponentProps<"table">) => (
     <div className="mb-2 overflow-x-auto rounded border" style={{ borderColor: "var(--c-line-2)" }}>
-      <table className="w-full border-collapse text-[11.5px]" {...props} />
+      <table className="w-full border-collapse text-[12.5px]" {...props} />
     </div>
   ),
   th: (props: React.ComponentProps<"th">) => (
@@ -235,26 +243,36 @@ function thoughtLabel(ms?: number): string | null {
   return `Thought for ${secs}s`;
 }
 
+const STARTERS = [
+  "Create a Python script that plots a sine wave and saves it as a PNG",
+  "Build a small web page with a to-do list",
+  "Look through this project and explain what it does",
+];
+
 const MODES = [
-  { id: false, name: "Manual", note: "asks before every tool call" },
-  { id: true, name: "Auto", note: "acts on its own · edits + safe commands" },
+  { id: false, name: "Manual", note: "Asks you before each change or command" },
+  { id: true, name: "Auto", note: "Edits files and runs commands on its own" },
 ] as const;
 
 export default function CodeAgentPanel({
-  items, pending, running, streamError, todos, modelLabel, files, ready,
-  autonomous, onAutonomousChange, onSend, onStop, onAnswer, onOpenFile,
+  items, permissions, questions, running, waiting, connectionError, todos, modelLabel,
+  files, ready, autonomous, onAutonomousChange, onSend, onStop, onAnswer,
+  onAnswerQuestion, onOpenFile,
 }: Props) {
   const [draft, setDraft] = useState("");
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
   const [modeOpen, setModeOpen] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  /** Following the conversation, until the user scrolls up to read. */
+  const followRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const modeRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [items.length, pending.length, running]);
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    if (box && followRef.current) box.scrollTop = box.scrollHeight;
+  }, [items, permissions, questions, todos, running]);
 
   useEffect(() => {
     if (!modeOpen) return;
@@ -284,9 +302,11 @@ export default function CodeAgentPanel({
 
   const send = () => {
     const text = draft.trim();
-    if (!text || running || !ready) return;
+    if (!text || !ready) return;
     setDraft("");
-    onSend(text);
+    followRef.current = true;
+    // Give the text back if it didn't go, unless they have started another.
+    void onSend(text).then((sent) => { if (!sent) setDraft((d) => d || text); });
   };
 
   const insertFile = (path: string) => {
@@ -312,22 +332,40 @@ export default function CodeAgentPanel({
           className={`h-1.5 w-1.5 rounded-full ${running ? "c-pulse" : ""}`}
           style={{ background: running ? "var(--c-acc)" : "var(--c-faint)" }}
         />
-        <span className="text-[12.5px] font-semibold">Agent</span>
-        <span
-          className="c-mono rounded border px-1.5 py-[3px] text-[10px]"
-          style={{ borderColor: "var(--c-line-2)", color: "var(--c-faint)" }}
-        >
+        <span className="text-[13.5px] font-semibold">Agent</span>
+        <span className="ml-auto truncate text-[12.5px]" style={{ color: "var(--c-faint)" }}>
           {modelLabel}
         </span>
       </div>
 
       {/* transcript */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
-        {items.length === 0 && (
-          <p className="mt-8 px-2 text-center text-[12px]" style={{ color: "var(--c-faint)" }}>
-            Ask the agent to build or change something. It works inside this
-            project&apos;s sandbox.
-          </p>
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const box = e.currentTarget;
+          followRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+        }}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-3.5"
+      >
+        {items.length === 0 && !running && (
+          <div className="px-1 pt-6">
+            <p className="text-[14px] font-semibold">What should we build?</p>
+            <p className="mt-1 text-[13px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
+              The agent can write files, run commands and fix errors in this project.
+            </p>
+            <div className="mt-4 space-y-2">
+              {STARTERS.map((text) => (
+                <button
+                  key={text}
+                  onClick={() => { setDraft(text); inputRef.current?.focus(); }}
+                  className="c-hover block w-full rounded-lg border px-3 py-2.5 text-left text-[13px]"
+                  style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          </div>
         )}
 
         {items.map((item) => {
@@ -335,12 +373,17 @@ export default function CodeAgentPanel({
             return (
               <div
                 key={item.id}
-                className="ml-auto max-w-[92%] rounded-[10px] rounded-br-[4px] border px-3 py-2.5"
+                className="ml-auto w-fit max-w-[92%] rounded-[10px] rounded-br-[4px] border px-3 py-2.5"
                 style={{ background: "var(--c-elev-2)", borderColor: "var(--c-line-2)" }}
               >
-                <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed [text-wrap:pretty]">
+                <p className="whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere] [text-wrap:pretty]">
                   {item.text}
                 </p>
+                {item.state === "queued" && (
+                  <p className="mt-1 text-[12px]" style={{ color: "var(--c-faint)" }}>
+                    Queued until the agent finishes
+                  </p>
+                )}
               </div>
             );
           }
@@ -354,7 +397,7 @@ export default function CodeAgentPanel({
                   className="mt-[6px] h-[7px] w-[7px] flex-none rounded-full"
                   style={{ background: "var(--c-faint)" }}
                 />
-                <p className="text-[12px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
+                <p className="text-[13px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
                   {label && (
                     <span style={{ color: "var(--c-faint)" }}>{label} — </span>
                   )}
@@ -365,18 +408,18 @@ export default function CodeAgentPanel({
           }
 
           if (item.kind === "assistant") {
-            // The agent writes markdown; rendering it raw leaves ** and
-            // backticks littered through the transcript.
-            return (
-              <div key={item.id} className="px-1 text-[12.5px] leading-relaxed">
-                <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN}>
-                  {item.text}
-                </ReactMarkdown>
-              </div>
-            );
+            return item.text.trim() ? <AssistantText key={item.id} text={item.text} /> : null;
           }
 
           if (item.kind === "tool") return <ToolCard key={item.id} item={item} onOpenFile={onOpenFile} />;
+
+          if (item.kind === "note") {
+            return (
+              <p key={item.id} className="px-1 text-[13px]" style={{ color: "var(--c-faint)" }}>
+                {item.text}
+              </p>
+            );
+          }
 
           return (
             <div
@@ -385,7 +428,7 @@ export default function CodeAgentPanel({
               style={{ background: "var(--c-del)" }}
             >
               <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" style={{ color: "var(--c-red)" }} />
-              <p className="text-[12px] leading-relaxed" style={{ color: "var(--c-ink)" }}>
+              <p className="text-[13px] leading-relaxed" style={{ color: "var(--c-ink)" }}>
                 {item.message}
               </p>
             </div>
@@ -399,12 +442,12 @@ export default function CodeAgentPanel({
           >
             <div className="mb-2 flex items-baseline gap-2">
               <span
-                className="c-mono text-[9.5px] font-semibold tracking-[0.08em]"
+                className="c-mono text-[10.5px] font-semibold tracking-[0.08em]"
                 style={{ color: "var(--c-acc)" }}
               >
                 PLAN
               </span>
-              <span className="c-mono text-[10.5px]" style={{ color: "var(--c-dim)" }}>
+              <span className="c-mono text-[11.5px]" style={{ color: "var(--c-dim)" }}>
                 {planDone} of {todos.length} done
               </span>
             </div>
@@ -427,7 +470,7 @@ export default function CodeAgentPanel({
                       )}
                     </span>
                     <span
-                      className="text-[12px] leading-snug"
+                      className="text-[13px] leading-snug"
                       style={{
                         color: done ? "var(--c-dim)" : active ? "var(--c-ink)" : "var(--c-faint)",
                         textDecoration: done ? "line-through" : "none",
@@ -442,45 +485,39 @@ export default function CodeAgentPanel({
           </div>
         )}
 
-        {running && (
-          <div className="flex items-center gap-2.5 px-1">
+        {running && !permissions.length && !questions.length && (
+          <div role="status" className="flex items-center gap-2.5 px-1">
             <Loader2 className="h-3.5 w-3.5 flex-none animate-spin" style={{ color: "var(--c-acc)" }} />
-            <span className="min-w-0 flex-1 truncate text-[12.5px]" style={{ color: "var(--c-dim)" }}>
+            <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--c-dim)" }}>
               {runningTool ? (
                 <>
                   Running{" "}
-                  <span className="c-mono text-[11.5px]" style={{ color: "var(--c-ink)" }}>
+                  <span className="c-mono text-[12.5px]" style={{ color: "var(--c-ink)" }}>
                     {summarise(runningTool.name, argsOf(runningTool)) || runningTool.name}
                   </span>
                   …
                 </>
               ) : (
-                "Thinking…"
+                waiting ?? "Thinking…"
               )}
             </span>
           </div>
         )}
 
-        {pending.map((request) => (
+        {permissions.map((request) => (
           <div
             key={request.id}
             className="rounded-[9px] border px-3 py-3"
             style={{ borderColor: "var(--c-amber)", background: "var(--c-elev)" }}
           >
-            <p
-              className="c-mono mb-2 text-[10px] font-semibold tracking-[0.08em]"
-              style={{ color: "var(--c-amber)" }}
-            >
-              PERMISSION
-            </p>
-            <p className="text-[12.5px] [text-wrap:pretty]" style={{ color: "var(--c-ink)" }}>
-              The agent {ACTION_VERB[request.action] ?? `wants to ${request.action}`}:
+            <p className="text-[13px] font-medium [text-wrap:pretty]" style={{ color: "var(--c-ink)" }}>
+              The agent {ACTION_VERB[request.action] ?? `wants to use ${request.action}`}:
             </p>
             <ul className="mt-1.5 space-y-0.5">
               {request.resources.map((resource) => (
                 <li
                   key={resource}
-                  className="c-mono truncate text-[11.5px]"
+                  className="c-mono max-h-32 overflow-y-auto whitespace-pre-wrap text-[12.5px] [overflow-wrap:anywhere]"
                   style={{ color: "var(--c-dim)" }}
                 >
                   {resource}
@@ -490,21 +527,21 @@ export default function CodeAgentPanel({
             <div className="mt-3 flex flex-wrap gap-1.5">
               <button
                 onClick={() => onAnswer(request.id, "once")}
-                className="rounded-[5px] px-2.5 py-1.5 text-[11px] font-semibold"
-                style={{ background: "var(--c-acc)", color: "var(--c-bg)" }}
+                className="rounded-[5px] px-2.5 py-1.5 text-[12px] font-semibold"
+                style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
               >
                 Allow once
               </button>
               <button
                 onClick={() => onAnswer(request.id, "always")}
-                className="rounded-[5px] border px-2.5 py-1.5 text-[11px] font-medium"
+                className="rounded-[5px] border px-2.5 py-1.5 text-[12px] font-medium"
                 style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
               >
-                Always for this repo
+                Always allow this
               </button>
               <button
                 onClick={() => onAnswer(request.id, "reject")}
-                className="rounded-[5px] border px-2.5 py-1.5 text-[11px] font-medium"
+                className="rounded-[5px] border px-2.5 py-1.5 text-[12px] font-medium"
                 style={{ borderColor: "var(--c-line-2)", color: "var(--c-red)" }}
               >
                 Deny
@@ -513,18 +550,26 @@ export default function CodeAgentPanel({
           </div>
         ))}
 
-        {streamError && (
-          <p className="px-1 text-[11.5px]" style={{ color: "var(--c-red)" }}>{streamError}</p>
-        )}
-        <div ref={bottomRef} />
+        {questions.map((request) => (
+          <QuestionCard key={request.id} request={request} onAnswer={onAnswerQuestion} />
+        ))}
       </div>
+
+      {connectionError && (
+        <p
+          role="status"
+          className="flex flex-none items-center gap-2 px-4 py-1.5 text-[12.5px]"
+          style={{ color: "var(--c-amber)" }}
+        >
+          <Loader2 className="h-3 w-3 animate-spin" /> {connectionError}
+        </p>
+      )}
 
       {/* composer */}
       <div className="flex-none px-3 pb-3 pt-2">
         <div
-          className="relative rounded-[10px] border"
+          className="c-composer relative rounded-[10px] border"
           style={{
-            borderColor: running ? "var(--c-acc)" : "var(--c-line-2)",
             background: "var(--c-elev)",
           }}
         >
@@ -540,12 +585,12 @@ export default function CodeAgentPanel({
                   onChange={(e) => setFileQuery(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Escape") setFilePickerOpen(false); }}
                   placeholder="Find a file…"
-                  className="c-mono w-full rounded border bg-transparent px-2 py-1 text-[11.5px] outline-none"
+                  className="c-mono w-full rounded border bg-transparent px-2 py-1 text-[12.5px] outline-none"
                   style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
                 />
               </div>
               {matchingFiles.length === 0 && (
-                <p className="px-3 py-2 text-[11.5px]" style={{ color: "var(--c-faint)" }}>
+                <p className="px-3 py-2 text-[12.5px]" style={{ color: "var(--c-faint)" }}>
                   No files match.
                 </p>
               )}
@@ -556,7 +601,7 @@ export default function CodeAgentPanel({
                   className="block w-full truncate px-3 py-1 text-left"
                   style={{ color: "var(--c-dim)" }}
                 >
-                  <span className="c-mono text-[11.5px]">{f.path}</span>
+                  <span className="c-mono text-[12.5px]">{f.path}</span>
                 </button>
               ))}
             </div>
@@ -574,30 +619,31 @@ export default function CodeAgentPanel({
             }}
             disabled={!ready}
             rows={3}
-            placeholder={ready ? "Queue another message…" : "Waiting for the sandbox…"}
-            className="w-full resize-none bg-transparent px-3 py-2.5 text-[12.5px] outline-none disabled:opacity-50"
+            placeholder={running ? "Add a message for when it finishes…" : "Ask the agent to build, fix or explain something…"}
+            aria-label="Message the agent"
+            className="w-full resize-none bg-transparent px-3 py-2.5 text-[13px] outline-none disabled:opacity-50"
             style={{ color: "var(--c-ink)" }}
           />
 
           <div className="flex items-center gap-1.5 px-2 pb-2">
             <button
               onClick={() => setFilePickerOpen((v) => !v)}
-              className="c-mono flex items-center gap-1 rounded-[5px] border px-2 py-1.5 text-[10.5px]"
+              className="c-hover flex items-center gap-1 rounded-[5px] border px-2 py-1.5 text-[11.5px]"
               style={{ borderColor: "var(--c-line-2)", color: "var(--c-faint)" }}
-              title="Reference a file"
+              title="Mention a file"
             >
-              <AtSign className="h-3 w-3" /> file
+              <AtSign className="h-3 w-3" /> File
             </button>
 
             <div ref={modeRef} className="relative ml-auto">
               <button
                 onClick={() => setModeOpen((v) => !v)}
-                className="c-mono flex items-center gap-1.5 rounded-[5px] border px-2 py-1.5 text-[10.5px] font-medium"
-                style={{ borderColor: "var(--c-acc)", color: "var(--c-ink)" }}
+                className="c-hover flex items-center gap-1.5 rounded-[5px] border px-2 py-1.5 text-[12px] font-medium"
+                style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
                 title="Agent mode"
               >
                 <span className="h-[5px] w-[5px] rounded-full" style={{ background: "var(--c-acc)" }} />
-                {mode.name.toLowerCase()} mode
+                {mode.name} mode
                 <ChevronDown
                   className="h-2.5 w-2.5"
                   style={{ color: "var(--c-faint)", transform: "rotate(180deg)" }}
@@ -609,10 +655,10 @@ export default function CodeAgentPanel({
                   style={{ background: "var(--c-panel)", borderColor: "var(--c-line-2)" }}
                 >
                   <p
-                    className="c-mono px-2 pb-1.5 pt-1 text-[9.5px] font-semibold tracking-[0.1em]"
+                    className="c-mono px-2 pb-1.5 pt-1 text-[10.5px] font-semibold tracking-[0.1em]"
                     style={{ color: "var(--c-faint)" }}
                   >
-                    AGENT MODE
+                    How it works
                   </p>
                   {MODES.map((m) => (
                     <button
@@ -621,16 +667,16 @@ export default function CodeAgentPanel({
                       className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left"
                     >
                       <span
-                        className="c-mono w-3 flex-none pt-[1px] text-[11px]"
+                        className="c-mono w-3 flex-none pt-[1px] text-[12px]"
                         style={{ color: "var(--c-acc)" }}
                       >
                         {m.id === autonomous ? "✓" : ""}
                       </span>
                       <span className="min-w-0">
-                        <span className="block text-[12px] font-medium" style={{ color: "var(--c-ink)" }}>
+                        <span className="block text-[13px] font-medium" style={{ color: "var(--c-ink)" }}>
                           {m.name}
                         </span>
-                        <span className="c-mono mt-0.5 block text-[10.5px]" style={{ color: "var(--c-faint)" }}>
+                        <span className="mt-0.5 block text-[12px]" style={{ color: "var(--c-dim)" }}>
                           {m.note}
                         </span>
                       </span>
@@ -640,29 +686,134 @@ export default function CodeAgentPanel({
               )}
             </div>
 
-            {running ? (
+            {running && (
               <button
                 onClick={onStop}
-                className="flex h-[26px] w-[26px] items-center justify-center rounded-md"
-                style={{ background: "var(--c-red)" }}
+                className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12.5px] font-semibold"
+                style={{ background: "var(--c-red)", color: "var(--c-on-acc)" }}
                 title="Stop the agent"
               >
-                <Square className="h-2.5 w-2.5" fill="var(--c-bg)" style={{ color: "var(--c-bg)" }} />
+                <Square className="h-2.5 w-2.5" fill="currentColor" /> Stop
               </button>
-            ) : (
+            )}
+            {(!running || draft.trim()) && (
               <button
                 onClick={send}
                 disabled={!draft.trim() || !ready}
-                className="rounded-md px-3 py-1.5 text-[11.5px] font-semibold disabled:opacity-30"
-                style={{ background: "var(--c-acc)", color: "var(--c-bg)" }}
+                className="rounded-md px-3 py-1.5 text-[12.5px] font-semibold disabled:opacity-30"
+                style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
               >
-                Send
+                {running ? "Queue" : "Send"}
               </button>
             )}
           </div>
         </div>
       </div>
     </aside>
+  );
+}
+
+/** Memoised: while one reply streams in, the finished ones need no re-parse. */
+const AssistantText = memo(function AssistantText({ text }: { text: string }) {
+  // The agent writes markdown; rendering it raw leaves ** and backticks
+  // littered through the transcript.
+  return (
+    <div className="px-1 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN}>{text}</ReactMarkdown>
+    </div>
+  );
+});
+
+/** The agent has stopped to ask something; it waits until this is answered. */
+function QuestionCard({
+  request, onAnswer,
+}: { request: AgentQuestion; onAnswer: (id: string, answers: string[][] | null) => void }) {
+  const [picked, setPicked] = useState<string[][]>(() => request.questions.map(() => []));
+  const [typed, setTyped] = useState<string[]>(() => request.questions.map(() => ""));
+
+  const toggle = (q: number, label: string, multiple?: boolean) => {
+    setPicked((prev) => prev.map((labels, i) => {
+      if (i !== q) return labels;
+      if (labels.includes(label)) return labels.filter((l) => l !== label);
+      return multiple ? [...labels, label] : [label];
+    }));
+    if (!multiple) setTyped((prev) => prev.map((t, i) => (i === q ? "" : t)));
+  };
+  const answers = request.questions.map((_, i) =>
+    [...picked[i], ...(typed[i].trim() ? [typed[i].trim()] : [])]);
+  const complete = answers.every((a) => a.length > 0);
+
+  return (
+    <form
+      onSubmit={(e) => { e.preventDefault(); if (complete) onAnswer(request.id, answers); }}
+      className="space-y-3 rounded-[9px] border px-3 py-3"
+      style={{ borderColor: "var(--c-acc)", background: "var(--c-elev)" }}
+    >
+      {request.questions.map((q, i) => (
+        <fieldset key={i}>
+          <legend className="flex gap-2 text-[13px] font-medium">
+            <CircleHelp className="mt-[3px] h-3.5 w-3.5 flex-none" style={{ color: "var(--c-acc)" }} />
+            {q.question}
+          </legend>
+          <div className="mt-2 space-y-1.5">
+            {q.options.map((option) => {
+              const on = picked[i].includes(option.label);
+              return (
+                <button
+                  key={option.label}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => toggle(i, option.label, q.multiple)}
+                  className="c-hover block w-full rounded-md border px-2.5 py-2 text-left"
+                  style={{
+                    borderColor: on ? "var(--c-acc)" : "var(--c-line-2)",
+                    background: on ? "var(--c-acc-dim)" : undefined,
+                  }}
+                >
+                  <span className="block text-[13px]">{option.label}</span>
+                  {option.description && (
+                    <span className="block text-[12px]" style={{ color: "var(--c-dim)" }}>
+                      {option.description}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {q.custom !== false && (
+              <input
+                value={typed[i]}
+                onChange={(e) => {
+                  const text = e.target.value;
+                  setTyped((prev) => prev.map((t, k) => (k === i ? text : t)));
+                  if (!q.multiple) setPicked((prev) => prev.map((l, k) => (k === i ? [] : l)));
+                }}
+                placeholder="Or type your own answer"
+                aria-label={`Your answer: ${q.question}`}
+                className="c-field w-full rounded-md border px-2.5 py-2 text-[13px]"
+              />
+            )}
+          </div>
+        </fieldset>
+      ))}
+      <div className="flex gap-1.5">
+        <button
+          type="submit"
+          disabled={!complete}
+          className="rounded-md px-3 py-1.5 text-[12.5px] font-semibold disabled:opacity-40"
+          style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
+        >
+          Answer
+        </button>
+        <button
+          type="button"
+          onClick={() => onAnswer(request.id, null)}
+          className="c-hover rounded-md border px-3 py-1.5 text-[12.5px]"
+          style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
+        >
+          Skip
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -701,7 +852,7 @@ function ToolCard({
         disabled={!hasBody}
       >
         <span
-          className="c-mono flex-none rounded-[3px] px-[5px] py-[3px] text-[9.5px] font-semibold"
+          className="c-mono flex-none rounded-[3px] px-[5px] py-[3px] text-[10.5px] font-semibold"
           style={{
             background: item.status === "failed" ? "var(--c-del)" : chip.bg,
             color: item.status === "failed" ? "var(--c-red)" : chip.fg,
@@ -710,7 +861,7 @@ function ToolCard({
           {chip.label}
         </span>
         <span
-          className={`min-w-0 flex-1 truncate text-[12px] ${filePath || isBash ? "c-mono text-[11.5px]" : ""}`}
+          className={`min-w-0 flex-1 truncate text-[13px] ${filePath || isBash ? "c-mono text-[12.5px]" : ""}`}
           style={{ color: "var(--c-ink)" }}
         >
           {title || item.name}
@@ -718,18 +869,18 @@ function ToolCard({
         {item.status === "running" ? (
           <Loader2 className="h-3 w-3 flex-none animate-spin" style={{ color: "var(--c-acc)" }} />
         ) : diff ? (
-          <span className="c-mono flex-none text-[10px] font-medium">
+          <span className="c-mono flex-none text-[11px] font-medium">
             <span style={{ color: "var(--c-acc)" }}>+{diff.adds}</span>{" "}
             <span style={{ color: "var(--c-red)" }}>−{diff.dels}</span>
           </span>
         ) : ms ? (
-          <span className="c-mono flex-none text-[10px]" style={{ color: "var(--c-faint)" }}>{ms}</span>
+          <span className="c-mono flex-none text-[11px]" style={{ color: "var(--c-faint)" }}>{ms}</span>
         ) : null}
       </button>
 
       {item.status === "failed" && item.error && (
         <p
-          className="c-mono border-t px-2.5 py-1.5 text-[10.5px]"
+          className="c-mono border-t px-2.5 py-1.5 text-[11.5px]"
           style={{ borderColor: "var(--c-line)", color: "var(--c-red)" }}
         >
           {item.error}
@@ -738,7 +889,7 @@ function ToolCard({
 
       {open && diff && (
         <>
-          <div className="c-mono border-t py-1.5 text-[10.5px] leading-[17px]" style={{ borderColor: "var(--c-line)" }}>
+          <div className="c-mono border-t py-1.5 text-[11.5px] leading-[17px]" style={{ borderColor: "var(--c-line)" }}>
             {diff.preview.map((line, i) => (
               <div
                 key={i}
@@ -761,10 +912,10 @@ function ToolCard({
             <div className="flex gap-1.5 border-t px-2.5 py-2" style={{ borderColor: "var(--c-line)" }}>
               <button
                 onClick={() => onOpenFile(filePath)}
-                className="c-mono rounded-[5px] border px-2 py-1 text-[10.5px] font-medium"
+                className="c-mono rounded-[5px] border px-2 py-1 text-[11.5px] font-medium"
                 style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
               >
-                view diff
+                View changes
               </button>
             </div>
           )}
@@ -787,10 +938,10 @@ function ToolCard({
             <div className="flex gap-1.5 px-2.5 pb-2">
               <button
                 onClick={() => onOpenFile(filePath)}
-                className="c-mono rounded-[5px] border px-2 py-1 text-[10.5px] font-medium"
+                className="c-mono rounded-[5px] border px-2 py-1 text-[11.5px] font-medium"
                 style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
               >
-                open file
+                Open file
               </button>
             </div>
           )}
@@ -804,13 +955,13 @@ function IoRow({ label, text, dim }: { label: string; text: string; dim?: boolea
   return (
     <div className="flex gap-2 px-2.5 py-1.5">
       <span
-        className="c-mono w-7 flex-none pt-[1px] text-[9.5px]"
+        className="c-mono w-7 flex-none pt-[1px] text-[10.5px]"
         style={{ color: "var(--c-faint)" }}
       >
         {label}
       </span>
       <pre
-        className="c-mono max-h-40 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words text-[10.5px] leading-relaxed"
+        className="c-mono max-h-40 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words text-[11.5px] leading-relaxed"
         style={{ color: dim ? "var(--c-dim)" : "var(--c-ink)" }}
       >
         {text.length > 4000 ? `${text.slice(0, 4000)}\n…` : text}

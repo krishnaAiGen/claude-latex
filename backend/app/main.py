@@ -30,6 +30,7 @@ if settings.sentry_dsn:
     )
 
 from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream, skills, workshops, code, llm_gateway
+from app.services.sandbox_client import SandboxUnavailable
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
 import app.models.review  # noqa: F401 — registers reviews table with Base.metadata
@@ -71,6 +72,17 @@ async def _unhandled_exception_handler(request: Request, exc: Exception):
     return JSONResponse(
         status_code=500,
         content={"detail": "Something went wrong. Please try again later."},
+    )
+
+
+@app.exception_handler(SandboxUnavailable)
+async def _sandbox_unavailable_handler(request: Request, exc: SandboxUnavailable):
+    print(f"[code] sandbox unavailable on {request.method} {request.url.path}: {exc}")
+    if exc.status == 409:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "The coding sandbox can't be reached right now. Please try again."},
     )
 
 

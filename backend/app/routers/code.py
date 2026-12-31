@@ -16,11 +16,13 @@ Two things make that safe to expose:
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import json
 import uuid
 from typing import AsyncIterator
 
+import httpx
 import sentry_sdk
 from fastapi import (
     APIRouter,
@@ -43,20 +45,18 @@ from app.models.code import CodeSession, SandboxAuditLog
 from app.models.user import Project
 from app.services.auth import decode_token
 from app.services.collaboration import require_role
-from app.services.sandbox_client import SandboxUnavailable, orchestrator, sandbox_id_for
+from app.services.sandbox_client import (
+    SandboxNotRunning,
+    SandboxUnavailable,
+    orchestrator,
+    sandbox_id_for,
+)
 
 router = APIRouter(prefix="/code", tags=["code"])
 
 # Autonomous runs are driven server-side so they survive the browser closing.
 # One driver per opencode session; the key is the session id.
 _autonomous_drivers: dict[str, asyncio.Task] = {}
-
-# How long /chat/stream waits for a session to exist before giving up and
-# letting the client reconnect. Sized for "user opens the page, then types" —
-# long enough to cover composing a first message, short enough that an
-# abandoned tab does not pin a connection.
-_SESSION_WAIT_INTERVAL = 1.0
-_SESSION_WAIT_POLLS = 120
 
 
 def _require_enabled() -> None:
@@ -74,6 +74,8 @@ class ExecBody(BaseModel):
 class WriteFileBody(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
     content: str = Field(max_length=8_000_000)
+    # Fail if the path already exists, instead of replacing it.
+    create: bool = False
 
 
 class RenameBody(BaseModel):
@@ -98,6 +100,17 @@ class SendBody(BaseModel):
     # calls, so a client that resends (a retry, a double-click) with the
     # default would destroy work it did not mean to.
     delivery: str = Field(default="steer", pattern="^(steer|queue)$")
+
+
+class ModeBody(BaseModel):
+    autonomous: bool
+
+
+class QuestionBody(BaseModel):
+    request_id: str = Field(min_length=1, max_length=128)
+    # One list of chosen labels (or typed text) per question asked.
+    # None dismisses the request, which the agent sees as "declined to answer".
+    answers: list[list[str]] | None = None
 
 
 class PermissionBody(BaseModel):
@@ -165,8 +178,6 @@ async def _supervisor(project: Project, path: str, *, method: str = "GET",
         _sandbox_id(project), "supervisor", path,
         method=method, json_body=json_body, params=params,
     )
-    if resp.status_code == 409:
-        raise HTTPException(status_code=409, detail="Sandbox is not running")
     if resp.status_code >= 400:
         try:
             detail = resp.json().get("error") or resp.json().get("detail") or "sandbox error"
@@ -178,9 +189,12 @@ async def _supervisor(project: Project, path: str, *, method: str = "GET",
 
 async def _iter_sse(sandbox_id: str, path: str, params: dict | None = None):
     """Yield parsed events from an SSE endpoint inside the sandbox."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     buffer = ""
-    async for chunk in orchestrator.stream(sandbox_id, "opencode", path, params=params):
-        buffer += chunk.decode("utf-8", "replace")
+    async for chunk in orchestrator.stream(
+        sandbox_id, "opencode", path, params=params, passive=True
+    ):
+        buffer += decoder.decode(chunk)
         while "\n" in buffer:
             line, buffer = buffer.split("\n", 1)
             line = line.strip()
@@ -192,70 +206,151 @@ async def _iter_sse(sandbox_id: str, path: str, params: dict | None = None):
                 continue
 
 
-# Permission and question requests are the ones a human has to answer. They are
-# the events an approval card is built from.
+# Requests a human has to answer. opencode publishes these ONLY on the global
+# feed; they never reach the per-session one.
 _INTERACTIVE_PREFIXES = ("permission.", "question.")
+# Live typing. Also global-feed only: the per-session feed carries finished
+# blocks, so without these a long answer appears all at once at the end.
+_DELTA_TYPES = {
+    "session.next.text.delta": "textID",
+    "session.next.reasoning.delta": "reasoningID",
+    "session.next.tool.input.delta": "callID",
+}
+_DELTA_FLUSH_SECONDS = 0.1
+_WATCH_INTERVAL = 2.0
 
 
-async def _merged_events(sandbox_id: str, session_id: str, after: str | None = None):
-    """Interleave a session's own events with its interactive requests.
+async def _session_id_of(project_id) -> str | None:
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(
+            select(CodeSession.opencode_session_id).where(CodeSession.project_id == project_id)
+        )).scalar_one_or_none()
 
-    opencode publishes `permission.v2.asked` ONLY on the global event feed —
-    it is absent from `/api/session/{id}/event`. Verified directly: a run that
-    produced 10 session events produced the permission ask on the global stream
-    alone. So proxying just the per-session feed would mean approval cards that
-    never appear and an agent that waits forever.
 
-    We therefore read both: the per-session feed (which carries the durable
-    `seq` cursor that makes reconnects resumable) plus the global feed narrowed
-    to interactive requests for THIS session. Filtering by prefix keeps the two
-    feeds from double-delivering the events they have in common.
+async def _is_active(sandbox_id: str, session_id: str, *, passive: bool = True) -> bool:
+    """Whether opencode is working on this session right now.
+
+    The events alone cannot answer that: a turn cut short by a declined
+    permission, an interrupt or a crash simply stops producing any.
     """
-    queue: asyncio.Queue = asyncio.Queue(maxsize=2000)
-    done = object()
+    resp = await orchestrator.call(sandbox_id, "opencode", "api/session/active", passive=passive)
+    return resp.status_code < 400 and session_id in (resp.json().get("data") or {})
 
-    async def pump(path: str, params: dict | None, only_interactive: bool) -> None:
-        try:
-            async for event in _iter_sse(sandbox_id, path, params):
-                if only_interactive:
-                    etype = event.get("type", "")
-                    if not etype.startswith(_INTERACTIVE_PREFIXES):
-                        continue
-                    data = event.get("data") or {}
-                    # A sandbox is single-tenant, but a project could have more
-                    # than one session open; never leak one session's approval
-                    # prompt into another's stream.
-                    if data.get("sessionID") not in (None, session_id):
-                        continue
+
+async def _pending(sandbox_id: str, session_id: str, kind: str) -> list[dict]:
+    resp = await orchestrator.call(
+        sandbox_id, "opencode", f"api/session/{session_id}/{kind}", passive=True
+    )
+    return (resp.json().get("data") or []) if resp.status_code < 400 else []
+
+
+async def _files_version(sandbox_id: str) -> str | None:
+    resp = await orchestrator.call(sandbox_id, "supervisor", "fs/version", passive=True)
+    return resp.json().get("version") if resp.status_code < 400 else None
+
+
+async def _workspace_events(project: Project, session_id: str | None, after: str | None = None):
+    """Everything the workspace needs to stay current, as one feed.
+
+      * the session's own durable events, resumable from `after`;
+      * live typing and human-facing requests, from opencode's global feed;
+      * `workspace.state`, every couple of seconds: whether the agent is
+        working, what is waiting for an answer, and a marker that changes when
+        any file does.
+
+    The last one is what makes the UI self-correcting. A missed or absent event
+    used to leave it wrong for good — an agent that had stopped still showing
+    "Thinking…", an approval nobody was shown, a file that never appeared.
+    """
+    sandbox_id = _sandbox_id(project)
+    queue: asyncio.Queue = asyncio.Queue(maxsize=5000)
+    tasks: list[asyncio.Task] = []
+    deltas: dict[tuple[str, str], dict] = {}
+
+    async def session_feed() -> None:
+        params = {"after": after} if after else None
+        async for event in _iter_sse(sandbox_id, f"api/session/{session_id}/event", params):
+            await queue.put(event)
+
+    async def global_feed() -> None:
+        async for event in _iter_sse(sandbox_id, "api/event"):
+            etype = event.get("type", "")
+            data = event.get("data") or {}
+            # Never leak one session's traffic into another's stream.
+            if data.get("sessionID") not in (None, session_id):
+                continue
+            if id_field := _DELTA_TYPES.get(etype):
+                key = (etype, f"{data.get('assistantMessageID')}:{data.get(id_field)}")
+                if held := deltas.get(key):
+                    held["data"]["delta"] += data.get("delta") or ""
+                else:
+                    deltas[key] = event
+            elif etype.startswith(_INTERACTIVE_PREFIXES):
                 await queue.put(event)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            await queue.put({"type": "sandbox.error", "data": {"message": str(exc)[:200]}})
 
-    tasks = [
-        asyncio.create_task(pump(
-            f"api/session/{session_id}/event", {"after": after} if after else None, False
-        )),
-        asyncio.create_task(pump("api/event", None, True)),
-    ]
-    watcher = asyncio.create_task(_await_all_then(tasks, queue, done))
-
-    try:
+    async def flush_deltas() -> None:
+        # One frame per ~100ms instead of one per token.
         while True:
-            item = await queue.get()
-            if item is done:
-                return
+            await asyncio.sleep(_DELTA_FLUSH_SECONDS)
+            for key in list(deltas):
+                await queue.put(deltas.pop(key))
+
+    async def watch() -> None:
+        nonlocal session_id
+        failures = 0
+        while True:
+            if session_id is None:
+                # Opening the page before ever messaging the agent is the normal
+                # first visit; attach as soon as the first prompt creates one.
+                session_id = await _session_id_of(project.id)
+            if session_id and len(tasks) == 1:
+                tasks.extend(asyncio.create_task(run(f)) for f in (session_feed, global_feed, flush_deltas))
+            try:
+                version = await _files_version(sandbox_id)
+                active = bool(session_id) and await _is_active(sandbox_id, session_id)
+                permissions = questions = []
+                if active:
+                    permissions, questions = await asyncio.gather(
+                        _pending(sandbox_id, session_id, "permission"),
+                        _pending(sandbox_id, session_id, "question"),
+                    )
+                failures = 0
+                await queue.put({"type": "workspace.state", "data": {
+                    "active": active, "files": version,
+                    "permissions": permissions, "questions": questions,
+                }})
+            except SandboxNotRunning:
+                raise
+            except (SandboxUnavailable, ValueError):
+                failures += 1
+                if failures >= 3:
+                    raise
+            await asyncio.sleep(_WATCH_INTERVAL)
+
+    async def run(part) -> None:
+        """Any part ending ends the feed; the client reconnects from its cursor."""
+        try:
+            await part()
+        except SandboxNotRunning as exc:
+            await queue.put({"type": "workspace.stopped", "data": {"status": exc.state}})
+        except SandboxUnavailable as exc:
+            print(f"[code] feed for {sandbox_id} dropped: {exc}")
+            await queue.put({"type": "sandbox.error", "data": {"message": "Lost contact with the sandbox."}})
+        except httpx.HTTPError as exc:
+            print(f"[code] feed for {sandbox_id} dropped: {exc!r}")
+        except Exception as exc:  # noqa: BLE001
+            sentry_sdk.capture_exception(exc)
+            print(f"[code] feed for {sandbox_id} failed: {exc!r}")
+        await queue.put(None)
+
+    tasks.append(asyncio.create_task(run(watch)))
+    try:
+        while (item := await queue.get()) is not None:
             yield item
     finally:
-        for task in (*tasks, watcher):
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, watcher, return_exceptions=True)
-
-
-async def _await_all_then(tasks, queue: asyncio.Queue, sentinel) -> None:
-    await asyncio.gather(*tasks, return_exceptions=True)
-    await queue.put(sentinel)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _opencode(project: Project, path: str, *, method: str = "GET",
@@ -351,8 +446,25 @@ async def write_file(
     _require_enabled()
     project = await _project_or_404(db, project_id)
     result = await _supervisor(project, "fs/write", method="POST",
-                               json_body={"path": body.path, "content": body.content})
+                               json_body={"path": body.path, "content": body.content,
+                                          "create": body.create})
     await _audit(user["id"], project_id, "file.write", body.path)
+    return result
+
+
+@router.post("/projects/{project_id}/folder")
+async def create_folder(
+    project_id: str,
+    body: PathBody,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+    db: AsyncSession = Depends(get_db),
+):
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    result = await _supervisor(project, "fs/mkdir", method="POST",
+                               json_body={"path": body.path, "create": True})
+    await _audit(user["id"], project_id, "folder.create", body.path)
     return result
 
 
@@ -526,6 +638,8 @@ async def exec_command(
             _sandbox_id(project), body.command, cwd=body.cwd, timeout=body.timeout
         )
     except SandboxUnavailable as exc:
+        if exc.status == 409:
+            raise HTTPException(status_code=409, detail="Sandbox is not running")
         raise HTTPException(status_code=exc.status, detail=str(exc))
 
 
@@ -650,23 +764,26 @@ async def pty_socket(websocket: WebSocket, project_id: str, pty_id: str):
             await websocket.close()
 
 
+_HISTORY_MAX_PAGES = 200
+
+
 # ── agent chat ──────────────────────────────────────────────────────────────
-def _model_ref(model: str | None) -> dict | None:
-    """Split a "provider/model/id" ref into opencode's {providerID, id} shape.
+def _model_ref(model: str | None) -> dict:
+    """The model to use, in opencode's {providerID, id} shape.
 
     Must be passed explicitly when creating a session. Without it opencode
     assigns the session whatever its own default provider is — which is not
     our gateway, so the first turn fails with the upstream provider's auth
     error and never bills through us.
     """
-    ref = model or settings.code_model
-    provider, _, rest = ref.partition("/")
-    if not provider or not rest:
-        return None
-    return {"providerID": provider, "id": rest}
+    provider, _, default = settings.code_model.partition("/")
+    slug = (model or default).removeprefix(f"{provider}/")
+    if slug not in settings.code_allowed_models:
+        raise HTTPException(status_code=400, detail=f"{slug} is not available in code mode")
+    return {"providerID": provider, "id": slug}
 
 
-async def _get_or_create_session(db: AsyncSession, project: Project, model: str | None) -> CodeSession:
+async def _get_or_create_session(db: AsyncSession, project: Project, model: dict | None) -> CodeSession:
     row = (await db.execute(
         select(CodeSession).where(CodeSession.project_id == project.id)
     )).scalar_one_or_none()
@@ -682,13 +799,17 @@ async def _get_or_create_session(db: AsyncSession, project: Project, model: str 
             _sandbox_id(project), "opencode", f"api/session/{row.opencode_session_id}"
         )
         if resp.status_code < 400:
+            # A session keeps the model it was created with, so a different
+            # choice in the picker has to be applied to it.
+            current = (resp.json().get("data") or {}).get("model") or {}
+            if model and any(current.get(k) != v for k, v in model.items()):
+                await _opencode(project, f"api/session/{row.opencode_session_id}/model",
+                                method="POST", json_body={"model": model})
             return row
         print(f"[code] opencode session {row.opencode_session_id} is gone; starting a new one")
 
-    body: dict = {}
-    if model_ref := _model_ref(model):
-        body["model"] = model_ref
-    created = await _opencode(project, "api/session", method="POST", json_body=body)
+    created = await _opencode(project, "api/session", method="POST",
+                              json_body={"model": model or _model_ref(None)})
     session_id = (created.get("data") or {}).get("id")
     if not session_id:
         raise HTTPException(status_code=502, detail="agent did not return a session")
@@ -717,16 +838,27 @@ async def chat_send(
 ):
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    await _ensure_sandbox(project, model=body.model)
-    session = await _get_or_create_session(db, project, body.model)
+    model = _model_ref(body.model) if body.model else None
+    await _ensure_sandbox(project)
+    session = await _get_or_create_session(db, project, model)
+    session_id = session.opencode_session_id
 
-    await _opencode(project, f"api/session/{session.opencode_session_id}/prompt",
-                    method="POST",
-                    json_body={"prompt": {"text": body.text}, "delivery": body.delivery})
-    await _audit(user["id"], project_id, "chat.send", body.text[:200])
-
+    # Before the prompt, not after: the agent can raise its first permission
+    # request before a driver started afterwards is listening. A manual message
+    # also has to end any driver left from an autonomous one, or it would go on
+    # approving things the user asked to be consulted about.
     if body.edit_mode == "autonomous":
-        _start_autonomous_driver(project, session.opencode_session_id, user["id"])
+        _start_autonomous_driver(project, session_id, user["id"])
+    else:
+        _stop_autonomous_driver(session_id)
+
+    try:
+        await _opencode(project, f"api/session/{session_id}/prompt", method="POST",
+                        json_body={"prompt": {"text": body.text}, "delivery": body.delivery})
+    except Exception:
+        _stop_autonomous_driver(session_id)
+        raise
+    await _audit(user["id"], project_id, "chat.send", body.text[:200])
 
     return {"session_id": session.opencode_session_id, "last_seq": session.last_seq}
 
@@ -739,7 +871,7 @@ async def chat_stream(
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("viewer")),
 ):
-    """Proxy opencode's per-session SSE feed to the browser.
+    """The workspace's live feed. See `_workspace_events`.
 
     `after` is opencode's durable cursor. Passing the last seq the client saw
     makes a dropped connection resume exactly where it left off, which is the
@@ -754,49 +886,13 @@ async def chat_stream(
     _require_enabled()
     async with AsyncSessionLocal() as db:
         project = await _project_or_404(db, project_id)
-        row = (await db.execute(
-            select(CodeSession).where(CodeSession.project_id == project.id)
-        )).scalar_one_or_none()
-
-    sandbox_id = _sandbox_id(project)
+    session_id = await _session_id_of(project.id)
 
     async def relay() -> AsyncIterator[bytes]:
-        # Opening the page before ever messaging the agent is the normal first
-        # visit, not an error — the session is created by the first prompt. So
-        # rather than 404 and make the client reconnect-loop against a route
-        # that is about to exist, hold the stream open briefly and attach as
-        # soon as it does. A comment frame keeps proxies from idling us out.
-        session_id = row.opencode_session_id if row else None
-        if session_id is None:
-            yield b": waiting for session\n\n"
-            for _ in range(_SESSION_WAIT_POLLS):
-                if await request.is_disconnected():
-                    return
-                await asyncio.sleep(_SESSION_WAIT_INTERVAL)
-                async with AsyncSessionLocal() as poll_db:
-                    found = (await poll_db.execute(
-                        select(CodeSession).where(CodeSession.project_id == project.id)
-                    )).scalar_one_or_none()
-                if found:
-                    session_id = found.opencode_session_id
-                    break
-            if session_id is None:
-                return  # client reconnects; nothing has happened yet
-
-        try:
-            async for event in _merged_events(sandbox_id, session_id, after):
-                if await request.is_disconnected():
-                    break
-                yield f"data: {json.dumps(event)}\n\n".encode()
-        except SandboxUnavailable as exc:
-            payload = json.dumps({"type": "sandbox.error", "data": {"message": str(exc)}})
-            yield f"data: {payload}\n\n".encode()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            sentry_sdk.capture_exception(exc)
-            payload = json.dumps({"type": "sandbox.error", "data": {"message": "stream failed"}})
-            yield f"data: {payload}\n\n".encode()
+        async for event in _workspace_events(project, session_id, after):
+            if await request.is_disconnected():
+                break
+            yield f"data: {json.dumps(event)}\n\n".encode()
 
     return StreamingResponse(
         relay(),
@@ -808,41 +904,43 @@ async def chat_stream(
 @router.get("/projects/{project_id}/chat/history")
 async def chat_history(
     project_id: str,
-    after: str | None = None,
-    # opencode rejects anything above 100 with a 400, so bound it here rather
-    # than forward a value we know it will refuse.
-    limit: int = Query(default=100, ge=1, le=100),
     user: dict = Depends(get_current_user),
     _role: str = Depends(require_project_role("viewer")),
     db: AsyncSession = Depends(get_db),
 ):
+    """The whole conversation as events, oldest first.
+
+    opencode serves these 100 at a time FROM THE START, so a single page is
+    only the beginning of any real conversation.
+    """
     _require_enabled()
     project = await _project_or_404(db, project_id)
-    row = (await db.execute(
-        select(CodeSession).where(CodeSession.project_id == project.id)
-    )).scalar_one_or_none()
-    if not row:
-        return {"data": [], "session_id": None}
+    session_id = await _session_id_of(project.id)
+    events: list[dict] = []
+    if not session_id:
+        return {"data": events, "session_id": None}
 
-    params: dict = {"limit": str(limit)}
-    if after:
-        params["after"] = after
-    resp = await orchestrator.call(
-        _sandbox_id(project), "opencode",
-        f"api/session/{row.opencode_session_id}/history", params=params,
-    )
-    if resp.status_code >= 400:
-        # A pointer to a session the sandbox no longer has — the volume was
-        # rebuilt, say. `chat/send` repairs this by starting a new session; an
-        # empty history is the honest answer until then, and a 502 here would
-        # make the client's reconnect loop hammer a route that cannot recover.
-        print(f"[code] history unavailable for {row.opencode_session_id} ({resp.status_code})")
-        return {"data": [], "session_id": row.opencode_session_id, "stale": True}
-    try:
+    after: int | None = None
+    for _ in range(_HISTORY_MAX_PAGES):
+        params = {"limit": "100"} | ({"after": str(after)} if after is not None else {})
+        resp = await orchestrator.call(
+            _sandbox_id(project), "opencode",
+            f"api/session/{session_id}/history", params=params,
+        )
+        if resp.status_code >= 400:
+            # A pointer to a session the sandbox no longer has — the volume was
+            # rebuilt, say. `chat/send` repairs this by starting a new session;
+            # an empty history is the honest answer until then.
+            print(f"[code] history unavailable for {session_id} ({resp.status_code})")
+            return {"data": events, "session_id": session_id, "stale": True}
         payload = resp.json()
-    except Exception:  # noqa: BLE001
-        payload = {"data": []}
-    return payload | {"session_id": row.opencode_session_id}
+        page = payload.get("data") or []
+        events.extend(page)
+        last = (page[-1].get("durable") or {}).get("seq") if page else None
+        if not payload.get("hasMore") or last is None or last == after:
+            break
+        after = last
+    return {"data": events, "session_id": session_id}
 
 
 @router.get("/projects/{project_id}/chat/permissions")
@@ -899,6 +997,52 @@ async def chat_permission(
     return {"ok": True}
 
 
+@router.post("/projects/{project_id}/chat/question")
+async def chat_question(
+    project_id: str,
+    body: QuestionBody,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Answer (or dismiss) a question the agent has stopped to ask."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    session_id = await _session_id_of(project.id)
+    if not session_id:
+        raise HTTPException(status_code=404, detail="No agent session for this project")
+    path = f"api/session/{session_id}/question/{body.request_id}"
+    if body.answers is None:
+        await _opencode(project, f"{path}/reject", method="POST")
+    else:
+        await _opencode(project, f"{path}/reply", method="POST",
+                        json_body={"answers": body.answers})
+    return {"ok": True}
+
+
+@router.post("/projects/{project_id}/chat/mode")
+async def chat_mode(
+    project_id: str,
+    body: ModeBody,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Switch a run between automatic and manual approval while it is going.
+
+    Also how a run gets its driver back after a backend restart: drivers live
+    in memory, so without this the agent would wait on approvals for ever.
+    """
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    if session_id := await _session_id_of(project.id):
+        if body.autonomous:
+            _start_autonomous_driver(project, session_id, user["id"])
+        else:
+            _stop_autonomous_driver(session_id)
+    return {"ok": True}
+
+
 @router.post("/projects/{project_id}/chat/interrupt")
 async def chat_interrupt(
     project_id: str,
@@ -920,13 +1064,26 @@ async def chat_interrupt(
 
 
 # ── autonomous driver ───────────────────────────────────────────────────────
+_DRIVER_POLL_SECONDS = 1.5
+# How long a driver outlasts its run. Covers the gap between being started and
+# the prompt it was started for reaching the agent.
+_DRIVER_IDLE_SECONDS = 15.0
+# Give up on a sandbox that has not answered for this long.
+_DRIVER_LOST_SECONDS = 120.0
+
+
 def _start_autonomous_driver(project: Project, session_id: str, user_id: str) -> None:
-    existing = _autonomous_drivers.get(session_id)
-    if existing and not existing.done():
-        return
+    # Always a fresh one, so a new message gets the full idle allowance.
+    _stop_autonomous_driver(session_id)
     task = asyncio.create_task(_drive_autonomous(project, session_id, user_id))
     _autonomous_drivers[session_id] = task
-    task.add_done_callback(lambda t: _autonomous_drivers.pop(session_id, None))
+
+    def forget(done: asyncio.Task) -> None:
+        # Only if still ours: a replacement may already be registered.
+        if _autonomous_drivers.get(session_id) is done:
+            del _autonomous_drivers[session_id]
+
+    task.add_done_callback(forget)
 
 
 def _stop_autonomous_driver(session_id: str) -> None:
@@ -939,49 +1096,70 @@ async def _drive_autonomous(project: Project, session_id: str, user_id: str) -> 
     """Auto-approve permission requests for an autonomous run.
 
     Runs server-side rather than in the browser so closing the tab does not
-    strand the agent waiting on an approval nobody will ever give. It watches
-    the same event stream the UI does, and every auto-approval is written to
-    the audit log with actor="agent" so the decision is still attributable.
+    strand the agent waiting on an approval nobody will ever give. Every
+    auto-approval is written to the audit log with actor="agent" so the
+    decision is still attributable.
 
     Note the gate is never disabled in the sandbox — opencode still raises each
     request. That keeps manual and autonomous on one code path, and means a
     driver crash fails closed (the agent stalls) rather than open.
 
-    It reads the merged stream for the same reason the UI does: permission asks
-    live on the global feed only, so a per-session subscription would sit here
-    forever approving nothing.
+    The event feed only wakes this up; what gets approved comes from asking
+    which requests are open. Requests are announced once, live, so a driver
+    that relied on hearing them stalled the agent for good whenever it
+    connected a moment late or its feed dropped.
     """
     sandbox_id = _sandbox_id(project)
     project_id = str(project.id)
-    seen: set[str] = set()
+    wake = asyncio.Event()
+
+    async def listen() -> None:
+        while True:
+            with contextlib.suppress(SandboxUnavailable, httpx.HTTPError):
+                async for event in _iter_sse(sandbox_id, "api/event"):
+                    if event.get("type") == "permission.v2.asked":
+                        wake.set()
+            await asyncio.sleep(1.0)
+
+    async def approve(request: dict) -> None:
+        resp = await orchestrator.call(
+            sandbox_id, "opencode",
+            f"api/session/{session_id}/permission/{request['id']}/reply",
+            method="POST", json_body={"reply": "once"},
+        )
+        if resp.status_code < 400:
+            await _audit(
+                user_id, project_id, "permission.reply",
+                f"{request.get('action')}:{','.join(request.get('resources') or [])[:200]}",
+                actor="agent",
+            )
+
+    listener = asyncio.create_task(listen())
+    now = asyncio.get_running_loop().time
+    last_active = last_contact = now()
     try:
-        async for event in _merged_events(sandbox_id, session_id):
-            if event.get("type") != "permission.v2.asked":
-                continue
-            data = event.get("data") or {}
-            request_id = data.get("id")
-            # Replies are not idempotent upstream; a duplicated event would
-            # otherwise produce a second reply to an already-closed request.
-            if not request_id or request_id in seen:
-                continue
-            seen.add(request_id)
+        while now() - last_active < _DRIVER_IDLE_SECONDS and now() - last_contact < _DRIVER_LOST_SECONDS:
+            wake.clear()
             try:
-                await orchestrator.call(
-                    sandbox_id, "opencode",
-                    f"api/session/{session_id}/permission/{request_id}/reply",
-                    method="POST", json_body={"reply": "once"},
-                )
-                await _audit(
-                    user_id, project_id, "permission.reply",
-                    f"{data.get('action')}:{','.join(data.get('resources') or [])[:200]}",
-                    actor="agent",
-                )
-            except Exception as exc:  # noqa: BLE001
-                print(f"[code] autonomous auto-approve failed for {request_id}: {exc!r}")
+                for request in await _pending(sandbox_id, session_id, "permission"):
+                    await approve(request)
+                # Not passive: a run in progress is use, and must not be reaped
+                # just because nobody has the page open.
+                active = await _is_active(sandbox_id, session_id, passive=False)
+                last_contact = now()
+                if active:
+                    last_active = last_contact
+            except SandboxNotRunning:
+                return
+            except (SandboxUnavailable, ValueError) as exc:
+                print(f"[code] autonomous driver for {session_id} retrying: {exc}")
+                last_active = now()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(wake.wait(), _DRIVER_POLL_SECONDS)
     except asyncio.CancelledError:
         raise
-    except SandboxUnavailable:
-        pass
     except Exception as exc:  # noqa: BLE001
         sentry_sdk.capture_exception(exc)
         print(f"[code] autonomous driver for {session_id} died: {exc!r}")
+    finally:
+        listener.cancel()

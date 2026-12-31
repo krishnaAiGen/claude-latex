@@ -18,9 +18,11 @@ published ports and sits on a network the public internet cannot route to.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,7 +43,7 @@ MAX_OUTPUT_BYTES = 1 * 1024 * 1024
 
 IGNORED_DIRS = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
-    ".pytest_cache", ".next", "dist", "build", ".ruff_cache", ".turbo",
+    ".pytest_cache", ".next", ".ruff_cache", ".turbo",
 }
 
 
@@ -71,10 +73,13 @@ def is_probably_binary(path: str) -> bool:
         return True
 
 
-def list_tree() -> list[dict]:
+def list_tree() -> tuple[list[dict], list[str]]:
+    """Every visible file, plus every folder (so an empty one still shows)."""
     out: list[dict] = []
+    folders: list[str] = []
     for root, dirs, files in os.walk(WORKSPACE):
         dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".cache"))
+        folders.extend(os.path.relpath(os.path.join(root, d), WORKSPACE) for d in dirs)
         for name in sorted(files):
             full = os.path.join(root, name)
             rel = os.path.relpath(full, WORKSPACE)
@@ -88,8 +93,27 @@ def list_tree() -> list[dict]:
                 continue
             out.append({"path": rel, "size": st.st_size, "mtime": int(st.st_mtime)})
             if len(out) >= MAX_TREE_ENTRIES:
-                return out
-    return out
+                return out, folders
+    return out, folders
+
+
+def workspace_version() -> str:
+    """Changes whenever a file or folder is added, removed, or written.
+
+    Lets the UI notice work done in a terminal or by a running program without
+    fetching the whole listing each time it checks.
+    """
+    digest = hashlib.sha1()
+    files, folders = list_tree()
+    for folder in folders:
+        digest.update(f"{folder}/\n".encode("utf-8", "replace"))
+    for entry in files:
+        try:
+            mtime = os.stat(os.path.join(WORKSPACE, entry["path"])).st_mtime_ns
+        except OSError:
+            mtime = 0
+        digest.update(f"{entry['path']}\0{entry['size']}\0{mtime}\n".encode("utf-8", "replace"))
+    return digest.hexdigest()
 
 
 def run_command(cmd: str, cwd_rel: str = "", timeout: int = DEFAULT_EXEC_TIMEOUT) -> dict:
@@ -97,29 +121,33 @@ def run_command(cmd: str, cwd_rel: str = "", timeout: int = DEFAULT_EXEC_TIMEOUT
     if not os.path.isdir(cwd):
         cwd = WORKSPACE
     timeout = max(1, min(int(timeout or DEFAULT_EXEC_TIMEOUT), MAX_EXEC_TIMEOUT))
+    proc = subprocess.Popen(
+        ["/bin/bash", "-lc", cmd],
+        cwd=cwd,
+        # Nobody can type into this; without it `input()` waits out the timeout.
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        # Own process group: isolates the child from our signals, and lets a
+        # timeout kill everything it started rather than just the shell.
+        start_new_session=True,
+    )
+    timed_out = False
     try:
-        proc = subprocess.run(
-            ["/bin/bash", "-lc", cmd],
-            cwd=cwd,
-            capture_output=True,
-            timeout=timeout,
-            # Detach from the supervisor's process group so a Ctrl-C style
-            # signal to us doesn't nuke the child, and vice versa.
-            start_new_session=True,
-        )
-        return {
-            "exit_code": proc.returncode,
-            "stdout": proc.stdout[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"),
-            "stderr": proc.stderr[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"),
-            "timed_out": False,
-        }
-    except subprocess.TimeoutExpired as exc:
-        return {
-            "exit_code": 124,
-            "stdout": (exc.stdout or b"")[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"),
-            "stderr": (exc.stderr or b"")[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"),
-            "timed_out": True,
-        }
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = proc.communicate()
+    return {
+        "exit_code": 124 if timed_out else proc.returncode,
+        "stdout": stdout[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"),
+        "stderr": stderr[:MAX_OUTPUT_BYTES].decode("utf-8", "replace"),
+        "timed_out": timed_out,
+    }
 
 
 def git_status() -> dict:
@@ -172,7 +200,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "unauthorized"})
         try:
             if url.path == "/fs/tree":
-                return self._send(200, {"files": list_tree()})
+                files, folders = list_tree()
+                return self._send(200, {"files": files, "dirs": folders})
+            if url.path == "/fs/version":
+                return self._send(200, {"version": workspace_version()})
             if url.path == "/fs/read":
                 rel = (parse_qs(url.query).get("path") or [""])[0]
                 path = resolve(rel)
@@ -210,11 +241,12 @@ class Handler(BaseHTTPRequestHandler):
                 if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
                     return self._send(413, {"error": "content too large"})
                 os.makedirs(os.path.dirname(path) or WORKSPACE, exist_ok=True)
-                with open(path, "w", encoding="utf-8") as fh:
+                # "x" refuses an existing file, so "New file" can never empty one.
+                with open(path, "x" if body.get("create") else "w", encoding="utf-8") as fh:
                     fh.write(content)
                 return self._send(200, {"ok": True, "path": body.get("path", "")})
             if url.path == "/fs/mkdir":
-                os.makedirs(resolve(body.get("path", "")), exist_ok=True)
+                os.makedirs(resolve(body.get("path", "")), exist_ok=not body.get("create"))
                 return self._send(200, {"ok": True})
             if url.path == "/fs/delete":
                 path = resolve(body.get("path", ""))
@@ -230,12 +262,21 @@ class Handler(BaseHTTPRequestHandler):
                 dst = resolve(body.get("to", ""))
                 if not os.path.exists(src):
                     return self._send(404, {"error": "source not found"})
+                # samefile: a case-only rename on a case-insensitive disk.
+                if os.path.lexists(dst) and not os.path.samefile(src, dst):
+                    return self._send(409, {"error": f"{body.get('to')} already exists"})
                 os.makedirs(os.path.dirname(dst) or WORKSPACE, exist_ok=True)
                 os.replace(src, dst)
                 return self._send(200, {"ok": True})
             return self._send(404, {"error": "no such route"})
         except SafePathError as exc:
             return self._send(400, {"error": str(exc)})
+        except FileExistsError:
+            return self._send(409, {"error": f"{body.get('path')} already exists"})
+        except NotADirectoryError:
+            return self._send(400, {"error": "part of that path is a file, not a folder"})
+        except IsADirectoryError:
+            return self._send(400, {"error": "that path is a folder"})
         except json.JSONDecodeError:
             return self._send(400, {"error": "invalid json"})
         except Exception as exc:  # noqa: BLE001

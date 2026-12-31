@@ -11,7 +11,6 @@ interface Props {
   cursor: { line: number; col: number } | null;
   language: string | null;
   contextTokens: number | null;
-  contextWindow: number | null;
 }
 
 function compact(n: number): string {
@@ -19,7 +18,7 @@ function compact(n: number): string {
 }
 
 export default function CodeStatusBar({
-  sandboxStatus, branch, changeCount, cursor, language, contextTokens, contextWindow,
+  sandboxStatus, branch, changeCount, cursor, language, contextTokens,
 }: Props) {
   const live = sandboxStatus === "ready";
   return (
@@ -29,34 +28,38 @@ export default function CodeStatusBar({
     >
       <span className="flex items-center gap-1.5">
         <span
-          className={`h-1.5 w-1.5 rounded-full ${live ? "c-pulse" : ""}`}
+          className="h-1.5 w-1.5 rounded-full"
           style={{ background: live ? "var(--c-acc)" : "var(--c-faint)" }}
         />
-        <span className="c-mono text-[10.5px]" style={{ color: live ? "var(--c-acc)" : "var(--c-faint)" }}>
-          sandbox {sandboxStatus}
+        <span className="c-mono text-[11.5px]" style={{ color: live ? "var(--c-acc)" : "var(--c-faint)" }}>
+          Sandbox {live ? "running" : sandboxStatus}
         </span>
       </span>
 
       {branch && (
-        <span className="c-mono text-[10.5px]" style={{ color: "var(--c-dim)" }}>
-          {branch}{changeCount > 0 ? ` ±${changeCount}` : ""}
+        <span className="c-mono text-[11.5px]" style={{ color: "var(--c-dim)" }}>
+          {branch}{changeCount > 0 ? ` · ${changeCount} changed` : ""}
         </span>
       )}
 
       {language && (
-        <span className="c-mono text-[10.5px]" style={{ color: "var(--c-dim)" }}>{language}</span>
+        <span className="c-mono text-[11.5px]" style={{ color: "var(--c-dim)" }}>{language}</span>
       )}
 
       {cursor && (
-        <span className="c-mono text-[10.5px]" style={{ color: "var(--c-dim)" }}>
+        <span className="c-mono text-[11.5px]" style={{ color: "var(--c-dim)" }}>
           Ln {cursor.line}, Col {cursor.col}
         </span>
       )}
 
       <span className="ml-auto flex items-center gap-4">
-        {contextTokens != null && contextWindow != null && contextWindow > 0 && (
-          <span className="c-mono text-[10.5px]" style={{ color: "var(--c-faint)" }}>
-            ctx {compact(contextTokens)} / {compact(contextWindow)}
+        {contextTokens != null && contextTokens > 0 && (
+          <span
+            className="text-[11.5px]"
+            style={{ color: "var(--c-faint)" }}
+            title="How much of the conversation and code the agent is holding in mind"
+          >
+            {compact(contextTokens)} tokens in context
           </span>
         )}
       </span>

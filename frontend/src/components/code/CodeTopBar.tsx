@@ -9,10 +9,12 @@
  * get a neutral dot rather than an invented one.
  */
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, ChevronDown, Moon, Plus, Sun } from "lucide-react";
 
 import { useEditorStore } from "@/store/editorStore";
+import { modelName } from "@/lib/codePaths";
 
 export interface ProjectTab {
   id: string;
@@ -60,6 +62,11 @@ export default function CodeTopBar({
     return () => document.removeEventListener("mousedown", onDown);
   }, [modelOpen]);
 
+  const activeTabRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [activeId, projects.length]);
+
   const activeModel = models.find((m) => m.id === model);
 
   return (
@@ -68,29 +75,31 @@ export default function CodeTopBar({
       style={{ background: "var(--c-panel)", borderColor: "var(--c-line)" }}
     >
       {/* mark */}
-      <div className="flex flex-none items-center gap-2.5 pl-4 pr-3.5">
+      <Link href="/dashboard" title="All projects" className="flex flex-none items-center gap-2.5 pl-4 pr-3.5">
         <div
           className="h-4 w-4 rounded"
           style={{ background: "var(--c-acc)", boxShadow: "0 0 0 3px var(--c-acc-dim)" }}
         />
-        <span className="text-[13px] font-semibold leading-none tracking-[0.01em]">Sagitra</span>
+        <span className="text-[13.5px] font-semibold leading-none tracking-[0.01em]">Sagitra</span>
         <span
-          className="c-mono rounded border px-[5px] py-[3px] text-[10px] font-medium leading-none"
+          className="c-mono rounded border px-[5px] py-[3px] text-[11px] font-medium leading-none"
           style={{ color: "var(--c-faint)", borderColor: "var(--c-line-2)" }}
         >
           CODE
         </span>
-      </div>
+      </Link>
 
       {/* project tabs */}
-      <div className="flex min-w-0 flex-1 items-stretch gap-px overflow-hidden">
+      <div className="flex c-noscroll min-w-0 flex-1 items-stretch gap-px overflow-x-auto">
         {projects.map((p) => {
           const active = p.id === activeId;
           return (
             <button
               key={p.id}
+              ref={active ? activeTabRef : undefined}
+              title={p.name}
               onClick={() => { if (!active) router.push(`/code/${p.id}`); }}
-              className="flex max-w-[280px] min-w-0 items-center gap-2 px-3.5 text-left"
+              className="c-hover flex max-w-[220px] min-w-[96px] flex-none items-center gap-2 px-3.5 text-left"
               style={{
                 background: active ? "var(--c-bg)" : "transparent",
                 borderTop: `2px solid ${active ? "var(--c-acc)" : "transparent"}`,
@@ -105,7 +114,7 @@ export default function CodeTopBar({
                 }}
               />
               <span
-                className="truncate text-[12.5px] leading-none"
+                className="truncate text-[13px] leading-normal"
                 style={{
                   color: active ? "var(--c-ink)" : "var(--c-dim)",
                   fontWeight: active ? 500 : 400,
@@ -114,12 +123,12 @@ export default function CodeTopBar({
                 {p.name}
               </span>
               {active && needsApproval && (
-                <span className="c-mono flex-none text-[10px] leading-none" style={{ color: "var(--c-amber)" }}>
+                <span className="c-mono flex-none text-[11px] leading-none" style={{ color: "var(--c-amber)" }}>
                   needs you
                 </span>
               )}
               {active && !needsApproval && elapsedLabel && (
-                <span className="c-mono flex-none text-[10px] leading-none" style={{ color: "var(--c-acc)" }}>
+                <span className="c-mono flex-none text-[11px] leading-none" style={{ color: "var(--c-acc)" }}>
                   {elapsedLabel}
                 </span>
               )}
@@ -141,12 +150,14 @@ export default function CodeTopBar({
         <div ref={modelRef} className="relative">
           <button
             onClick={() => setModelOpen((v) => !v)}
+            title="Model the agent uses"
+            aria-expanded={modelOpen}
             className="flex items-center gap-2 rounded border px-2.5 py-1.5"
             style={{ borderColor: "var(--c-line-2)", background: "var(--c-bg)" }}
           >
             <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--c-acc)" }} />
-            <span className="c-mono text-[11px] leading-none" style={{ color: "var(--c-dim)" }}>
-              {activeModel?.label ?? "model"}
+            <span className="whitespace-nowrap text-[12.5px] leading-none" style={{ color: "var(--c-ink)" }}>
+              {activeModel ? modelName(activeModel.id) : "Model"}
             </span>
             <ChevronDown className="h-3 w-3" style={{ color: "var(--c-faint)" }} />
           </button>
@@ -159,14 +170,14 @@ export default function CodeTopBar({
                 <button
                   key={m.id}
                   onClick={() => { onModelChange(m.id); setModelOpen(false); }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left"
+                  className="c-hover flex w-full items-center gap-2 px-3 py-2 text-left"
                   style={{ color: m.id === model ? "var(--c-ink)" : "var(--c-dim)" }}
                 >
                   <Check
                     className="h-3 w-3 flex-none"
                     style={{ opacity: m.id === model ? 1 : 0, color: "var(--c-acc)" }}
                   />
-                  <span className="c-mono truncate text-[11px]">{m.id}</span>
+                  <span className="truncate text-[13px]">{modelName(m.id)}</span>
                 </button>
               ))}
             </div>
@@ -182,13 +193,13 @@ export default function CodeTopBar({
           {isDark
             ? <Moon className="h-3 w-3" style={{ color: "var(--c-dim)" }} />
             : <Sun className="h-3 w-3" style={{ color: "var(--c-dim)" }} />}
-          <span className="c-mono text-[11px] leading-none" style={{ color: "var(--c-dim)" }}>
+          <span className="c-mono text-[12px] leading-none" style={{ color: "var(--c-dim)" }}>
             {isDark ? "dark" : "light"}
           </span>
         </button>
 
         <div
-          className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-semibold"
+          className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-semibold"
           style={{ background: "var(--c-elev-2)", color: "var(--c-dim)" }}
           title="Account"
         >

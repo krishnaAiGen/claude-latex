@@ -45,7 +45,7 @@ export default function CodeProjectPage() {
     return (
       <div className="flex h-screen items-center justify-center bg-[var(--bg)] p-6">
         <div className="text-center">
-          <p className="text-sm text-red-300">Couldn&apos;t open this project</p>
+          <p className="text-sm font-semibold text-[var(--ink)]">Couldn&apos;t open this project</p>
           <p className="mt-2 text-xs text-[var(--ink-3)]">{error}</p>
           <button
             onClick={() => router.push("/dashboard")}
@@ -68,7 +68,7 @@ export default function CodeProjectPage() {
 
   return (
     <div className="h-screen overflow-hidden">
-      <CodeWorkspace projectId={projectId} projectName={project.name} />
+      <CodeWorkspace key={projectId} projectId={projectId} projectName={project.name} />
     </div>
   );
 }

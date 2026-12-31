@@ -29,6 +29,18 @@ class SandboxUnavailable(RuntimeError):
         self.status = status
 
 
+class SandboxNotRunning(SandboxUnavailable):
+    """The sandbox is stopped, or on its way up. `state` says which."""
+
+    def __init__(self, state: str = "stopped"):
+        super().__init__("Sandbox is not running", status=409)
+        self.state = state
+
+
+# Tells the orchestrator a request is background watching, not use.
+_PASSIVE = {"X-Sandbox-Passive": "1"}
+
+
 def sandbox_id_for(user_id: str, project_id: str) -> str:
     """Mirror of the orchestrator's id derivation.
 
@@ -164,7 +176,10 @@ class OrchestratorClient:
         # Status is an in-memory read on the orchestrator; if it takes more
         # than a few seconds something is wrong and the caller should hear
         # about it, not hang.
-        resp = await self._http().get(f"/sandboxes/{sandbox_id}", timeout=10.0)
+        try:
+            resp = await self._http().get(f"/sandboxes/{sandbox_id}", timeout=10.0)
+        except httpx.HTTPError as exc:
+            raise SandboxUnavailable(f"sandbox service unreachable: {exc!r}") from exc
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
@@ -180,7 +195,12 @@ class OrchestratorClient:
         return resp.json()
 
     async def stop_sandbox(self, sandbox_id: str) -> None:
-        await self._http().post(f"/sandboxes/{sandbox_id}/stop")
+        try:
+            resp = await self._http().post(f"/sandboxes/{sandbox_id}/stop")
+        except httpx.HTTPError as exc:
+            raise SandboxUnavailable(f"sandbox service unreachable: {exc!r}") from exc
+        if resp.status_code >= 400:
+            raise SandboxUnavailable(_detail(resp), status=resp.status_code)
 
     async def snapshot_sandbox(self, sandbox_id: str) -> bool:
         resp = await self._http().post(f"/sandboxes/{sandbox_id}/snapshot")
@@ -193,11 +213,14 @@ class OrchestratorClient:
         )
 
     async def exec(self, sandbox_id: str, command: str, *, cwd: str = "", timeout: int = 120) -> dict:
-        resp = await self._http().post(
-            f"/sandboxes/{sandbox_id}/exec",
-            json={"command": command, "cwd": cwd, "timeout": timeout},
-            timeout=httpx.Timeout(timeout + 30),
-        )
+        try:
+            resp = await self._http().post(
+                f"/sandboxes/{sandbox_id}/exec",
+                json={"command": command, "cwd": cwd, "timeout": timeout},
+                timeout=httpx.Timeout(timeout + 30),
+            )
+        except httpx.HTTPError as exc:
+            raise SandboxUnavailable(f"sandbox service unreachable: {exc!r}") from exc
         if resp.status_code >= 400:
             raise SandboxUnavailable(_detail(resp), status=resp.status_code)
         return resp.json()
@@ -212,12 +235,24 @@ class OrchestratorClient:
         method: str = "GET",
         json_body: dict | None = None,
         params: dict | None = None,
+        passive: bool = False,
     ) -> httpx.Response:
-        return await self._http().request(
-            method,
-            f"/sandboxes/{sandbox_id}/proxy/{target}/{path.lstrip('/')}",
-            json=json_body, params=params,
-        )
+        """Forward one request into a sandbox.
+
+        `passive` marks background watching, which must not keep an otherwise
+        idle sandbox alive.
+        """
+        try:
+            resp = await self._http().request(
+                method,
+                f"/sandboxes/{sandbox_id}/proxy/{target}/{path.lstrip('/')}",
+                json=json_body, params=params, headers=_PASSIVE if passive else None,
+            )
+        except httpx.HTTPError as exc:
+            raise SandboxUnavailable(f"sandbox service unreachable: {exc!r}") from exc
+        if state := _not_running(resp):
+            raise SandboxNotRunning(state)
+        return resp
 
     async def stream(
         self,
@@ -228,6 +263,7 @@ class OrchestratorClient:
         method: str = "GET",
         json_body: dict | None = None,
         params: dict | None = None,
+        passive: bool = False,
     ) -> AsyncIterator[bytes]:
         """Stream a sandbox response through, chunk by chunk.
 
@@ -239,13 +275,28 @@ class OrchestratorClient:
         async with self._stream_http().stream(
             method,
             f"/sandboxes/{sandbox_id}/proxy/{target}/{path.lstrip('/')}",
-            json=json_body, params=params,
+            json=json_body, params=params, headers=_PASSIVE if passive else None,
         ) as resp:
             if resp.status_code >= 400:
                 await resp.aread()
+                if state := _not_running(resp):
+                    raise SandboxNotRunning(state)
                 raise SandboxUnavailable(_detail(resp), status=resp.status_code)
             async for chunk in resp.aiter_raw():
                 yield chunk
+
+
+def _not_running(resp: httpx.Response) -> str | None:
+    """The orchestrator's "no usable sandbox" answers, told apart from a 404 or
+    409 that came from inside the sandbox (a missing file, a name clash)."""
+    if resp.status_code not in (404, 409):
+        return None
+    detail = _detail(resp)
+    if detail == "no such sandbox":
+        return "stopped"
+    if detail.startswith("sandbox is "):
+        return detail.removeprefix("sandbox is ")
+    return None
 
 
 def _detail(resp: httpx.Response) -> str:

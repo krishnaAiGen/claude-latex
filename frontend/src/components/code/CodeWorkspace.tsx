@@ -13,7 +13,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Play, RefreshCw, Save, Square } from "lucide-react";
+import { Loader2, Play, Save } from "lucide-react";
 
 import { getStoredUser } from "@/lib/auth";
 import {
@@ -24,7 +24,9 @@ import {
   type VcsFileDiff,
   type VcsFileStatus,
   createCodeProject,
+  createFolder,
   deleteFile,
+  errorText,
   execCommand,
   getSandbox,
   listCodeProjects,
@@ -33,19 +35,20 @@ import {
   readFile,
   renameFile,
   sandboxStats,
-  sendMessage,
+  setAgentMode,
   startSandbox,
   stopSandbox,
   vcsDiff,
   vcsStatus,
   writeFile,
-  interrupt,
 } from "@/lib/codeApi";
 import { useCodeAgent } from "@/lib/hooks/useCodeAgent";
+import { cleanPath, isInside, modelName, movedPath, toProjectPath } from "@/lib/codePaths";
 import { useEditorStore } from "@/store/editorStore";
 
 import CodeAgentPanel from "./CodeAgentPanel";
-import CodeBottomPanel from "./CodeBottomPanel";
+import CodeBottomPanel, { type BottomSection } from "./CodeBottomPanel";
+import CodeDialog, { type DialogRequest } from "./CodeDialog";
 import CodeEditorPane, { type OpenTab, languageLabel } from "./CodeEditorPane";
 import CodeExplorer from "./CodeExplorer";
 import CodeMenuBar, { type Menu } from "./CodeMenuBar";
@@ -63,6 +66,28 @@ interface Props {
 /** How often the resource meters refresh. Each poll costs a ~1s Docker read. */
 const STATS_INTERVAL_MS = 5000;
 
+const EDIT_TOOLS = new Set(["write", "edit"]);
+
+/** A per-project choice, remembered in this browser. */
+function useRemembered(key: string, fallback: string): [string, (value: string) => void] {
+  const [value, setValue] = useState(() => {
+    try {
+      return window.localStorage.getItem(key) ?? fallback;
+    } catch {
+      return fallback; // storage may be unavailable (private mode)
+    }
+  });
+  const set = useCallback((next: string) => {
+    setValue(next);
+    try {
+      window.localStorage.setItem(key, next);
+    } catch {
+      /* not persisting is not worth surfacing */
+    }
+  }, [key]);
+  return [value, set];
+}
+
 export default function CodeWorkspace({ projectId, projectName }: Props) {
   const router = useRouter();
 
@@ -72,6 +97,9 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
   const ready = sandbox.status === "ready";
 
   const [files, setFiles] = useState<CodeFile[]>([]);
+  const [dirs, setDirs] = useState<string[]>([]);
+  const [filesLoaded, setFilesLoaded] = useState(false);
+  const [filesError, setFilesError] = useState<string | null>(null);
   const [changes, setChanges] = useState<VcsFileStatus[]>([]);
   const [branch, setBranch] = useState<string | null>(null);
   const [diffs, setDiffs] = useState<Map<string, VcsFileDiff>>(new Map());
@@ -86,7 +114,10 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
 
   const [railView, setRailView] = useState<RailView>("files");
   const [bottomCollapsed, setBottomCollapsed] = useState(false);
+  const [bottomSection, setBottomSection] = useState<BottomSection>("terminal");
   const [output, setOutput] = useState("");
+  const [programRunning, setProgramRunning] = useState(false);
+  const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // Pane sizes, persisted per browser. Double-clicking a divider resets.
@@ -99,76 +130,86 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
 
   const [projects, setProjects] = useState<CodeProject[]>([]);
   const [models, setModels] = useState<{ id: string; label: string }[]>([]);
-  const [model, setModel] = useState("");
+  const [chosenModel, setModel] = useRemembered(`code.model.${projectId}`, "");
+  const [defaultModel, setDefaultModel] = useState("");
+  // A remembered model may since have been withdrawn.
+  const model = models.some((m) => m.id === chosenModel) ? chosenModel : defaultModel;
   // Auto by default — the agent works in a disposable sandbox, so the cost of
   // an unwanted edit is low and the permission-prompt friction is high.
-  const [autonomous, setAutonomous] = useState(true);
+  const [mode, setMode] = useRemembered(`code.mode.${projectId}`, "auto");
+  const autonomous = mode === "auto";
   const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
-  const agent = useCodeAgent(projectId, ready);
+  const agent = useCodeAgent(projectId, ready, {
+    autonomous,
+    onStopped: (status) => setSandbox({ status }),
+  });
 
   // ── boot ────────────────────────────────────────────────────────────────
   // Start, then poll. The start POST is not trusted to be the answer: it can
   // time out at a proxy while the sandbox keeps booting server-side, so the
   // status poll — cheap and idempotent — is the source of truth. A warm
   // sandbox exits the loop on the first poll.
-  useEffect(() => {
-    let cancelled = false;
+  const bootRun = useRef(0);
+  const boot = useCallback(async () => {
+    const run = ++bootRun.current;
+    const current = () => run === bootRun.current;
+    const POLL_MS = 1500;
+    const DEADLINE_MS = 90_000;
     setBooting(true);
     setBootError(null);
-    (async () => {
-      const POLL_MS = 2000;
-      const DEADLINE_MS = 90_000;
+    const finish = (state: SandboxState | null, error?: string) => {
+      if (!current()) return;
+      if (state) setSandbox(state);
+      if (error) setBootError(error);
+      setBooting(false);
+    };
+
+    try {
+      const existing = await getSandbox(projectId);
+      if (existing.status === "ready") return finish(existing);
+    } catch {
+      /* status probe failed — the start call below is the real attempt */
+    }
+
+    let startError: string | null = null;
+    try {
+      const state = await startSandbox(projectId);
+      if (state.status === "ready") return finish(state);
+    } catch (err) {
+      // Keep it: if polling also never sees the sandbox come up, this is
+      // the most informative message we have.
+      startError = errorText(err);
+    }
+
+    const deadline = Date.now() + (startError ? 10_000 : DEADLINE_MS);
+    while (current() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, POLL_MS));
+      if (!current()) return;
       try {
-        const existing = await getSandbox(projectId);
-        if (existing.status === "ready") {
-          if (!cancelled) { setSandbox(existing); setBooting(false); }
-          return;
+        const state = await getSandbox(projectId);
+        if (state.status === "ready") return finish(state);
+        if (state.status === "error") {
+          return finish(null, state.error || startError || "The sandbox failed to start.");
         }
       } catch {
-        /* status probe failed — the start call below is the real attempt */
+        /* transient poll failure — keep polling until the deadline */
       }
-
-      let startError: string | null = null;
-      try {
-        const state = await startSandbox(projectId);
-        if (state.status === "ready") {
-          if (!cancelled) { setSandbox(state); setBooting(false); }
-          return;
-        }
-      } catch (err) {
-        // Keep it: if polling also never sees the sandbox come up, this is
-        // the most informative message we have.
-        startError = (err as Error).message;
-      }
-
-      const deadline = Date.now() + DEADLINE_MS;
-      while (!cancelled && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, POLL_MS));
-        if (cancelled) return;
-        try {
-          const state = await getSandbox(projectId);
-          if (state.status === "ready") {
-            setSandbox(state); setBooting(false);
-            return;
-          }
-          if (state.status === "error") {
-            setBootError(state.error || startError || "Sandbox failed to start");
-            setBooting(false);
-            return;
-          }
-        } catch {
-          /* transient poll failure — keep polling until the deadline */
-        }
-      }
-      if (!cancelled) {
-        setBootError(startError || "Sandbox did not become ready in 90s — try again");
-        setBooting(false);
-      }
-    })();
-    return () => { cancelled = true; };
+    }
+    finish(null, startError || "It did not become ready in time.");
   }, [projectId]);
+
+  useEffect(() => {
+    void boot();
+    const runs = bootRun;
+    return () => { runs.current += 1; };
+  }, [boot]);
+
+  // Someone else is restarting it: wait for that instead of offering to start.
+  useEffect(() => {
+    if (sandbox.status === "starting") void boot();
+  }, [sandbox.status, boot]);
 
   useEffect(() => {
     void listCodeProjects().then(setProjects).catch(() => { /* tabs are a nicety */ });
@@ -176,44 +217,51 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
 
   useEffect(() => {
     void listModels(projectId)
-      .then((r) => { setModels(r.models); setModel((m) => m || r.default); })
+      .then((r) => { setModels(r.models); setDefaultModel(r.default); })
       .catch(() => { /* picker stays empty */ });
   }, [projectId]);
 
   // ── workspace data ──────────────────────────────────────────────────────
+  // One refresh at a time. A request made during one runs another after it,
+  // so a slow, older listing can never overwrite a newer one.
+  const refreshing = useRef<{ again: boolean } | null>(null);
   const refreshTree = useCallback(async () => {
     if (!ready) return;
-    const [fileList, status, patches] = await Promise.allSettled([
-      listFiles(projectId), vcsStatus(projectId), vcsDiff(projectId),
-    ]);
-    if (fileList.status === "fulfilled") setFiles(fileList.value);
-    if (status.status === "fulfilled") {
-      setChanges(status.value.files);
-      setBranch(status.value.branch);
-    }
-    if (patches.status === "fulfilled") {
-      setDiffs(new Map(patches.value.map((d) => [d.file, d])));
+    if (refreshing.current) { refreshing.current.again = true; return; }
+    const turn = { again: true };
+    refreshing.current = turn;
+    try {
+      while (turn.again) {
+        turn.again = false;
+        const [listing, status, patches] = await Promise.allSettled([
+          listFiles(projectId), vcsStatus(projectId), vcsDiff(projectId),
+        ]);
+        if (listing.status === "fulfilled") {
+          setFiles(listing.value.files);
+          setDirs(listing.value.dirs);
+          setFilesLoaded(true);
+          setFilesError(null);
+        } else {
+          setFilesError(errorText(listing.reason));
+        }
+        if (status.status === "fulfilled") {
+          setChanges(status.value.files);
+          setBranch(status.value.branch);
+        }
+        if (patches.status === "fulfilled") {
+          setDiffs(new Map(patches.value.map((d) => [d.file, d])));
+        }
+      }
+    } finally {
+      refreshing.current = null;
     }
   }, [projectId, ready]);
 
-  useEffect(() => { void refreshTree(); }, [refreshTree]);
-
-  // The agent edits files directly in the sandbox, so the tree goes stale
-  // whenever a tool settles or a turn ends.
-  const settledTools = agent.items.filter(
-    (i) => i.kind === "tool" && i.status !== "running",
-  ).length;
-  useEffect(() => { void refreshTree(); }, [settledTools, agent.running, refreshTree]);
-
-  // Belt and braces: poll while the agent is working. Refreshing purely on
-  // tool-settled events assumes every write is attributable to a tool we saw
-  // settle, and a missed event leaves the tree quietly wrong — which looks
-  // like the agent silently failing.
-  useEffect(() => {
-    if (!agent.running || !ready) return;
-    const timer = setInterval(() => { void refreshTree(); }, 4000);
-    return () => clearInterval(timer);
-  }, [agent.running, ready, refreshTree]);
+  // `filesVersion` moves when anything touches the workspace — the agent, a
+  // terminal, a running program, a collaborator. `settledTools` is the same
+  // news about the agent's own edits, a second or two sooner.
+  const { filesVersion, settledTools } = agent;
+  useEffect(() => { void refreshTree(); }, [refreshTree, filesVersion, settledTools]);
 
   useEffect(() => {
     if (!ready) return;
@@ -243,72 +291,127 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
   }, [agent.running, turnStartedAt, now]);
 
   // ── files ───────────────────────────────────────────────────────────────
-  const openFile = useCallback(async (path: string) => {
+  const tabsRef = useRef(tabs);
+  const filesRef = useRef(files);
+  useEffect(() => { tabsRef.current = tabs; filesRef.current = files; });
+
+  const openFile = useCallback(async (rawPath: string) => {
+    const path = toProjectPath(rawPath, filesRef.current);
     setActivePath(path);
-    if (tabs.some((t) => t.path === path)) return;
+    if (tabsRef.current.some((t) => t.path === path)) return;
     try {
       const content = await readFile(projectId, path);
       setTabs((prev) =>
-        prev.some((t) => t.path === path) ? prev : [...prev, { path, content, dirty: false }]);
+        prev.some((t) => t.path === path)
+          ? prev : [...prev, { path, content, saved: content, dirty: false }]);
     } catch (err) {
-      setToast((err as Error).message);
-      setActivePath((p) => (p === path ? null : p));
+      const message = errorText(err);
+      const name = path.split("/").pop();
+      setToast(
+        message === "binary file" ? `${name} isn't a text file, so it can't be shown here.`
+          : message === "file too large" ? `${name} is too large to open here.`
+            : message === "not found" ? `${name} no longer exists.`
+              : message);
+      setActivePath((p) => (p === path ? tabsRef.current.at(-1)?.path ?? null : p));
     }
-  }, [projectId, tabs]);
+  }, [projectId]);
+
+  const openChange = useCallback((path: string) => {
+    setShowDiff(true);
+    void openFile(path);
+  }, [openFile]);
+
+  const dropTab = useCallback((path: string) => {
+    const remaining = tabsRef.current.filter((t) => t.path !== path);
+    setTabs((prev) => prev.filter((t) => t.path !== path));
+    setActivePath((current) => (current === path ? remaining.at(-1)?.path ?? null : current));
+  }, []);
 
   const closeTab = useCallback((path: string) => {
-    setTabs((prev) => {
-      const remaining = prev.filter((t) => t.path !== path);
-      setActivePath((current) =>
-        current === path ? (remaining.at(-1)?.path ?? null) : current);
-      return remaining;
+    if (!tabsRef.current.find((t) => t.path === path)?.dirty) { dropTab(path); return; }
+    setDialog({
+      title: "Close without saving?",
+      body: `Your changes to ${path} will be lost.`,
+      confirmLabel: "Close without saving",
+      danger: true,
+      onConfirm: () => dropTab(path),
     });
-  }, []);
+  }, [dropTab]);
 
   const editTab = useCallback((path: string, content: string) => {
     setTabs((prev) =>
-      prev.map((t) => (t.path === path ? { ...t, content, dirty: true } : t)));
+      prev.map((t) => (t.path === path && t.content !== content
+        ? { ...t, content, dirty: content !== t.saved } : t)));
   }, []);
 
-  // Reload an open file when the agent changes it underneath us, but never
-  // while the user has unsaved edits — that would silently discard their work.
-  const changeKey = changes.map((c) => `${c.file}:${c.additions}:${c.deletions}`).join("|");
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
+  // Follow open files as they change on disk. With unsaved edits the file is
+  // left alone and flagged, since either version might be the one to keep.
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
-    (async () => {
-      for (const tab of tabsRef.current) {
-        if (tab.dirty) continue;
-        try {
-          const fresh = await readFile(projectId, tab.path);
-          if (cancelled) return;
-          setTabs((prev) => prev.map((t) =>
-            t.path === tab.path && !t.dirty && t.content !== fresh
-              ? { ...t, content: fresh }
-              : t));
-        } catch {
-          /* the file may have been deleted; the tree refresh will show that */
-        }
-      }
-    })();
+    for (const { path } of tabsRef.current) {
+      void readFile(projectId, path).then((disk) => {
+        if (cancelled) return;
+        setTabs((prev) => prev.map((t) => {
+          if (t.path !== path || t.saved === disk) return t;
+          if (t.content === disk) return { ...t, saved: disk, dirty: false, conflict: undefined };
+          return t.dirty
+            ? { ...t, conflict: disk }
+            : { ...t, content: disk, saved: disk };
+        }));
+      }).catch((err) => {
+        // Deleted elsewhere: nothing left to show, unless there are edits.
+        if (cancelled || errorText(err) !== "not found") return;
+        if (!tabsRef.current.find((t) => t.path === path)?.dirty) dropTab(path);
+      });
+    }
     return () => { cancelled = true; };
-  }, [changeKey, projectId, ready]);
+  }, [filesVersion, settledTools, projectId, ready, dropTab]);
+
+  const resolveConflict = useCallback((path: string, keepMine: boolean) => {
+    setTabs((prev) => prev.map((t) => {
+      if (t.path !== path || t.conflict === undefined) return t;
+      return keepMine
+        ? { ...t, saved: t.conflict, conflict: undefined }
+        : { ...t, content: t.conflict, saved: t.conflict, dirty: false, conflict: undefined };
+    }));
+  }, []);
+
+  // With nothing open, show the file the agent just wrote.
+  const lastWrite = agent.items.findLast((i) =>
+    i.kind === "tool" && i.status === "success" && EDIT_TOOLS.has(i.name));
+  const lastWriteId = lastWrite?.id;
+  const shownWrite = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!lastWriteId || shownWrite.current === lastWriteId || lastWrite?.kind !== "tool") return;
+    const first = shownWrite.current === undefined && !agent.running;
+    shownWrite.current = lastWriteId;
+    const path = lastWrite.input.filePath ?? lastWrite.input.path;
+    // `first` is the stored conversation loading, not something happening now.
+    if (!first && typeof path === "string" && tabsRef.current.length === 0) void openFile(path);
+  }, [lastWriteId, lastWrite, agent.running, openFile]);
 
   const activeTab = tabs.find((t) => t.path === activePath) ?? null;
 
-  const save = useCallback(async () => {
-    if (!activeTab?.dirty) return;
-    try {
-      await writeFile(projectId, activeTab.path, activeTab.content);
-      setTabs((prev) => prev.map((t) =>
-        t.path === activeTab.path ? { ...t, dirty: false } : t));
-      void refreshTree();
-    } catch (err) {
-      setToast((err as Error).message);
+  const saveTabs = useCallback(async (wanted: OpenTab[]) => {
+    for (const { path, content } of wanted) {
+      try {
+        await writeFile(projectId, path, content);
+        // Typing may have continued while it saved; that part is still unsaved.
+        setTabs((prev) => prev.map((t) => (t.path === path
+          ? { ...t, saved: content, dirty: t.content !== content, conflict: undefined } : t)));
+      } catch (err) {
+        setToast(`Couldn't save ${path}. ${errorText(err)}`);
+        return false;
+      }
     }
-  }, [projectId, activeTab, refreshTree]);
+    void refreshTree();
+    return true;
+  }, [projectId, refreshTree]);
+
+  const save = useCallback(async () => {
+    if (activeTab?.dirty) await saveTabs([activeTab]);
+  }, [activeTab, saveTabs]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -321,108 +424,132 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [save]);
 
+  const anyDirty = tabs.some((t) => t.dirty);
+  useEffect(() => {
+    if (!anyDirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [anyDirty]);
+
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // ── file operations (menu bar + explorer header) ───────────────────────
-  const newFile = useCallback((dir?: string) => {
-    const suggestion = dir ? `${dir}/` : "";
-    const path = window.prompt("Path for the new file", suggestion)?.trim();
-    if (!path || path.endsWith("/")) return;
-    void writeFile(projectId, path, "")
-      .then(() => { void refreshTree(); void openFile(path); })
-      .catch((err) => setToast((err as Error).message));
-  }, [projectId, refreshTree, openFile]);
+  // ── file operations ─────────────────────────────────────────────────────
+  const newFile = useCallback((dir?: string) => setDialog({
+    title: "New file",
+    input: {
+      label: "New file name", value: dir ? `${dir}/` : "", placeholder: "main.py",
+      hint: "Use “/” to put it in a folder, like src/main.py",
+    },
+    confirmLabel: "Create",
+    onConfirm: async (name) => {
+      const path = cleanPath(name);
+      await writeFile(projectId, path, "", true);
+      void refreshTree();
+      void openFile(path);
+    },
+  }), [projectId, refreshTree, openFile]);
 
-  const newFolder = useCallback((dir?: string) => {
-    const suggestion = dir ? `${dir}/` : "";
-    const path = window.prompt("Path for the new folder", suggestion)?.trim()?.replace(/\/+$/, "");
-    if (!path) return;
-    // The tree lists files, so an empty directory would be invisible — seed it
-    // with a .gitkeep, which is also what keeps it once committed.
-    void writeFile(projectId, `${path}/.gitkeep`, "")
-      .then(() => void refreshTree())
-      .catch((err) => setToast((err as Error).message));
-  }, [projectId, refreshTree]);
+  const newFolder = useCallback((dir?: string) => setDialog({
+    title: "New folder",
+    input: { label: "New folder name", value: dir ? `${dir}/` : "", placeholder: "src" },
+    confirmLabel: "Create",
+    onConfirm: async (name) => {
+      await createFolder(projectId, cleanPath(name));
+      void refreshTree();
+    },
+  }), [projectId, refreshTree]);
 
-  const saveAll = useCallback(async () => {
-    for (const tab of tabsRef.current.filter((t) => t.dirty)) {
-      try {
-        await writeFile(projectId, tab.path, tab.content);
-        setTabs((prev) => prev.map((t) =>
-          t.path === tab.path ? { ...t, dirty: false } : t));
-      } catch (err) {
-        setToast((err as Error).message);
-        return;
-      }
-    }
-    void refreshTree();
-  }, [projectId, refreshTree]);
+  const renamePath = useCallback((from: string) => setDialog({
+    title: "Rename or move",
+    input: { label: "Rename to", value: from, hint: "Change the folder part to move it" },
+    confirmLabel: "Rename",
+    onConfirm: async (name) => {
+      const to = cleanPath(name);
+      if (to === from) return;
+      if (isInside(to, from)) throw new Error("A folder can't be moved into itself.");
+      await renameFile(projectId, from, to);
+      // Open files keep their tabs, and any unsaved edits in them.
+      setTabs((prev) => prev.map((t) => ({ ...t, path: movedPath(t.path, from, to) })));
+      setActivePath((p) => p && movedPath(p, from, to));
+      void refreshTree();
+    },
+  }), [projectId, refreshTree]);
 
-  const renameActive = useCallback(() => {
-    const from = activePath;
-    if (!from) return;
-    const to = window.prompt("Rename to", from)?.trim();
-    if (!to || to === from) return;
-    void renameFile(projectId, from, to)
-      .then(() => {
-        setTabs((prev) => prev.map((t) => (t.path === from ? { ...t, path: to } : t)));
-        setActivePath((p) => (p === from ? to : p));
-        void refreshTree();
-      })
-      .catch((err) => setToast((err as Error).message));
-  }, [projectId, activePath, refreshTree]);
-
-  const deleteActive = useCallback(() => {
-    const path = activePath;
-    if (!path) return;
-    if (!window.confirm(`Delete ${path}? This removes it from the sandbox.`)) return;
-    void deleteFile(projectId, path)
-      .then(() => { closeTab(path); void refreshTree(); })
-      .catch((err) => setToast((err as Error).message));
-  }, [projectId, activePath, closeTab, refreshTree]);
+  const deletePath = useCallback((path: string, isDir: boolean) => setDialog({
+    title: `Delete ${path.split("/").pop()}?`,
+    body: isDir
+      ? `The folder ${path} and everything in it will be deleted. This can't be undone.`
+      : `${path} will be deleted. This can't be undone.`,
+    confirmLabel: "Delete",
+    danger: true,
+    onConfirm: async () => {
+      await deleteFile(projectId, path);
+      for (const tab of tabsRef.current) if (isInside(tab.path, path)) dropTab(tab.path);
+      void refreshTree();
+    },
+  }), [projectId, dropTab, refreshTree]);
 
   const run = useCallback(async () => {
-    if (!activePath) return;
+    if (!activePath || programRunning) return;
     const command = commandFor(activePath);
+    setBottomCollapsed(false);
+    setBottomSection("output");
     if (!command) {
-      setOutput(`No run command is configured for ${activePath}.`);
-      setBottomCollapsed(false);
+      setOutput(
+        `Files like ${activePath.split("/").pop()} can't be run directly.\n` +
+        "Run works with .py, .js, .mjs, .ts, .sh and .go files. For anything else, use the terminal.",
+      );
       return;
     }
-    setBottomCollapsed(false);
-    setOutput(`$ ${command}\n…`);
+    // Run what is on the screen, not what was last saved.
+    if (activeTab?.dirty && !(await saveTabs([activeTab]))) return;
+    setOutput(`$ ${command}\n`);
+    setProgramRunning(true);
     try {
-      const result = await execCommand(projectId, command, 120);
+      const result = await execCommand(projectId, command, RUN_TIMEOUT_SECONDS);
+      const printed = `${result.stdout}${result.stderr}`;
       setOutput(
-        `$ ${command}\n${result.stdout}${result.stderr}` +
-        (result.timed_out ? "\n[timed out]" : `\n[exit ${result.exit_code}]`),
+        `$ ${command}\n${printed}${printed && !printed.endsWith("\n") ? "\n" : ""}` +
+        (result.timed_out
+          ? `[stopped after ${RUN_TIMEOUT_SECONDS / 60} minutes — use the terminal for programs that keep running]`
+          : result.exit_code === 0 ? "[finished]" : `[failed, exit code ${result.exit_code}]`),
       );
     } catch (err) {
-      setOutput(`Failed to run: ${(err as Error).message}`);
+      setOutput(`$ ${command}\nCouldn't run it. ${errorText(err)}`);
+    } finally {
+      setProgramRunning(false);
+      void refreshTree();
     }
-  }, [projectId, activePath]);
+  }, [projectId, activePath, activeTab, programRunning, saveTabs, refreshTree]);
 
-  const restartSandbox = useCallback(async () => {
-    setBooting(true);
-    setBootError(null);
+  const stopSandboxNow = useCallback(async () => {
     try {
       await stopSandbox(projectId);
       setSandbox({ status: "stopped" });
-      const state = await startSandbox(projectId);
-      setSandbox(state);
     } catch (err) {
-      setBootError((err as Error).message);
-    } finally {
-      setBooting(false);
+      setToast(`Couldn't stop the sandbox. ${errorText(err)}`);
     }
   }, [projectId]);
 
+  const restartSandbox = useCallback(async () => {
+    setBooting(true);
+    try {
+      await stopSandbox(projectId);
+      setSandbox({ status: "stopped" });
+    } catch (err) {
+      setBooting(false);
+      setToast(`Couldn't restart the sandbox. ${errorText(err)}`);
+      return;
+    }
+    await boot();
+  }, [projectId, boot]);
+
   // ── menu bar ────────────────────────────────────────────────────────────
-  const anyDirty = tabs.some((t) => t.dirty);
   const isDark = DARK_SET.has(theme);
   const menus: Menu[] = useMemo(() => [
     {
@@ -432,10 +559,10 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
         { label: "New Folder…", onSelect: () => newFolder() },
         "divider",
         { label: "Save", keys: "⌘S", disabled: !activeTab?.dirty, onSelect: () => void save() },
-        { label: "Save All", disabled: !anyDirty, onSelect: () => void saveAll() },
+        { label: "Save All", disabled: !anyDirty, onSelect: () => void saveTabs(tabs.filter((t) => t.dirty)) },
         "divider",
-        { label: "Rename File…", disabled: !activePath, onSelect: renameActive },
-        { label: "Delete File", disabled: !activePath, onSelect: deleteActive },
+        { label: "Rename File…", disabled: !activePath, onSelect: () => { if (activePath) renamePath(activePath); } },
+        { label: "Delete File…", disabled: !activePath, onSelect: () => { if (activePath) deletePath(activePath, false); } },
         "divider",
         { label: "Close Tab", disabled: !activePath, onSelect: () => { if (activePath) closeTab(activePath); } },
       ],
@@ -444,7 +571,7 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
       name: "View",
       items: [
         { label: bottomCollapsed ? "Show Terminal" : "Hide Terminal", onSelect: () => setBottomCollapsed((v) => !v) },
-        { label: showDiff ? "Inline Diff: on" : "Inline Diff: off", onSelect: () => setShowDiff((v) => !v) },
+        { label: showDiff ? "Hide Changes in Editor" : "Show Changes in Editor", onSelect: () => setShowDiff((v) => !v) },
         "divider",
         { label: isDark ? "Switch to Light Theme" : "Switch to Dark Theme", onSelect: () => setTheme(isDark ? LIGHT_THEME : DARK_THEME) },
       ],
@@ -452,46 +579,61 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
     {
       name: "Run",
       items: [
-        { label: "Run Active File", disabled: !activePath, onSelect: () => void run() },
+        { label: "Run Active File", disabled: !activePath || programRunning, onSelect: () => void run() },
         "divider",
         { label: "Restart Sandbox", onSelect: () => void restartSandbox() },
-        {
-          label: "Stop Sandbox",
-          onSelect: () => {
-            void stopSandbox(projectId).then(() => setSandbox({ status: "stopped" }));
-          },
-        },
+        { label: "Stop Sandbox", onSelect: () => void stopSandboxNow() },
       ],
     },
   ], [
-    activeTab?.dirty, anyDirty, activePath, bottomCollapsed, showDiff, isDark,
-    newFile, newFolder, save, saveAll, renameActive, deleteActive, closeTab,
-    setTheme, run, restartSandbox, projectId,
+    activeTab?.dirty, anyDirty, tabs, activePath, bottomCollapsed, showDiff, isDark,
+    programRunning, newFile, newFolder, save, saveTabs, renamePath, deletePath,
+    closeTab, setTheme, run, restartSandbox, stopSandboxNow,
   ]);
 
   // ── agent ───────────────────────────────────────────────────────────────
-  const send = useCallback((text: string) => {
-    agent.markRunning();
-    setTurnStartedAt(Date.now());
-    void sendMessage(projectId, text, autonomous ? "autonomous" : "manual")
-      .then((res) => agent.syncSession(res.session_id))
-      .catch((err) => {
-        setToast((err as Error).message);
-        agent.markStopped();
-      });
-  }, [projectId, autonomous, agent]);
+  const { send: sendToAgent, stop: stopAgent } = agent;
+  const send = useCallback(async (text: string) => {
+    try {
+      // The agent reads the disk, so unsaved edits would be invisible to it.
+      const unsaved = tabsRef.current.filter((t) => t.dirty && t.conflict === undefined);
+      if (unsaved.length && !(await saveTabs(unsaved))) return false;
+      await sendToAgent(text, model);
+      return true;
+    } catch (err) {
+      setToast(`Your message wasn't sent. ${errorText(err)}`);
+      return false;
+    }
+  }, [sendToAgent, model, saveTabs]);
 
   const stop = useCallback(() => {
-    void interrupt(projectId).finally(() => agent.markStopped());
-  }, [projectId, agent]);
+    stopAgent().catch((err) => setToast(`Couldn't stop the agent. ${errorText(err)}`));
+  }, [stopAgent]);
 
-  const newProject = useCallback(() => {
-    const name = window.prompt("Name your new code project");
-    if (!name?.trim()) return;
-    void createCodeProject(name.trim())
-      .then((p) => router.push(`/code/${p.id}`))
-      .catch((err) => setToast((err as Error).message));
-  }, [router]);
+  const changeMode = useCallback((auto: boolean) => {
+    setMode(auto ? "auto" : "manual");
+    // Applies to the run in progress too, including any request now on screen.
+    if (agent.running) {
+      setAgentMode(projectId, auto).catch((err) => setToast(errorText(err)));
+    }
+  }, [setMode, agent.running, projectId]);
+
+  // In auto mode an approval should never reach the screen. One that does has
+  // lost its approver (the server restarted), so ask for a new one.
+  const stranded = autonomous && agent.permissions.length > 0;
+  useEffect(() => {
+    if (stranded) setAgentMode(projectId, true).catch(() => { /* the card is still there to click */ });
+  }, [stranded, projectId]);
+
+  const newProject = useCallback(() => setDialog({
+    title: "New code project",
+    input: { label: "Project name", placeholder: "My project" },
+    confirmLabel: "Create",
+    onConfirm: async (name) => {
+      const project = await createCodeProject(name);
+      router.push(`/code/${project.id}`);
+    },
+  }), [router]);
 
   const userInitials = useMemo(() => {
     const user = getStoredUser();
@@ -511,15 +653,15 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
   }, [projects, projectId, projectName]);
 
   // ── gates ───────────────────────────────────────────────────────────────
-  if (booting || (!ready && !bootError)) {
+  if (booting) {
     return (
       <div className="code-root flex h-full items-center justify-center">
         <div className="text-center">
           <Loader2 className="mx-auto h-5 w-5 animate-spin" style={{ color: "var(--c-acc)" }} />
-          <p className="mt-3 text-[13px]" style={{ color: "var(--c-ink)" }}>
+          <p className="mt-3 text-[13.5px]" style={{ color: "var(--c-ink)" }}>
             Starting your sandbox…
           </p>
-          <p className="mt-1 text-[11.5px]" style={{ color: "var(--c-faint)" }}>
+          <p className="mt-1 text-[12.5px]" style={{ color: "var(--c-faint)" }}>
             First start takes a few seconds while the container boots.
           </p>
         </div>
@@ -527,33 +669,45 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
     );
   }
 
-  if (bootError && !ready) {
+  if (!ready) {
     return (
       <div className="code-root flex h-full items-center justify-center p-6">
         <div className="max-w-md text-center">
-          <p className="text-[13px]" style={{ color: "var(--c-red)" }}>
-            Couldn&apos;t start the sandbox
+          <p className="text-[15px] font-semibold">
+            {bootError ? "Couldn't start the sandbox" : "The sandbox is stopped"}
           </p>
-          <p className="mt-2 text-[11.5px]" style={{ color: "var(--c-dim)" }}>{bootError}</p>
-          <button
-            onClick={() => window.location.reload()}
-            className="mt-4 rounded px-3 py-1.5 text-[12px] font-semibold"
-            style={{ background: "var(--c-acc)", color: "#fff" }}
-          >
-            Try again
-          </button>
+          <p className="mt-2 text-[13px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
+            {bootError
+              ?? "Sandboxes stop when they aren't being used. Your files and conversation are kept."}
+          </p>
+          <div className="mt-4 flex justify-center gap-2">
+            <button
+              onClick={() => void boot()}
+              className="rounded-md px-3.5 py-2 text-[13px] font-semibold"
+              style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
+            >
+              {bootError ? "Try again" : "Start sandbox"}
+            </button>
+            <button
+              onClick={() => router.push("/dashboard")}
+              className="c-hover rounded-md border px-3.5 py-2 text-[13px]"
+              style={{ borderColor: "var(--c-line-2)" }}
+            >
+              All projects
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="code-root flex h-full flex-col">
+    <div className="code-root relative flex h-full flex-col">
       <CodeTopBar
         projects={tabProjects}
         activeId={projectId}
         agentRunning={agent.running}
-        needsApproval={agent.pending.length > 0}
+        needsApproval={agent.permissions.length + agent.questions.length > 0}
         elapsedLabel={elapsedLabel}
         models={models}
         model={model}
@@ -573,11 +727,16 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
             projectName={projectName ?? "workspace"}
             branch={branch}
             files={files}
+            dirs={dirs}
+            loaded={filesLoaded}
+            error={filesError}
             changes={changes}
             openPath={activePath}
-            onOpen={openFile}
+            onOpen={railView === "git" ? openChange : openFile}
             onNewFile={newFile}
             onNewFolder={newFolder}
+            onRename={renamePath}
+            onDelete={deletePath}
             onRefresh={() => void refreshTree()}
             stats={stats}
             sandboxStatus={sandbox.status}
@@ -599,44 +758,29 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
               onChange={editTab}
               onToggleDiff={() => setShowDiff((v) => !v)}
               onCursor={setCursor}
+              onResolveConflict={resolveConflict}
               actions={
                 <>
                   <button
-                    onClick={save}
+                    onClick={() => void save()}
                     disabled={!activeTab?.dirty}
-                    className="flex items-center gap-1 rounded px-1.5 py-1 text-[10.5px] disabled:opacity-30"
-                    style={{ color: "var(--c-dim)" }}
+                    className="c-hover flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] disabled:opacity-40"
+                    style={{ color: "var(--c-ink)" }}
                     title="Save (⌘S)"
                   >
-                    <Save className="h-3 w-3" />
+                    <Save className="h-3.5 w-3.5" /> Save
                   </button>
                   <button
-                    onClick={run}
-                    disabled={!activePath}
-                    className="flex items-center gap-1 rounded px-1.5 py-1 text-[10.5px] disabled:opacity-30"
-                    style={{ color: "var(--c-dim)" }}
+                    onClick={() => void run()}
+                    disabled={!activePath || programRunning}
+                    className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-semibold disabled:opacity-40"
+                    style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
                     title="Run this file"
                   >
-                    <Play className="h-3 w-3" />
-                  </button>
-                  <button
-                    onClick={() => void refreshTree()}
-                    className="flex items-center gap-1 rounded px-1.5 py-1 text-[10.5px]"
-                    style={{ color: "var(--c-dim)" }}
-                    title="Refresh the workspace"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                  </button>
-                  <button
-                    onClick={async () => {
-                      await stopSandbox(projectId);
-                      setSandbox({ status: "stopped" });
-                    }}
-                    className="flex items-center gap-1 rounded px-1.5 py-1 text-[10.5px]"
-                    style={{ color: "var(--c-faint)" }}
-                    title="Stop the sandbox"
-                  >
-                    <Square className="h-3 w-3" />
+                    {programRunning
+                      ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      : <Play className="h-3.5 w-3.5" />}
+                    {programRunning ? "Running" : "Run"}
                   </button>
                 </>
               }
@@ -650,6 +794,9 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
             projectId={projectId}
             ready={ready}
             output={output}
+            running={programRunning}
+            section={bottomSection}
+            onSection={setBottomSection}
             collapsed={bottomCollapsed}
             onToggleCollapsed={() => setBottomCollapsed((v) => !v)}
             height={bottomH}
@@ -661,19 +808,26 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
         <div className="min-h-0 flex-none" style={{ width: agentW }}>
           <CodeAgentPanel
             items={agent.items}
-            pending={agent.pending}
+            permissions={agent.permissions}
+            questions={agent.questions}
             running={agent.running}
-            streamError={agent.streamError}
+            waiting={agent.waiting}
+            connectionError={agent.connectionError}
             todos={agent.todos}
-            modelLabel={models.find((m) => m.id === model)?.label ?? "model"}
+            modelLabel={model ? modelName(model) : ""}
             files={files}
             ready={ready}
             autonomous={autonomous}
-            onAutonomousChange={setAutonomous}
+            onAutonomousChange={changeMode}
             onSend={send}
             onStop={stop}
-            onAnswer={agent.answer}
-            onOpenFile={openFile}
+            onAnswer={(id, reply) => {
+              agent.answerPermission(id, reply).catch((err) => setToast(errorText(err)));
+            }}
+            onAnswerQuestion={(id, answers) => {
+              agent.answerAgentQuestion(id, answers).catch((err) => setToast(errorText(err)));
+            }}
+            onOpenFile={openChange}
           />
         </div>
       </div>
@@ -684,13 +838,15 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
         changeCount={changes.length}
         cursor={cursor}
         language={languageLabel(activePath)}
-        contextTokens={null}
-        contextWindow={null}
+        contextTokens={agent.contextTokens}
       />
+
+      {dialog && <CodeDialog request={dialog} onClose={() => setDialog(null)} />}
 
       {toast && (
         <div
-          className="fixed bottom-10 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-3 py-2 text-[12px] shadow-xl"
+          role="alert"
+          className="fixed bottom-10 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-3 py-2 text-[13px] shadow-xl"
           style={{ background: "var(--c-elev)", borderColor: "var(--c-red)", color: "var(--c-ink)" }}
         >
           {toast}
@@ -699,6 +855,8 @@ export default function CodeWorkspace({ projectId, projectName }: Props) {
     </div>
   );
 }
+
+const RUN_TIMEOUT_SECONDS = 120;
 
 /** How to run a file, by extension. Unknown types get no run command. */
 function commandFor(path: string): string | null {

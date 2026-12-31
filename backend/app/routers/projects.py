@@ -1,4 +1,7 @@
 import asyncio
+import contextlib
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, or_, func
@@ -12,6 +15,7 @@ from app.models.research import ResearchPaper
 from app.models.collaboration import ProjectMember
 from app.services.s3_store import ensure_default_tex, delete_project_files
 from app.services import entitlements
+from app.services.sandbox_client import orchestrator, sandbox_id_for
 from app.constants import DEFAULT_LATEX, build_beamer_seed
 from app.utils.slug import slugify
 
@@ -298,6 +302,12 @@ async def delete_project(
 
     # Delete S3 files
     await asyncio.to_thread(delete_project_files, user["id"], project_id)
+    if project.source == "code" and settings.code_mode:
+        # Otherwise its container keeps running with nothing left to open it.
+        with contextlib.suppress(httpx.HTTPError):
+            await orchestrator.delete_sandbox(
+                sandbox_id_for(str(project.user_id), project_id), delete_workspace=True
+            )
 
     # Delete from DB (cascades to chat messages)
     await db.delete(project)
