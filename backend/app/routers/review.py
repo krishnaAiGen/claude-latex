@@ -85,7 +85,7 @@ async def upload_for_review(
     await db.refresh(project)
 
     # Write content as main.tex
-    write_file_text(user["id"], str(project.id), "main.tex", content)
+    await asyncio.to_thread(write_file_text, user["id"], str(project.id), "main.tex", content)
 
     logger.info("Created project %s from uploaded %s (%d bytes)", project.id, filename, len(raw_bytes))
     return {"project_id": str(project.id)}

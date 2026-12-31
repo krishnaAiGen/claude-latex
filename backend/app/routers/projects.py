@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, or_, func
@@ -178,7 +179,7 @@ async def create_project(
     # collab doc all key off that name today.
     if source == "writing":
         seed = build_beamer_seed(body.name, me.name) if kind == "ppt" else DEFAULT_LATEX
-        ensure_default_tex(user["id"], str(project.id), seed)
+        await asyncio.to_thread(ensure_default_tex, user["id"], str(project.id), seed)
 
     return {
         "project": {
@@ -296,7 +297,7 @@ async def delete_project(
         raise HTTPException(status_code=404, detail="Project not found")
 
     # Delete S3 files
-    delete_project_files(user["id"], project_id)
+    await asyncio.to_thread(delete_project_files, user["id"], project_id)
 
     # Delete from DB (cascades to chat messages)
     await db.delete(project)

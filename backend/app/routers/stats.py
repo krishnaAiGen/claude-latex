@@ -1,5 +1,6 @@
 """Dashboard stats endpoint — aggregates per-user counts from DB and S3."""
 
+import asyncio
 import json
 import re
 import uuid as uuid_mod
@@ -46,6 +47,33 @@ def _s3_read_json(key: str) -> dict | list | None:
         return None
 
 
+def _count_user_messages(key: str) -> int:
+    data = _s3_read_json(key)
+    if not isinstance(data, dict):
+        return 0
+    return sum(1 for m in data.get("messages", []) if isinstance(m, dict) and m.get("role") == "user")
+
+
+def _count_notes(key: str) -> int:
+    data = _s3_read_json(key)
+    return len(data.get("notes", [])) if isinstance(data, dict) else 0
+
+
+def _count_file_words(key: str) -> int:
+    return _count_words(_s3_read_text(key) or "")
+
+
+async def _sum_over(count, keys: list[str], slots: asyncio.Semaphore) -> int:
+    """Total of `count(key)`, each read in a worker thread. These are blocking S3 calls,
+    one per project: made on the event loop they froze the server for EVERY user, every
+    live answer included, for as long as they took (23s+ seen)."""
+    async def one(key: str) -> int:
+        async with slots:
+            return await asyncio.to_thread(count, key)
+
+    return sum(await asyncio.gather(*(one(k) for k in keys)))
+
+
 @router.get("/stats")
 async def get_dashboard_stats(
     user: dict = Depends(get_current_user),
@@ -82,6 +110,7 @@ async def get_dashboard_stats(
     # 0, so fall back to the legacy blob for those — and only those, so nothing is
     # double-counted.
     research_convos = 0
+    legacy_ids: list[str] = []
     if research_uuids:
         rows = (
             await db.execute(
@@ -99,15 +128,7 @@ async def get_dashboard_stats(
         for project_id_val, count in rows:
             key = str(project_id_val)
             counted_by_project[key] = counted_by_project.get(key, 0) + int(count or 0)
-        for pid in research_ids:
-            if counted_by_project.get(str(pid), 0) > 0:
-                continue
-            data = _s3_read_json(f"research/{user_id_str}/{pid}/chat_history.json")
-            if isinstance(data, dict):
-                research_convos += sum(
-                    1 for m in data.get("messages", [])
-                    if isinstance(m, dict) and m.get("role") == "user"
-                )
+        legacy_ids = [pid for pid in research_ids if counted_by_project.get(pid, 0) == 0]
 
     # ── Writing: total conversations (all projects) ──────────────────────────
     result = await db.execute(
@@ -128,19 +149,15 @@ async def get_dashboard_stats(
     )
     reviewed = result.scalar() or 0
 
-    # ── Research: notes (S3) ─────────────────────────────────────────────────
-    notes_total = 0
-    for pid in research_ids:
-        data = _s3_read_json(f"research/{user_id_str}/{pid}/notes.json")
-        if isinstance(data, dict):
-            notes_total += len(data.get("notes", []))
-
-    # ── Writing: word count (S3) ─────────────────────────────────────────────
-    total_words = 0
-    for pid in writing_ids:
-        latex = _s3_read_text(f"users/{user_id_str}/projects/{pid}/main.tex")
-        if latex:
-            total_words += _count_words(latex)
+    # ── S3: legacy research threads, notes, word counts ──────────────────────
+    await db.close()  # don't hold a pooled connection while S3 answers
+    slots = asyncio.Semaphore(8)  # one user's dashboard must not take every worker thread
+    legacy_convos, notes_total, total_words = await asyncio.gather(
+        _sum_over(_count_user_messages, [f"research/{user_id_str}/{p}/chat_history.json" for p in legacy_ids], slots),
+        _sum_over(_count_notes, [f"research/{user_id_str}/{p}/notes.json" for p in research_ids], slots),
+        _sum_over(_count_file_words, [f"users/{user_id_str}/projects/{p}/main.tex" for p in writing_ids], slots),
+    )
+    research_convos += legacy_convos
 
     return {
         "research": {
