@@ -17,7 +17,7 @@ import io
 import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, WebSocket
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ from app.middleware.auth import get_current_user, require_project_role
 from app.middleware.rate_limit import limiter
 from app.routers.code import _audit, _project_or_404, _require_enabled
 from app.services.computers import computers
+from app.services.sandbox_client import SandboxUnavailable
 
 router = APIRouter(prefix="/code", tags=["code"])
 
@@ -119,6 +120,24 @@ async def pair(request: Request, body: PairBody):
     token = await computers.pair(pending, body.name, body.folder)
     await _audit(pending["user_id"], pending["project_id"], "computer.connect", f"{body.name}: {body.folder}")
     return {"token": token}
+
+
+@router.get("/connector/files")
+async def project_files(authorization: str = Header(default="")):
+    """The project's files, for a computer that was just connected."""
+    _require_enabled()
+    owner = await computers.authenticate(authorization.removeprefix("Bearer ").strip())
+    if not owner:
+        raise HTTPException(status_code=401, detail="This connection is no longer valid")
+    project_id, user_id = owner
+    try:
+        data = await computers.files_for(user_id, project_id)
+    except SandboxUnavailable as exc:
+        print(f"[computers] {exc}")
+        raise HTTPException(status_code=503, detail="The project's cloud files can't be read right now")
+    if data is None:
+        return Response(status_code=202)
+    return Response(data, media_type="application/gzip")
 
 
 @router.websocket("/connector/ws")

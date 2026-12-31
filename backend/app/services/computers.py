@@ -40,6 +40,7 @@ from app.config import settings
 from app.db import AsyncSessionLocal
 from app.models.code import CodeComputer, CodeSession
 from app.models.user import Project
+from app.services import code_sync
 from app.services.sandbox_client import (
     OrchestratorClient,
     SandboxNotRunning,
@@ -76,6 +77,9 @@ class ComputerLink:
         self._streams: dict[int, asyncio.Queue] = {}
         self._send_lock = asyncio.Lock()
         self.closed = False
+        # Set when files change there. Older connectors don't report it.
+        self.syncs = bool(info.get("sync"))
+        self.changed = asyncio.Event()
 
     async def send(self, frame: dict) -> None:
         if self.closed:
@@ -91,7 +95,9 @@ class ComputerLink:
         try:
             while True:
                 frame = json.loads(await self._ws.receive_text())
-                if queue := self._streams.get(frame.get("id")):
+                if frame.get("op") == "changed":
+                    self.changed.set()
+                elif queue := self._streams.get(frame.get("id")):
                     queue.put_nowait(frame)
         except (WebSocketDisconnect, RuntimeError, ValueError, KeyError):
             pass
@@ -99,6 +105,22 @@ class ComputerLink:
             self.closed = True
             for queue in self._streams.values():
                 queue.put_nowait(None)
+
+    async def mirror_files(self) -> None:
+        """Keep the cloud copy of the project's files up to date."""
+        while self.syncs:
+            await self.changed.wait()
+            self.changed.clear()
+            try:
+                resp = await self.request("connector", "export", timeout=300)
+                await code_sync.save(self.user_id, self.project_id, code_sync.MIRROR, resp.content)
+                await self.send({"op": "saved"})
+            except SandboxNotRunning:
+                return
+            except Exception as exc:  # noqa: BLE001 - storage or a slow line; try again
+                print(f"[computers] could not copy files of {self.project_id}: {exc!r}")
+                self.changed.set()
+                await asyncio.sleep(30)
 
     async def refresh_token(self) -> None:
         """Keep the connector's model credential fresh for as long as it is on."""
@@ -220,6 +242,8 @@ class Computers:
         # Asked on every sandbox call, hence the copy in memory.
         self._linked: dict[str, str] | None = None
         self._codes: dict[str, dict] = {}
+        # project id -> the task collecting its cloud files for a computer
+        self._captures: dict[str, asyncio.Task] = {}
 
     # ── lookup ──────────────────────────────────────────────────────────────
     async def is_linked(self, sandbox_id: str) -> bool:
@@ -245,6 +269,10 @@ class Computers:
         async with AsyncSessionLocal() as db:
             owner = await db.scalar(select(Project.user_id).where(Project.id == uuid.UUID(project_id)))
         return str(owner) if owner else None
+
+    def is_online(self, sandbox_id: str) -> bool:
+        link = self._links.get(sandbox_id)
+        return link is not None and not link.closed
 
     def link(self, sandbox_id: str) -> ComputerLink:
         link = self._links.get(sandbox_id)
@@ -294,7 +322,8 @@ class Computers:
         token = secrets.token_urlsafe(32)
         project_id = uuid.UUID(pending["project_id"])
         sandbox_id = sandbox_id_for(pending["user_id"], pending["project_id"])
-        await self.is_linked(sandbox_id)  # make sure the map is loaded
+        if not await self.is_linked(sandbox_id):
+            self._capture(pending["user_id"], pending["project_id"])
         async with AsyncSessionLocal() as db:
             row = await db.get(CodeComputer, project_id)
             session = (await db.execute(
@@ -317,8 +346,41 @@ class Computers:
         await self._drop(sandbox_id, unlinked=True)
         return token
 
-    async def unlink(self, project: Project) -> None:
-        """Back to the cloud sandbox, with the conversation it had."""
+    # ── files for a newly connected computer ────────────────────────────────
+    def _capture(self, user_id: str, project_id: str) -> asyncio.Task:
+        task = asyncio.create_task(workspaces.capture_cloud(user_id, project_id))
+        self._captures[project_id] = task
+        # Reads the result, so a failure nobody asks about isn't logged as lost.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return task
+
+    async def files_for(self, user_id: str, project_id: str) -> bytes | None:
+        """The project's latest files, or None while they are being collected.
+
+        From the last computer if there was one, otherwise from the sandbox.
+        """
+        task = self._captures.get(project_id)
+        if task is None:
+            for kind in (code_sync.MIRROR, code_sync.CLOUD):
+                if data := await code_sync.load(user_id, project_id, kind):
+                    return data
+            task = self._capture(user_id, project_id)
+        done, _ = await asyncio.wait([task], timeout=20)
+        if not done:
+            return None
+        if self._captures.get(project_id) is task:
+            del self._captures[project_id]
+        if task.exception():
+            # The sandbox can't be read. A copy from an earlier computer that it
+            # never took back is still better than nothing.
+            if data := await code_sync.load(user_id, project_id, code_sync.MIRROR):
+                return data
+            raise SandboxUnavailable(f"cloud files unavailable: {task.exception()}")
+        return task.result()
+
+    async def unlink(self, project: Project, *, keep_files: bool = True) -> None:
+        """Back to the cloud sandbox, with the conversation it had there and the
+        computer's files (unless the project itself is going)."""
         sandbox_id = sandbox_id_for(str(project.user_id), str(project.id))
         if not await self.is_linked(sandbox_id):
             return
@@ -330,7 +392,17 @@ class Computers:
                                        opencode_session_id=row.cloud_session_id, last_seq=0))
                 await db.delete(row)
                 await db.commit()
+        # The newest files, while the computer can still be asked for them.
+        link = self._links.get(sandbox_id)
+        if keep_files and link and not link.closed and link.syncs:
+            try:
+                resp = await link.request("connector", "export", timeout=60)
+                await code_sync.save(link.user_id, link.project_id, code_sync.MIRROR, resp.content)
+                await link.send({"op": "saved"})
+            except Exception as exc:  # noqa: BLE001 - the copy made moments ago will do
+                print(f"[computers] last copy of {project.id} failed: {exc!r}")
         self._linked.pop(sandbox_id, None)
+        workspaces.expect_restore(sandbox_id)
         await self._drop(sandbox_id, unlinked=True)
 
     async def _drop(self, sandbox_id: str, *, unlinked: bool = False) -> None:
@@ -364,12 +436,13 @@ class Computers:
         self._links[sandbox_id] = link
         await self._seen(link)
         print(f"[computers] {sandbox_id} connected")
-        refresher = asyncio.create_task(link.refresh_token())
+        helpers = [asyncio.create_task(link.refresh_token()), asyncio.create_task(link.mirror_files())]
         try:
             await link.receive_forever()
         finally:
-            refresher.cancel()
-            await asyncio.gather(refresher, return_exceptions=True)
+            for helper in helpers:
+                helper.cancel()
+            await asyncio.gather(*helpers, return_exceptions=True)
             if self._links.get(sandbox_id) is link:
                 del self._links[sandbox_id]
             print(f"[computers] {sandbox_id} disconnected")
@@ -389,16 +462,46 @@ computers = Computers()
 class Workspaces(OrchestratorClient):
     """The sandbox client, except where a project runs on its owner's computer."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._restored: set[str] = set()   # nothing left to bring back from a computer
+        self._expecting: set[str] = set()  # just left a computer; files not back yet
+        self._restore_locks: dict[str, asyncio.Lock] = {}
+
+    def expect_restore(self, sandbox_id: str) -> None:
+        self._restored.discard(sandbox_id)
+        self._expecting.add(sandbox_id)
+
+    async def _cloud_sandbox(self, user_id: str, project_id: str, model: str | None = None) -> dict:
+        """The sandbox, running, with any files a computer left for it."""
+        sandbox_id = sandbox_id_for(user_id, project_id)
+        state = await super().ensure_sandbox(user_id, project_id, model=model)
+        if sandbox_id not in self._restored:
+            async with self._restore_locks.setdefault(sandbox_id, asyncio.Lock()):
+                if sandbox_id not in self._restored:
+                    await code_sync.restore(super(), sandbox_id, user_id, project_id)
+                    self._restored.add(sandbox_id)
+                    self._expecting.discard(sandbox_id)
+            self._restore_locks.pop(sandbox_id, None)
+        return state
+
+    async def capture_cloud(self, user_id: str, project_id: str) -> bytes:
+        await self._cloud_sandbox(user_id, project_id)
+        return await code_sync.capture(super(), sandbox_id_for(user_id, project_id), user_id, project_id)
+
     async def ensure_sandbox(self, user_id: str, project_id: str, *, model: str | None = None) -> dict:
         sandbox_id = sandbox_id_for(user_id, project_id)
         if await computers.is_linked(sandbox_id):
             computers.link(sandbox_id)
             return await computers.describe(sandbox_id)
-        return await super().ensure_sandbox(user_id, project_id, model=model)
+        return await self._cloud_sandbox(user_id, project_id, model)
 
     async def get_sandbox(self, sandbox_id: str) -> dict | None:
         if await computers.is_linked(sandbox_id):
             return await computers.describe(sandbox_id)
+        if sandbox_id in self._expecting:
+            # Running or not, it holds old files until it is next started.
+            return {"sandbox_id": sandbox_id, "status": "stopped"}
         return await super().get_sandbox(sandbox_id)
 
     async def sandbox_stats(self, sandbox_id: str) -> dict:

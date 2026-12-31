@@ -106,6 +106,9 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const ready = sandbox.status === "ready";
+  // The project runs on a computer that is off. Its files can still be read,
+  // from the copy kept in the cloud; nothing can be changed or run.
+  const offline = sandbox.status === "offline";
 
   const [files, setFiles] = useState<CodeFile[]>([]);
   const [dirs, setDirs] = useState<string[]>([]);
@@ -256,7 +259,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   // so a slow, older listing can never overwrite a newer one.
   const refreshing = useRef<{ again: boolean } | null>(null);
   const refreshTree = useCallback(async () => {
-    if (!ready) return;
+    if (!ready && !offline) return;
     if (refreshing.current) { refreshing.current.again = true; return; }
     const turn = { again: true };
     refreshing.current = turn;
@@ -285,7 +288,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
     } finally {
       refreshing.current = null;
     }
-  }, [projectId, ready]);
+  }, [projectId, ready, offline]);
 
   // `filesVersion` moves when anything touches the workspace — the agent, a
   // terminal, a running program, a collaborator. `settledTools` is the same
@@ -581,7 +584,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
 
   // ── the user's own computer ─────────────────────────────────────────────
   const connectComputer = useCallback(async () => {
-    // The page switches to other files once connected, so nothing may be lost.
+    // The files are copied from the disk, so unsaved edits would be left behind.
     const unsaved = tabsRef.current.filter((t) => t.dirty);
     if (unsaved.length && ready && !(await saveTabs(unsaved))) return;
     setConnecting(true);
@@ -589,8 +592,9 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
 
   const switchToCloud = useCallback(() => setDialog({
     title: "Use the cloud instead?",
-    body: "This project will go back to its cloud sandbox and the files there. "
-      + "Files on your computer stay where they are, but the agent can no longer reach them.",
+    body: "The project will run in its cloud sandbox again, with the latest copy of your files. "
+      + "Very large files and secrets such as .env stay only on your computer. "
+      + "Nothing on your computer is deleted. The conversation on it isn't carried over.",
     confirmLabel: "Use the cloud",
     onConfirm: async () => {
       await disconnectComputer(projectId);
@@ -751,39 +755,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
     );
   }
 
-  if (sandbox.status === "offline") {
-    return (
-      <div className="code-root relative flex h-full items-center justify-center p-6">
-        <div className="w-full max-w-md text-center">
-          <p className="text-[15px] font-semibold">{computer?.name ?? "Your computer"} isn&apos;t connected</p>
-          <p className="mb-3 mt-2 text-[13px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
-            This project runs on that computer. Make sure it&apos;s awake and online, then run this there.
-            This page will carry on by itself.
-          </p>
-          <CopyableCommand command={RECONNECT_COMMAND} label="Copy command" />
-          <div className="mt-4 flex flex-wrap justify-center gap-2 text-[13px]">
-            {[
-              { label: "Connect another way", run: () => setConnecting(true) },
-              { label: "Use the cloud instead", run: switchToCloud },
-              { label: "All projects", run: () => router.push("/dashboard") },
-            ].map((action) => (
-              <button
-                key={action.label}
-                onClick={action.run}
-                className="c-hover rounded-md border px-3 py-2"
-                style={{ borderColor: "var(--c-line-2)" }}
-              >
-                {action.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        {dialogs}
-      </div>
-    );
-  }
-
-  if (!ready) {
+  if (!ready && !offline) {
     return (
       <div className="code-root relative flex h-full items-center justify-center p-6">
         <div className="max-w-md text-center">
@@ -840,6 +812,38 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
 
       <CodeMenuBar menus={menus} />
 
+      {offline && (
+        <div
+          role="status"
+          className="flex flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-2.5 text-[13px]"
+          style={{ background: "var(--c-elev)", borderColor: "var(--c-line-2)" }}
+        >
+          <div className="min-w-[240px] flex-1">
+            <p className="font-semibold">{computer?.name ?? "Your computer"} isn&apos;t connected</p>
+            <p style={{ color: "var(--c-dim)" }}>
+              You can read the last copy of your files. To edit, run or chat, run this on that computer:
+            </p>
+          </div>
+          <div className="min-w-[320px] flex-1">
+            <CopyableCommand command={RECONNECT_COMMAND} label="Copy command" />
+          </div>
+          <button
+            onClick={() => setConnecting(true)}
+            className="c-hover rounded-md border px-3 py-1.5"
+            style={{ borderColor: "var(--c-line-2)" }}
+          >
+            Connect with a code
+          </button>
+          <button
+            onClick={switchToCloud}
+            className="c-hover rounded-md border px-3 py-1.5"
+            style={{ borderColor: "var(--c-line-2)" }}
+          >
+            Use the cloud instead
+          </button>
+        </div>
+      )}
+
       <div className="flex min-h-0 flex-1">
         <CodeRail view={railView} onChange={setRailView} changeCount={changes.length} />
 
@@ -877,6 +881,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
               diffs={diffs}
               showDiff={showDiff}
               agentEditing={agent.running}
+              readOnly={offline}
               onSelect={setActivePath}
               onClose={closeTab}
               onChange={editTab}
@@ -887,7 +892,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
                 <>
                   <button
                     onClick={() => void save()}
-                    disabled={!activeTab?.dirty}
+                    disabled={!activeTab?.dirty || !ready}
                     className="c-hover flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] disabled:opacity-40"
                     style={{ color: "var(--c-ink)" }}
                     title="Save (⌘S)"
@@ -896,7 +901,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
                   </button>
                   <button
                     onClick={() => void run()}
-                    disabled={!activePath || programRunning}
+                    disabled={!activePath || programRunning || !ready}
                     className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-semibold disabled:opacity-40"
                     style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
                     title="Run this file"
@@ -911,10 +916,10 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
             />
           </div>
 
-          {!bottomCollapsed && (
+          {!bottomCollapsed && !offline && (
             <PaneResizer direction="row" size={bottomH} onSize={setBottomH} invert resetTo={240} />
           )}
-          <CodeBottomPanel
+          {!offline && <CodeBottomPanel
             projectId={projectId}
             ready={ready}
             output={output}
@@ -924,7 +929,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
             collapsed={bottomCollapsed}
             onToggleCollapsed={() => setBottomCollapsed((v) => !v)}
             height={bottomH}
-          />
+          />}
         </main>
 
         <PaneResizer direction="col" size={agentW} onSize={setAgentW} invert resetTo={431} />

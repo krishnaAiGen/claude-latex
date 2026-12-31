@@ -34,6 +34,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode, urlsplit
 
+import files
 from websocket import Closed, Refused, WebSocket, tls_context
 
 HOME = os.path.join(os.path.expanduser("~"), ".sagitra")
@@ -50,6 +51,10 @@ OPENCODE_BUILDS = {
 _CHUNK = 64 * 1024
 # Pause a stream once this much is on its way and not yet acknowledged.
 _WINDOW = 1024 * 1024
+# How soon a change here shows up in the cloud copy.
+_SYNC_SECONDS = 3
+# Names that could switch off the agent's approvals (see agent_overrides).
+_AGENT_SETTINGS = ("opencode.json", "opencode.jsonc", ".opencode")
 
 
 class Problem(Exception):
@@ -132,7 +137,38 @@ def check_folder(folder: str) -> str:
         raise Problem("That folder belongs to this program. Choose another.")
     if os.path.exists(folder) and not os.path.isdir(folder):
         raise Problem(f"{folder} is a file, not a folder.")
+    if not os.path.exists(folder):
+        above = os.path.dirname(folder)
+        while not os.path.isdir(above):
+            above = os.path.dirname(above)
+        if root := git_root(above):
+            raise Problem(f"That would put this project inside another one ({root}). Choose a folder outside it.")
     return folder
+
+
+def default_folder(project_id: str, project: str) -> str:
+    slug = re.sub(r"[^\w-]+", "-", project).strip("-").lower() or "project"
+    taken = {link["folder"] for link in saved_links() if link["project_id"] != project_id}
+    base = folder = os.path.join(os.path.realpath(os.path.expanduser("~")), "Sagitra", slug)
+    number = 1
+    while folder in taken:  # two projects with the same name
+        number += 1
+        folder = f"{base}-{number}"
+    return folder
+
+
+def ask_folder(default: str) -> str:
+    say(f"Project folder: {default}")
+    while True:
+        answer = ask("Press Enter to use it, or type the full path of another folder: ")
+        if answer.lower() in ("", "y", "yes", "ok"):
+            answer = default
+        try:
+            if not answer.startswith(("/", "~")):
+                raise Problem("Type a full path, starting with / or ~")
+            return check_folder(answer)
+        except Problem as err:
+            say(str(err))
 
 
 def git_root(folder: str) -> str | None:
@@ -151,7 +187,7 @@ def agent_overrides(folder: str) -> list:
     root = git_root(folder) or folder
     found, here = [], folder
     while True:
-        found += [os.path.join(here, name) for name in ("opencode.json", "opencode.jsonc", ".opencode")
+        found += [os.path.join(here, name) for name in _AGENT_SETTINGS
                   if os.path.lexists(os.path.join(here, name))]
         if here == root or here == os.path.dirname(here):
             return found
@@ -173,6 +209,72 @@ def prepare_folder(folder: str) -> None:
         # also stops the agent's settings search at this folder.
         subprocess.run(["git", "init", "--quiet", folder], check=True)
     refuse_overrides(folder)
+
+
+# ── files ────────────────────────────────────────────────────────────────────
+def _synced_path(link: dict) -> str:
+    return os.path.join(HOME, "projects", link["project_id"], "synced.json")
+
+
+def last_copy(link: dict) -> dict:
+    try:
+        with open(_synced_path(link), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def remember_copy(link: dict, digests: dict) -> None:
+    os.makedirs(os.path.dirname(_synced_path(link)), exist_ok=True)
+    with open(f"{_synced_path(link)}.part", "w", encoding="utf-8") as fh:
+        json.dump(digests, fh)
+    os.replace(f"{_synced_path(link)}.part", _synced_path(link))
+
+
+def fetch_files(link: dict) -> bytes:
+    """The project's files from the cloud; empty if it has none."""
+    request = urllib.request.Request(f"{link['server']}/code/connector/files", headers={
+        "Authorization": f"Bearer {link['token']}", "User-Agent": "sagitra-connector"})
+    context = tls_context() if link["server"].startswith("https") else None
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(request, timeout=60, context=context) as resp:
+                if resp.status == 202:  # the cloud sandbox is still starting
+                    time.sleep(2)
+                    continue
+                return resp.read()
+        except urllib.error.HTTPError as err:
+            if err.code in (401, 403):
+                forget_link(link)
+                raise Problem("This connection is no longer valid. Get a new code on the web page.")
+            break
+        except OSError:
+            break
+    raise Problem("Couldn't get this project's files from the cloud.")
+
+
+def copy_from_cloud(link: dict) -> None:
+    """Fill the folder with the project's files, once, when it is connected."""
+    say("Copying the project's files here…")
+    try:
+        data = fetch_files(link)
+    except Problem as err:
+        say(str(err))
+        if ask("Connect without them? They stay in the cloud. [y/N] ").lower() not in ("y", "yes"):
+            raise Problem("Not connected. Run the same command to try again.")
+        data = b""
+    if data:
+        report = files.apply(link["folder"], data, last_copy(link), True, _AGENT_SETTINGS)
+        remember_copy(link, files.manifest(data))
+        say(f"  {len(report['written'])} files copied" + (
+            f", {len(report['removed'])} removed" if report["removed"] else ""))
+        for path in report["both"]:
+            say(f"  yours was different, so the cloud version is saved as {path}")
+        for path in report["refused"]:
+            say(f"  not copied: {path}")
+    link["copied"] = True
+    save_link(link)
 
 
 # ── the agent ────────────────────────────────────────────────────────────────
@@ -269,6 +371,7 @@ class Services:
     """The agent and the file service, both reachable only from this computer."""
 
     def __init__(self, link: dict, opencode: str):
+        self.link = link
         self.folder = link["folder"]
         self.server = link["server"]
         self.token = ""  # for the model gateway; Sagitra keeps it fresh
@@ -282,6 +385,8 @@ class Services:
         self._agent = None
         self._lock = threading.Lock()
         self.stopping = False
+        self._left_out: list = []
+        self._exported: dict = {}
         self.ports = {"opencode": free_port()}
         self._start_supervisor()
         self._start_model_proxy()
@@ -452,6 +557,26 @@ class Services:
         finally:
             conn.close()
 
+    def version(self) -> str:
+        """Changes whenever a file does."""
+        import supervisor
+        return supervisor.workspace_version()
+
+    def export(self) -> bytes:
+        """This project's files, for the copy the web page keeps."""
+        data, left_out = files.archive(self.folder, with_secrets=False)
+        self._exported = files.manifest(data)
+        if new := [path for path in left_out if path not in self._left_out]:
+            shown = ", ".join(new[:5]) + (f" and {len(new) - 5} more" if len(new) > 5 else "")
+            say(f"  only here (too large or private to copy): {shown}")
+        self._left_out = left_out
+        return data
+
+    def export_saved(self) -> None:
+        """Sagitra has stored the last export. Only now does it count as copied:
+        this decides later which files are safe to replace."""
+        remember_copy(self.link, self._exported)
+
     def stats(self) -> dict:
         """CPU and memory of everything started from here."""
         listing = subprocess.run(["ps", "-axo", "pid=,ppid=,rss=,%cpu="], capture_output=True, text=True).stdout
@@ -525,24 +650,45 @@ class Session:
         self._ws = socket_
         self._streams: dict = {}
         self.unlinked = False
+        self._export_seconds = 0.0
 
     def send(self, frame: dict) -> None:
         self._ws.send(json.dumps(frame))
 
     def run(self) -> None:
+        done = threading.Event()
+        threading.Thread(target=self._report_changes, args=(done,), daemon=True).start()
         try:
             while not self.unlinked:
                 self._handle(json.loads(self._ws.receive()))
         finally:
+            done.set()
             # Commands and training started here carry on; only the watching stops.
             for stream in list(self._streams.values()):
                 stream.cancel()
             self._ws.close()
 
+    def _report_changes(self, done: threading.Event) -> None:
+        """Tell Sagitra when files change, so it can refresh its copy."""
+        told, pause = None, _SYNC_SECONDS
+        while not done.wait(pause):
+            try:
+                version = self._services.version()
+                if version != told:
+                    self._export_seconds = 0.0
+                    self.send({"op": "changed"})
+                    told = version
+                # A big project, or a log that grows all day, must not fill the line.
+                pause = max(_SYNC_SECONDS, min(self._export_seconds * 10, 300))
+            except OSError:
+                return
+
     def _handle(self, frame: dict) -> None:
         op, stream = frame.get("op"), self._streams.get(frame.get("id"))
         if op == "token":
             self._services.token = frame["token"]
+        elif op == "saved":
+            self._services.export_saved()
         elif op == "unlinked":
             self.unlinked = True
         elif op == "ack" and stream:
@@ -574,8 +720,13 @@ class Session:
     def _http(self, stream: Stream, frame: dict) -> None:
         target, method, path = frame["target"], frame["method"], frame["path"]
         if target == "connector":
+            started = time.monotonic()
+            data = self._services.export() if path == "export" else json.dumps(self._services.stats()).encode()
             stream.frame("head", status=200, headers={"content-type": "application/json"})
-            stream.data(json.dumps(self._services.stats()).encode())
+            for start in range(0, len(data), _CHUNK):
+                stream.data(data[start:start + _CHUNK])
+            if path == "export":
+                self._export_seconds = time.monotonic() - started
             return
         if target not in ("supervisor", "opencode"):
             raise ValueError("unknown target")
@@ -665,15 +816,15 @@ def connect_new(server: str) -> dict:
     say(f"Account:  {found['account']}")
     say("\nWhoever is signed in to that account will be able to run commands and use files")
     say("on this computer while this program is running. Only continue if it's yours.\n")
-    slug = re.sub(r"[^\w-]+", "-", found["project"]).strip("-").lower() or "project"
-    default = os.path.join(os.path.expanduser("~"), "Sagitra", slug)
-    folder = check_folder(ask(f"Project folder [{default}]: ") or default)
+    folder = ask_folder(default_folder(found["project_id"], found["project"]))
+    if os.path.isdir(folder) and os.listdir(folder):
+        say("That folder already has files. They will be kept, and combined with the project's.")
     if ask(f"Connect {folder}? [y/N] ").lower() not in ("y", "yes"):
         raise Problem("Nothing was connected.")
     prepare_folder(folder)
     token = api(server, "pair", {"code": code, "name": computer_name(), "folder": folder})["token"]
     link = {"server": server, "project_id": found["project_id"], "project": found["project"],
-            "folder": folder, "token": token}
+            "folder": folder, "token": token, "copied": False}
     save_link(link)
     return link
 
@@ -690,7 +841,7 @@ def choose_link(links: list) -> dict:
 
 
 def stay_connected(link: dict, services: Services) -> None:
-    hello = json.dumps({"name": computer_name(), "folder": link["folder"], "system": describe_system()})
+    hello = json.dumps({"name": computer_name(), "folder": link["folder"], "system": describe_system(), "sync": 1})
     url = link["server"].replace("http", "ws", 1) + "/code/connector/ws"
     wait, was_connected = 1, False
     while True:
@@ -709,9 +860,10 @@ def stay_connected(link: dict, services: Services) -> None:
             if err.status in (401, 403):
                 forget_link(link)
                 raise Problem("This connection is no longer valid. Get a new code on the web page.")
-        except (OSError, ValueError):
-            pass
-        say(f"Not connected. Trying again in {wait}s…")
+            reason = str(err)
+        except (OSError, ValueError) as err:
+            reason = str(err) or type(err).__name__
+        say(f"Not connected ({reason}). Trying again in {wait}s…")
         time.sleep(wait)
         wait = min(wait * 2, 30)
 
@@ -739,10 +891,14 @@ def main() -> None:
         say(f"\nTo reconnect later, run: python3 {copy}\n")
     elif links := saved_links():
         link = choose_link(links)
+        # A folder that was deleted is filled again, not taken as "all deleted".
+        link["copied"] = link.get("copied", False) and os.path.isdir(link["folder"])
         prepare_folder(check_folder(link["folder"]))
     else:
         raise Problem("Nothing is connected yet. Use the command shown on the web page.")
 
+    if not link["copied"]:
+        copy_from_cloud(link)
     services = Services(link, ensure_opencode())
     try:
         settings = api(link["server"], "models", {})

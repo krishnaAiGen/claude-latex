@@ -3,12 +3,17 @@
 The connector has to run on any Python 3.9+ without installing anything.
 Covers what it needs: text and binary messages, fragments, ping and close.
 Safe to send from several threads; receive from one.
+
+Reads and writes happen on different threads, and one TLS connection must not be
+used by two threads at once. So the socket is non-blocking and each call into it
+is made under a lock, which is never held while waiting.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import os
+import selectors
 import socket
 import ssl
 import struct
@@ -55,10 +60,13 @@ class WebSocket:
                      "Connection: Upgrade", f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13"]
             lines += [f"{name}: {value}" for name, value in (headers or {}).items()]
             sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
-            self._file = sock.makefile("rb")
-            status = int((self._file.readline().split(b" ") + [b"0", b"0"])[1] or 0)
+            self._sock, self._timeout = sock, 20.0
+            self._buffer = bytearray()
+            self._io, self._lock = threading.Lock(), threading.Lock()
+            sock.setblocking(False)
+            status = int((self._line().split(b" ") + [b"0", b"0"])[1] or 0)
             answer = {}
-            while (line := self._file.readline().strip()):
+            while (line := self._line().strip()):
                 name, _, value = line.decode("latin-1").partition(":")
                 answer[name.strip().lower()] = value.strip()
             if status != 101:
@@ -66,13 +74,49 @@ class WebSocket:
             expected = base64.b64encode(hashlib.sha1((key + _GUID).encode()).digest()).decode()
             if answer.get("sec-websocket-accept") != expected:
                 raise Refused(status)
-            sock.settimeout(timeout)
+            self._timeout = timeout
         except BaseException:
             sock.close()
             raise
-        self._sock = sock
-        self._lock = threading.Lock()
 
+    # ── the socket ──────────────────────────────────────────────────────────
+    def _call(self, operation, argument):
+        """One socket call, repeated until it can go ahead."""
+        while True:
+            try:
+                with self._io:
+                    return operation(argument)
+            except (ssl.SSLWantWriteError, ssl.SSLWantReadError, BlockingIOError) as wait:
+                writing = isinstance(wait, ssl.SSLWantWriteError) or (
+                    isinstance(wait, BlockingIOError) and operation == self._sock.send)
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(self._sock, selectors.EVENT_WRITE if writing else selectors.EVENT_READ)
+                    if not selector.select(self._timeout):
+                        raise TimeoutError("no answer for too long")
+            except (ValueError, KeyError):
+                raise Closed("connection closed")
+
+    def _fill(self) -> None:
+        if not (data := self._call(self._sock.recv, 65536)):
+            raise Closed("connection lost")
+        self._buffer += data
+
+    def _line(self) -> bytes:
+        while b"\n" not in self._buffer:
+            if len(self._buffer) > 65536:
+                raise Closed("unexpected answer")
+            self._fill()
+        return self._read(self._buffer.index(b"\n") + 1)
+
+    def _read(self, size: int) -> bytes:
+        while len(self._buffer) < size:
+            self._fill()
+        data = bytes(self._buffer[:size])
+        del self._buffer[:size]
+        return data
+
+    # ── messages ────────────────────────────────────────────────────────────
     def send(self, message: str | bytes) -> None:
         if isinstance(message, str):
             self._frame(_TEXT, message.encode())
@@ -93,13 +137,9 @@ class WebSocket:
         stream = (mask * (size // 4 + 1))[:size]
         masked = (int.from_bytes(payload, "big") ^ int.from_bytes(stream, "big")).to_bytes(size, "big")
         with self._lock:
-            self._sock.sendall(head + mask + masked)
-
-    def _read(self, size: int) -> bytes:
-        data = self._file.read(size)
-        if data is None or len(data) < size:
-            raise Closed("connection lost")
-        return data
+            left = memoryview(head + mask + masked)
+            while left:
+                left = left[self._call(self._sock.send, left[:16384]):]
 
     def receive(self) -> str | bytes:
         """The next message. Raises Closed at the end, or TimeoutError."""
