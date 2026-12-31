@@ -169,7 +169,7 @@ async def _stream_graph_events(ws: WebSocket, graph, stream_input, config) -> di
                 continue
             chunk = event.get("data", {}).get("chunk")
             if chunk:
-                reasoning = getattr(chunk, "reasoning_content", None) or getattr(chunk, "reasoning", None)
+                reasoning = (getattr(chunk, "additional_kwargs", None) or {}).get("reasoning_content")
                 if reasoning:
                     try:
                         await ws.send_text(json.dumps({"type": "agent_reasoning_delta", "content": reasoning}))
@@ -312,6 +312,8 @@ async def _finalize_unified(ws: WebSocket, graph, project_id: str, user_id: str,
         await ws.send_text(json.dumps({
             "type": "agent_response",
             "message": final_state.get("response_message", ""),
+            "reasoning": final_state.get("response_reasoning"),
+            "previews": final_state.get("response_previews"),
             # Set when the server already saved this answer; the client then must not.
             "message_id": message_id,
             "latex_content": None,
@@ -1290,6 +1292,8 @@ async def websocket_endpoint(
                     "diff": None,
                     "compilation_result": None,
                     "response_message": None,
+                    "response_reasoning": None,
+                    "response_previews": None,
                     "retry_count": 0,
                     # Multi-file editing
                     "active_file_path": context.get("active_file_path") or primary_path,
@@ -1423,7 +1427,7 @@ async def websocket_endpoint(
                             chunk = event.get("data", {}).get("chunk")
                             if chunk:
                                 # Stream reasoning tokens (DeepSeek V4 Pro)
-                                reasoning = getattr(chunk, "reasoning_content", None) or getattr(chunk, "reasoning", None)
+                                reasoning = (getattr(chunk, "additional_kwargs", None) or {}).get("reasoning_content")
                                 if reasoning:
                                     try:
                                         await ws.send_text(json.dumps({
@@ -1552,6 +1556,8 @@ async def websocket_endpoint(
                     response = {
                         "type": "agent_response",
                         "message": final_state.get("response_message", ""),
+                        "reasoning": final_state.get("response_reasoning"),
+                        "previews": final_state.get("response_previews"),
                         # Only include latex_content when the agent actually modified main.tex
                         # (modified_latex is set). Sending the original latex_content for
                         # non-modifying paths (file_editor_agent, answer_question) causes

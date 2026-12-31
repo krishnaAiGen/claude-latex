@@ -325,6 +325,10 @@ export interface ChatMessageData {
   // Wall-clock ms from user-message send → assistant-message finalize. Surfaced as
   // a subtle footer chip so model-vs-model latency is visible while benchmarking.
   durationMs?: number;
+  // The model's working-out, shown collapsed above the answer.
+  reasoning?: string;
+  // Pictures the answer shows as ![..](preview:N): data: URLs, in order.
+  previews?: string[];
   hasSnapshot?: boolean;
   // Research mode: id the server gave a persisted answer. Saved back with the
   // transcript so a reconnect can tell "already have it" from "missed it".
@@ -334,6 +338,8 @@ export interface ChatMessageData {
 export interface AgentResponse {
   type: "agent_response";
   message: string;
+  reasoning?: string | null;
+  previews?: string[] | null;
   latex_content: string | null;
   diff: DiffEntry[] | null;
   pdf_url: string | null;

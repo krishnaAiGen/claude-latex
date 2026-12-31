@@ -151,6 +151,9 @@ interface EditorStore {
   messages: ChatMessageData[];
   isAgentProcessing: boolean;
   streamingContent: string;
+  /** The model's working-out for the current step, shown collapsed. */
+  streamingReasoning: string;
+  appendStreamingReasoning: (content: string) => void;
   // Wall-clock when the most recent user message was dispatched. Read once on
   // assistant-finalize to compute durationMs, then cleared. Single field is
   // safe because writing and research modes are mutually exclusive.
@@ -542,6 +545,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     // Clear in-flight streaming/processing so a previous project's response
     // can't bleed into the new project's display
     streamingContent: "",
+    streamingReasoning: "",
     researchStreaming: "",
     isAgentProcessing: false,
     isResearchProcessing: false,
@@ -599,6 +603,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   messages: [],
   isAgentProcessing: false,
   streamingContent: "",
+  streamingReasoning: "",
   pendingResponseStartedAt: null,
 
   selectedText: null,
@@ -1131,7 +1136,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       streamingContent: state.streamingContent + content,
     })),
 
-  clearStreamingContent: () => set({ streamingContent: "" }),
+  appendStreamingReasoning: (content) =>
+    set((state) => ({ streamingReasoning: state.streamingReasoning + content })),
+
+  clearStreamingContent: () => set({ streamingContent: "", streamingReasoning: "" }),
   usage: null,
   setUsage: (u) => set({ usage: u }),
   toolSteps: [],

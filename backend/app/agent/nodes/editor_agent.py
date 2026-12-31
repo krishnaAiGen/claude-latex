@@ -474,11 +474,16 @@ def resolve_reasoning_ctrl(control: str | None) -> bool | None:
 
 # ─── Autonomous end-of-turn verification ──────────────────────────────────────
 
+_ANSWER_ONLY_NOTE = (
+    "Everything in your final message is shown to the user as your answer. Write only the answer: "
+    "no drafts, no re-reading aloud, no \"let me\" or \"wait\", no notes to yourself."
+)
+
 _VERIFY_FEEDBACK = """YOUR EDITS ARE ALREADY APPLIED AND THE DOCUMENT IS BROKEN. This was checked mechanically after your last turn, not by you:
 
 {report}
 
-Fix exactly this. Do not start new work, do not rewrite anything that was not part of the failure, and do not explain the errors to the user instead of fixing them. Read the file around each error first — you are editing a document that has already changed. If an error is not something you can fix from the source (a missing package, a file the project does not have), say so plainly and stop rather than guessing.
+Fix exactly this. Do not start new work, do not rewrite anything that was not part of the failure, and do not explain the errors to the user instead of fixing them. Read the file around each error first — you are editing a document that has already changed. If an error is not something you can fix from the source (a missing package, a file the project does not have), say so plainly and stop rather than guessing. If you know the right TeX but an edit does not land correctly, hand it over with manual_fix instead of trying again.
 
 This is your ONE repair pass. Whatever the state is when you finish, it is what the user gets."""
 
@@ -665,7 +670,8 @@ async def autonomous_verify(state: AgentState) -> dict:
             summary,
             "WARNING — I applied these edits but the document does NOT build, and my "
             f"repair attempt did not fix it:\n\n{report}\n\nThe changes are in your "
-            "files; you may want to undo this turn (Rewind) or fix the errors above.",
+            "files; you may want to undo this turn (Rewind) or fix the errors above. You can also "
+            "ask \"give me the TeX to paste\" for the part that is broken.",
         ),
         "verify_feedback": None,
     }
@@ -763,6 +769,11 @@ def _build_human_message(
         parts.append(constraints)
 
     parts.append(f"Instruction: {state.get('user_instruction', '')}")
+
+    from app.agent import repeats
+
+    if repeated := repeats.note(state):
+        parts.append(repeated)
 
     # A repair pass from `autonomous_verify`. LAST, after the instruction, because
     # it supersedes it: the original request is context now, and what the turn has
@@ -984,7 +995,7 @@ async def editor_agent(state: AgentState) -> dict:
         system = f"{system}\n\n{_MEDIUM_DEPTH_NOTE}"
     if can_images and not plan_mode:
         system = f"{system}\n\n{_FIGURE_NOTE}"
-    system = f"{system}\n\n{toolkit.note(extra_tools)}"
+    system = f"{system}\n\n{toolkit.note(extra_tools)}\n\n{_ANSWER_ONLY_NOTE}"
     # Writing-mode skill: user constraint appended AFTER the base prompt (recency
     # reinforces precedence). Already precedence-wrapped server-side, so it wins on
     # style/content but never overrides the diff/approval/anti-hallucination invariants.
@@ -1150,6 +1161,15 @@ async def editor_agent(state: AgentState) -> dict:
             break
     if not final_text:
         final_text = "Done."
+    from app.agent import thinking
+
+    aloud, final_text = thinking.split(final_text)
+    # Added here rather than by the model, so what the user pastes is exactly what
+    # was checked.
+    # After a repair pass the first summary is kept, and it may show pictures too.
+    earlier = (state.get("response_previews") or []) if state.get("verify_feedback") else []
+    fixes, previews = toolkit_base.manual_fixes(project_id, first=len(earlier))
+    final_text = "\n\n".join([final_text, *fixes])
 
     # Carry over papers/queries collected this turn (for prior-turn context + UI).
     all_papers: list[dict] = []
@@ -1180,6 +1200,12 @@ async def editor_agent(state: AgentState) -> dict:
 
     return {
         "response_message": final_text,
+        "response_reasoning": thinking.join(
+            # A repair pass adds to what the first pass thought.
+            state.get("response_reasoning") if state.get("verify_feedback") else None,
+            thinking.of_messages(messages), aloud,
+        ),
+        "response_previews": [*earlier, *previews] or None,
         "messages": [AIMessage(content=final_text)],
         "applied_files": applied or None,
         "search_papers": all_papers or None,

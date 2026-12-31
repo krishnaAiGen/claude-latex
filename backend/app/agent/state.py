@@ -94,6 +94,10 @@ class AgentState(TypedDict):
     diff: list[dict] | None
     compilation_result: dict | None
     response_message: str | None
+    # The model's working-out for this turn, shown collapsed above the answer.
+    response_reasoning: str | None
+    # Pictures the answer refers to as ![..](preview:N): data: URLs, in order.
+    response_previews: list[str] | None
     retry_count: int
 
     # Multi-file editing (file_editor_agent path)

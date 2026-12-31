@@ -48,6 +48,22 @@ _prepared: dict[str, dict[str, object]] = {}
 _last_figure: dict[str, bytes] = {}
 
 
+# {(path, first line): (message block, picture or "")}. TeX for the user to paste.
+_manual: dict[str, dict[tuple[str, int], tuple[str, str]]] = {}
+
+
+def manual_fixes(project_id: str, first: int = 0) -> tuple[list[str], list[str]]:
+    """(message blocks, pictures). A block shows picture N as ![..](preview:N), counting
+    from `first`."""
+    blocks, pictures = [], []
+    for text, picture in _manual.get(project_id, {}).values():
+        if picture:
+            text += f"\n\n![How it looks once compiled](preview:{first + len(pictures)})"
+            pictures.append(picture)
+        blocks.append(text)
+    return blocks, pictures
+
+
 def set_run(settings: RunSettings) -> None:
     _settings_ctx.set(settings)
 
@@ -57,7 +73,7 @@ def run_settings() -> RunSettings:
 
 
 def clear(project_id: str | None) -> None:
-    for store in (_counts, _prepared, _last_figure):
+    for store in (_counts, _prepared, _last_figure, _manual):
         store.pop(project_id or "", None)
 
 

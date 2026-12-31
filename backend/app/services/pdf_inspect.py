@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
+import unicodedata
 from dataclasses import dataclass, field
 
 import pymupdf
@@ -160,6 +162,65 @@ def page_width(pdf_bytes: bytes) -> float:
         return float(doc[0].rect.width)
     finally:
         doc.close()
+
+
+def _tokens(text: str) -> list[str]:
+    """Comparable words. TeX commands go, so pasted source matches printed text."""
+    text = re.sub(r"\\[A-Za-z]+\*?", " ", unicodedata.normalize("NFKD", text or ""))
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def find_text(pdf_bytes: bytes, quote: str) -> tuple[int, tuple[float, float, float, float], float] | None:
+    """(page number, box, share of words matched) of the passage most like `quote`.
+
+    Approximate on purpose. People quote from memory, a PDF hyphenates and splits
+    math into pieces, and the passage worth looking at is often garbled.
+    """
+    want = _tokens(quote)[:60]
+    if not want:
+        return None
+    best: tuple[float, int, tuple[float, float, float, float]] | None = None
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        for number, page in enumerate(doc, 1):
+            words = [(t, w[:4]) for w in page.get_text("words", sort=False) for t in _tokens(w[4])]
+            size = max(len(want), 3) + len(want) // 4
+            for i in range(0, max(1, len(words) - len(want) + 1)):
+                window = words[i:i + size]
+                left = list(want)
+                hits = []
+                for token, box in window:
+                    if token in left:
+                        left.remove(token)
+                        hits.append(box)
+                score = len(hits) / len(want)
+                if hits and (best is None or score > best[0]):
+                    best = (score, number, (min(b[0] for b in hits), min(b[1] for b in hits),
+                                            max(b[2] for b in hits), max(b[3] for b in hits)))
+                    if score == 1:
+                        break
+            if best and best[0] == 1:
+                break
+    finally:
+        doc.close()
+    return (best[1], best[2], best[0]) if best and best[0] >= 0.5 else None
+
+
+def crop(pdf_bytes: bytes, page: int, box: tuple[float, float, float, float], *,
+         margin: float = 40, max_px: int = 1500) -> str:
+    """A close-up of part of a page as a PNG data: URL. The full height around the box
+    and at least half the page width, so the surroundings are visible."""
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        pg = doc[max(0, min(page - 1, doc.page_count - 1))]
+        x0, y0, x1, y1 = box
+        spare = max(0.0, pg.rect.width / 2 - (x1 - x0)) / 2
+        clip = pymupdf.Rect(x0 - spare - 20, y0 - margin, x1 + spare + 20, y1 + margin) & pg.rect
+        zoom = min(3.0, max_px / max(clip.width, clip.height, 1))
+        png = pg.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip).tobytes("png")
+    finally:
+        doc.close()
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 def render_pages(pdf_bytes: bytes, pages: list[int], dpi: int = _RENDER_DPI) -> list[str]:
