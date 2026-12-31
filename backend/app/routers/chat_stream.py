@@ -105,6 +105,23 @@ def _start_segment(thread_id: str, coro) -> None:
     _run_tasks[thread_id] = asyncio.create_task(coro)
 
 
+async def _ai_access_error(project_id: str, user_id: str) -> JSONResponse | None:
+    """The response to send if this user may not use AI on this project, else None.
+    Checked on every call: a role can be removed while a run or an edit card is open."""
+    async with AsyncSessionLocal() as db:
+        proj = (await db.execute(select(Project).where(Project.id == project_id))).scalar_one_or_none()
+        if proj is None:
+            return JSONResponse({"detail": "Project not found"}, status_code=404)
+        role = await get_member_role(db, project_id, user_id) or "viewer"
+    if capabilities(role, proj.source or "writing").can_use_ai:
+        return None
+    return JSONResponse(
+        {"type": "error", "code": "role_blocked",
+         "message": "Your role on this project doesn't include AI features."},
+        status_code=403,
+    )
+
+
 def _subscribe(thread_id: str) -> asyncio.Queue:
     q: asyncio.Queue = asyncio.Queue()
     _subscribers.setdefault(thread_id, set()).add(q)
@@ -253,6 +270,7 @@ async def _run_segment(
         # after the newer one registered; popping blindly left that run un-stoppable.
         if _run_tasks.get(thread_id) is asyncio.current_task():
             _run_tasks.pop(thread_id, None)
+            _live_runs.pop(thread_id, None)
         # In `finally`, not per-branch: cancellation (Stop, or a newer message) is a
         # BaseException, so it skipped every void and the sweeper then turned the
         # hold into a real 50-credit charge for a run the user had stopped.
@@ -494,6 +512,8 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
 
     user_id = str(user["id"])
+    if denied := await _ai_access_error(project_id, user_id):
+        return denied
     thread_id = f"{user_id}_{project_id}"
     config = {"configurable": {"thread_id": thread_id}}
     graph = agent_module.agent_graph
@@ -507,9 +527,11 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
     cp_payload = (getattr(interrupts[0], "value", None) or {}) if interrupts else {}
     if not interrupts:
         return JSONResponse({"type": "error", "code": "no_pending_edit",
+                             "in_progress": _is_running(thread_id),
                              "message": "No edit is awaiting review."}, status_code=409)
     if cp_payload.get("edit_id") != body.edit_id:
         return JSONResponse({"type": "error", "code": "stale_edit",
+                             "in_progress": _is_running(thread_id),
                              "message": "That edit is no longer pending."}, status_code=409)
 
     # "Accept all" accepts THIS edit and every later one in the same turn — the
@@ -533,6 +555,7 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
     # otherwise resumes the same interrupt twice and applies the edit twice.
     if _is_running(thread_id):
         return JSONResponse({"type": "error", "code": "no_pending_edit",
+                             "in_progress": True,
                              "message": "That edit was already decided."}, status_code=409)
 
     resume = Command(resume={"decision": decision, "edit_id": body.edit_id})
@@ -544,6 +567,8 @@ async def chat_decision(project_id: str, body: ChatDecisionBody, user: dict = De
             auto_accept=auto_accept,
         ),
     )
+    # The same user's other tabs still show this card.
+    _publish(thread_id, {"type": "edit_decided", "edit_id": body.edit_id})
     return {"ok": True, "decision": decision, "edit_id": body.edit_id}
 
 
@@ -597,13 +622,18 @@ async def chat_stream(
     channel = thread_id if kind == "writing" else f"{kind}:{thread_id}"
     config = {"configurable": {"thread_id": thread_id}}
 
+    # Research chats are visible to owner + editors only, and this replays their text.
+    may_see_runs = kind == "research" and await _ai_access_error(project_id, user_id) is None
+
     async def gen():
         q = _subscribe(channel)
         # Snapshot in the same tick as the subscribe: nothing can be published in
         # between, so partial + queue is exactly the run, with no gap and no repeat.
         running = kind == "writing" and _is_running(thread_id)
         partial = _live_runs[thread_id].snapshot() if running and thread_id in _live_runs else {}
-        research_status = research_run_status(project_id) if kind == "research" else {}
+        research_status = (
+            research_run_status(project_id, user_id) if may_see_runs else {"runs": {}, "ended": {}}
+        )
         try:
             # Per-kind reconnect replay so a (re)connecting client recovers in-flight
             # state instead of a blank screen.
@@ -700,6 +730,8 @@ async def research_chat_run(project_id: str, body: ResearchRunBody, user: dict =
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
     user_id = str(user["id"])
+    if denied := await _ai_access_error(project_id, user_id):
+        return denied
     async with AsyncSessionLocal() as db:
         urow = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     caller_plan = urow.plan if urow else "free"
@@ -732,6 +764,8 @@ async def research_chat_stop(
 ):
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
+    if denied := await _ai_access_error(project_id, str(user["id"])):
+        return denied
     from app.agent.nodes.research_agent import set_cancel_flag, run_key
 
     # Per-chat: stopping one chat must leave a sibling chat's run alone.
@@ -751,6 +785,8 @@ async def research_chat_answer_now(
 ):
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
+    if denied := await _ai_access_error(project_id, str(user["id"])):
+        return denied
     from app.agent.nodes.research_agent import set_answer_now_flag, run_key
 
     set_answer_now_flag(run_key(project_id, conversation_id or ""))
@@ -765,6 +801,8 @@ async def research_chat_answer_from_collection(project_id: str, body: ResearchRu
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
     user_id = str(user["id"])
+    if denied := await _ai_access_error(project_id, user_id):
+        return denied
     async with AsyncSessionLocal() as db:
         urow = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     caller_plan = urow.plan if urow else "free"
@@ -797,6 +835,8 @@ async def review_chat_run(project_id: str, body: ReviewRunBody, user: dict = Dep
     if not settings.chat_sse:
         return JSONResponse({"detail": "SSE chat disabled"}, status_code=404)
     user_id = str(user["id"])
+    if denied := await _ai_access_error(project_id, user_id):
+        return denied
     shim = _PublisherWS(f"review:{user_id}_{project_id}")
     data = {"review_id": body.review_id, "content": body.content, "attachments": body.attachments}
 

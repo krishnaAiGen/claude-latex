@@ -117,7 +117,7 @@ export async function postChatDecision(
   projectId: string,
   editId: string,
   decision: "accept" | "reject" | "accept_all",
-): Promise<"ok" | "stale"> {
+): Promise<"ok" | "stale" | "resumed"> {
   const res = await fetch(`${API_BASE}/api/projects/${projectId}/chat/decision`, {
     method: "POST",
     headers: jsonAuthHeaders(),
@@ -126,7 +126,11 @@ export async function postChatDecision(
   check401(res);
   // 409 (no_pending_edit / stale_edit): the run already moved on. Not an error, but
   // the caller must know — no resume was started, so no event will clear its spinner.
-  if (res.status === 409) return "stale";
+  // "resumed": another tab decided it and that run is live, so its events will come.
+  if (res.status === 409) {
+    const body = await res.json().catch(() => ({}));
+    return body?.in_progress ? "resumed" : "stale";
+  }
   if (!res.ok) throw new Error("Decision failed");
   return "ok";
 }

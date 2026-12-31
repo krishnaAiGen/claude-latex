@@ -3014,6 +3014,7 @@ async def _run_research_compiler(
         return await synthesize_from_collection(
             project_id=project_id, user_instruction=user_instruction,
             model=model_name, chat_history=chat_history,
+            conversation_id=_current_conversation_id_ctx.get(),
         )
 
     # Stage 2 — dynamic LLM relevance selection (cut count, never trim abstracts).
@@ -3269,7 +3270,10 @@ async def run_research_agent(
     # the loop — it must be the real underlying model, NOT the virtual hybrid id
     # (the hybrid id has no MODEL_PRICING entry and would silently overcharge).
     loop_model = LOOP_MODEL if is_hybrid else model_name
-    llm = build_chat_llm(loop_model, max_tokens=settings.research_max_tokens)
+    from app.services.usage_tracker import CallCollector
+    loop_calls = CallCollector()
+    llm = build_chat_llm(loop_model, max_tokens=settings.research_max_tokens, callbacks=[loop_calls])
+    loop_bill_source = "research_tool_loop" if is_hybrid else "research_agent"
 
     # Inject existing collection so LLM knows what's already indexed. Select the
     # id too so each paper gets a stable citation number ([n]) the model can cite
@@ -3689,22 +3693,12 @@ async def run_research_agent(
                             if getattr(last, "content", "") == _SOFT_LIMIT_MSG:
                                 raise GraphRecursionError("LangGraph soft step limit")
     except _asyncio.CancelledError:
-        # User pressed Stop. Bill every AI message that already ran before
-        # propagating the cancel — we have already been charged by OpenRouter
-        # for any tokens those messages generated. In hybrid mode these are
-        # Gemini-Flash messages (tagged with LOOP_MODEL + research_tool_loop);
-        # in single-model mode they're tagged with model_name + research_agent.
-        from app.services.usage_tracker import track_llm_response
-        bill_source = "research_tool_loop" if is_hybrid else "research_agent"
-        for m in messages:
-            if hasattr(m, "type") and m.type == "ai":
-                try:
-                    await track_llm_response("research", bill_source, loop_model, m)
-                except Exception:
-                    logger.warning("partial track_llm_response on cancel failed", exc_info=True)
+        # User pressed Stop: the calls that already completed were paid for.
+        await loop_calls.bill("research", loop_bill_source, loop_model)
         rlog.close()
         raise
     except Exception as exc:
+        await loop_calls.bill("research", loop_bill_source, loop_model)
         # Three exits share the session-summary build, then diverge:
         #   _BudgetExceeded / GraphRecursionError → pause card (A/B follow-up)
         #   _AnswerNowRequested → synthesise directly and stream the answer
@@ -3714,19 +3708,10 @@ async def run_research_agent(
         is_answer_now = isinstance(exc, (_AnswerNowRequested, RunStalled))
         if is_answer_now or type(exc).__name__ == "GraphRecursionError" or is_budget_exceeded:
             # ─── Answer Now branch ─────────────────────────────────────────
-            # User clicked "Answer Now" mid-run. Bill the in-flight loop
-            # messages (already charged by the provider), then hand off to the
+            # User clicked "Answer Now" mid-run. Hand off to the
             # shared tool-less synthesis — which CANNOT search. Handled first
             # because it doesn't need the pause-card stats computed below.
             if is_answer_now:
-                from app.services.usage_tracker import track_llm_response
-                bill_source_loop = "research_tool_loop" if is_hybrid else "research_agent"
-                for m in messages:
-                    if hasattr(m, "type") and m.type == "ai":
-                        try:
-                            await track_llm_response("research", bill_source_loop, loop_model, m)
-                        except Exception:
-                            logger.warning("track_llm_response failed for in-loop msg on answer_now", exc_info=True)
                 rlog.log_phase("answer_now_handoff", model_name, details=f"in_flight_msgs={len(messages)}")
                 rlog.close()
                 return await synthesize_from_collection(
@@ -3734,6 +3719,8 @@ async def run_research_agent(
                     user_instruction=user_instruction,
                     model=model_name,
                     chat_history=chat_history,
+                    # Without it synthesis reads every chat's papers in the project.
+                    conversation_id=_current_conversation_id_ctx.get(),
                 )
 
             # Query DB for rich collection stats
@@ -3849,7 +3836,7 @@ async def run_research_agent(
     #           DeepSeek V4 Flash synthesizes the user-facing answer in one
     #           streaming completion. Each phase bills under its real model id.
     #   Single-model: the last AI message from the loop IS the answer.
-    from app.services.usage_tracker import track_llm_response
+    await loop_calls.bill("research", loop_bill_source, loop_model)
 
     if is_hybrid:
         # Extract what Phase A produced this turn to feed Phase B.
@@ -3913,11 +3900,6 @@ async def run_research_agent(
         # TokenUsage row (research_synthesis source, V4 Flash id).
         final_content = await synthesize_with_v4_flash(user_content=synth_user, ws=ws, rlog=rlog)
 
-        # Bill Phase A — Gemini messages that ran in the loop above.
-        # Source distinguishes the two rows from the same turn.
-        for m in messages:
-            if hasattr(m, "type") and m.type == "ai":
-                await track_llm_response("research", "research_tool_loop", loop_model, m)
     else:
         # Single-model: the loop's final AI message IS the user's answer.
         # Every AI message, in order — NOT just the last one.
@@ -3933,10 +3915,6 @@ async def run_research_agent(
             for m in messages
             if getattr(m, "type", None) == "ai" and isinstance(m.content, str) and m.content.strip()
         )
-
-        for m in messages:
-            if hasattr(m, "type") and m.type == "ai":
-                await track_llm_response("research", "research_agent", model_name, m)
 
     # Safety net: the soft-limit detection above should route this through
     # the pause-card handler. If it leaks here (e.g., detection missed the

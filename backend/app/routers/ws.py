@@ -4,6 +4,7 @@ import json
 import re
 import time
 import traceback
+from weakref import WeakValueDictionary
 from collections import defaultdict
 
 import sentry_sdk
@@ -59,12 +60,15 @@ def _awaiting_answer(rkey: str) -> bool:
     return bool(task and not task.done() and (run is None or run.ended is None))
 
 
-def research_run_status(project_id: str) -> dict:
-    """Snapshot for a (re)connecting research client: live runs and past endings."""
+def research_run_status(project_id: str, user_id: str) -> dict:
+    """Snapshot for a (re)connecting research client: ITS live runs and past endings.
+
+    Only the caller's own: a run's events go to whoever started it, so telling a
+    collaborator it is live would lock their composer with no ending ever to come."""
     prefix = f"{project_id}:"
     runs, ended = {}, {}
     for rkey, run in _research_runs.items():
-        if not rkey.startswith(prefix):
+        if not rkey.startswith(prefix) or run.user_id != user_id:
             continue
         cid = rkey[len(prefix):]
         if _awaiting_answer(rkey):
@@ -794,7 +798,10 @@ async def websocket_endpoint(
             # `chat_message` is the writing-mode AI handler; the other two
             # carry their own mode names. We key off project.source (the actual
             # mode of the room) so any future role/mode combos route correctly.
-            if msg_type in ("chat_message", "review_chat_message", "research_chat_message", "paraphrase_request"):
+            if msg_type in (
+                "chat_message", "review_chat_message", "research_chat_message", "paraphrase_request",
+                "answer_from_collection", "stop_research", "answer_now",
+            ):
                 from app.services.entitlements import capabilities
                 project_mode = project.source if project else "writing"
                 caps = capabilities(user_role, project_mode)
@@ -2127,7 +2134,20 @@ async def _maybe_title_conversation(
         print(f"[research-chat] title generation skipped: {e!r}")
 
 
-async def _spawn_research_task(
+# One start at a time per project: the slot check and the registration are separated by
+# awaits (the quota query), so two quick sends could both find the slot free.
+_research_start_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+async def _spawn_research_task(ws: WebSocket, user_id: str, project_id: str, runner, **kwargs) -> None:
+    lock = _research_start_locks.get(project_id)
+    if lock is None:
+        lock = _research_start_locks[project_id] = asyncio.Lock()
+    async with lock:
+        await _start_research_task(ws, user_id, project_id, runner, **kwargs)
+
+
+async def _start_research_task(
     ws: WebSocket,
     user_id: str,
     project_id: str,
@@ -2245,7 +2265,7 @@ async def _spawn_research_task(
     # research_paused / research_stopped / error, because the agent's _send_status
     # reads the socket back out of ws_ctx. Without it, a background chat's tokens
     # would stream into whichever chat the user is currently looking at.
-    run = _research_runs[rkey] = LiveRun()
+    run = _research_runs[rkey] = LiveRun(user_id)
     tagged_ws = _ConvTaggedWS(ws, conversation_id, run) if conversation_id else ws
     ws_ctx.set(tagged_ws)
     ws = tagged_ws
@@ -2336,8 +2356,7 @@ async def _spawn_research_task(
             except Exception:
                 pass
         finally:
-            if run.ended is None:
-                run.ended = "failed"
+            run.finish("failed")  # no-op if it already ended properly
             if _active_research_tasks.get(rkey) is asyncio.current_task():
                 _active_research_tasks.pop(rkey, None)
             clear_cancel_flag(rkey)

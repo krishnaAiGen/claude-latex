@@ -1128,24 +1128,26 @@ def _conv_chat_history_key(user_id: str, project_id: str, conversation_id: str) 
     return f"research/{user_id}/{project_id}/conversations/{conversation_id}/chat_history.json"
 
 
-async def _load_chat_history(owner_id: str, project_id: str, conversation_id: str, is_default: bool) -> list[dict]:
+async def _load_chat_history(
+    owner_id: str, project_id: str, conversation_id: str, is_default: bool, *, strict: bool = False,
+) -> list[dict]:
     """Read a conversation's messages, lazily seeding the default chat from the
     legacy blob. No S3 work happened during the migration, so the first read after
-    deploy is what surfaces a project's existing transcript."""
-    try:
-        data = json.loads(
-            (await aget_object_bytes(_conv_chat_history_key(owner_id, project_id, conversation_id))).decode("utf-8")
-        )
-        return data.get("messages", [])
-    except Exception:
-        pass
-    if not is_default:
-        return []
-    try:
-        data = json.loads((await aget_object_bytes(_chat_history_key(owner_id, project_id))).decode("utf-8"))
-        return data.get("messages", [])
-    except Exception:
-        return []
+    deploy is what surfaces a project's existing transcript.
+
+    `strict` is for callers that WRITE BACK what they read: only "no such object" is
+    an empty chat, anything else raises. Otherwise one failed read erases the chat."""
+    keys = [_conv_chat_history_key(owner_id, project_id, conversation_id)]
+    if is_default:
+        keys.append(_chat_history_key(owner_id, project_id))
+    for key in keys:
+        try:
+            return json.loads((await aget_object_bytes(key)).decode("utf-8")).get("messages", [])
+        except Exception as e:
+            code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code")
+            if strict and code not in ("NoSuchKey", "404", "NoSuchObject"):
+                raise
+    return []
 
 
 @router.get("/projects/{project_id}/research/chat/history")
@@ -1216,7 +1218,11 @@ async def save_chat_history(
     from app.services.research_transcript import merge_server_answers, transcript_lock
 
     async with transcript_lock(str(conv.id)):
-        existing = await _load_chat_history(owner_id, project_id, str(conv.id), False)
+        try:
+            existing = await _load_chat_history(owner_id, project_id, str(conv.id), False, strict=True)
+        except Exception:
+            # The client holds the whole transcript and saves it again next time.
+            raise HTTPException(status_code=503, detail="Chat storage is unavailable. Try again.")
         messages = merge_server_answers(body.messages, existing)
         await aput_object_bytes(key, json.dumps({"messages": messages}).encode("utf-8"), "application/json")
     # Keep the turn counter fresh so /api/stats can count conversations without

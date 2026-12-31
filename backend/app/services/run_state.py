@@ -27,9 +27,10 @@ _MAX_STEPS = 60
 class LiveRun:
     """Accumulates the events a late joiner would have missed."""
 
-    __slots__ = ("text", "steps", "ended")
+    __slots__ = ("text", "steps", "ended", "user_id")
 
-    def __init__(self) -> None:
+    def __init__(self, user_id: str = "") -> None:
+        self.user_id = user_id  # whose stream this run's events go to
         self.text = ""
         self.steps: list[dict] = []
         self.ended: str | None = None
@@ -46,7 +47,13 @@ class LiveRun:
             )
             del self.steps[:-_MAX_STEPS]
         elif kind in _TERMINAL:
-            self.ended = _TERMINAL[kind]
+            self.finish(_TERMINAL[kind])
+
+    def finish(self, how: str) -> None:
+        """Keep only how it ended; a finished run's text is in the transcript."""
+        if self.ended is None:
+            self.ended = how
+        self.text, self.steps = "", []
 
     def snapshot(self) -> dict:
         return {"partial": self.text, "steps": list(self.steps)}

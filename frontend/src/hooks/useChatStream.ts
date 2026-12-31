@@ -131,6 +131,9 @@ let _researchPosts = 0;
 const RUN_LOST_MSG =
   "That request didn't finish, so there is no answer to show. Any edits you already accepted are in your document. Please send it again.";
 
+const RELOAD_FAILED_MSG =
+  "That request has ended, but I couldn't load the result. Refresh the page to see it.";
+
 const RESEARCH_LOST_MSG =
   "That request didn't finish, so there is no answer to show. Any papers it found are in your collection. Please send it again.";
 
@@ -163,7 +166,7 @@ async function settleWritingRun(): Promise<void> {
   if (msgs?.length) store.setMessages(msgs);
   const last = useEditorStore.getState().messages.at(-1);
   if (last?.role === "user") {
-    store.addMessage({ id: crypto.randomUUID(), role: "assistant", content: RUN_LOST_MSG, timestamp: new Date() });
+    store.addMessage({ id: crypto.randomUUID(), role: "assistant", content: msgs ? RUN_LOST_MSG : RELOAD_FAILED_MSG, timestamp: new Date() });
   }
 }
 
@@ -205,6 +208,15 @@ function dispatchChatSSE(data: Record<string, unknown>): void {
       }
       break;
     }
+
+    case "edit_decided":
+      // Decided in another tab: this one still shows the card. (The tab that decided
+      // has already cleared its own, so this does nothing there.)
+      if (store.unifiedReview?.editId === data.edit_id) {
+        store.setUnifiedReview(null);
+        store.setAgentProcessing(true);
+      }
+      break;
 
     case "agent_message_delta":
     case "agent_reasoning_delta":
@@ -408,7 +420,7 @@ export async function decideChatSSE(
   store.setUnifiedReview(null);
   store.setAgentProcessing(true);
   _writingPosts++;
-  let outcome: "ok" | "stale" | "failed" = "ok";
+  let outcome: "ok" | "stale" | "resumed" | "failed" = "ok";
   try {
     // Forward accept_all VERBATIM. Collapsing it to "accept" here threw away the
     // only signal that tells the server to stop suspending for the rest of the
@@ -419,7 +431,7 @@ export async function decideChatSSE(
   } finally {
     _writingPosts--;
   }
-  if (outcome === "ok") return;
+  if (outcome === "ok" || outcome === "resumed") return;
   if (outcome === "stale") {
     // Already decided (double click, second tab). Nothing was resumed by THIS call,
     // so no event is coming for it — resync instead of spinning.

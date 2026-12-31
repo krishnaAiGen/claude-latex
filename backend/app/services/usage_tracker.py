@@ -23,6 +23,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 
+from langchain_core.callbacks import AsyncCallbackHandler
 from sqlalchemy import select, func, text, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -289,6 +290,47 @@ async def track_llm_response(
 
     input_tokens, output_tokens = _extract_usage(response)
     return await record_usage(uid, pid, category, source, model, input_tokens, output_tokens, billed_user_id=bid)
+
+
+_billing_tasks: set[asyncio.Task] = set()
+
+
+class CallCollector(AsyncCallbackHandler):
+    """Remembers every completed call of the model it is attached to, for billing.
+
+    Agents used to bill from the message list they held at the end. A run that was
+    stopped, stalled or parked on an edit card never got that far, so the calls it
+    had already paid the provider for were recorded for nobody.
+    """
+
+    def __init__(self) -> None:
+        self._calls: list[object] = []
+
+    async def on_llm_end(self, response, **kwargs) -> None:
+        for batch in response.generations:
+            for gen in batch:
+                message = getattr(gen, "message", None)
+                if message is not None:
+                    self._calls.append(message)
+
+    async def bill(self, category: str, source: str, model: str) -> None:
+        """Record the calls not yet billed. Safe at every exit: each is billed once,
+        and a cancelled caller cannot interrupt the write."""
+        calls, self._calls = self._calls, []
+        if not calls:
+            return
+
+        async def write() -> None:
+            for message in calls:
+                try:
+                    await track_llm_response(category, source, model, message)
+                except Exception:
+                    logger.warning("could not bill a %s call", source, exc_info=True)
+
+        task = asyncio.create_task(write())
+        _billing_tasks.add(task)
+        task.add_done_callback(_billing_tasks.discard)
+        await asyncio.shield(task)
 
 
 async def stream_with_tracking(

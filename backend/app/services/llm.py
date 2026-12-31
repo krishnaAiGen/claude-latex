@@ -37,7 +37,9 @@ class StreamingChatOpenAI(ChatOpenAI):
                                self.model_name, settings.llm_stall_timeout_s)
 
 
-def build_chat_llm(model: str, *, max_tokens: int, reasoning: bool | None = None) -> ChatOpenAI:
+def build_chat_llm(
+    model: str, *, max_tokens: int, reasoning: bool | None = None, callbacks: list | None = None,
+) -> ChatOpenAI:
     """The agents' streaming chat client: provider routing + stall handling."""
     from app.services.openrouter_extras import openrouter_extra_body
 
@@ -48,5 +50,6 @@ def build_chat_llm(model: str, *, max_tokens: int, reasoning: bool | None = None
         base_url=settings.openrouter_base_url,
         max_tokens=max_tokens,
         stream_chunk_timeout=settings.llm_stall_timeout_s,
+        callbacks=callbacks,
         **({"extra_body": extras} if extras else {}),
     )

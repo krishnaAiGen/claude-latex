@@ -77,7 +77,9 @@ async def record_answer(
         now = datetime.now(timezone.utc).isoformat()
         mid = str(uuid.uuid4())
         async with transcript_lock(conversation_id):
-            messages = await _load_chat_history(owner_id, project_id, conversation_id, is_default)
+            messages = await _load_chat_history(
+                owner_id, project_id, conversation_id, is_default, strict=True,
+            )
             # The client's autosave is debounced; a tab closed right after sending
             # never saved the question either. It may show a decorated form of the
             # text ("📄 Paper — question"), hence endswith.

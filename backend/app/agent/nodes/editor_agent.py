@@ -932,7 +932,10 @@ async def editor_agent(state: AgentState) -> dict:
         system_base = EDITOR_SYSTEM
     _ta._index_project_id_ctx.set(project_id)
 
-    llm = _build_llm(model, reasoning=reasoning)
+    from app.services.usage_tracker import CallCollector
+
+    calls = CallCollector()
+    llm = _build_llm(model, reasoning=reasoning, callbacks=[calls])
     # generate_figure is bound only for plans that include it, and the prompt rule
     # is appended in the same breath — an unbound tool the prompt still advertises
     # is worse than no tool at all (the loop calls it and gets a hard error).
@@ -1041,10 +1044,16 @@ async def editor_agent(state: AgentState) -> dict:
     import asyncio as _asyncio
     from langgraph.errors import GraphInterrupt, GraphRecursionError
     try:
-        result = await react.ainvoke(
-            {"messages": [human_message]},
-            config={"recursion_limit": recursion_limit},
-        )
+        try:
+            result = await react.ainvoke(
+                {"messages": [human_message]},
+                config={"recursion_limit": recursion_limit},
+            )
+        finally:
+            # Every exit, including Stop and parking on an edit card: a resumed pass
+            # continues from the checkpoint rather than re-running earlier calls, so
+            # each pass bills exactly the calls it made.
+            await calls.bill("writing", "editor_agent", model)
     except GraphInterrupt:
         raise  # control flow: let the parent suspend for Accept/Reject
     except _asyncio.CancelledError:
@@ -1100,15 +1109,10 @@ async def editor_agent(state: AgentState) -> dict:
     messages = result.get("messages", [])
     elog.log_react_messages(messages)
 
-    # Bill every assistant message once (this pass holds the whole turn's history).
+    # This pass holds the whole turn's history (billing happened per pass, above).
     from app.services.prompt_cache import cache_stats
-    from app.services.usage_tracker import track_llm_response
     for m in messages:
         if isinstance(m, AIMessage):
-            try:
-                await track_llm_response("writing", "editor_agent", model, m)
-            except Exception:
-                logger.warning("track_llm_response failed", exc_info=True)
             usage = getattr(m, "usage_metadata", None) or {}
             cs = cache_stats(m)
             turn_metrics.llm_call(

@@ -40,6 +40,10 @@ def clean(monkeypatch):
     async def save(*a):
         return "saved-id"
 
+    async def allowed(*a):
+        return None
+
+    monkeypatch.setattr(cs, "_ai_access_error", allowed)
     monkeypatch.setattr(cs, "void_reservation", void)
     monkeypatch.setattr(cs, "_save_answer", save)
     monkeypatch.setattr(cs.agent_module, "agent_graph", SimpleNamespace(), raising=False)
@@ -77,7 +81,7 @@ class TestLiveRun:
         assert r.snapshot()["partial"] == "Hello" and len(r.snapshot()["steps"]) == 1
         r.record({"type": "agent_response"})
         r.record({"type": "tool_status", "step": "Collection", "message": "pruned"})
-        assert r.ended == "answered" and len(r.steps) == 1
+        assert r.ended == "answered" and r.steps == []
 
 
 class TestStallLimit:
@@ -145,12 +149,36 @@ class TestReconnect:
 
     @pytest.mark.asyncio
     async def test_research_reports_live_and_ended(self):
-        ws._research_runs["p1:a"], ws._research_runs["p1:b"] = LiveRun(), LiveRun()
+        ws._research_runs["p1:a"], ws._research_runs["p1:b"] = LiveRun("u1"), LiveRun("u1")
         ws._research_runs["p1:b"].record({"type": "research_chat_response"})
         ws._active_research_tasks["p1:a"] = asyncio.create_task(asyncio.sleep(5))
         status = (await _connect("research"))[-1]
         assert list(status["runs"]) == ["a"] and status["ended"] == {"b": "answered"}
         ws._active_research_tasks["p1:a"].cancel()
+
+    @pytest.mark.asyncio
+    async def test_research_text_is_not_shown_to_other_people(self, monkeypatch):
+        """Neither to someone without access, nor as "your run is live" to a collaborator."""
+        run = ws._research_runs["p1:a"] = LiveRun("owner")
+        run.record({"type": "agent_message_delta", "content": "secret"})
+        ws._active_research_tasks["p1:a"] = asyncio.create_task(asyncio.sleep(5))
+        nothing = [{"type": "run_status", "runs": {}, "ended": {}}]
+        assert await _connect("research") == nothing
+
+        run.user_id = "u1"  # their own old run, but their access has since been removed
+
+        async def denied(*a):
+            return object()
+
+        monkeypatch.setattr(cs, "_ai_access_error", denied)
+        assert await _connect("research") == nothing
+        ws._active_research_tasks["p1:a"].cancel()
+
+    def test_a_finished_run_keeps_no_text(self):
+        run = LiveRun("u1")
+        run.record({"type": "agent_message_delta", "content": "x" * 1000})
+        run.record({"type": "research_chat_response"})
+        assert run.ended == "answered" and run.text == "" and run.steps == []
 
 
 class TestSegmentLifecycle:
@@ -260,6 +288,121 @@ class TestResearchSlot:
         monkeypatch.setattr("app.services.usage_tracker.check_quota", quota)
         await ws._spawn_research_task(SimpleNamespace(send_text=send_text), "u1", "p1", None, conversation_id="c")
         assert [e.get("code") for e in sent] == ["out_of_credits"]  # got past the in-flight guard
+
+    @pytest.mark.asyncio
+    async def test_two_quick_sends_start_one_run(self, monkeypatch):
+        started, sent = [], []
+
+        async def send_text(s):
+            sent.append(json.loads(s))
+
+        async def quota(*a, **k):
+            await asyncio.sleep(0.02)  # the gap between the slot check and registering
+            return True, 0, None, None, "u1"
+
+        async def void(*a):
+            return None
+
+        async def runner():
+            started.append(1)
+            await asyncio.sleep(5)
+
+        monkeypatch.setattr("app.services.usage_tracker.check_quota", quota)
+        monkeypatch.setattr("app.services.usage_tracker.void_reservation", void)
+        sock = SimpleNamespace(send_text=send_text)
+        await asyncio.gather(*(
+            ws._spawn_research_task(sock, "u1", "p1", runner, conversation_id="c") for _ in range(2)
+        ))
+        await asyncio.sleep(0)
+        assert started == [1]
+        assert [e["code"] for e in sent if e["type"] == "error"] == ["research_in_progress"]
+        ws._active_research_tasks["p1:c"].cancel()
+
+
+class TestAccess:
+    @pytest.mark.asyncio
+    async def test_a_removed_collaborator_cannot_accept_or_run(self, monkeypatch):
+        denied = SimpleNamespace(status_code=403)
+
+        async def deny(*a):
+            return denied
+
+        monkeypatch.setattr(cs, "_ai_access_error", deny)
+        u = {"id": "u1"}
+        assert await cs.chat_decision("p1", cs.ChatDecisionBody(edit_id="e", decision="accept"), user=u) is denied
+        body = cs.ResearchRunBody(content="q")
+        assert await cs.research_chat_run("p1", body, user=u) is denied
+        assert await cs.research_chat_answer_from_collection("p1", body, user=u) is denied
+        assert await cs.research_chat_stop("p1", None, user=u) is denied
+        assert await cs.research_chat_answer_now("p1", None, user=u) is denied
+
+
+class TestTranscriptStorage:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code,writes", [("NoSuchKey", 1), ("SlowDown", 0)])
+    async def test_a_failed_read_never_erases_the_chat(self, monkeypatch, code, writes):
+        from botocore.exceptions import ClientError
+        from app.routers import research
+        from app.services import research_transcript as rt
+
+        class _DB:
+            async def __aenter__(self):
+                async def get(*a):
+                    return SimpleNamespace(user_id="u1")
+                return SimpleNamespace(get=get)
+
+            async def __aexit__(self, *a):
+                return False
+
+        async def no_default(*a):
+            return None
+
+        async def read(key):
+            raise ClientError({"Error": {"Code": code}}, "GetObject")
+
+        written = []
+
+        async def write(*a):
+            written.append(a)
+
+        monkeypatch.setattr(rt, "AsyncSessionLocal", _DB)
+        monkeypatch.setattr(rt.convs, "get_default", no_default)
+        monkeypatch.setattr(research, "aget_object_bytes", read)
+        monkeypatch.setattr("app.services.s3_store.aput_object_bytes", write)
+        mid = await rt.record_answer("p1", "c", "q", {"response_message": "a"})
+        assert len(written) == writes and bool(mid) == bool(writes)
+
+
+class TestBilling:
+    @pytest.mark.asyncio
+    async def test_a_stopped_run_bills_the_calls_it_completed_once(self, monkeypatch):
+        from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+        from app.services import usage_tracker as ut
+
+        billed = []
+
+        async def track(category, source, model, message, **k):
+            await asyncio.sleep(0.01)
+            billed.append(message.content)
+
+        monkeypatch.setattr(ut, "track_llm_response", track)
+        calls = ut.CallCollector()
+        llm = GenericFakeChatModel(messages=iter([AIMessage("one"), AIMessage("two")]), callbacks=[calls])
+
+        async def agent():
+            try:
+                await llm.ainvoke("a")
+                await llm.ainvoke("b")
+                await asyncio.sleep(5)
+            finally:
+                await calls.bill("writing", "editor_agent", "m")
+
+        task = asyncio.create_task(agent())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        await asyncio.wait({task})
+        await calls.bill("writing", "editor_agent", "m")
+        assert billed == ["one", "two"]
 
 
 class TestSmallJsonCallsDoNotReason:
@@ -376,7 +519,7 @@ class TestAnswerNow:
                     yield {"event": "on_chat_model_start"}
                     for ch in narration:
                         yield {"event": "on_chat_model_stream", "data": {"chunk": AIMessage(ch)}}
-                    ra.set_answer_now_flag(ra._rk("p1"))
+                    ra.set_answer_now_flag(ra._rk("p1"))  # keyed to the chat
                     for _ in range(50):
                         seen["events"] += 1
                         yield {"event": "on_chat_model_stream", "data": {"chunk": AIMessage("")}}
@@ -384,6 +527,7 @@ class TestAnswerNow:
                     seen["closed"] = True
 
         async def synth(**k):
+            assert k["conversation_id"] == "c1"  # else it reads every chat's papers
             return {"response_message": "written from what we have"}
 
         async def noop(*a, **k):
@@ -399,7 +543,7 @@ class TestAnswerNow:
         monkeypatch.setattr(ra.settings, "research_auto_corpus", False)
         tok = ws.ws_ctx.set(SimpleNamespace(send_text=send_text))
         try:
-            return await ra.run_research_agent("p1", "q", model="deepseek/deepseek-v4-flash-0731", effort="medium"), seen
+            return await ra.run_research_agent("p1", "q", model="deepseek/deepseek-v4-flash-0731", effort="medium", conversation_id="c1"), seen
         finally:
             ws.ws_ctx.reset(tok)
             ra.clear_answer_now_flag(ra._rk("p1"))

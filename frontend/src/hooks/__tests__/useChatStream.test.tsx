@@ -91,6 +91,34 @@ describe("writing: accept / reject", () => {
   });
 });
 
+describe("writing: two tabs", () => {
+  const card = { editId: "e", tool: "edit_file", filePath: "main.tex", diff: [], original: "", proposed: "" };
+
+  it("clears the card and follows the run when another tab decided", async () => {
+    useEditorStore.setState({ unifiedReview: card as never, isAgentProcessing: false });
+    api.batches = [[{ type: "edit_decided", edit_id: "e" }]];
+    renderHook(() => useChatStream(true));
+    await waitFor(() => expect(S().unifiedReview).toBeNull());
+    expect(S().isAgentProcessing).toBe(true);
+  });
+
+  it("doesn't call a live run lost when the click came second", async () => {
+    useEditorStore.setState({ unifiedReview: card as never, isAgentProcessing: false });
+    api.postChatDecision.mockResolvedValue("resumed");
+    await decideChatSSE("p", "e", "accept");
+    expect(S().isAgentProcessing).toBe(true);
+    expect(S().messages).toHaveLength(1);
+  });
+
+  it("doesn't claim the request failed when only the reload did", async () => {
+    api.batches = [[{ type: "run_status", in_progress: false }]];
+    api.fetchChatMessages.mockRejectedValue(new TypeError("Failed to fetch"));
+    renderHook(() => useChatStream(true));
+    await waitFor(() => expect(S().isAgentProcessing).toBe(false));
+    expect(S().messages.at(-1)?.content).toMatch(/couldn't load the result/);
+  });
+});
+
 describe("research", () => {
   it("shows a run in progress after a refresh, once the chat is known", async () => {
     useEditorStore.setState({ isResearchProcessing: false, activeResearchConversationId: null });
