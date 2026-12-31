@@ -354,6 +354,48 @@ STRATEGIES = (
 )
 
 
+# JSON turns an under-escaped "\\textbf" into a tab and "extbf", "\\begin" into a backspace
+# and "egin". Models send that often, and it prints as garbage.
+_LOST = {"\a": "\\a", "\b": "\\b", "\f": "\\f", "\v": "\\v", "\r": "\\r", "\t": "\\t", "\n": "\\n"}
+_LOST_RE = re.compile(
+    r"[\a\b\f\v\r](?=[A-Za-z])"
+    r"|\t(?=(?:ext[a-z]+|heta|au|imes|itle|ilde|riangle|abcolsep|oprule|abular|iny|o)\b)"
+    r"|\n(?=(?:abla|ewcommand|ewpage|ewline|oindent|onumber|ormalsize|umberwithin|eq)\b)"
+)
+
+
+def restore_backslashes(text: str) -> str:
+    """`text` with commands whose backslash was lost to JSON escaping put back."""
+    return _LOST_RE.sub(lambda m: _LOST[m.group(0)], text or "")
+
+
+_LINE_NO_RE = re.compile(r"^\s{0,8}\d{1,6}: ?", re.MULTILINE)
+
+
+def _without_line_numbers(text: str) -> str | None:
+    """`text` without the `12: ` a read adds, or None unless every line has one."""
+    lines = text.rstrip("\n").split("\n")
+    return _LINE_NO_RE.sub("", text) if all(_LINE_NO_RE.match(x) for x in lines) else None
+
+
+def _cut_command(content: str, start: int, end: int) -> str | None:
+    """The command that content[start:end] begins or ends in the middle of, if any."""
+    for at in (start, end):
+        slashes = len(content[:at]) - len(content[:at].rstrip("\\"))
+        if slashes % 2 and content[at:at + 1] == "\\":
+            return "\\\\"
+        name = re.search(r"\\[A-Za-z]*\Z", content[max(0, at - 40):at])
+        rest = re.match(r"[A-Za-z]+", content[at:at + 40])
+        if slashes % 2 == 0 and name and len(name.group()) > 1 and rest:
+            return name.group() + rest.group()
+    return None
+
+
+_NUMBER_RE = re.compile(r"\d+")
+# These accept lines that differ from the quote.
+_GUESSES = {"block_anchor", "context_aware"}
+
+
 def _is_disproportionate(search: str, old: str) -> bool:
     """Whether a fuzzy strategy matched far more text than was asked for.
 
@@ -408,11 +450,20 @@ def replace(
                     "anchors matched the wrong block and applying it would delete "
                     "content. Re-read the file and pass the exact text."
                 )
+            # A wrong number is a wrong row, or results the model misremembers and would
+            # now write into the paper.
+            if name in _GUESSES and _NUMBER_RE.findall(search) != _NUMBER_RE.findall(old_string):
+                continue
             if replace_all:
                 return content.replace(search, new_string), name
             if idx != content.rfind(search):
                 found_but_ambiguous = True
                 continue
+            if cut := _cut_command(content, idx, idx + len(search)):
+                raise ReplaceError(
+                    f"old_string begins or ends in the middle of {cut}, so replacing it would break that "
+                    "command. Quote whole commands; a table row ends with two backslashes."
+                )
             return content[:idx] + new_string + content[idx + len(search):], name
 
     if found_but_ambiguous:
@@ -421,6 +472,9 @@ def replace(
             "lines so the match is unique, or pass replace_all=true to change "
             "every occurrence."
         )
+    numbered = _without_line_numbers(old_string)
+    if numbered and numbered != old_string:
+        return replace(content, numbered, _without_line_numbers(new_string) or new_string, replace_all)
     raise NotFoundError(
         "Could not find old_string in the file. It must match the file's actual "
         "text — check whitespace, indentation and line endings. Re-read the file "

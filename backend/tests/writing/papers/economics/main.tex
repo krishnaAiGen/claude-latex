@@ -1,0 +1,36 @@
+\documentclass[12pt]{article}
+\usepackage{natbib,booktabs,dcolumn,setspace,amsmath,hyperref}
+\newcolumntype{d}[1]{D{.}{.}{#1}}
+\newcommand{\sym}[1]{\ifmmode^{#1}\else\(^{#1}\)\fi}
+\title{Minimum Wages and Employment – Evidence from the Côte d'Azur\thanks{We thank seminar participants. All errors are ours.}}
+\author{Amélie Dupré}
+\begin{document}
+\maketitle
+\begin{abstract}
+A \$1 rise in the hourly minimum (from \$10 to \$11) lowers teen employment by 1.2\%.
+\end{abstract}
+\onehalfspacing
+\section{Empirical Strategy}\label{sec:emp}
+Following \citet{card1994}, we estimate\footnote{Standard errors are clustered by county; see \citealp{bertrand2004}.}
+\begin{equation}\label{eq:did}
+Y_{ict} = \alpha + \beta\,(\text{Treat}_c \times \text{Post}_t) + \gamma X_{ict} + \delta_c + \tau_t + \varepsilon_{ict} .
+\end{equation}
+\section{Results}\label{sec:res}
+Table~\ref{tab:did} reports estimates of $\beta$ in equation~\eqref{eq:did}.
+\begin{table}[ht]
+\centering
+\caption{Difference-in-differences estimates}\label{tab:did}
+\begin{tabular}{l*{2}{d{3.4}}}
+\toprule
+ & \multicolumn{1}{c}{(1)} & \multicolumn{1}{c}{(2)} \\
+\midrule
+Treat $\times$ Post & -0.012\sym{**} & -0.009\sym{*} \\
+ & (0.005) & (0.004) \\
+$N$ & \multicolumn{1}{c}{12,340} & \multicolumn{1}{c}{12,340} \\
+\bottomrule
+\multicolumn{3}{l}{\footnotesize \sym{*} $p<0.10$, \sym{**} $p<0.05$}
+\end{tabular}
+\end{table}
+\bibliographystyle{apalike}
+\bibliography{econ}
+\end{document}

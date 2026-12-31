@@ -1,0 +1,48 @@
+\documentclass[12pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{textgreek,amsmath,booktabs,threeparttable,graphicx,subcaption,siunitx}
+\usepackage[round]{natbib}
+\title{TGF-β Signalling in \textit{Drosophila} – The Role of \textit{Mad}}
+\author{Łukasz Nowak \and María Peña}
+\begin{document}
+\maketitle
+\section{Introduction}\label{sec:intro}
+Drosophila melanogaster is a model organism \citep{adams2000}. As \citet[see][p.~12]{raftery2003} note, the \textit{dpp} pathway is conserved.
+\section{The \textit{BRCA1} locus}\label{sec:brca}
+Primers were 5$'$-ATGGATTTATCTGCTCTTCG-3$'$. Cells were kept at \qty{37}{\degreeCelsius} in 5\% CO$_2$ with 10~\textmu M inhibitor.
+\subsection{Statistical analysis}
+We used a two-tailed $t$-test ($n = 6$, $p < 0.05$), with values shown as mean~$\pm$~s.d.
+\begin{table}[ht]
+\centering
+\begin{threeparttable}
+\caption{Expression after knock-down.}\label{tab:expr}
+\begin{tabular}{lrr}
+\toprule
+Gene & Fold change & $p$ \\
+\midrule
+\textit{Mad}\tnote{a} & $-2.31 \pm 0.12$ & 0.003 \\
+\textit{Medea} & $1.08 \pm 0.20$ & 0.41 \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\item[a] Normalised to \textit{Actin5C}.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+\begin{figure}[ht]
+\centering
+\begin{subfigure}{0.45\textwidth}\centering
+\includegraphics[width=\linewidth]{example-image-a}
+\caption{Control}\label{fig:ctrl}
+\end{subfigure}\hfill
+\begin{subfigure}{0.45\textwidth}\centering
+\includegraphics[width=\linewidth]{example-image-b}
+\caption{RNAi}\label{fig:rnai}
+\end{subfigure}
+\caption{Wing discs.}\label{fig:discs}
+\end{figure}
+\section{Results}
+Knock-down reduced \textit{Mad} (Table~\ref{tab:expr}) and shrank the disc (Figure~\ref{fig:rnai} vs.\ \ref{fig:ctrl}; all of Figure~\ref{fig:discs}).
+\bibliographystyle{plainnat}
+\bibliography{library}
+\end{document}

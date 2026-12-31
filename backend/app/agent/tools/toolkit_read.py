@@ -865,7 +865,9 @@ async def manual_fix(path: str, start_line: int, end_line: int, tex: str) -> str
     lines = text.split("\n")
     if not text or not 1 <= start_line <= end_line <= len(lines):
         return f"{path} has no lines {start_line}-{end_line} (it has {len(lines) if text else 0}). Read it again."
-    tex = tex.strip("\n")
+    from app.services.str_replace import restore_backslashes
+
+    tex = restore_backslashes(tex).strip("\n")
     if not tex.strip() or "```" in tex:
         return "Pass the replacement TeX itself, without a code fence."
     if stop := over_budget(project, "manual_fix", 6):

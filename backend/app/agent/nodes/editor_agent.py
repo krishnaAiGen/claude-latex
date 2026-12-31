@@ -89,6 +89,7 @@ _ANTIHALLUCINATION = """Anti-hallucination (citations):
 - Every claim about a paper MUST come from the abstract returned by the search tool. Do not add details from training memory.
 - A paper with abstract_source "none", or metadata returned without an abstract: state only title/authors/year/venue, never its content.
 - Never fabricate numbers, datasets, results, hyperparameters, or experimental findings. When unsure, write less.
+- Asked to cite a source for a specific claim or number: cite only a paper whose abstract or passages you read THIS turn and which say it. A related title in the .bib is not enough. If none does, leave the claim uncited, do not write it into the paper, and tell the user no source was found.
 
 Reading inside papers (when deep_read is bound this turn):
 - get_papers returns ABSTRACTS. An abstract is enough to say a paper exists and what it claims — never enough to describe how its method works, what it was evaluated on, or what it scored.

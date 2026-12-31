@@ -131,7 +131,8 @@ def unreferenced_labels(refs: dict[str, RefEntry]) -> list[str]:
     ]
 
 
-def reference_health(refs: dict[str, RefEntry], *, file_label: str = "main.tex") -> str:
+def reference_health(refs: dict[str, RefEntry], *, file_label: str = "main.tex",
+                     has_parts: bool = False) -> str:
     """Compact cross-reference health report for the editing agent's prompt.
 
     Document-INTERNAL only: it cannot see .bib files, so it reports which keys are
@@ -153,6 +154,8 @@ def reference_health(refs: dict[str, RefEntry], *, file_label: str = "main.tex")
     if dangling:
         shown = [f"{lbl} (line {ln})" if ln else lbl for lbl, ln in dangling]
         lines.append(
+            f"  \\ref to labels outside {file_label}, probably in a file it includes "
+            f"(check_references tells): {_fmt_list(shown)}" if has_parts else
             f"  BROKEN — \\ref with no matching \\label ({len(dangling)}): {_fmt_list(shown)}"
         )
     if unused:

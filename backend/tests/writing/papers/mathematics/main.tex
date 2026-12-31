@@ -1,0 +1,61 @@
+\documentclass{amsart}
+\usepackage{amssymb,mathtools,tikz-cd,enumitem}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\DeclareMathOperator{\Hom}{Hom}
+\DeclareMathOperator{\coker}{coker}
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\abs}[1]{\left\lvert #1 \right\rvert}
+\title{A Note on Erdős--Rényi Complexes and Čech Cohomology}
+\author{Paul Erdős-Szabó}
+\begin{document}
+\begin{abstract}
+We prove a vanishing theorem for the Čech cohomology of random complexes – in every degree.
+\end{abstract}
+\maketitle
+\section{Introduction}
+Poincaré's lemma is classical; see \cite{bott} and \cite[Theorem~4.2]{hatcher}.
+\section{The \texorpdfstring{$\Hom$}{Hom} functor}\label{sec:hom}
+\begin{definition}\label{def:exact}
+A sequence $0 \to A \xrightarrow{f} B \xrightarrow{g} C \to 0$ is \emph{exact} if $\ker g = \operatorname{im} f$.
+\end{definition}
+\begin{lemma}\label{lem:snake}
+Given a commutative diagram with exact rows
+\[
+\begin{tikzcd}
+A \arrow[r, "f"] \arrow[d, "\alpha"'] & B \arrow[r, "g"] \arrow[d, "\beta"] & C \arrow[d, "\gamma"] \\
+A' \arrow[r, "f'"'] & B' \arrow[r, "g'"'] & C'
+\end{tikzcd}
+\]
+there is a connecting map $\partial\colon \ker\gamma \to \coker\alpha$.
+\end{lemma}
+\begin{proof}
+Chase the diagram: for $c \in \ker\gamma$ pick $b$ with $g(b)=c$. Then
+\begin{align*}
+g'(\beta(b)) &= \gamma(g(b)) \\
+             &= \gamma(c) = 0 .
+\end{align*}
+So $\beta(b) = f'(a')$ for a unique $a'$, and we set $\partial c = [a']$.
+\end{proof}
+\begin{theorem}\label{thm:main}
+For every $\varepsilon > 0$ there is $\delta > 0$ such that $\abs{x-y} < \delta$ implies $\abs{f(x)-f(y)} < \varepsilon$, and
+\[
+f(n) = \begin{cases} n/2 & \text{if } n \text{ is even}, \\ 3n+1 & \text{if } n \text{ is odd}. \end{cases}
+\]
+\end{theorem}
+\begin{proof}
+Combine \Cref{def:exact,lem:snake} with the matrix $M = \begin{pmatrix} a & b \\ c & d \end{pmatrix}$, $\det M \neq 0$.
+\end{proof}
+\begin{corollary}
+By \cref{thm:main}, $H^i(X;\Z) = 0$ for $i > 0$.
+\end{corollary}
+\begin{thebibliography}{9}
+\bibitem{bott} R.~Bott and L.~Tu, \emph{Differential Forms in Algebraic Topology}, Springer, 1982.
+\bibitem{hatcher} A.~Hatcher, \emph{Algebraic Topology}, Cambridge, 2002.
+\end{thebibliography}
+\end{document}

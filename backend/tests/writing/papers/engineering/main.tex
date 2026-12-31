@@ -1,0 +1,24 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,siunitx,circuitikz,cite}
+\title{A Low-Noise Amplifier – Ampère to Bode}
+\author{Anders Celsius-Å}
+\begin{document}
+\maketitle
+\section{Circuit}\label{sec:circuit}
+The gain of the stage in Fig.~\ref{fig:rc} is \SI{20}{\decibel} at \SI{1.5}{\giga\hertz} for \SI{4.7}{\kilo\ohm}.
+\begin{figure}[t]
+\centering
+\begin{circuitikz}
+\draw (0,0) to[V, l=$V_{in}$] (0,2) to[R, l=$R_1$] (3,2) to[C, l=$C_1$] (3,0) -- (0,0);
+\end{circuitikz}
+\caption{RC stage.}\label{fig:rc}
+\end{figure}
+\section{Analysis}
+The state-space model is
+\begin{equation}\label{eq:ss}
+\begin{bmatrix} \dot{x}_1 \\ \dot{x}_2 \end{bmatrix} =
+\begin{bmatrix} 0 & 1 \\ -\omega_n^2 & -2\zeta\omega_n \end{bmatrix}
+\begin{bmatrix} x_1 \\ x_2 \end{bmatrix} + \begin{bmatrix} 0 \\ 1 \end{bmatrix} u(t),
+\end{equation}
+with transfer function $H(s) = \dfrac{1}{1 + sR_1C_1}$. By \eqref{eq:ss} the poles are stable.
+\end{document}

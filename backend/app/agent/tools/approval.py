@@ -222,6 +222,7 @@ def clear_resolved(project_id: str) -> None:
 
     toolkit_base.clear(project_id)
     loop_guard.clear(project_id)
+    _questioned.pop(project_id, None)
     todo.clear(project_id)
     # Anything still queued belongs to the turn that just ended; carrying it
     # into the next one would deliver a redirection out of context.
@@ -292,6 +293,53 @@ async def _read_current_text(owner_id: str, project_id: str, path: str) -> str:
         return await file_store.aread_file(owner_id, project_id, path)
     except Exception:
         return ""
+
+
+_NOT_UTF8 = (
+    "It is not UTF-8 text, so it cannot be read or edited here. If it is a .tex or .bib file, tell the "
+    "user it is in an old encoding and to save it again as UTF-8, changing any [latin1]{inputenc} to [utf8]."
+)
+
+
+# project_id -> claims already questioned this turn
+_questioned: dict[str, set[tuple[str, str]]] = {}
+
+
+def _unread_claim(project_id: str, original: str, proposed: str) -> str | None:
+    """Question, once, an edit that credits a paper with a number nobody looked up.
+
+    Asked to "cite something for the 30% claim", models attach whatever is in the .bib,
+    and a prompt rule did not stop it. Only once, because the user may know the paper;
+    that also lets the approved edit through when the tool re-runs after the answer.
+    """
+    from app.agent.tools import loop_guard
+    from app.services.citation_lint import new_cited_quantities
+
+    if loop_guard.called(project_id, "get_papers", "paper_search", "deep_read"):
+        return None
+    asked = _questioned.setdefault(project_id, set())
+    new = [c for c in new_cited_quantities(original, proposed) if c not in asked]
+    if not new:
+        return None
+    asked.update(new)
+    claims = "; ".join(f"the figure {quantity} credited to {keys}" for quantity, keys in new)
+    return (
+        f"Not applied: {claims}. You have not read that source this turn, and a false attribution is "
+        "serious in a paper. A related title is not evidence. Unless the user said, or text you were given "
+        "shows, that this source reports this number, do not put the claim in the paper: tell the user you "
+        "have no source for it, and ask for one or offer to search. If they did say so, send the same edit again."
+    )
+
+
+async def _unreadable(owner_id: str, project_id: str, path: str) -> bool:
+    """Whether a stored file has contents that are not UTF-8 text."""
+    try:
+        (await file_store.aread_file_bytes(owner_id, project_id, path)).decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    except Exception:  # not there
+        return False
+    return False
 
 
 async def _apply_edit_live(owner_id: str, project_id: str, path: str, udiff: str, original: str):
@@ -560,6 +608,8 @@ async def read_file(path: str) -> str:
         text = await _read_current_text(_owner_id_ctx.get(), _project_id_ctx.get(), path)
     except Exception as e:  # pragma: no cover - defensive
         return f"Error reading {path}: {e}"
+    if not text and await _unreadable(_owner_id_ctx.get(), _project_id_ctx.get(), path):
+        return f"{path}: {_NOT_UTF8}"
     if not text:
         return f"{path} is empty or could not be read."
     # Record the observation: this is what makes the read-before-edit policy
@@ -589,26 +639,22 @@ async def read_section(path: str, section_title: str) -> str:
     if not content:
         return f"{path} is empty or could not be read."
 
-    from app.utils.latex_parser import parse_latex
+    from app.utils.latex_parser import find_section, parse_latex
 
     structure = parse_latex(content)
     lines = content.split("\n")
-    target = section_title.lower().strip()
-    # Same case-insensitive partial match the old extract_sections used.
-    for sec in structure.sections:
-        title_l = sec.title.lower()
-        if target in title_l or title_l in target:
-            start = max(1, sec.start_line - 2)  # 2 lines of leading context
-            end = sec.end_line or structure.document_end or len(lines)
-            # A section read observes the WHOLE file: the edit tool diffs
-            # against full text, and requiring a full read to edit one section
-            # would defeat the point of read_section.
-            _observe(_project_id_ctx.get(None), path, content)
-            # Numbered from the section's REAL first line, not 1 — a relative
-            # number would be worse than none (it looks authoritative and is wrong).
-            return shape_read("\n".join(lines[start - 1:end]), path, start=start)
+    if sec := find_section(structure, section_title):
+        start = max(1, sec.start_line - 2)  # 2 lines of leading context
+        end = sec.end_line or structure.document_end or len(lines)
+        # A section read observes the WHOLE file: the edit tool diffs
+        # against full text, and requiring a full read to edit one section
+        # would defeat the point of read_section.
+        _observe(_project_id_ctx.get(None), path, content)
+        # Numbered from the section's REAL first line, not 1 — a relative
+        # number would be worse than none (it looks authoritative and is wrong).
+        return shape_read("\n".join(lines[start - 1:end]), path, start=start)
 
-    titles = ", ".join(s.title for s in structure.sections) or "(no \\section{} found)"
+    titles = ", ".join(s.title for s in structure.sections + structure.frames) or "(no \\section{} found)"
     return (
         f"Section '{section_title}' not found in {path}. Available sections: {titles}. "
         f"Call read_file('{path}') to read the whole file instead."
@@ -892,17 +938,22 @@ async def _post_edit_diagnostics(owner_id: str, project_id: str, path: str) -> s
     if not path.lower().endswith((".tex", ".bib")):
         return ""
     try:
-        from app.services.citation_lint import analyze, format_report
+        from app.services.citation_lint import analyze, format_report, math_in_prose
 
         files = await _project_text_files(owner_id, project_id)
         if not files:
             return ""
         report = analyze(files)
+        loose = math_in_prose(files.get(path) or "") if path.lower().endswith(".tex") else []
+        note = "" if not loose else (
+            "\n\nMATHS OUTSIDE $...$ — this will not compile. Fix it before you finish: "
+            + ", ".join(f"{path}:{line} {command}" for line, command in loose[:8])
+        )
         if report.ok:
-            return ""
+            return note
         # verbose=False keeps the healthy-but-noteworthy notes out; we only want
         # the actionable problems here.
-        return "\n\n" + format_report(report)
+        return note + "\n\n" + format_report(report)
     except Exception:  # never let a diagnostic failure break an applied edit
         logger.warning("post-edit diagnostics failed", exc_info=True)
         return ""
@@ -1351,6 +1402,10 @@ async def edit_file(
     """
     owner_id = _owner_id_ctx.get()
     project_id = _project_id_ctx.get()
+    from app.services import str_replace
+
+    old_string = str_replace.restore_backslashes(old_string)
+    new_string = str_replace.restore_backslashes(new_string)
 
     stale = _observation_error(project_id, path)
     if stale:
@@ -1370,8 +1425,6 @@ async def edit_file(
     stale = _check_stale(project_id, path, original, edit_id=_eid)
     if stale:
         return stale
-
-    from app.services import str_replace
 
     # Mode 2 paraphrase applies to the ADDED prose, before anything downstream
     # sees it, and is cached so an interrupt resume reproduces the same edit_id.
@@ -1403,6 +1456,8 @@ async def edit_file(
 
     if proposed == original:
         return f"That replacement leaves {path} unchanged — nothing to review."
+    if claim := _unread_claim(project_id, original, proposed):
+        return claim
 
     # No `await` may precede interrupt() (see the note in apply_patch).
     review = {
@@ -1457,6 +1512,10 @@ async def apply_patch(path: str, udiff: str) -> str:
     if stale:
         return stale
 
+    from app.services.str_replace import restore_backslashes
+
+    udiff = restore_backslashes(udiff)
+
     # ── Mode 2: paraphrase the added (`+`) prose of the diff (precise second pass)
     #    BEFORE anything downstream uses it, so the previewed AND applied change are
     #    the same text. Cached by the original udiff's edit-id so re-runs on resume
@@ -1495,6 +1554,8 @@ async def apply_patch(path: str, udiff: str) -> str:
             "the current text (it may already be applied). Re-read the file and try "
             "again with accurate context lines, or move on."
         )
+    if claim := _unread_claim(project_id, original, proposed):
+        return claim
 
     # NOTE: no `await` may precede interrupt() here. An await yields control and
     # lets the ToolNode start a second batched mutating call concurrently, creating
@@ -1537,6 +1598,9 @@ async def create_file(path: str, content: str = "") -> str:
     LaTeX for .tex files."""
     owner_id = _owner_id_ctx.get()
     project_id = _project_id_ctx.get()
+    from app.services.str_replace import restore_backslashes
+
+    content = restore_backslashes(content)
     edit_id = stable_edit_id("create_file", {"path": path, "content": content})
 
     # ── PURE prefix (safe to re-run on resume; same pattern as edit_file) ──
@@ -1557,6 +1621,10 @@ async def create_file(path: str, content: str = "") -> str:
                 "BibTeX entries while keeping the existing ones. Only use create_file for "
                 "a genuinely new path."
             )
+        # Exists but reads as nothing: an image, or text in an old encoding. The read
+        # hides that, and creating over it would destroy it.
+        if await _unreadable(owner_id, project_id, path):
+            return f"{path} already exists. {_NOT_UTF8} Use another name."
 
     # No `await` may precede interrupt() from here (see edit_file note) — keep it sync.
     review = {
@@ -1647,7 +1715,18 @@ Requirements:
 - Legible in greyscale and when printed: distinguish series by MARK and line style (mark=*, mark=square*, mark=triangle*, dashed, dotted), not by colour alone.
 - grid=major for anything read quantitatively; ymin/ymax only if the data genuinely warrants clipping, and never in a way that exaggerates a difference.
 - Pick the axis type the data deserves: ordinary axis, semilogyaxis for values spanning orders of magnitude, ybar for categorical comparison.
-- Escape LaTeX specials in labels (& % # _)."""
+- Escape LaTeX specials in labels (& % # _).
+- Use only plain pgfplots: \\addplot table. No \\pgfplotstable... commands, no filtering of rows.
+- Categories (names, not numbers) on an axis: place the bars by row number and take the labels from the file. Names may contain spaces, brackets or maths, which symbolic x coords often cannot handle. Grouped bars, one \\addplot per numeric column:
+\\begin{tikzpicture}
+\\begin{axis}[ybar, area legend, bar width=4pt, width=\\linewidth, height=5cm, ylabel={Score}, grid=major, enlarge x limits=0.15,
+  xtick=data, xticklabels from table={data.csv}{Name}, table/col sep=comma, x tick label style={rotate=25, anchor=east, font=\\scriptsize},
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=-1, font=\\scriptsize}]
+\\addplot table[x expr=\\coordindex, y=First] {data.csv};
+\\addplot table[x expr=\\coordindex, y=Second] {data.csv};
+\\legend{First, Second}
+\\end{axis}
+\\end{tikzpicture}"""
 
 _DIAGRAM_REPAIR = """The TikZ you produced does not compile. The LaTeX engine reported:
 
@@ -2066,6 +2145,7 @@ async def create_diagram(
             f"    \\input{{{path}}}\n"
             f"    \\caption{{{caption or '...'}}}\n"
             "    \\label{fig:...}\n  \\end{figure}\n"
+            "refer to it in the text with \\ref{fig:...},\n"
             f"and make sure the preamble has these lines (grep first; add only what is missing):\n{lines}"
         )
 

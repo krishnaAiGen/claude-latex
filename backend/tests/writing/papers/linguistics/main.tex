@@ -1,0 +1,26 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{tipa,tikz,tikz-qtree}
+\usepackage{gb4e}
+\noautomath
+\title{Ergativity in Kʼicheʼ – Morphology and Prosody}
+\DeclareUnicodeCharacter{02BC}{'}
+\author{Çağla Şahin}
+\begin{document}
+\maketitle
+\section{Data}\label{sec:data}
+The verb agrees with the absolutive argument, as in (\ref{ex:erg}).
+\begin{exe}
+\ex\label{ex:erg}
+\gll Der Mann hat den Hund ge-seh-en \\
+     the.\textsc{nom} man has the.\textsc{acc} dog \textsc{ptcp}-see-\textsc{ptcp} \\
+\glt `The man saw the dog.'
+\ex[*]{\label{ex:bad} Dog the saw man the.}
+\end{exe}
+The word \textit{tree} is pronounced \textipa{["t\*ri:]}.
+\section{Analysis}
+The structure of (\ref{ex:erg}) – unlike (\ref{ex:bad}) – is well formed:
+\begin{center}
+\Tree [.S [.NP [.D the ] [.N man ] ] [.VP [.V saw ] [.NP the~dog ] ] ]
+\end{center}
+\end{document}

@@ -36,6 +36,12 @@ _FRAMETITLE_RE = re.compile(r"^\\frametitle\{(.+)\}\s*$")
 # One-liner frames: \frame{\titlepage}, \frame{\tableofcontents}, …
 _FRAME_SHORT_RE = re.compile(r"^\\frame\{(.+)\}\s*$")
 _UNTITLED_FRAME = "(untitled frame)"
+_GROUP = r"(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*"
+# Starred forms, [short titles] and titles with commands in them are all common.
+_HEADING_RE = re.compile(
+    r"\\(part|chapter|section|subsection|subsubsection)\*?\s*(?:\[" + _GROUP.replace("[^{}]|", r"[^{}\]]|", 1)
+    + r"\])?\s*\{(" + _GROUP + r")\}"
+)
 
 
 def parse_latex(content: str) -> LatexStructure:
@@ -99,7 +105,7 @@ def parse_latex(content: str) -> LatexStructure:
         if stripped == r"\begin{document}":
             structure.preamble_end = i - 1
             structure.document_start = i
-        if stripped == r"\end{document}":
+        if stripped.startswith(r"\end{document}"):
             structure.document_end = i
             if current_section:
                 current_section.end_line = i - 1
@@ -114,9 +120,7 @@ def parse_latex(content: str) -> LatexStructure:
                 current_frame = None
 
         # Sections
-        sec_match = re.match(
-            r"\\(section|subsection|subsubsection)\{(.+?)\}", stripped
-        )
+        sec_match = _HEADING_RE.match(stripped)
         if sec_match:
             if current_section:
                 current_section.end_line = i - 1
@@ -128,7 +132,21 @@ def parse_latex(content: str) -> LatexStructure:
                 start_line=i,
             )
 
+    # A chapter file has no \end{document} to close its last section.
+    if current_section:
+        current_section.end_line = len(lines)
+        structure.sections.append(current_section)
     return structure
+
+
+def find_section(structure: LatexStructure, title: str) -> LatexSection | None:
+    """The section or slide called `title`: the exact name first, then a partial match,
+    so "Results" is not answered with "Results and Discussion"."""
+    want = title.lower().strip()
+    every = structure.sections + structure.frames
+    return next((s for s in every if s.title.lower().strip() == want), None) or next(
+        (s for s in every if want and (want in s.title.lower() or s.title.lower() in want)), None
+    )
 
 
 def get_structure_summary(content: str) -> str:

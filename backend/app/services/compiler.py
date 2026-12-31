@@ -159,21 +159,49 @@ def _error_context(lines: list[str], i: int, message: str) -> tuple[str, int | N
     """(message, line) for the error at lines[i], read from TeX's `l.<n> <source>`
     echo a few lines below it.
 
-    "Undefined control sequence." does not say WHICH one. TeX prints the source up
-    to the point of failure, so its last token is the culprit.
+    "Undefined control sequence." does not say WHICH one, so that is added.
     """
+    if "Undefined control sequence" in message:
+        # The first line of context stops right after it. The `l.<n>` line does too, except
+        # inside an argument such as \footnote{...}, where it runs to the closing brace.
+        first = next((x for x in lines[i + 1:i + 4] if x.strip()), "")
+        if tokens := re.findall(r"\\(?:[A-Za-z@]+|.)", first):
+            message = f"{message.rstrip('.')}: {tokens[-1]}"
     for follow in lines[i + 1:i + 14]:
         if follow.startswith("!"):
             break
         m = _ERROR_LINE_RE.match(follow)
         if m:
-            source = m.group(2).strip()
-            if "Undefined control sequence" in message and source:
-                tokens = re.findall(r"\\(?:[A-Za-z@]+|.)", source)
-                if tokens:
-                    message = f"{message.rstrip('.')}: {tokens[-1]}"
             return message, int(m.group(1))
     return message, None
+
+
+def _runaway(lines: list[str], i: int, message: str) -> str:
+    """`message`, plus the text TeX was swallowing when a brace never closed. It reports
+    those at the end of the file, with no line."""
+    if "ended while scanning" in message or "Paragraph ended" in message:
+        for j in range(i - 1, max(-1, i - 5), -1):
+            if lines[j].startswith("Runaway ") and j + 1 < i:
+                return f"{message.rstrip(' .')}. {_RUNAWAY}{lines[j + 1].removesuffix(chr(92) + 'ETC.')[:80]}"
+    return message
+
+
+_RUNAWAY = "A brace is never closed. The unclosed part starts: "
+
+
+def _locate_runaway(message: str, root: str, project_dir: str) -> tuple[str, int] | None:
+    """(file, line) where the text quoted by `_runaway` begins. TeX prints it with
+    its own spacing, so compare without any."""
+    _, found, start = message.partition(_RUNAWAY)
+    want = re.sub(r"\s", "", start)[:30]
+    if not found or len(want) < 6:
+        return None
+    for path, text in _included_files(root, project_dir).items():
+        places = [i for i, c in enumerate(text) if not c.isspace()]
+        at = "".join(text[i] for i in places).find(want)
+        if at >= 0:
+            return os.path.relpath(path, project_dir), text.count("\n", 0, places[at]) + 1
+    return None
 
 
 def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
@@ -194,6 +222,7 @@ def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
         error_match = re.match(r"^!\s+(.+)", line)
         if error_match:
             message, at = _error_context(lines, i, error_match.group(1))
+            message = _runaway(lines, i, message)
             err = CompilationError(line=at, message=message)
             key = (err.file, err.line, err.message)
             if key not in seen_errors:
@@ -204,6 +233,7 @@ def parse_latex_log(log: str) -> tuple[list[CompilationError], list[str]]:
         line_error = re.match(r"^(.+):(\d+):\s+(.+)", line)
         if line_error:
             message, _ = _error_context(lines, i, line_error.group(3))
+            message = _runaway(lines, i, message)
             err = CompilationError(
                 file=line_error.group(1).removeprefix("./"),
                 line=int(line_error.group(2)),
@@ -665,6 +695,8 @@ async def compile_latex(
             # TeX names files relative to the directory it ran in.
             if e.file and not os.path.isabs(e.file):
                 e.file = os.path.normpath(os.path.join(run_rel, e.file))
+            if spot := _locate_runaway(e.message, tex_path, os.path.abspath(cache_dir)):
+                e.file, e.line = spot
 
         # Back-compat only: a compile that still produced flat outputs (the bare
         # `pdflatex` fallback with an older cache, or a stale pre-change artifact)

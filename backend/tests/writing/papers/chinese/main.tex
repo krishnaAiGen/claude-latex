@@ -1,0 +1,30 @@
+% !TeX program = xelatex
+\documentclass{article}
+\usepackage{fontspec,xeCJK,amsmath,booktabs}
+\setmainfont{cmunrm.otf}
+\setCJKmainfont{FandolSong-Regular.otf}
+\title{深度学习在医学影像中的应用 – Обзор}
+\author{王小明 \and Иван Петров}
+\begin{document}
+\maketitle
+\section{引言}\label{sec:intro}
+近年来，深度学习取得了显著进展。损失函数定义为
+\begin{equation}\label{eq:loss}
+L = -\sum_i y_i \log p_i .
+\end{equation}
+\section{方法}\label{sec:method}
+如公式~\eqref{eq:loss} 所示，我们使用交叉熵。Метод описан в разделе~\ref{sec:intro}.
+\begin{table}[h]
+\centering
+\caption{实验结果}\label{tab:res}
+\begin{tabular}{lc}
+\toprule
+模型 & 准确率 \\
+\midrule
+基线 & 0.81 \\
+本文方法 & 0.93 \\
+\bottomrule
+\end{tabular}
+\end{table}
+表~\ref{tab:res} 总结了结果。
+\end{document}

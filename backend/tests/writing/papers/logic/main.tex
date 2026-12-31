@@ -1,0 +1,33 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,bussproofs,listings,url,algorithm2e}
+\lstset{basicstyle=\ttfamily\small,literate={é}{{\'e}}1}
+\title{Cut Elimination – Gödel’s Shadow}
+\author{Kurt Gödel-Ångström}
+\begin{document}
+\maketitle
+\section{Rules}\label{sec:rules}
+\begin{prooftree}
+\AxiomC{$\Gamma \vdash A$}
+\AxiomC{$\Gamma, A \vdash B$}
+\RightLabel{\scriptsize(cut)}
+\BinaryInfC{$\Gamma \vdash B$}
+\end{prooftree}
+\section{Implementation}
+Listing~\ref{lst:check} discards 50\% of the branches.
+\begin{lstlisting}[language=Python,caption={Checker},label={lst:check}]
+def check(p):  # 100% of the proofs & more
+    ratio = 7 % 3
+    path = "C:\new\table"   # not \ref{nothing}
+    return {"ok": p[0] == '_' and ratio > 0}
+\end{lstlisting}
+\begin{verbatim}
+\cite{not-a-citation} \label{not-a-label} $ % & _
+\end{verbatim}
+\begin{algorithm}[H]
+\KwIn{sequent $s$}
+\While{$s$ has a cut}{ reduce $s$\; }
+\caption{Elimination}\label{alg:cut}
+\end{algorithm}
+Algorithm~\ref{alg:cut} terminates; see Section~\ref{sec:rules} and \url{https://example.org/a_b?x=1&y=50%25}.
+\end{document}
