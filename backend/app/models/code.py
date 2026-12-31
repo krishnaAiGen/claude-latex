@@ -1,19 +1,20 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, false
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
 
 
 class CodeSession(Base):
-    """Binds a project to its opencode session inside the sandbox.
+    """One chat of a project: the pointer to its opencode session.
 
-    The sandbox owns the live conversation; this row is the pointer that
-    survives a sandbox being reaped, so reopening a project reattaches to the
-    same session instead of starting a fresh one with no memory.
+    The sandbox owns the live conversation; this row is what survives a sandbox
+    being reaped, so reopening a project reattaches to the same sessions instead
+    of starting fresh ones with no memory. A project can have several, and each
+    is its own agent.
 
     `last_seq` is the durable event cursor from opencode
     (`durable.seq` on each event). Persisting it is what makes a reconnect
@@ -21,7 +22,6 @@ class CodeSession(Base):
     """
 
     __tablename__ = "code_sessions"
-    __table_args__ = (UniqueConstraint("project_id", name="uq_code_sessions_project"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
@@ -30,7 +30,13 @@ class CodeSession(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    opencode_session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # None until its first message.
+    opencode_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    title: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Whether the conversation lives on a connected computer or in the sandbox.
+    on_computer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # Messages waiting for the agent: {"rev": n, "items": [...]}. See code_chats.
+    queue: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     last_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -89,7 +95,7 @@ class CodeComputer(Base):
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     computer_name: Mapped[str] = mapped_column(String(120), nullable=False)
     folder: Mapped[str] = mapped_column(Text, nullable=False)
-    # The sandbox's conversation, put back if the owner returns to the cloud.
+    # Only for links older than migration 049: the sandbox's one conversation.
     cloud_session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

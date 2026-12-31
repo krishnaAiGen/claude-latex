@@ -15,9 +15,11 @@ import {
   reduceAgent,
   replayAgent,
   settle,
+  withQueue,
 } from "@/lib/agentEvents";
 import {
   type AgentTodo,
+  type ChatStatus,
   type SandboxStatus,
   answerQuestion,
   interrupt,
@@ -26,6 +28,7 @@ import {
   replyPermission,
   sendMessage,
   streamAgent,
+  unqueueMessage,
 } from "@/lib/codeApi";
 
 export type { ChatItem };
@@ -49,8 +52,26 @@ interface Options {
   onStopped: (status: SandboxStatus) => void;
 }
 
-export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, onStopped }: Options) {
-  const [state, setState] = useState<AgentState>(EMPTY_AGENT);
+const NO_TODOS: AgentTodo[] = [];
+
+/** Follows one chat. The others keep what was last seen of them, so going back
+    to one shows it at once while it catches up. */
+export function useCodeAgent(
+  projectId: string, chatId: string, enabled: boolean, { autonomous, onStopped }: Options,
+) {
+  const [states, setStates] = useState<Record<string, AgentState>>({});
+  const state = states[chatId] ?? EMPTY_AGENT;
+  // Tied to the chat it was made for: a reply that arrives after switching
+  // tabs still lands in the right conversation.
+  const setState = useCallback((update: (prev: AgentState) => AgentState) => {
+    setStates((all) => {
+      const prev = all[chatId] ?? EMPTY_AGENT;
+      const next = update(prev);
+      return next === prev ? all : { ...all, [chatId]: next };
+    });
+  }, [chatId]);
+  /** Every chat of the project, as of the latest snapshot. */
+  const [chats, setChats] = useState<ChatStatus[]>([]);
   const [connectionError, setConnectionError] = useState<string>();
   // Bumped to replace the stream, which is bound to one agent session.
   const [epoch, setEpoch] = useState(0);
@@ -64,7 +85,7 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
   });
 
   useEffect(() => {
-    if (!enabled || !projectId) return;
+    if (!enabled || !chatId) return;
     let cancelled = false;
     let close: (() => void) | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -88,6 +109,7 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
       lastHeard = Date.now();
       close = streamAgent(
         projectId,
+        chatId,
         (event) => {
           if (cancelled) return;
           lastHeard = Date.now();
@@ -101,6 +123,10 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
           if (event.type === "sandbox.error") return; // the stream ends next, and we retry
           attempt = 0;
           setConnectionError(undefined);
+          if (event.type === "workspace.state" && event.data?.chats) {
+            const latest = event.data.chats as ChatStatus[];
+            setChats((prev) => (JSON.stringify(prev) === JSON.stringify(latest) ? prev : latest));
+          }
           setState((prev) => reduceAgent(prev, event));
         },
         { after: seqRef.current, onError: retry, onClose: retry },
@@ -120,7 +146,7 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
 
     // History first, then the feed from where it left off. If history can't be
     // had, the feed replays everything itself.
-    void loadHistory(projectId)
+    void loadHistory(projectId, chatId)
       .then(({ events, sessionId }) => {
         if (cancelled) return;
         const rebuilt = replayAgent(events);
@@ -129,6 +155,7 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
         setState((prev) => ({
           ...rebuilt,
           items: [...rebuilt.items, ...unrecorded(prev.items, rebuilt.items)],
+          queue: prev.queue,
           running: prev.running,
           sending: prev.sending,
           filesVersion: prev.filesVersion,
@@ -138,7 +165,7 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
         if (cancelled) return;
         seqRef.current = undefined;
         setState((prev) => ({
-          ...EMPTY_AGENT, running: prev.running, sending: prev.sending,
+          ...EMPTY_AGENT, queue: prev.queue, running: prev.running, sending: prev.sending,
           items: unrecorded(prev.items, []),
         }));
       })
@@ -152,21 +179,31 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
       window.removeEventListener("online", wake);
       close?.();
     };
-  }, [projectId, enabled, epoch]);
+  }, [projectId, chatId, enabled, epoch, setState]);
 
   /** Send a message. Throws if it was not accepted, leaving no trace of it. */
   const send = useCallback(async (text: string, model: string) => {
     const id = `local:${crypto.randomUUID()}`;
+    // Shown as waiting while the agent works, else as part of the conversation.
+    // The server has the last word, since it knows if the agent is really busy.
+    const busy = state.running;
+    const without = (prev: AgentState): AgentState => ({
+      ...prev,
+      items: prev.items.filter((i) => i.id !== id),
+      queue: { ...prev.queue, items: prev.queue.items.filter((i) => i.id !== id) },
+    });
     sendingRef.current = true;
-    setState((prev) => ({
-      ...prev, running: true, sending: true, idleSnapshots: 0,
-      items: [...prev.items, { kind: "user", id, text, state: "sending" }],
-    }));
+    setState((prev) => (busy
+      ? { ...prev, queue: { ...prev.queue, items: [...prev.queue.items, { id, text }] } }
+      : {
+        ...prev, running: true, sending: true, idleSnapshots: 0,
+        items: [...prev.items, { kind: "user", id, text, state: "sending" }],
+      }));
     try {
-      const { session_id } = await sendMessage(projectId, text, {
-        autonomous, model, queue: state.running,
-      });
-      setState((prev) => ({ ...prev, sending: false, idleSnapshots: 0 }));
+      const { session_id, queued, queue } = await sendMessage(projectId, chatId, text, { autonomous, model });
+      setState((prev) => ({
+        ...(queued || busy ? withQueue(without(prev), queue) : prev), sending: false, idleSnapshots: 0,
+      }));
       if (session_id !== sessionRef.current) {
         // The agent started a new session, because this is the first message or
         // the old one went with its sandbox. Attach to it.
@@ -174,20 +211,27 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
         setEpoch((e) => e + 1);
       }
     } catch (err) {
-      setState((prev) => ({
-        ...prev, sending: false, running: state.running,
-        items: prev.items.filter((i) => i.id !== id),
-      }));
+      setState((prev) => ({ ...without(prev), sending: false, running: busy && prev.running }));
       throw err;
     } finally {
       sendingRef.current = false;
     }
-  }, [projectId, autonomous, state.running]);
+  }, [projectId, chatId, autonomous, state.running, setState]);
 
+  /** Stop the agent. Returns the messages that were waiting: they stay unsent. */
   const stop = useCallback(async () => {
-    await interrupt(projectId);
-    setState((prev) => (prev.running ? { ...settle(prev, "Stopped."), endedAt: Date.now() } : prev));
-  }, [projectId]);
+    const { returned, queue } = await interrupt(projectId, chatId);
+    setState((prev) => {
+      const next = withQueue(prev, queue);
+      return next.running ? { ...settle(next, "Stopped."), endedAt: Date.now() } : next;
+    });
+    return returned ?? [];
+  }, [projectId, chatId, setState]);
+
+  const unqueue = useCallback(async (messageId: string) => {
+    const queue = await unqueueMessage(projectId, chatId, messageId);
+    setState((prev) => withQueue(prev, queue));
+  }, [projectId, chatId, setState]);
 
   /** Take a request off the screen at once; put it back if the reply fails. */
   const resolve = useCallback(async (requestId: string, reply: () => Promise<void>) => {
@@ -203,7 +247,7 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
       setState((prev) => ({ ...prev, answered: prev.answered.filter((id) => id !== requestId) }));
       throw err;
     }
-  }, []);
+  }, [setState]);
 
   const answerPermission = useCallback(
     async (requestId: string, reply: "once" | "always" | "reject") => {
@@ -211,7 +255,7 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
       if (reply === "reject" && callID) {
         setState((prev) => ({ ...prev, declined: [...prev.declined, callID] }));
       }
-      await resolve(requestId, () => replyPermission(projectId, requestId, reply));
+      await resolve(requestId, () => replyPermission(projectId, chatId, requestId, reply));
       if (reply === "reject") {
         // Declining ends the agent's turn, and it says nothing about it.
         setState((prev) => ({
@@ -220,28 +264,28 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
         }));
       }
     },
-    [projectId, resolve, state.permissions],
+    [projectId, chatId, resolve, setState, state.permissions],
   );
 
   const answerAgentQuestion = useCallback(
     (requestId: string, answers: string[][] | null) =>
-      resolve(requestId, () => answerQuestion(projectId, requestId, answers)),
-    [projectId, resolve],
+      resolve(requestId, () => answerQuestion(projectId, chatId, requestId, answers)),
+    [projectId, chatId, resolve],
   );
 
   // ── plan card ───────────────────────────────────────────────────────────
   // The agent's todo list lives outside the event stream, so it is fetched
   // whenever a tool settles and when a turn ends.
-  const [todos, setTodos] = useState<AgentTodo[]>([]);
+  const [plan, setPlan] = useState({ chatId, todos: NO_TODOS });
   const settledTools = state.items.filter((i) => i.kind === "tool" && i.status !== "running").length;
   useEffect(() => {
-    if (!enabled || !projectId) return;
+    if (!enabled || !chatId) return;
     let cancelled = false;
-    void loadTodos(projectId)
-      .then((list) => { if (!cancelled) setTodos(list); })
+    void loadTodos(projectId, chatId)
+      .then((todos) => { if (!cancelled) setPlan({ chatId, todos }); })
       .catch(() => { /* no session yet */ });
     return () => { cancelled = true; };
-  }, [projectId, enabled, settledTools, state.running]);
+  }, [projectId, chatId, enabled, settledTools, state.running]);
 
   // In auto mode the server answers these within moments. Showing them would
   // only flash; showing one that was missed is what un-sticks the agent.
@@ -267,9 +311,12 @@ export function useCodeAgent(projectId: string, enabled: boolean, { autonomous, 
     filesVersion: state.filesVersion,
     settledTools,
     connectionError,
-    todos,
+    todos: plan.chatId === chatId ? plan.todos : NO_TODOS,
+    waitingMessages: state.queue.items,
+    chats,
     send,
     stop,
+    unqueue,
     answerPermission,
     answerAgentQuestion,
   };
