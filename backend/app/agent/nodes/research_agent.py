@@ -12,6 +12,7 @@ import logging
 import pickle
 import re
 import time
+from contextlib import aclosing
 from contextvars import ContextVar
 from uuid import uuid4
 
@@ -213,6 +214,9 @@ DEEP_RESEARCH_FALLBACK_MODELS = {"deepseek/deepseek-v4-pro"}
 # steps (LLM + tool), so the deep ceiling = research_react_max_rounds_deep × 2 tool
 # rounds. Normal (compiler-disabled) ReAct keeps the tighter ceiling.
 _REACT_RECURSION_LIMIT = 20
+# More visible text than this in one step means the model is writing the answer, not
+# narrating its next search ("Let me look for…").
+_ANSWERING_CHARS = 400
 # Above this many papers get_collection_summary returns titles without abstracts.
 _SUMMARY_ABSTRACT_LIMIT = 15
 
@@ -3265,9 +3269,7 @@ async def run_research_agent(
     # the loop — it must be the real underlying model, NOT the virtual hybrid id
     # (the hybrid id has no MODEL_PRICING entry and would silently overcharge).
     loop_model = LOOP_MODEL if is_hybrid else model_name
-    # Low effort: with thinking unbounded, picking the next search took up to 11,000
-    # reasoning tokens (250s) — that, not searching, was where slow turns went.
-    llm = build_chat_llm(loop_model, max_tokens=settings.research_max_tokens, effort="low")
+    llm = build_chat_llm(loop_model, max_tokens=settings.research_max_tokens)
 
     # Inject existing collection so LLM knows what's already indexed. Select the
     # id too so each paper gets a stable citation number ([n]) the model can cite
@@ -3567,9 +3569,10 @@ async def run_research_agent(
         )
 
     messages = []
-    # Wall-clock budget for the ReAct loop (see the on_tool_start check below).
+    # Wall-clock budget for the ReAct loop (enforced in the event loop below).
     _turn_t0 = time.monotonic()
     _budget_hit = False
+    _step_chars = 0  # visible text from the current model call
     # Attached images ride as multimodal parts on the opening message; the
     # vision-model swap above guarantees the loop model can read them.
     if att_images:
@@ -3577,60 +3580,28 @@ async def run_research_agent(
     else:
         _opening_msg = HumanMessage(content=user_content)
     try:
-        async for event in with_stall_limit(
+        # aclosing: leaving this loop by raising must also stop the agent behind it.
+        async with aclosing(with_stall_limit(
             react_agent.astream_events(
                 {"messages": [_opening_msg]},
                 config=agent_config,
                 version="v2",
             ),
             settings.run_stall_timeout_s,
-        ):
-            kind = event.get("event")
-            # Event-time logging — fires while the loop runs so timestamps
-            # reflect actual wall-clock progression instead of one batch at
-            # the end. The post-loop billing pass still walks `messages` for
-            # token tracking; we just stop duplicating it into the rlog.
-            if kind == "on_chat_model_start":
-                rlog.log_iter_llm_start(loop_model)
-            elif kind == "on_chat_model_stream":
-                # In hybrid mode the loop is just for tool routing — its text
-                # output is routing noise that confuses the user. The visible
-                # answer comes from Phase B (synthesize_with_v4_flash).
-                if is_hybrid:
-                    continue
-                chunk = event.get("data", {}).get("chunk")
-                if chunk and hasattr(chunk, "content") and ws:
-                    text = extract_chunk_text(chunk.content)
-                    if text:
-                        try:
-                            await ws.send_text(json.dumps({"type": "agent_message_delta", "content": text}))
-                        except Exception:
-                            pass
-            elif kind == "on_chat_model_end":
-                output = event.get("data", {}).get("output")
-                if output is not None:
-                    tool_calls_out = list(getattr(output, "tool_calls", None) or [])
-                    usage = getattr(output, "usage_metadata", None) or {}
-                    rlog.log_iter_llm_end(
-                        content=getattr(output, "content", "") or "",
-                        tokens=usage if isinstance(usage, dict) else {},
-                        tool_calls=tool_calls_out,
-                    )
-            elif kind == "on_tool_start":
+        )) as _events:
+            async for event in _events:
+                kind = event.get("event")
                 # WALL-CLOCK BUDGET. The recursion limit caps STEPS, which does
                 # not cap time when a step is a web search: the evaluation
                 # battery produced a 655s run, a 57-minute hang, and a 420s
-                # timeout that never answered at all. Nothing told the model it
-                # was making no progress.
-                #
-                # Reuses the existing "answer now" handoff rather than a hard
-                # kill: the next tool raises _AnswerNowRequested, and the run
-                # writes up what it already gathered. A turn that stops and
-                # answers beats one that dies holding its results.
+                # timeout that never answered at all. Reuses the "answer now"
+                # handoff rather than a hard kill: a turn that stops and answers
+                # beats one that dies holding its results.
                 if (
                     settings.research_turn_budget_s
                     and (time.monotonic() - _turn_t0) > settings.research_turn_budget_s
                     and not _budget_hit
+                    and _step_chars < _ANSWERING_CHARS
                 ):
                     _budget_hit = True
                     logger.warning(
@@ -3647,37 +3618,76 @@ async def run_research_agent(
                         "var(--warn)",
                     )
                     set_answer_now_flag(_rk(project_id))
-                rlog.log_iter_tool_start(
-                    tool_name=event.get("name", "?"),
-                    args=event.get("data", {}).get("input", {}),
-                    run_id=str(event.get("run_id") or ""),
-                )
-            elif kind == "on_tool_end":
-                output = event.get("data", {}).get("output", "")
-                # ToolMessage carries content; raw return may also appear here.
-                if hasattr(output, "content"):
-                    result_str = output.content or ""
-                else:
-                    result_str = str(output)
-                rlog.log_iter_tool_end(
-                    tool_name=event.get("name", "?"),
-                    result=result_str,
-                    run_id=str(event.get("run_id") or ""),
-                )
-            elif kind == "on_chain_end":
-                output = event.get("data", {}).get("output")
-                if isinstance(output, dict) and "messages" in output:
-                    messages = output["messages"]
-                    # LangGraph soft-limit detection. When remaining_steps < 2
-                    # and the model wants another tool call, LangGraph injects
-                    # a canned AIMessage instead of letting the loop continue
-                    # or raising GraphRecursionError. Catch it here and re-raise
-                    # so the same handler that builds the rich A/B pause card
-                    # (below) takes over.
-                    if messages:
-                        last = messages[-1]
-                        if getattr(last, "content", "") == _SOFT_LIMIT_MSG:
-                            raise GraphRecursionError("LangGraph soft step limit")
+                # Act on the flag HERE, on whatever event comes next. The tools check
+                # it too, but only when one starts, so "Answer now" (and the budget)
+                # did nothing while the model was thinking. Once the answer itself is
+                # being written, let it finish: restarting would only be slower.
+                if _step_chars < _ANSWERING_CHARS and _is_answer_now_requested(_rk(project_id)):
+                    raise _AnswerNowRequested()
+                # Event-time logging — fires while the loop runs so timestamps
+                # reflect actual wall-clock progression instead of one batch at
+                # the end. The post-loop billing pass still walks `messages` for
+                # token tracking; we just stop duplicating it into the rlog.
+                if kind == "on_chat_model_start":
+                    rlog.log_iter_llm_start(loop_model)
+                    _step_chars = 0
+                elif kind == "on_chat_model_stream":
+                    # In hybrid mode the loop is just for tool routing — its text
+                    # output is routing noise that confuses the user. The visible
+                    # answer comes from Phase B (synthesize_with_v4_flash).
+                    if is_hybrid:
+                        continue
+                    chunk = event.get("data", {}).get("chunk")
+                    if chunk and hasattr(chunk, "content") and ws:
+                        text = extract_chunk_text(chunk.content)
+                        if text:
+                            _step_chars += len(text)
+                            try:
+                                await ws.send_text(json.dumps({"type": "agent_message_delta", "content": text}))
+                            except Exception:
+                                pass
+                elif kind == "on_chat_model_end":
+                    output = event.get("data", {}).get("output")
+                    if output is not None:
+                        tool_calls_out = list(getattr(output, "tool_calls", None) or [])
+                        usage = getattr(output, "usage_metadata", None) or {}
+                        rlog.log_iter_llm_end(
+                            content=getattr(output, "content", "") or "",
+                            tokens=usage if isinstance(usage, dict) else {},
+                            tool_calls=tool_calls_out,
+                        )
+                elif kind == "on_tool_start":
+                    rlog.log_iter_tool_start(
+                        tool_name=event.get("name", "?"),
+                        args=event.get("data", {}).get("input", {}),
+                        run_id=str(event.get("run_id") or ""),
+                    )
+                elif kind == "on_tool_end":
+                    output = event.get("data", {}).get("output", "")
+                    # ToolMessage carries content; raw return may also appear here.
+                    if hasattr(output, "content"):
+                        result_str = output.content or ""
+                    else:
+                        result_str = str(output)
+                    rlog.log_iter_tool_end(
+                        tool_name=event.get("name", "?"),
+                        result=result_str,
+                        run_id=str(event.get("run_id") or ""),
+                    )
+                elif kind == "on_chain_end":
+                    output = event.get("data", {}).get("output")
+                    if isinstance(output, dict) and "messages" in output:
+                        messages = output["messages"]
+                        # LangGraph soft-limit detection. When remaining_steps < 2
+                        # and the model wants another tool call, LangGraph injects
+                        # a canned AIMessage instead of letting the loop continue
+                        # or raising GraphRecursionError. Catch it here and re-raise
+                        # so the same handler that builds the rich A/B pause card
+                        # (below) takes over.
+                        if messages:
+                            last = messages[-1]
+                            if getattr(last, "content", "") == _SOFT_LIMIT_MSG:
+                                raise GraphRecursionError("LangGraph soft step limit")
     except _asyncio.CancelledError:
         # User pressed Stop. Bill every AI message that already ran before
         # propagating the cancel — we have already been charged by OpenRouter

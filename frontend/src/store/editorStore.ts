@@ -753,6 +753,10 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
     researchChatMessages: [],
     researchStreaming: "",
     researchToolSteps: [],
+    // Belongs to the chat being left. Kept, it locked the one being opened behind a
+    // spinner for a run it doesn't have; reconnecting restores it if there is one.
+    isResearchProcessing: false,
+    pendingResponseStartedAt: null,
     researchPapers: [],
     researchPapersVersion: s.researchPapersVersion + 1,
   })),

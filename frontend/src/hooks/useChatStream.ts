@@ -73,6 +73,9 @@ function makeDeltaBatcher(apply: (chunk: string) => void) {
       : 0;
   };
   return {
+    discard() {
+      backlog = "";
+    },
     push(s: string) {
       if (!s) return;
       backlog += s;
@@ -127,6 +130,9 @@ let _researchPosts = 0;
 
 const RUN_LOST_MSG =
   "That request didn't finish, so there is no answer to show. Any edits you already accepted are in your document. Please send it again.";
+
+const RESEARCH_LOST_MSG =
+  "That request didn't finish, so there is no answer to show. Any papers it found are in your collection. Please send it again.";
 
 type RunStep = { step?: string; message?: string; color?: string; is_sub_item?: boolean };
 const toStoreStep = (s: RunStep) => ({
@@ -534,7 +540,7 @@ function dispatchResearchSSE(data: Record<string, unknown>): void {
           store.bumpResearchHistoryVersion();
         } else if (ended !== "stopped") {
           store.addResearchChatMessage({
-            id: crypto.randomUUID(), role: "assistant", content: RUN_LOST_MSG, timestamp: new Date(),
+            id: crypto.randomUUID(), role: "assistant", content: RESEARCH_LOST_MSG, timestamp: new Date(),
           });
         }
       }
@@ -701,6 +707,7 @@ function useModeSSEStream(
   kind: "research" | "review",
   enabled: boolean,
   dispatch: (data: Record<string, unknown>) => void,
+  scope?: string | null,
 ): void {
   const currentProjectId = useEditorStore((s) => s.currentProjectId);
   useEffect(() => {
@@ -727,11 +734,21 @@ function useModeSSEStream(
       stopped = true;
       ac.abort();
     };
-  }, [enabled, currentProjectId, kind, dispatch]);
+  }, [enabled, currentProjectId, kind, dispatch, scope]);
 }
 
 export function useResearchChatStream(enabled: boolean): void {
-  useModeSSEStream("research", enabled, dispatchResearchSSE);
+  // Reconnect when the open chat changes: the server's snapshot only means something
+  // once we know which chat is showing. On page load it otherwise arrives first, and a
+  // run that was in progress before the refresh looked idle.
+  const activeConversationId = useEditorStore((s) => s.activeResearchConversationId);
+  useEffect(() => {
+    // Text still buffered belongs to the previous chat, as does any frame of it that
+    // was painted between the switch and this effect.
+    researchBatcher.discard();
+    useEditorStore.getState().clearResearchStreaming();
+  }, [activeConversationId]);
+  useModeSSEStream("research", enabled, dispatchResearchSSE, activeConversationId);
 }
 
 export function useReviewChatStream(enabled: boolean): void {

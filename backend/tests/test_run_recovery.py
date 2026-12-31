@@ -319,12 +319,13 @@ class TestStalledProvider:
                 pass
         assert len(attempts) == 1
 
-    def test_effort_never_reenables_reasoning(self):
+    def test_auto_thinking_is_bounded_but_an_explicit_choice_is_kept(self):
         from app.services.openrouter_extras import openrouter_extra_body as body
         m = "deepseek/deepseek-v4-flash-0731"
-        assert body(m, effort="low")["reasoning"] == {"effort": "low"}
-        assert body(m, reasoning=False, effort="low")["reasoning"] == {"enabled": False}
-        assert "reasoning" not in body("openai/gpt-4o", effort="low")
+        assert body(m)["reasoning"] == {"effort": "low"}
+        assert body(m, reasoning=True)["reasoning"] == {"enabled": True}
+        assert body(m, reasoning=False)["reasoning"] == {"enabled": False}
+        assert "reasoning" not in body("openai/gpt-4o")
 
 
 @pytest.mark.asyncio
@@ -343,3 +344,73 @@ async def test_a_429_holds_back_the_whole_queue(monkeypatch):
 
     await asyncio.gather(ps._ss_cooldown(), other())
     assert times[0] >= 1.9
+
+
+class TestAnswerNow:
+    """The tools check the flag, but only when one starts — a click while the model
+    was thinking did nothing for as long as it kept thinking."""
+
+    async def _run(self, monkeypatch, narration):
+        from unittest.mock import MagicMock
+        from app.agent.nodes import research_agent as ra
+
+        class _DB:
+            async def __aenter__(self):
+                result = MagicMock()
+                result.scalar.return_value = 0
+                result.scalars.return_value.all.return_value = []
+                result.all.return_value = []
+
+                async def execute(*a, **k):
+                    return result
+                return SimpleNamespace(execute=execute)
+
+            async def __aexit__(self, *a):
+                return False
+
+        seen = {"events": 0, "closed": False}
+
+        class _Agent:
+            async def astream_events(self, *a, **k):
+                try:
+                    yield {"event": "on_chat_model_start"}
+                    for ch in narration:
+                        yield {"event": "on_chat_model_stream", "data": {"chunk": AIMessage(ch)}}
+                    ra.set_answer_now_flag(ra._rk("p1"))
+                    for _ in range(50):
+                        seen["events"] += 1
+                        yield {"event": "on_chat_model_stream", "data": {"chunk": AIMessage("")}}
+                finally:
+                    seen["closed"] = True
+
+        async def synth(**k):
+            return {"response_message": "written from what we have"}
+
+        async def noop(*a, **k):
+            return None
+
+        async def send_text(s):
+            pass
+
+        monkeypatch.setattr(ra, "AsyncSessionLocal", _DB)
+        monkeypatch.setattr(ra, "create_react_agent", lambda *a, **k: _Agent())
+        monkeypatch.setattr(ra, "synthesize_from_collection", synth)
+        monkeypatch.setattr(ra, "_send_status", noop)
+        monkeypatch.setattr(ra.settings, "research_auto_corpus", False)
+        tok = ws.ws_ctx.set(SimpleNamespace(send_text=send_text))
+        try:
+            return await ra.run_research_agent("p1", "q", model="deepseek/deepseek-v4-flash-0731", effort="medium"), seen
+        finally:
+            ws.ws_ctx.reset(tok)
+            ra.clear_answer_now_flag(ra._rk("p1"))
+
+    @pytest.mark.asyncio
+    async def test_takes_effect_while_the_model_is_thinking(self, monkeypatch):
+        result, seen = await self._run(monkeypatch, ["Let me search."])
+        assert result["response_message"] == "written from what we have"
+        assert seen == {"events": 1, "closed": True}
+
+    @pytest.mark.asyncio
+    async def test_does_not_restart_an_answer_already_being_written(self, monkeypatch):
+        _, seen = await self._run(monkeypatch, ["x" * 300, "y" * 300])
+        assert seen["events"] == 50

@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Each connect yields the next scripted batch, then stays open.
@@ -92,6 +92,27 @@ describe("writing: accept / reject", () => {
 });
 
 describe("research", () => {
+  it("shows a run in progress after a refresh, once the chat is known", async () => {
+    useEditorStore.setState({ isResearchProcessing: false, activeResearchConversationId: null });
+    const status = { type: "run_status", runs: { c: { partial: "half", steps: [] } }, ended: {} };
+    api.batches = [[status], [status]];
+    renderHook(() => useResearchChatStream(true));
+    await waitFor(() => expect(api.batches).toHaveLength(1));
+    act(() => S().setActiveResearchConversation("c"));
+    await waitFor(() => expect(S().isResearchProcessing).toBe(true));
+    expect(S().researchStreaming).toBe("half");
+  });
+
+  it("opening another chat mid-run leaves it unlocked and empty", async () => {
+    api.batches = [[{ type: "agent_message_delta", conversation_id: "c", content: "from the first chat" }]];
+    renderHook(() => useResearchChatStream(true));
+    await waitFor(() => expect(api.batches).toHaveLength(0));
+    act(() => S().setActiveResearchConversation("new"));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(S().isResearchProcessing).toBe(false);
+    expect(S().researchStreaming).toBe("");
+  });
+
   it("reloads the transcript when the answer was missed", async () => {
     api.batches = [[{ type: "run_status", runs: {}, ended: { c: "answered" } }]];
     renderHook(() => useResearchChatStream(true));
