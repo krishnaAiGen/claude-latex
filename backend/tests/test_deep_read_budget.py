@@ -9,6 +9,8 @@ spending it all at once.
 Everything hosted is stubbed: retrieval is pure numpy in production but needs an
 index here, and question generation and embedding are network calls.
 """
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.config import settings
@@ -79,7 +81,7 @@ class TestPerPaperCap:
     async def test_single_paper_capped_at_per_paper_not_questions_times_query(self, stub):
         # 5 questions x 3 per query = 15 candidates, but one paper may keep 8.
         result = await deep_read.deep_read_papers(
-            [FakePaper("p1", "Paper One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "Paper One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         assert len(result["chunks"]) == settings.deep_read_chunks_per_paper
 
@@ -91,7 +93,7 @@ class TestPerPaperCap:
         whole allowance, which is exactly what the round-robin exists to prevent.
         """
         result = await deep_read.deep_read_papers(
-            [FakePaper("p1", "Paper One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "Paper One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         questions = {c["text"].split("-")[1] for c in result["chunks"]}
         assert len(questions) == settings.deep_read_max_questions
@@ -103,7 +105,7 @@ class TestCallCapScalesWithPapers:
     @pytest.mark.asyncio
     async def test_one_paper_gets_a_real_read(self, stub):
         result = await deep_read.deep_read_papers(
-            [FakePaper("p1", "One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         # The old flat cap of 12 was a 5-paper pool's ceiling; a lone attached PDF
         # should not be limited to the share it would have got in a crowd.
@@ -113,7 +115,7 @@ class TestCallCapScalesWithPapers:
     async def test_many_papers_bounded_by_hard_ceiling(self, stub):
         papers = [FakePaper(f"p{i}", f"Paper {i}") for i in range(5)]
         result = await deep_read.deep_read_papers(
-            papers, "task", db=None, budget_key=KEY,
+            papers, "task", db=AsyncMock(), budget_key=KEY,
         )
         assert len(result["chunks"]) <= settings.deep_read_max_chunks
 
@@ -125,11 +127,11 @@ class TestTurnBudget:
     async def test_spend_accumulates_across_calls(self, stub):
         before = deep_read.turn_budget_remaining(KEY)
         await deep_read.deep_read_papers(
-            [FakePaper("p1", "One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         mid = deep_read.turn_budget_remaining(KEY)
         await deep_read.deep_read_papers(
-            [FakePaper("p2", "Two")], "task", db=None, budget_key=KEY,
+            [FakePaper("p2", "Two")], "task", db=AsyncMock(), budget_key=KEY,
         )
         assert before > mid > deep_read.turn_budget_remaining(KEY)
 
@@ -138,10 +140,10 @@ class TestTurnBudget:
         monkeypatch.setattr(settings, "deep_read_turn_char_budget", 10)
         deep_read.reset_turn_budget(KEY)
         await deep_read.deep_read_papers(
-            [FakePaper("p1", "One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         result = await deep_read.deep_read_papers(
-            [FakePaper("p2", "Two")], "task", db=None, budget_key=KEY,
+            [FakePaper("p2", "Two")], "task", db=AsyncMock(), budget_key=KEY,
         )
         # "Ran out" and "these papers don't cover it" demand opposite responses
         # from the model, so they must never be indistinguishable.
@@ -154,7 +156,7 @@ class TestTurnBudget:
         monkeypatch.setattr(settings, "deep_read_turn_char_budget", 1500)
         deep_read.reset_turn_budget(KEY)
         result = await deep_read.deep_read_papers(
-            [FakePaper("p1", "One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         # A read that indexed a paper and paid for a rerank must not come back
         # empty over a few hundred characters.
@@ -164,7 +166,7 @@ class TestTurnBudget:
     async def test_charges_serialized_size_not_just_text(self, stub):
         """Metadata is ~11% of a real chunk and used to ride free."""
         result = await deep_read.deep_read_papers(
-            [FakePaper("p1", "One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         spent = settings.deep_read_turn_char_budget - deep_read.turn_budget_remaining(KEY)
         text_only = sum(len(c["text"]) for c in result["chunks"])
@@ -178,7 +180,7 @@ class TestPerCallReserve:
     async def test_one_call_cannot_spend_the_whole_budget(self, stub):
         papers = [FakePaper(f"p{i}", f"Paper {i}") for i in range(5)]
         await deep_read.deep_read_papers(
-            papers, "task", db=None, budget_key=KEY,
+            papers, "task", db=AsyncMock(), budget_key=KEY,
         )
         left = deep_read.turn_budget_remaining(KEY)
         # Room must survive for the follow-up reads — an agent whose second call
@@ -191,7 +193,7 @@ class TestPerCallReserve:
         got = []
         for _ in range(4):
             r = await deep_read.deep_read_papers(
-                papers, "task", db=None, budget_key=KEY,
+                papers, "task", db=AsyncMock(), budget_key=KEY,
             )
             got.append(len(r["chunks"]))
         assert all(n > 0 for n in got), f"a follow-up read came back empty: {got}"
@@ -199,7 +201,7 @@ class TestPerCallReserve:
     @pytest.mark.asyncio
     async def test_reset_restores_a_full_budget(self, stub):
         await deep_read.deep_read_papers(
-            [FakePaper("p1", "One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         assert deep_read.turn_budget_remaining(KEY) < settings.deep_read_turn_char_budget
         deep_read.reset_turn_budget(KEY)
@@ -208,7 +210,7 @@ class TestPerCallReserve:
     @pytest.mark.asyncio
     async def test_budgets_are_isolated_per_run(self, stub):
         await deep_read.deep_read_papers(
-            [FakePaper("p1", "One")], "task", db=None, budget_key=KEY,
+            [FakePaper("p1", "One")], "task", db=AsyncMock(), budget_key=KEY,
         )
         assert deep_read.turn_budget_remaining("another-project") == \
             settings.deep_read_turn_char_budget

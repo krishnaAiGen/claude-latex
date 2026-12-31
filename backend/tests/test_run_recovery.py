@@ -319,11 +319,11 @@ class TestStalledProvider:
                 pass
         assert len(attempts) == 1
 
-    def test_auto_thinking_is_bounded_but_an_explicit_choice_is_kept(self):
+    def test_thinking_is_always_bounded(self):
         from app.services.openrouter_extras import openrouter_extra_body as body
         m = "deepseek/deepseek-v4-flash-0731"
         assert body(m)["reasoning"] == {"effort": "low"}
-        assert body(m, reasoning=True)["reasoning"] == {"enabled": True}
+        assert body(m, reasoning=True)["reasoning"] == {"effort": "medium"}
         assert body(m, reasoning=False)["reasoning"] == {"enabled": False}
         assert "reasoning" not in body("openai/gpt-4o")
 
@@ -414,3 +414,59 @@ class TestAnswerNow:
     async def test_does_not_restart_an_answer_already_being_written(self, monkeypatch):
         _, seen = await self._run(monkeypatch, ["x" * 300, "y" * 300])
         assert seen["events"] == 50
+
+
+class TestDeepReadTransactions:
+    """A max-depth run lost its whole answer: PDFs were looked up one by one inside an
+    open transaction, and Postgres drops those after 60s."""
+
+    @pytest.mark.asyncio
+    async def test_pdfs_are_fetched_together_with_no_transaction_open(self, monkeypatch):
+        import time
+        from unittest import mock
+        from app.services import deep_read as dr
+
+        in_tx = []
+
+        class DB:
+            open = True
+
+            async def commit(self):
+                self.open = False
+
+        db = DB()
+
+        async def slot(d, pid):
+            d.open = True
+            return True, "pro", None
+
+        async def resolve(doi, title):
+            in_tx.append(db.open)
+            await asyncio.sleep(0.1)
+
+        async def none(*a):
+            return None
+
+        monkeypatch.setattr("app.services.pdf_quota.pdf_slot_available", slot)
+        monkeypatch.setattr("app.services.openalex_pdf.resolve_pdf_url", resolve)
+        monkeypatch.setattr("app.services.arxiv_pdf.resolve_arxiv_pdf", none)
+        papers = [mock.Mock(has_pdf=False, full_text_source=None, title=f"P{i}") for i in range(4)]
+        t0 = time.monotonic()
+        assert len(await dr.ensure_readable(papers, db)) == 4
+        assert in_tx == [False] * 4 and time.monotonic() - t0 < 0.3
+
+    @pytest.mark.asyncio
+    async def test_parallel_indexing_never_overlaps_commits(self, monkeypatch):
+        from app.services import paper_indexer as pi
+        busy, overlaps = [0], []
+
+        class DB:
+            async def commit(self):
+                busy[0] += 1
+                overlaps.append(busy[0] > 1)
+                await asyncio.sleep(0.01)
+                busy[0] -= 1
+
+        db = DB()
+        await asyncio.gather(*(pi._index_sections(SimpleNamespace(id=i), [], db) for i in range(3)))
+        assert overlaps == [False] * 3

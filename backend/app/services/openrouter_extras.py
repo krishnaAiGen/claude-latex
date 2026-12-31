@@ -41,7 +41,8 @@ def openrouter_extra_body(model: str, reasoning: bool | None = None) -> dict:
     `reasoning`:
       • None  → auto: reasoning ON for reasoning-capable models, at low effort for
                 deepseek-v4.
-      • True  → force reasoning ON   (only emitted for reasoning-capable models).
+      • True  → force reasoning ON   (only emitted for reasoning-capable models), at
+                medium effort for deepseek-v4.
       • False → force reasoning OFF  (explicitly disabled for capable models, e.g. to
                 speed up the editor loop; no-op for models that don't reason anyway).
 
@@ -49,15 +50,16 @@ def openrouter_extra_body(model: str, reasoning: bool | None = None) -> dict:
     or to LangChain's ChatOpenAI as `model_kwargs={"extra_body": <this>}`.
     """
     body: dict = {}
+    # deepseek-v4 needs an effort level: plain {"enabled": true} (and "high") let it
+    # think without limit. Measured: 11,000 tokens (250s) to choose the next search, and
+    # 20,000 — the whole output allowance, so no answer at all — after 150-180s.
+    deepseek = "deepseek" in model.lower()
     capable = _wants_reasoning(model)  # the reasoning-capable set (also default-on)
     if reasoning is None:
         if capable:
-            # deepseek-v4 thinks without limit unless told otherwise: up to 11,000
-            # tokens (250s) to choose the next search, 16,000 for one diagram. That,
-            # not searching, was where slow turns went. `True` still means unbounded.
-            body["reasoning"] = {"effort": "low"} if "deepseek" in model.lower() else {"enabled": True}
+            body["reasoning"] = {"effort": "low"} if deepseek else {"enabled": True}
     elif capable:
-        body["reasoning"] = {"enabled": bool(reasoning)}
+        body["reasoning"] = {"effort": "medium"} if deepseek and reasoning else {"enabled": bool(reasoning)}
     if model == "deepseek/deepseek-v4-flash-0731":
         body["provider"] = {
             "order": list(_DEEPSEEK_V4_FLASH_PROVIDERS),
