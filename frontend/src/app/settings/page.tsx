@@ -261,7 +261,7 @@ export default function SettingsPage() {
                 <div style={{ fontSize: 24, fontWeight: 700, color: "var(--accent)" }}>Unlimited</div>
                 <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 4 }}>Developer access — no credit limits</div>
               </div>
-            ) : usage && usage.has_credits ? (
+            ) : usage && (usage.has_credits || usage.credits_used > 0) ? (
               <>
                 {/* Balance */}
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 12 }}>
