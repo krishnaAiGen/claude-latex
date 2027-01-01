@@ -248,6 +248,7 @@ async def _drive_run(ws: WebSocket, graph, stream_input, config, project_id: str
     try:
         while True:
             _t0 = time.monotonic()
+            stream_input = await _answer_one(graph, config, stream_input)
             final_state = await _stream_graph_events(ws, graph, stream_input, config)
             _t1 = time.monotonic()
             # Fast path: a completed run produced a terminal response_message, so it
@@ -355,11 +356,30 @@ async def _finalize_unified(ws: WebSocket, graph, project_id: str, user_id: str,
     asyncio.create_task(_bg_summarize())
 
 
+async def _answer_one(graph, config, stream_input):
+    """Address a decision to the edit it is about.
+
+    The agent can propose several edits in one step, and then they all wait at
+    once. LangGraph refuses a bare answer in that case, which used to end the turn
+    with an error. Answer one; the others come back as the next review cards.
+    """
+    decision = getattr(stream_input, "resume", None) if isinstance(stream_input, Command) else None
+    if not isinstance(decision, dict) or "decision" not in decision:
+        return stream_input
+    snap = await graph.aget_state(config)
+    waiting = list(getattr(snap, "interrupts", None) or [])
+    if len(waiting) < 2:
+        return stream_input
+    about = next((i for i in waiting if (i.value or {}).get("edit_id") == decision.get("edit_id")), waiting[0])
+    return Command(resume={about.id: decision})
+
+
 async def _drain_reject(ws: WebSocket, graph, config, edit_id: str) -> None:
     """Abandon a pending proposal: resume with reject and run to a clean stop
     (bounded — the reject instruction tells the agent not to retry)."""
     stream_input = Command(resume={"decision": "reject", "edit_id": edit_id})
-    for _ in range(4):
+    for _ in range(12):
+        stream_input = await _answer_one(graph, config, stream_input)
         await _stream_graph_events(ws, graph, stream_input, config)
         snap = await graph.aget_state(config)
         interrupts = getattr(snap, "interrupts", None) if snap else None
