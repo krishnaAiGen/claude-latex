@@ -30,6 +30,7 @@ from app.agent.tools import approval
 from app.agent.nodes.modify_latex import _build_llm
 from app.agent.nodes import tool_agent as _ta
 from app.config import settings
+from app.services.llm_errors import error_text
 
 logger = logging.getLogger("agent.editor_agent")
 
@@ -1128,6 +1129,8 @@ async def editor_agent(state: AgentState) -> dict:
             "I hit an error partway through editing and had to stop. Any changes you "
             "already accepted were applied; please try again for the rest."
         )
+        if reason := error_text(e, ""):
+            msg += f"\n\nWhat went wrong: {reason}"
         return {
             "response_message": msg,
             "messages": [AIMessage(content=msg)],

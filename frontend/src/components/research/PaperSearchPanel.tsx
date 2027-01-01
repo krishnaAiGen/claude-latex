@@ -4,6 +4,7 @@ import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import {
   Search, Check, Loader2, ChevronLeft, ChevronRight, Bookmark, Quote,
 } from "lucide-react";
+import { LOCAL_MODE } from "@/lib/env";
 import { useEditorStore } from "@/store/editorStore";
 import {
   searchExternalPapers, addPaper,
@@ -126,8 +127,8 @@ export default function PaperSearchPanel({ projectId }: Props) {
       setTotal(resp.total);
       setPoolCapped(resp.pool_capped);
       nextCursorRef.current = resp.next_cursor;
-    } catch {
-      setError("Search failed. Please try again.");
+    } catch (e) {
+      setError(LOCAL_MODE && e instanceof Error ? e.message : "Search failed. Please try again.");
       setResults([]);
       nextCursorRef.current = null;
     } finally {

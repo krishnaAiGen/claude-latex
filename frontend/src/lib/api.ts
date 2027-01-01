@@ -1,4 +1,5 @@
 import { getToken, clearToken } from "@/lib/auth";
+import { API_BASE, LOCAL_MODE } from "@/lib/env";
 import {
   invalidateProjects, invalidateReviewProjects, invalidateFileTree, invalidateVersionHistory,
   invalidateComments, invalidateProjectMembers, invalidateProjectInvitations,
@@ -12,7 +13,7 @@ import type {
   ChatAttachment,
 } from "@/lib/types";
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export { API_BASE };
 
 function authHeaders(): Record<string, string> {
   const token = getToken();
@@ -1371,7 +1372,10 @@ export async function searchExternalPapers(
   }
   const res = await fetch(url.toString(), { headers: authHeaders() });
   check401(res);
-  if (!res.ok) throw new Error("Search failed");
+  if (!res.ok) {
+    const reason = LOCAL_MODE ? (await res.json().catch(() => null))?.detail : null;
+    throw new Error(typeof reason === "string" ? reason : "Search failed");
+  }
   return res.json();
 }
 

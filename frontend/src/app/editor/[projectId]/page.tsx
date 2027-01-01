@@ -1,5 +1,6 @@
 "use client";
 
+import { API_BASE } from "@/lib/env";
 import { useEffect, useState, useRef } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import { Loader2, BookMarked } from "lucide-react";
@@ -50,7 +51,7 @@ async function fetchProjectMeta(projectId: string): Promise<{
   const fallback = { role: "viewer" as const, name: "", source: null, kind: null, ownerPlan: null, ownerHasCredits: false };
   if (!token) return fallback;
   const res = await fetch(
-    `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/projects/${projectId}`,
+    `${API_BASE}/api/projects/${projectId}`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) return fallback;

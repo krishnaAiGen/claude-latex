@@ -60,6 +60,7 @@ from app.services.deep_read import reset_turn_budget
 from app.services.collaboration import get_member_role
 from app.services.document_store import aread_primary_document
 from app.services.entitlements import capabilities
+from app.services.llm_errors import error_text
 from app.services.run_state import LiveRun, RunStalled
 from app.services.usage_tracker import (
     check_quota,
@@ -267,10 +268,10 @@ async def _run_segment(
             "message": "The AI stopped responding, so I ended this request. Any edits already "
                        "applied are in your document. Please try again.",
         }))
-    except Exception:
+    except Exception as e:
         traceback.print_exc()
         await shim.send_text(json.dumps(
-            {"type": "error", "message": "Something went wrong. Please try again later."}
+            {"type": "error", "message": error_text(e)}
         ))
     finally:
         # Only drop OUR registration. A segment cancelled by a newer message finishes

@@ -11,7 +11,7 @@ import { getToken } from "@/lib/auth";
 import { expandWithContext, expandWithOffsets } from "@/lib/selectionContext";
 import { startParaphrase } from "@/lib/paraphrase";
 
-pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
 const BASE_WIDTH =
   typeof window !== "undefined" ? Math.min(800, window.innerWidth - 60) : 800;

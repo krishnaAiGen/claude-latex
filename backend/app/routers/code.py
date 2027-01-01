@@ -854,6 +854,9 @@ def _model_ref(model: str | None) -> dict:
     provider, _, default = settings.code_model.partition("/")
     slug = (model or default).removeprefix(f"{provider}/")
     if slug not in settings.code_allowed_models:
+        if settings.local_mode:
+            # Asked for before the user switched between OpenRouter and Ollama.
+            return {"providerID": provider, "id": default}
         raise HTTPException(status_code=400, detail=f"{slug} is not available in code mode")
     return {"providerID": provider, "id": slug}
 
@@ -890,7 +893,10 @@ async def _open_session(project: Project, chat: CodeSession, model: dict | None)
 
 async def _deliver(project: Project, chat: CodeSession, message: dict) -> str:
     """Give the agent one message. Returns the session it went to."""
-    session_id = await _open_session(project, chat, _model_ref(message["model"]) if message["model"] else None)
+    # Locally the chat's own model may be gone: the agent then accepts the message
+    # and never answers. So always name one.
+    named = message["model"] or settings.local_mode
+    session_id = await _open_session(project, chat, _model_ref(message["model"]) if named else None)
     # Before the prompt, not after: the agent can raise its first permission
     # request before a driver started afterwards is listening. A manual message
     # also has to end any driver left from an autonomous one, or it would go on

@@ -1,0 +1,26 @@
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	# A page elsewhere could point its own domain at this computer and read the
+	# app as if it owned it (DNS rebinding). Only our own names are answered.
+	@stranger not host localhost 127.0.0.1
+	respond @stranger "Open Sagitra at http://localhost" 421
+
+	# The browser itself refuses to contact any other site from this app.
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: data:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), geolocation=(), microphone=(self)"
+		X-Content-Type-Options nosniff
+	}
+
+	@api path /api/* /ws /ws/* /health
+	reverse_proxy @api backend:8000 {
+		# Chat replies stream; send each piece on at once.
+		flush_interval -1
+	}
+	reverse_proxy web:3000
+}

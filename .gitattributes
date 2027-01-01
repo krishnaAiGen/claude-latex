@@ -1,0 +1,4 @@
+# These run inside Linux containers, where Windows line endings break them.
+*.sh text eol=lf
+local/Caddyfile text eol=lf
+local/Dockerfile.* text eol=lf

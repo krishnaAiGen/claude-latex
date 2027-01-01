@@ -27,6 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from app.config import settings
+
 PlanName = Literal["free", "plus", "pro", "unlimited"]
 
 
@@ -154,6 +156,8 @@ def is_pro_tier(plan: str) -> bool:
 
 def has_feature(plan: str, feature: str) -> bool:
     """Gate a single feature. Unknown features default to deny."""
+    if feature == "image_generation" and settings.local_provider == "ollama":
+        return False  # local text models cannot draw
     if plan == "unlimited":
         return True
     if feature in PRO_FEATURES:

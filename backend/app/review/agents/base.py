@@ -21,6 +21,9 @@ def get_llm(model: str | None = None, max_tokens: int = 4096) -> ChatOpenAI:
         "base_url": settings.openrouter_base_url,
         "max_tokens": max_tokens,
     }
+    if settings.local_provider == "ollama":
+        # The reviewers start together, and a local model answers them one by one.
+        kwargs["stream_chunk_timeout"] = settings.llm_stall_timeout_s
     return ChatOpenAI(**kwargs)
 
 
@@ -36,13 +39,24 @@ def extract_content(response) -> str:
     return ""
 
 
+def _json_only(llm: ChatOpenAI) -> ChatOpenAI:
+    """Hold a local model to JSON. Small ones otherwise write down their thinking
+    first, even when told not to, and run out of room before the answer."""
+    if settings.local_provider != "ollama":
+        return llm
+    return llm.model_copy(update={"model_kwargs": {**llm.model_kwargs, "response_format": {"type": "json_object"}}})
+
+
 async def invoke_with_fallback(
     llm: ChatOpenAI,
     messages: list,
     source_name: str,
     tracker: "TokenTracker | None" = None,
+    json_object: bool = False,
 ) -> object:
     """Try primary model, fall back to Sonnet on failure or empty response."""
+    if json_object:
+        llm = _json_only(llm)
     try:
         response = await llm.ainvoke(messages)
         content = extract_content(response)
@@ -54,6 +68,8 @@ async def invoke_with_fallback(
     except Exception as e:
         print(f"[{source_name}] Primary model failed: {e} — retrying with fallback (Sonnet 5)")
         fallback = get_llm(model=settings.fallback_model)
+        if json_object:
+            fallback = _json_only(fallback)
         response = await fallback.ainvoke(messages)
         if tracker:
             tracker.track(f"{source_name}_fallback", response, model=settings.fallback_model)
@@ -72,6 +88,7 @@ async def stream_llm(
 
     If the streamed output fails JSON parsing, retries with fallback model (Sonnet 5).
     """
+    llm = _json_only(llm)
     chunks: list[str] = []
     buffer = ""
     last_chunk = None
@@ -119,7 +136,7 @@ async def stream_llm(
                 "agent": agent_name,
                 "chunk": "\n\n[Retrying with fallback model...]\n",
             })
-        fallback = get_llm(model=settings.fallback_model)
+        fallback = _json_only(get_llm(model=settings.fallback_model))
         response = await fallback.ainvoke(messages)
         full_text = extract_content(response)
         if tracker:
@@ -376,7 +393,7 @@ async def deduplicate_findings(
     llm = get_llm(model=_settings.dedup_model, max_tokens=16384)
     try:
         messages = [SystemMessage(content=_DEDUP_SYSTEM), HumanMessage(content=user_msg)]
-        response = await invoke_with_fallback(llm, messages, "deduplication", tracker=tracker)
+        response = await invoke_with_fallback(llm, messages, "deduplication", tracker=tracker, json_object=True)
 
         raw = safe_parse_json(extract_content(response), expect_array=False)
 
@@ -535,7 +552,7 @@ async def calibrate_score(
         response = await invoke_with_fallback(
             llm,
             [SystemMessage(content=_CALIBRATOR_SYSTEM), HumanMessage(content=user_msg)],
-            "calibrator", tracker=tracker,
+            "calibrator", tracker=tracker, json_object=True,
         )
         raw = safe_parse_json(extract_content(response), expect_array=False)
         score = float(raw.get("score", meta_score))

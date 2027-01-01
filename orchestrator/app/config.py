@@ -37,6 +37,17 @@ class Settings(BaseSettings):
     #                 a sandbox, so do not use it on a shared machine.
     connect_mode: str = "network"
 
+    # Give every sandbox a network of its own with no route anywhere: not the
+    # internet, not the host, not the LAN. The only neighbours are this service
+    # and the container named in `gate_container`, which decides what may pass.
+    # For computers where harden-sandbox-host.sh cannot be used (see local/).
+    isolate_networks: bool = False
+    gate_container: str = ""
+    # Name the gate answers to inside each sandbox network.
+    gate_alias: str = "gate"
+    # HTTP proxy handed to sandboxes, e.g. http://gate:8902. Empty = direct.
+    sandbox_proxy_url: str = ""
+
     # ── resource caps (per sandbox) ──────────────────────────────────────────
     sandbox_memory_mb: int = 2048
     sandbox_cpus: float = 1.5
@@ -57,6 +68,8 @@ class Settings(BaseSettings):
     # split the LaTeX side already uses (S3 source of truth, local cache dir).
     s3_bucket: str = ""
     s3_prefix: str = "code-workspaces"
+    # Keep snapshots in this folder instead of S3.
+    snapshot_dir: str = ""
     aws_region: str = "us-east-1"
     # Cap on what we will pull back out of a sandbox — stops a runaway build
     # from trying to push a multi-GB node_modules tree into S3.

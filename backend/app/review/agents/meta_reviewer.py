@@ -109,7 +109,7 @@ async def run_meta_reviewer(
     llm = get_llm(model=_settings.meta_model, max_tokens=2048)
     messages = [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
     t0 = time.monotonic()
-    response = await invoke_with_fallback(llm, messages, "meta_reviewer", tracker=tracker)
+    response = await invoke_with_fallback(llm, messages, "meta_reviewer", tracker=tracker, json_object=True)
     elapsed = time.monotonic() - t0
 
     await emit(f"AI responded in {elapsed:.1f}s — parsing verdict…")

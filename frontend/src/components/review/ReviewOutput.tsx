@@ -1,5 +1,6 @@
 "use client";
 
+import { API_BASE } from "@/lib/env";
 import { useState } from "react";
 import { ChevronLeft, History, Download, Sparkles, Lock } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
@@ -64,9 +65,8 @@ export default function ReviewOutput() {
                 if (!canExportPdf) { window.location.href = "/billing"; return; }
                 const pid = reviewProjectId || currentProjectId;
                 if (pid && reviewId) {
-                  const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
                   const authToken = localStorage.getItem("academic_os_token") || "";
-                  window.open(`${apiBase}/api/projects/${pid}/review/${reviewId}/pdf?token=${encodeURIComponent(authToken)}`, "_blank");
+                  window.open(`${API_BASE}/api/projects/${pid}/review/${reviewId}/pdf?token=${encodeURIComponent(authToken)}`, "_blank");
                 }
               }}
             >

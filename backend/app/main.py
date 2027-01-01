@@ -108,12 +108,24 @@ app.include_router(chat_attachments.router, prefix="/api")
 app.include_router(usage.router, prefix="/api")
 app.include_router(research.router, prefix="/api")
 app.include_router(stats.router, prefix="/api")
-app.include_router(waitlist.router, prefix="/api")
 app.include_router(feedback.router, prefix="/api")
-app.include_router(payments.router, prefix="/api")
-app.include_router(support.router, prefix="/api")
 app.include_router(skills.router, prefix="/api")
-app.include_router(workshops.router, prefix="/api")
+if settings.local_mode:
+    from fastapi.middleware.trustedhost import TrustedHostMiddleware
+    from app.routers import local
+    from app.services import local_config
+
+    # Without this, a web page anywhere could point its own domain at 127.0.0.1
+    # and read this app as if it were part of that page (DNS rebinding).
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    app.include_router(local.router, prefix="/api")
+    local.apply_config(local_config.load())
+else:
+    # Selling, support and sign-up lists: all of these need us at the other end.
+    app.include_router(waitlist.router, prefix="/api")
+    app.include_router(payments.router, prefix="/api")
+    app.include_router(support.router, prefix="/api")
+    app.include_router(workshops.router, prefix="/api")
 app.include_router(code.router, prefix="/api")  # code mode (behind settings.code_mode)
 app.include_router(computers.router, prefix="/api")  # code mode on the user's own computer
 # The LLM gateway is what sandboxes call instead of holding a provider key.

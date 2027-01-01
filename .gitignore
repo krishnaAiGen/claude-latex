@@ -70,3 +70,6 @@ editor_review.md
 # already covers research_eval_*.json and key.json.
 backend/blind.md
 backend/research_eval*.md
+
+# Local edition (local/.env is already covered by .env above)
+local/backups/

@@ -14,12 +14,14 @@ from __future__ import annotations
 import asyncio
 import gzip
 import io
+import os
 import tarfile
 from functools import partial
+from pathlib import Path
 
 from app.config import settings
 from app.docker_api import DockerClient, DockerError
-from app.docker_runtime import WORKSPACE_PATH, container_name_for
+from app.docker_runtime import HOME_PATH, WORKSPACE_PATH, container_name_for, sandbox_id_for
 
 # Regenerable from lockfiles, or pure build output. Excluded from snapshots.
 SNAPSHOT_EXCLUDES = [
@@ -42,6 +44,62 @@ def _s3_key(user_id: str, project_id: str) -> str:
     return f"{settings.s3_prefix}/{user_id}/{project_id}/workspace.tar.gz"
 
 
+def _local_snapshot(sandbox_id: str) -> Path | None:
+    """Where the snapshot lives when it is kept in a folder instead of S3."""
+    return Path(settings.snapshot_dir) / f"{sandbox_id}.tar.gz" if settings.snapshot_dir else None
+
+
+def _write_whole(target: Path, payload: bytes) -> None:
+    """Replace the file in one step, so a crash never leaves half a snapshot."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial_file = target.with_suffix(".partial")
+    partial_file.write_bytes(payload)
+    os.replace(partial_file, target)
+
+
+async def forget_snapshot(sandbox_id: str) -> None:
+    if target := _local_snapshot(sandbox_id):
+        target.unlink(missing_ok=True)
+        _chats_file(target).unlink(missing_ok=True)
+
+
+# The agent's conversations live in the sandbox's home, not its workspace. S3 never
+# had them; a local backup without them would lose every chat.
+_CHATS_PATH = f"{HOME_PATH}/.local/share/opencode"
+
+
+def _chats_file(snapshot: Path) -> Path:
+    return snapshot.with_name(snapshot.name.replace(".tar.gz", ".chats.tar.gz"))
+
+
+async def save_chats(docker: DockerClient, sandbox_id: str) -> None:
+    if not (target := _local_snapshot(sandbox_id)):
+        return
+    try:
+        raw = await docker.get_archive(container_name_for(sandbox_id), _CHATS_PATH, settings.max_snapshot_mb << 20)
+        await _to_thread(_write_whole, _chats_file(target), await _to_thread(gzip.compress, raw, 6))
+    except (DockerError, OSError) as exc:
+        print(f"[workspace] could not save the chats of {sandbox_id}: {exc!r}")
+
+
+async def restore_chats(docker: DockerClient, container_id: str, sandbox_id: str) -> None:
+    """Before the first start of a container whose home volume is new."""
+    target = _local_snapshot(sandbox_id)
+    if not target or not _chats_file(target).exists():
+        return
+    try:
+        await docker.get_archive(container_id, f"{_CHATS_PATH}/opencode.db", settings.max_snapshot_mb << 20)
+        return  # it has its own, and they are newer
+    except DockerError as exc:
+        if exc.status != 404:
+            return
+    try:
+        raw = gzip.decompress(await _to_thread(_chats_file(target).read_bytes))
+        await docker.put_archive(container_id, str(Path(_CHATS_PATH).parent), raw)
+    except (DockerError, OSError) as exc:
+        print(f"[workspace] could not restore the chats of {sandbox_id}: {exc!r}")
+
+
 def _s3_client():
     import boto3
     return boto3.client("s3", region_name=settings.aws_region)
@@ -53,6 +111,8 @@ async def _to_thread(fn, *args, **kw):
 
 # ── S3 ──────────────────────────────────────────────────────────────────────
 async def s3_download(user_id: str, project_id: str) -> bytes | None:
+    if target := _local_snapshot(sandbox_id_for(user_id, project_id)):
+        return await _to_thread(target.read_bytes) if target.exists() else None
     if not settings.s3_bucket:
         return None
 
@@ -70,6 +130,13 @@ async def s3_download(user_id: str, project_id: str) -> bytes | None:
 
 
 async def s3_upload(user_id: str, project_id: str, payload: bytes) -> bool:
+    if target := _local_snapshot(sandbox_id_for(user_id, project_id)):
+        try:
+            await _to_thread(_write_whole, target, payload)
+            return True
+        except OSError as exc:
+            print(f"[workspace] could not write the snapshot of {project_id}: {exc!r}")
+            return False
     if not settings.s3_bucket:
         return False
 

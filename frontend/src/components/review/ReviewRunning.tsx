@@ -1,5 +1,6 @@
 "use client";
 
+import { WS_BASE } from "@/lib/env";
 import { useEffect, useState, useRef } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { REVIEW_AGENTS } from "@/lib/reviewConstants";
@@ -8,7 +9,6 @@ import { invalidateProjectReviews, invalidateReviewProjects, invalidateReviews }
 import ReasoningStream from "./ReasoningStream";
 import ToolTimeline from "@/components/ToolTimeline";
 
-const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
 
 interface AgentState {
   status: "pending" | "running" | "done" | "error";

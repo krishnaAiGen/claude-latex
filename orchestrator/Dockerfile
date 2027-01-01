@@ -17,7 +17,8 @@ COPY app ./app
 #
 # The container therefore starts as root, and the entrypoint drops to uid 10002
 # once group membership is sorted.
-RUN useradd --uid 10002 --user-group --create-home --shell /usr/sbin/nologin orchestrator
+RUN useradd --uid 10002 --user-group --create-home --shell /usr/sbin/nologin orchestrator \
+    && mkdir /snapshots && chown 10002:10002 /snapshots
 
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh

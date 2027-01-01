@@ -12,6 +12,7 @@ import redis.asyncio as aioredis
 from app.config import settings
 from app.db import AsyncSessionLocal
 from app.models.review import Review
+from app.services.llm_errors import error_text
 from app.review.schemas import AtomicFinding, AtomicStrength, BenchmarkPaper, DimensionScore, MetaRecommendation
 from app.review.benchmark_fetch import fetch_benchmarks, fetch_venue_benchmarks
 from app.review.agents.novelty import run_novelty_agent
@@ -377,6 +378,10 @@ async def run_review_pipeline(
             all_findings.extend(agent_results.get(name, []))
 
         logger.info("[review:%s] all agents done: %d total findings", review_id, len(all_findings))
+        if settings.local_mode and not all_findings and not any(agent_strengths.values()):
+            # Small local models can fail to answer in the asked format. An empty
+            # review would read as a paper without faults.
+            raise RuntimeError("The AI model gave no usable review. Try again, or choose a larger model in Settings.")
 
         # Save per-agent dimension scores (before dedup — after dedup agents are "merged")
         agent_dim_scores: dict[str, DimensionScore] = {}
@@ -541,11 +546,11 @@ async def run_review_pipeline(
             review = await db.get(Review, review_id)
             if review:
                 review.status = "error"
-                review.error_message = str(exc)
+                review.error_message = error_text(exc, str(exc))
                 await db.commit()
         await redis.publish(
             f"review:{review_id}",
-            json.dumps({"type": "error", "stage": "error", "pct": 0, "message": str(exc)}),
+            json.dumps({"type": "error", "stage": "error", "pct": 0, "message": error_text(exc, str(exc))}),
         )
     finally:
         # Always record token usage — even on cancel/error

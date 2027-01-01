@@ -136,7 +136,7 @@ async def chat_completions(request: Request, authorization: str = Header(default
             headers.setdefault(k, v)
 
     upstream = f"{settings.openrouter_base_url.rstrip('/')}/chat/completions"
-    client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0))
+    client = httpx.AsyncClient(timeout=httpx.Timeout(max(120.0, settings.llm_stall_timeout_s), connect=15.0))
 
     if not streaming:
         try:

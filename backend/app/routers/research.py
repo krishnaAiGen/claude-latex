@@ -27,13 +27,14 @@ from app.models.user import Project, User
 from app.services.collaboration import get_member_role
 from app.services import entitlements
 from app.services import research_conversations as convs
+from app.services.llm_errors import error_text
 from app.services.s3_store import (
     get_s3,
     aget_object_bytes,
     aput_object_bytes,
     adelete_object,
 )
-from app.services.paper_search import search_semantic_scholar_ui
+from app.services.paper_search import SearchUnavailable, search_semantic_scholar_ui
 from app.services.openalex_pdf import (
     resolve_pdf_url,
     download_pdf,
@@ -396,18 +397,21 @@ async def search_external_papers(
     await _require_research_access(db, project_id, user["id"])
     if sort not in ("relevance", "citations", "recency", "influential"):
         sort = "relevance"
-    return await search_semantic_scholar_ui(
-        q,
-        sort=sort,
-        cursor=cursor,
-        page_size=page_size,
-        min_year=year_min,
-        max_year=year_max,
-        has_pdf=has_pdf,
-        fields_of_study=fields_of_study,
-        venue=venue,
-        author=author,
-    )
+    try:
+        return await search_semantic_scholar_ui(
+            q,
+            sort=sort,
+            cursor=cursor,
+            page_size=page_size,
+            min_year=year_min,
+            max_year=year_max,
+            has_pdf=has_pdf,
+            fields_of_study=fields_of_study,
+            venue=venue,
+            author=author,
+        )
+    except SearchUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @router.delete("/projects/{project_id}/research/papers/{paper_id}")
@@ -1557,7 +1561,7 @@ async def ask_paper(
         except Exception as e:
             sentry_sdk.capture_exception(e)
             logger.exception("Meta-review SSE stream failed")
-            yield f"data: {json.dumps({'type': 'error', 'text': 'Something went wrong. Please try again later.'})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'text': error_text(e)})}\n\n"
         finally:
             # If the client cancelled mid-stream OR we never got the final usage event,
             # bill the partial work with a chars/4 estimate so the provider charge is

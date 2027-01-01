@@ -20,6 +20,15 @@ import { Mic, MicOff, Lock } from "lucide-react";
 import { useSpeechInput } from "@syntropy-labs/react-web-speech";
 import { footerBtnStyle } from "@/components/chat/ChatConfigControls";
 import { useEntitlements } from "@/hooks/useEntitlements";
+import { useLocalSpeech } from "@/lib/hooks/useLocalSpeech";
+import { LOCAL_MODE } from "@/lib/env";
+
+// Browsers send the sound to their own cloud to recognise it. The local edition
+// recognises it on this computer. Fixed at build time, so the hook never changes.
+const useSpeech: (options: Parameters<typeof useSpeechInput>[0]) => Pick<
+  ReturnType<typeof useSpeechInput>,
+  "isListening" | "isSupported" | "transcript" | "interimTranscript" | "start" | "stop" | "clear"
+> & { permissionState: string; error: { message: string } | null } = LOCAL_MODE ? useLocalSpeech : useSpeechInput;
 
 interface VoiceInputButtonProps {
   /** Ref to the composer's textarea — the caret position drives insertion. */
@@ -55,7 +64,8 @@ export default function VoiceInputButton({
     start,
     stop,
     clear,
-  } = useSpeechInput({
+    error,
+  } = useSpeech({
     lang,
     // Keep the mic open through natural pauses so a dictated sentence isn't cut
     // off mid-thought; the user stops it explicitly by clicking again.
@@ -148,11 +158,13 @@ export default function VoiceInputButton({
   }
 
   const denied = permissionState === "denied";
-  const label = denied ? "Mic blocked" : isListening ? "Listening…" : "Dictate";
+  const label = denied ? "Mic blocked" : isListening ? "Listening…" : LOCAL_MODE && error ? "Dictate (failed)" : "Dictate";
   const title = denied
     ? "Microphone access is blocked. Enable it in your browser's site settings, then reload."
     : isListening
       ? "Stop dictation"
+      : LOCAL_MODE && error
+        ? error.message
       : "Dictate — speak and your words stream in live at the cursor";
 
   return (

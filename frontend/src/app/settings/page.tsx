@@ -6,6 +6,8 @@ import { ArrowLeft, Ticket, Zap, User, Star } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
 import { fetchUsage, fetchMe, redeemCoupon, getMyReview, submitUserReview, submitOnboarding } from "@/lib/api";
 import type { UsageSummary } from "@/lib/types";
+import { LOCAL_MODE } from "@/lib/env";
+import LocalSettings from "@/components/local/LocalSettings";
 
 // Mirror the role values collected at signup (HeroAuthCard) so existing data displays correctly.
 const ROLE_OPTIONS: { value: string; label: string }[] = [
@@ -20,6 +22,10 @@ const ROLE_OPTIONS: { value: string; label: string }[] = [
 ];
 
 export default function SettingsPage() {
+  return LOCAL_MODE ? <LocalSettings /> : <AccountSettings />;
+}
+
+function AccountSettings() {
   const router = useRouter();
   const { user, token } = useEditorStore();
   const [usage, setUsage] = useState<UsageSummary | null>(null);

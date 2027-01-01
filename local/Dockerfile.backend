@@ -1,0 +1,54 @@
+# Backend image for the local (self-hosted) edition.
+#
+# backend/Dockerfile starts from the full texlive/texlive image and ends up near
+# 9 GB. This one installs the Debian TeX Live collections papers actually use:
+# IEEE, ACM, Springer and Elsevier classes, beamer, TikZ, algorithms, biber, and
+# the xelatex/lualatex engines.
+#
+# Missing a package? Add its Debian collection without editing this file:
+#   EXTRA_TEX_PACKAGES="texlive-lang-german texlive-music"  in local/.env
+FROM python:3.12-slim-trixie
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      texlive-latex-base \
+      texlive-latex-recommended \
+      texlive-latex-extra \
+      texlive-fonts-recommended \
+      texlive-fonts-extra \
+      texlive-science \
+      texlive-publishers \
+      texlive-pictures \
+      texlive-plain-generic \
+      texlive-bibtex-extra \
+      texlive-xetex \
+      texlive-luatex \
+      texlive-extra-utils \
+      texlive-lang-european \
+      biber chktex latexdiff latexmk \
+      fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG EXTRA_TEX_PACKAGES=""
+RUN if [ -n "$EXTRA_TEX_PACKAGES" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends $EXTRA_TEX_PACKAGES \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+COPY . .
+
+# LaTeX is run on files that may come from anywhere, so nothing here is root.
+# The volumes take their ownership from these directories when first created.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin sagitra \
+    && mkdir -p /data/files /data/work /config /gate logs cache storage \
+    && chown -R sagitra:sagitra /data /config /gate logs cache storage
+USER sagitra
+
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

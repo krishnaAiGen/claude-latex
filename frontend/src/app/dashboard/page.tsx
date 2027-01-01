@@ -14,6 +14,7 @@ import { startSandbox } from "@/lib/codeApi";
 import { useProjects, useReviewProjects } from "@/lib/hooks/useApi";
 import type { Project, ReviewProject } from "@/lib/types";
 import Tour from "@/components/tour/Tour";
+import { LOCAL_MODE } from "@/lib/env";
 import TutorialVideoModal from "@/components/TutorialVideoModal";
 import SupportModal from "@/components/SupportModal";
 import CommunityModal from "@/components/CommunityButtons";
@@ -767,7 +768,7 @@ export default function DashboardPage() {
             <span className="kbd" style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", fontSize: 10 }}>⌘K</span>
           </div>
 
-          {/* Tutorial video */}
+          {!LOCAL_MODE && (
           <button
             className="btn ghost sm"
             title="Watch the tutorial video"
@@ -777,6 +778,7 @@ export default function DashboardPage() {
           >
             <PlayCircle size={13} /> Tutorial
           </button>
+          )}
 
           {/* Docs */}
           <button
@@ -789,6 +791,8 @@ export default function DashboardPage() {
             <FileText size={13} /> Docs
           </button>
 
+          {!LOCAL_MODE && (
+          <>
           {/* Community */}
           <button
             className="btn ghost sm"
@@ -808,14 +812,21 @@ export default function DashboardPage() {
           >
             <Headset size={13} /> Support
           </button>
+          </>
+          )}
 
           {/* Theme */}
           <button onClick={toggleTheme} className="btn ghost icon" title="Toggle theme">
             {(theme === "obsidian" || theme === "dusk") ? <Sun size={14} style={{ color: "var(--warn)" }} /> : <Moon size={14} style={{ color: "var(--ink-3)" }} />}
           </button>
 
-          {/* User menu dropdown */}
-          {user && (
+          {/* User menu dropdown. Locally there is no account, only settings. */}
+          {LOCAL_MODE && (
+            <button className="btn ghost sm" onClick={() => router.push("/settings")} style={{ gap: 5, fontSize: 12, color: "var(--ink-3)" }}>
+              <Settings size={13} /> Settings
+            </button>
+          )}
+          {user && !LOCAL_MODE && (
             <div style={{ position: "relative" }} ref={userMenuRef}>
               <button
                 onClick={() => setUserMenuOpen(!userMenuOpen)}

@@ -319,6 +319,10 @@ _SS_UI_FIELDS = (
 _SS_SORT_POOL = 100
 
 
+class SearchUnavailable(Exception):
+    """Local edition only: a refused search is not the same as no results."""
+
+
 async def _ss_get(url: str, params: dict, headers: dict) -> dict:
     """One throttled SS GET with a single 429 retry. Returns {} on failure."""
     try:
@@ -333,6 +337,12 @@ async def _ss_get(url: str, params: dict, headers: dict) -> dict:
             return resp.json()
     except Exception as e:
         logger.error("[SS-ui] Request failed: %s", e)
+        if settings.local_mode:
+            busy = isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 429
+            raise SearchUnavailable(
+                "Semantic Scholar is limiting searches right now. Wait a minute, or add its free API key in Settings."
+                if busy else "Semantic Scholar could not be reached. Check your internet connection."
+            ) from e
         return {}
 
 

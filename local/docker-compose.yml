@@ -1,0 +1,238 @@
+# Sagitra on your own computer. Start it with ../install.sh (Mac, Linux) or
+# ..\install.ps1 (Windows), which writes the .env file this needs.
+#
+# What each network is for:
+#   data    database and cache. No way out to the internet.
+#   front   the web app and the proxy. No way out to the internet.
+#   egress  the only one with internet access: the backend (paper search), the
+#           gateway (your AI provider) and the gate (packages for code projects).
+#   control the service that starts code sandboxes, and the backend.
+#   voice   speech to text, and the backend.
+# Each code sandbox also gets a network of its own, made when it starts. Its only
+# way out is the gate. See ../backend/app/local_gate.py.
+name: sagitra-local
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  # The one thing you connect to, and only from this computer.
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SAGITRA_PORT:?run the installer first}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [front, edge]
+    depends_on: [web, backend]
+    logging: *logging
+
+  web:
+    image: sagitra-local-web:latest
+    build:
+      context: ../frontend
+      dockerfile: ../local/Dockerfile.web
+    restart: unless-stopped
+    networks: [front]
+    logging: *logging
+
+  backend:
+    image: sagitra-local-backend:latest
+    build:
+      context: ../backend
+      dockerfile: ../local/Dockerfile.backend
+      args:
+        EXTRA_TEX_PACKAGES: ${EXTRA_TEX_PACKAGES:-}
+    restart: unless-stopped
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    environment:
+      LOCAL_MODE: "true"
+      LOCAL_FILES_DIR: /data/files
+      STORAGE_DIR: /data/work
+      LOCAL_CONFIG_PATH: /config/settings.json
+      OLLAMA_DEFAULT_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OPENROUTER_BASE_URL: http://llm:8900/v1
+      S3_BUCKET: local
+      POSTGRES_HOST: db
+      POSTGRES_DATABASE: sagitra
+      POSTGRES_USER: sagitra
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run the installer first}
+      ADMIN_PASSWORD: ""
+      JWT_SECRET: ${JWT_SECRET:?run the installer first}
+      JWT_EXPIRE_HOURS: "8760"
+      REDIS_URL: redis://redis:6379/0
+      CHAT_SSE: "true"
+      UNIFIED_AGENT: "true"
+      RESEARCH_PLANNER_ENABLED: "true"
+      LANGSMITH_TRACING: "false"
+      CODE_MODE: "true"
+      ORCHESTRATOR_URL: http://orchestrator:8900
+      ORCHESTRATOR_TOKEN: ${ORCHESTRATOR_TOKEN:?run the installer first}
+      SANDBOX_INTERNET_FILE: /gate/internet
+      VOICE_URL: http://voice:8903
+    volumes:
+      - files:/data/files
+      - work:/data/work
+      - config:/config
+      - gate:/gate
+    networks: [data, front, egress, control, voice]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_started }
+      llm: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health', timeout=4)"]
+      interval: 5s
+      timeout: 6s
+      retries: 60
+      start_period: 20s
+    logging: *logging
+
+  # Adds your key, or translates for Ollama. The key never reaches the web app.
+  llm:
+    image: sagitra-local-backend:latest
+    pull_policy: never
+    restart: unless-stopped
+    command: ["uvicorn", "app.local_gateway:app", "--host", "0.0.0.0", "--port", "8900"]
+    environment:
+      LOCAL_CONFIG_PATH: /config/settings.json
+      OLLAMA_DEFAULT_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+    volumes:
+      - config:/config:ro
+    networks: [egress]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    logging: *logging
+
+  # Starts a container for each code project, and for Python the assistant runs.
+  # It can do anything Docker can, so only the backend can reach it, with a token.
+  orchestrator:
+    image: sagitra-local-orchestrator:latest
+    build: ../orchestrator
+    restart: unless-stopped
+    environment:
+      ORCHESTRATOR_TOKEN: ${ORCHESTRATOR_TOKEN:?run the installer first}
+      SANDBOX_TOKEN_SECRET: ${SANDBOX_TOKEN_SECRET:?run the installer first}
+      SANDBOX_IMAGE: sagitra-local-sandbox:latest
+      CONTAINER_PREFIX: sagitra-local-sbx
+      ISOLATE_NETWORKS: "true"
+      GATE_CONTAINER: sagitra-local-gate-1
+      LLM_GATEWAY_URL: http://gate:8901/llm/v1
+      SANDBOX_PROXY_URL: http://gate:8902
+      SNAPSHOT_DIR: /snapshots
+      SANDBOX_MEMORY_MB: ${SANDBOX_MEMORY_MB:-2048}
+      SANDBOX_CPUS: ${SANDBOX_CPUS:-2}
+      MAX_RUNNING_SANDBOXES: ${MAX_RUNNING_SANDBOXES:-3}
+      IDLE_TIMEOUT_SECONDS: "1800"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - code:/snapshots
+    networks: [control]
+    depends_on: [gate]
+    logging: *logging
+
+  # The one exit from a sandbox: your AI model, and package sites.
+  gate:
+    image: sagitra-local-backend:latest
+    pull_policy: never
+    restart: unless-stopped
+    command: ["uvicorn", "app.local_gate:app", "--host", "0.0.0.0", "--port", "8901", "--no-access-log"]
+    environment:
+      SANDBOX_INTERNET_FILE: /gate/internet
+    volumes:
+      - gate:/gate:ro
+    networks: [front, egress]
+    logging: *logging
+
+  # Never started here: this is how the installer builds the image the
+  # orchestrator starts sandboxes from.
+  sandbox:
+    image: sagitra-local-sandbox:latest
+    profiles: [build]
+    build:
+      context: ../sandbox
+      args: { OPENCODE_VERSION: "1.19.6" }
+
+  voice:
+    image: sagitra-local-voice:latest
+    build:
+      context: ./voice
+      args:
+        VOICE_MODEL: ${VOICE_MODEL:-small}
+    restart: unless-stopped
+    networks: [voice]
+    logging: *logging
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sagitra
+      POSTGRES_USER: sagitra
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run the installer first}
+    volumes:
+      - db:/var/lib/postgresql
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sagitra -d sagitra -h 127.0.0.1"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Live progress messages and rate limits only. Nothing worth keeping.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [data]
+    logging: *logging
+
+  # Optional: Ollama in Docker, for computers without it installed. On a Mac,
+  # install the Ollama app instead: Docker cannot use a Mac's graphics chip.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [ollama]
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    networks: [egress]
+    logging: *logging
+
+  # Run by the installer's backup and restore commands.
+  backup:
+    image: postgres:18-alpine
+    profiles: [tools]
+    entrypoint: ["sh", "/tools/backup.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: sagitra
+      PGPASSWORD: ${POSTGRES_PASSWORD:?run the installer first}
+    volumes:
+      - files:/files
+      - code:/code
+      - ./backups:/backups
+      - ./tools:/tools:ro
+    networks: [data]
+    depends_on:
+      db: { condition: service_healthy }
+
+networks:
+  data: { internal: true }
+  front: { internal: true }
+  control: { internal: true }
+  voice: { internal: true }
+  egress: {}
+  # Publishing a port needs a network that is not internal. Only the proxy is on it.
+  edge: {}
+
+volumes:
+  db:
+  files:
+  work:
+  config:
+  gate:
+  code:
+  ollama:

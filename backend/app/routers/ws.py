@@ -33,6 +33,7 @@ from app.services.collab_session import (
 from app.services.collaboration import get_member_role
 from app.services.deep_read import reset_turn_budget
 from app.services.diff import compute_diff
+from app.services.llm_errors import error_text
 from app.services.run_state import LiveRun, RunStalled, with_stall_limit
 from app.utils.slug import slugify
 from app.config import settings
@@ -1403,7 +1404,7 @@ async def websocket_endpoint(
                         traceback.print_exc()
                         try:
                             await ws.send_text(json.dumps({
-                                "type": "error", "message": "Something went wrong. Please try again later.",
+                                "type": "error", "message": error_text(e),
                             }))
                         except Exception:
                             pass
@@ -1650,7 +1651,7 @@ async def websocket_endpoint(
                     try:
                         await ws.send_text(json.dumps({
                             "type": "error",
-                            "message": "Something went wrong. Please try again later.",
+                            "message": error_text(e),
                         }))
                     except Exception:
                         pass
@@ -1876,7 +1877,7 @@ async def _handle_review_chat(ws: WebSocket, data: dict, user_id: str) -> None:
         try:
             await ws.send_text(json.dumps({
                 "type": "error",
-                "message": "Something went wrong. Please try again later.",
+                "message": error_text(e),
             }))
         except Exception:
             pass
@@ -2401,7 +2402,7 @@ async def _start_research_task(
             print(f"[research-chat] Error: {e}")
             traceback.print_exc()
             try:
-                await ws.send_text(json.dumps({"type": "error", "message": "Something went wrong. Please try again later."}))
+                await ws.send_text(json.dumps({"type": "error", "message": error_text(e)}))
             except Exception:
                 pass
         finally:

@@ -5,8 +5,15 @@ import { useRouter, usePathname } from "next/navigation";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken, getStoredUser } from "@/lib/auth";
 import { fetchMe } from "@/lib/api";
+import { LOCAL_MODE } from "@/lib/env";
+import LocalGuard from "@/components/local/LocalGuard";
 
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
+  const Guard = LOCAL_MODE ? LocalGuard : HostedGuard;
+  return <Guard>{children}</Guard>;
+}
+
+function HostedGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const { user, setAuth, token } = useEditorStore();

@@ -21,6 +21,10 @@ _client = None
 
 def get_s3():
     global _client
+    if _client is None and settings.local_mode:
+        from app.services.local_store import LocalStore
+
+        _client = LocalStore(settings.local_files_dir)
     if _client is None:
         _client = boto3.client(
             "s3",

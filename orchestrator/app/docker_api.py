@@ -117,6 +117,51 @@ class DockerClient:
             },
         })
 
+    async def create_isolated_network(self, name: str, labels: dict[str, str]) -> None:
+        """A bridge with no way out. Not even the host has an address on it, so
+        services listening on the host cannot be reached through it either."""
+        spec = {"Name": name, "Driver": "bridge", "Internal": True, "Labels": labels}
+        try:
+            await self._request("POST", "/networks/create", json={
+                **spec, "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}})
+        except DockerError as exc:
+            if exc.status == 409:
+                return
+            # Engines before 28 spell it differently.
+            await self._request("POST", "/networks/create", json={
+                **spec, "Options": {"com.docker.network.bridge.inhibit_ipv4": "true"}})
+
+    async def connect_network(self, name: str, container: str, aliases: list[str] | None = None) -> None:
+        try:
+            await self._request("POST", f"/networks/{name}/connect", json={
+                "Container": container, "EndpointConfig": {"Aliases": aliases or []}})
+        except DockerError as exc:
+            if "already exists" not in exc.message:
+                raise
+
+    async def remove_network(self, name: str, members: list[str] | None = None) -> None:
+        """Detach whatever is still on it, then remove it.
+
+        Docker only lists running containers. `members` are detached even if they
+        are stopped: otherwise they could not start again without this network.
+        """
+        try:
+            info = (await self._request("GET", f"/networks/{name}")).json()
+            for container in members or []:
+                try:
+                    await self._request("POST", f"/networks/{name}/disconnect",
+                                        json={"Container": container, "Force": True})
+                except DockerError:
+                    pass  # it was not on it
+            info = (await self._request("GET", f"/networks/{name}")).json()
+            for container in info.get("Containers") or {}:
+                await self._request("POST", f"/networks/{name}/disconnect",
+                                    json={"Container": container, "Force": True})
+            await self._request("DELETE", f"/networks/{name}")
+        except DockerError as exc:
+            if exc.status != 404:
+                raise
+
     # ── containers ──────────────────────────────────────────────────────────
     async def create_container(self, name: str, spec: dict) -> str:
         resp = await self._request("POST", "/containers/create", params={"name": name}, json=spec)

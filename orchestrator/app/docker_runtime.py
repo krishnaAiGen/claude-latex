@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import io
 import json
+import socket
 import tarfile
 import time
 from dataclasses import dataclass
@@ -74,6 +75,12 @@ def workspace_volume_for(sandbox_id: str) -> str:
 
 def state_volume_for(sandbox_id: str) -> str:
     return f"{settings.container_prefix}-home-{sandbox_id}"
+
+
+def network_for(sandbox_id: str) -> str:
+    if settings.isolate_networks:
+        return f"{settings.container_prefix}-net-{sandbox_id}"
+    return settings.sandbox_network
 
 
 def derive_sandbox_token(sandbox_id: str) -> str:
@@ -180,6 +187,13 @@ def _config_tar(config: dict) -> bytes:
     payload = json.dumps(config, indent=2).encode()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
+        # Folders that are not listed are created as root, and then no other
+        # program (matplotlib, pip) can keep its settings beside ours.
+        for folder in (".config", ".config/opencode"):
+            entry = tarfile.TarInfo(folder)
+            entry.type, entry.mode, entry.uid, entry.gid = tarfile.DIRTYPE, 0o755, 10001, 10001
+            entry.mtime = int(time.time())
+            tar.addfile(entry)
         info = tarfile.TarInfo(".config/opencode/opencode.json")
         info.size = len(payload)
         info.mode = 0o600
@@ -262,7 +276,7 @@ def build_container_spec(
             else {}
         ),
         "PublishAllPorts": False,
-        "NetworkMode": settings.sandbox_network,
+        "NetworkMode": network_for(sandbox_id),
         "ExtraHosts": [],
         # ── lifecycle ────────────────────────────────────────────────────────
         # Never auto-restart: a crash-looping sandbox should surface as an error
@@ -291,7 +305,7 @@ def build_container_spec(
         },
         "ExposedPorts": {f"{OPENCODE_PORT}/tcp": {}, f"{SUPERVISOR_PORT}/tcp": {}},
         "HostConfig": host_config,
-        "NetworkingConfig": {"EndpointsConfig": {settings.sandbox_network: {}}},
+        "NetworkingConfig": {"EndpointsConfig": {network_for(sandbox_id): {}}},
     }
 
 
@@ -310,7 +324,7 @@ class SandboxRuntime:
         backend gets a clean, specific error on the first sandbox request
         instead — and `create` raises the same message there.
         """
-        if not await self.docker.network_exists(settings.sandbox_network):
+        if not settings.isolate_networks and not await self.docker.network_exists(settings.sandbox_network):
             await self.docker.create_network(settings.sandbox_network)
         if GATEWAY_HOST_PLACEHOLDER in settings.llm_gateway_url:
             self._gateway_host = await self.docker.network_gateway(settings.sandbox_network)
@@ -369,7 +383,9 @@ class SandboxRuntime:
             # Make the sandbox identifiable from inside for debugging, but do
             # not leak the owning user's id into the container.
             "SANDBOX_ID": sandbox_id,
+            **_proxy_env(),
         }
+        await self.join_network(sandbox_id)
 
         spec = build_container_spec(
             sandbox_id=sandbox_id, user_id=user_id, project_id=project_id,
@@ -402,7 +418,21 @@ class SandboxRuntime:
             container_name=name, user_id=user_id, project_id=project_id,
         )
 
+    async def join_network(self, sandbox_id: str) -> None:
+        """Make the sandbox's own network, with us and the gate on it. Repeated on
+        every start: both lose their places when they are recreated."""
+        if not settings.isolate_networks:
+            return
+        network = network_for(sandbox_id)
+        if not await self.docker.network_exists(network):
+            await self.docker.create_isolated_network(network, {
+                LABEL_ROLE: "sandbox-network", LABEL_SANDBOX: sandbox_id})
+        await self.docker.connect_network(network, socket.gethostname())
+        if settings.gate_container:
+            await self.docker.connect_network(network, settings.gate_container, [settings.gate_alias])
+
     async def start(self, handle: SandboxHandle) -> SandboxHandle:
+        await self.join_network(handle.sandbox_id)
         info = await self.docker.inspect_container(handle.container_id)
         if info and not info["State"]["Running"]:
             await self.docker.start_container(handle.container_id)
@@ -414,8 +444,14 @@ class SandboxRuntime:
     async def stop(self, sandbox_id: str, *, remove: bool = False) -> None:
         name = container_name_for(sandbox_id)
         await self.docker.stop_container(name)
-        if remove:
+        # Docker has room for about thirty networks, so a stopped sandbox must not
+        # hold one. Its container goes too, as it cannot start without the network;
+        # the work and the chats are in volumes.
+        if remove or settings.isolate_networks:
             await self.docker.remove_container(name)
+        if settings.isolate_networks:
+            await self.docker.remove_network(
+                network_for(sandbox_id), [n for n in (socket.gethostname(), settings.gate_container) if n])
 
     async def destroy(self, sandbox_id: str, *, delete_workspace: bool = False) -> None:
         await self.stop(sandbox_id, remove=True)
@@ -424,7 +460,10 @@ class SandboxRuntime:
             await self.docker.remove_volume(workspace_volume_for(sandbox_id))
 
     async def list_sandboxes(self) -> list[dict]:
-        return await self.docker.list_containers(label=f"{LABEL_ROLE}=sandbox")
+        """Ours only: another install on this host uses another prefix."""
+        found = await self.docker.list_containers(label=f"{LABEL_ROLE}=sandbox")
+        ours = f"/{settings.container_prefix}-"
+        return [c for c in found if any(n.startswith(ours) for n in c.get("Names") or [])]
 
     async def refresh_config(self, sandbox_id: str, *, gateway_token: str | None,
                              model: str | None, models: list[str] | None = None) -> None:
@@ -436,9 +475,20 @@ class SandboxRuntime:
         await self.docker.put_archive(container_name_for(sandbox_id), HOME_PATH, _config_tar(config))
 
 
+def _proxy_env() -> dict[str, str]:
+    """Point the usual tools (pip, npm, git, curl, Node) at the gate."""
+    if not settings.sandbox_proxy_url:
+        return {}
+    proxies = {k: settings.sandbox_proxy_url for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
+    direct = f"{settings.gate_alias},localhost,127.0.0.1,::1"
+    return {**proxies, "NO_PROXY": direct, "no_proxy": direct, "NODE_USE_ENV_PROXY": "1",
+            "OPENCODE_DISABLE_MODELS_FETCH": "1"}
+
+
 def extract_ip(info: dict) -> str | None:
     networks = (info.get("NetworkSettings") or {}).get("Networks") or {}
-    preferred = networks.get(settings.sandbox_network)
+    sandbox_id = ((info.get("Config") or {}).get("Labels") or {}).get(LABEL_SANDBOX, "")
+    preferred = networks.get(network_for(sandbox_id))
     if preferred and preferred.get("IPAddress"):
         return preferred["IPAddress"]
     for net in networks.values():

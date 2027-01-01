@@ -10,6 +10,8 @@ import { fetchPdfBlobUrl } from "@/lib/api";
 // useCompilation now sends compile_request via WS; result arrives via
 // compile_status broadcast handled in useWebSocket.ts.
 import { AVAILABLE_MODELS } from "@/lib/types";
+import { LOCAL_MODE } from "@/lib/env";
+import { useLocalSettings } from "@/lib/localApi";
 import { SOURCE_CONTROL_ENABLED } from "@/lib/features";
 import DraftStatusChip from "@/components/DraftStatusChip";
 import PeerCompileHint from "@/components/PeerCompileHint";
@@ -63,6 +65,9 @@ const SORT_OPTIONS: { key: ModelSort; label: string; Icon: typeof Brain; title: 
 ];
 
 export default function Toolbar() {
+  // Every request goes to the one Ollama model, so there is nothing to pick from.
+  const { data: localSettings } = useLocalSettings();
+  const localModel = localSettings?.provider === "ollama" ? localSettings.ollama_model : null;
   const {
     compilationStatus, isDirty, wsConnected, theme, setTheme,
     toggleSidebar, sidebarOpen, user, logout, currentProjectId, currentProjectName,
@@ -262,7 +267,13 @@ export default function Toolbar() {
             users see the affordance but get an upsell tooltip. Picking a model
             with AI locked would be useless, so we block opening the dropdown
             entirely. */}
-        {appMode !== "review" && <div className="relative" ref={dropdownRef}>
+        {appMode !== "review" && localModel && (
+          <button className="btn sm" style={{ gap: 6 }} title="Runs in Ollama. Change it in Settings." onClick={() => router.push("/settings")}>
+            <Sparkles size={13} style={{ color: "var(--accent)" }} />
+            {localModel}
+          </button>
+        )}
+        {appMode !== "review" && !localModel && <div className="relative" ref={dropdownRef}>
           <button
             onClick={() => { if (canUseAI) setModelDropdownOpen(!modelDropdownOpen); }}
             disabled={!canUseAI}
@@ -413,11 +424,13 @@ export default function Toolbar() {
           )}
         </div>}
 
-        {/* Token usage */}
-        <TokenUsageDropdown />
-
-        {/* Presence avatars + Invite */}
-        <PresenceStack onInvite={() => setShowShareModal(true)} />
+        {/* Credits, and the people sharing this project. Locally there is neither. */}
+        {!LOCAL_MODE && (
+          <>
+            <TokenUsageDropdown />
+            <PresenceStack onInvite={() => setShowShareModal(true)} />
+          </>
+        )}
 
         <div className="w-px h-4" style={{ background: "var(--rule)" }} />
 
@@ -533,8 +546,13 @@ export default function Toolbar() {
         {/* Editor settings (AI Paraphraser + future editor settings) */}
         <EditorSettingsMenu />
 
-        {/* User menu dropdown */}
-        {user && (
+        {/* User menu dropdown. Locally there is no account, only settings. */}
+        {LOCAL_MODE && (
+          <button className="btn sm" title="Settings" aria-label="Settings" onClick={() => router.push("/settings")}>
+            <Settings size={13} />
+          </button>
+        )}
+        {user && !LOCAL_MODE && (
           <div className="relative" ref={userMenuRef}>
             <button
               onClick={() => setUserMenuOpen(!userMenuOpen)}

@@ -1,5 +1,6 @@
 "use client";
 
+import { API_BASE, WS_BASE } from "@/lib/env";
 import { useCallback, useEffect, useRef } from "react";
 import { useEditorStore } from "@/store/editorStore";
 import { getToken } from "@/lib/auth";
@@ -7,8 +8,6 @@ import { CHAT_SSE } from "@/lib/features";
 import { useReviewChatStream, sendReviewMessageSSE, flushReviewStream } from "@/hooks/useChatStream";
 import type { ChatAttachment } from "@/lib/types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
 
 interface ReviewChatMessage {
   id: string;

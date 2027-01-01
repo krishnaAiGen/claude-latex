@@ -1,6 +1,5 @@
 import { getToken } from "@/lib/auth";
-
-const WS_BASE = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
+import { WS_BASE } from "@/lib/env";
 
 // Auth subprotocol negotiated with the backend. The JWT travels as the second
 // entry in the `protocols` array (audit C4). Keeping the protocol name versioned

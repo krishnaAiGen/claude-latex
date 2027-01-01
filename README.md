@@ -46,6 +46,10 @@ Browser (Next.js)
     └── PostgreSQL ──► Users, projects, chat history
 ```
 
+## Run It Privately on Your Computer
+
+`./install.sh` (Mac, Linux) or `install.ps1` (Windows) runs the whole app locally in Docker, with your own OpenRouter key or Ollama. No AWS account or sign-in is needed. See [local/README.md](local/README.md).
+
 ## Quick Start (Local Development)
 
 ### Prerequisites

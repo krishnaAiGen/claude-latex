@@ -10,6 +10,7 @@ import {
 import { useEditorStore } from "@/store/editorStore";
 import { fetchProjectZipBlob, fetchPdfBlobUrl } from "@/lib/api";
 import SupportModal from "@/components/SupportModal";
+import { LOCAL_MODE } from "@/lib/env";
 
 // ── Menu model ───────────────────────────────────────────────────────────────
 // The whole menubar is data-driven: to add a future feature, drop another node
@@ -278,8 +279,10 @@ export default function MenuBar() {
           ],
         },
         { kind: "separator" },
-        { kind: "action", id: "share", label: "Share…", icon: Share2, disabled: !canShare, onSelect: () => setShowShareModal(true) },
-        { kind: "separator" },
+        ...(LOCAL_MODE ? [] : [
+          { kind: "action" as const, id: "share", label: "Share…", icon: Share2, disabled: !canShare, onSelect: () => setShowShareModal(true) },
+          { kind: "separator" as const },
+        ]),
         { kind: "action", id: "dashboard", label: "Back to Projects", icon: LayoutDashboard, onSelect: () => router.push("/dashboard") },
       ],
     },
@@ -314,7 +317,9 @@ export default function MenuBar() {
       label: "Help",
       items: [
         { kind: "action", id: "docs", label: "Documentation", icon: BookOpen, onSelect: () => router.push("/docs") },
-        { kind: "action", id: "support", label: "Contact Support", icon: LifeBuoy, onSelect: () => setSupportOpen(true) },
+        ...(LOCAL_MODE ? [] : [
+          { kind: "action" as const, id: "support", label: "Contact Support", icon: LifeBuoy, onSelect: () => setSupportOpen(true) },
+        ]),
       ],
     },
   ];

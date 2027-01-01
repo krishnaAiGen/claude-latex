@@ -189,6 +189,14 @@ class OrchestratorClient:
         resp.raise_for_status()
         return resp.json()
 
+    async def list_sandboxes(self) -> list[dict]:
+        try:
+            resp = await self._http().get("/sandboxes", timeout=10.0)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise SandboxUnavailable(f"sandbox service unreachable: {exc!r}") from exc
+        return resp.json()["sandboxes"]
+
     async def sandbox_stats(self, sandbox_id: str) -> dict:
         try:
             resp = await self._http().get(f"/sandboxes/{sandbox_id}/stats", timeout=20.0)

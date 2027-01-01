@@ -1,5 +1,7 @@
+import os
+
 from pydantic_settings import BaseSettings
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pathlib import Path
 
 
@@ -13,6 +15,17 @@ _ADMIN_PASSWORD_MIN_LEN = 12
 
 
 class Settings(BaseSettings):
+    # ── Local edition ────────────────────────────────────────────────────────
+    # True when the whole app runs on the user's own computer (see local/): one
+    # user, no accounts or billing, files on disk, and the user's own model
+    # provider. Off everywhere we host.
+    local_mode: bool = False
+    # Which provider the user picked: "", "openrouter" or "ollama". Filled from
+    # their saved settings (app/routers/local.py), not from the environment.
+    local_provider: str = ""
+    # Where project files go in the local edition, in place of S3.
+    local_files_dir: Path = Path("/data/files")
+
     # LLM — OpenRouter
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
@@ -520,6 +533,19 @@ class Settings(BaseSettings):
         "https://www.sagitra.com",
         "https://test.sagitra.com",
     ]
+
+    @model_validator(mode="after")
+    def _keep_local_mode_local(self) -> "Settings":
+        """Nothing on the user's computer reports to us or answers other sites,
+        whatever else the environment says."""
+        if self.local_mode:
+            self.sentry_dsn = ""
+            self.cors_origins = []
+            # The real key is only in the gateway (app/local_gateway.py). Clients
+            # refuse to be built without one, some of them at import.
+            self.openrouter_api_key = "local-gateway"
+            os.environ["LANGSMITH_TRACING"] = os.environ["LANGCHAIN_TRACING_V2"] = "false"
+        return self
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 

@@ -20,6 +20,7 @@ from app.models.skill import Skill
 from app.models.user import User
 from app.config import settings
 from app.services import skills_catalog as cat
+from app.services.llm_errors import error_text
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -293,7 +294,7 @@ async def generate_skill(
         ])
     except Exception as e:
         logger.warning("skill generate failed: %r", e)
-        raise HTTPException(status_code=502, detail="Skill generation failed. Please try again.")
+        raise HTTPException(status_code=502, detail=error_text(e, "Skill generation failed. Please try again."))
 
     try:
         await track_llm_response("writing", "skill_generate", model, resp, user_id=user["id"])

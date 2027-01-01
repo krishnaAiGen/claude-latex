@@ -26,7 +26,14 @@ from app.docker_runtime import (
     extract_endpoints,
     sandbox_id_for,
 )
-from app.workspace import hydrate_from_s3, snapshot_to_s3, workspace_is_empty
+from app.workspace import (
+    forget_snapshot,
+    hydrate_from_s3,
+    restore_chats,
+    save_chats,
+    snapshot_to_s3,
+    workspace_is_empty,
+)
 
 
 class CapacityError(RuntimeError):
@@ -129,6 +136,11 @@ class SandboxManager:
             if not sid:
                 continue
             running = c.get("State") == "running"
+            if running:
+                try:
+                    await self.runtime.join_network(sid)
+                except DockerError as exc:
+                    print(f"[manager] could not rejoin the network of {sid}: {exc!r}")
             info = await self.docker.inspect_container(c["Id"]) if running else None
             oc_ep, sup_ep = extract_endpoints(info) if info else (None, None)
             self._states[sid] = SandboxState(
@@ -194,6 +206,7 @@ class SandboxManager:
             if state and state.status == "ready" and await self._is_alive(state):
                 state.touch()
                 if not (gateway_token and await self._needs_new_token(state)):
+                    await self.runtime.join_network(sandbox_id)
                     return state
                 print(f"[manager] restarting {sandbox_id} to renew its gateway token")
                 await self.runtime.stop(sandbox_id)
@@ -216,14 +229,13 @@ class SandboxManager:
                     user_id=user_id, project_id=project_id,
                     gateway_token=gateway_token, model=model, models=models,
                 )
-                fresh = True
+                await restore_chats(self.docker, handle.container_id, sandbox_id)
             else:
                 handle = SandboxHandle(
                     sandbox_id=sandbox_id, container_id=existing["Id"],
                     container_name=container_name_for(sandbox_id),
                     user_id=user_id, project_id=project_id,
                 )
-                fresh = False
                 if gateway_token:
                     # Tokens are short-lived; refresh on every cold start so a
                     # resumed sandbox is not left holding an expired one.
@@ -252,7 +264,8 @@ class SandboxManager:
                 # Restore prior work on a cold start. Only when the volume is
                 # genuinely empty — never overwrite a warm workspace with an
                 # older snapshot.
-                if fresh or await workspace_is_empty(self.docker, sandbox_id):
+                # A new container does not mean a new volume.
+                if await workspace_is_empty(self.docker, sandbox_id):
                     restored = await hydrate_from_s3(
                         self.docker, state.container_id, user_id, project_id
                     )
@@ -343,10 +356,13 @@ class SandboxManager:
             if state and state.status == "ready":
                 await self._snapshot(state)
             await self.runtime.destroy(sandbox_id, delete_workspace=delete_workspace)
+            if delete_workspace:
+                await forget_snapshot(sandbox_id)
             self._states.pop(sandbox_id, None)
 
     async def _snapshot(self, state: SandboxState) -> bool:
         ok = await snapshot_to_s3(self.docker, state.sandbox_id, state.user_id, state.project_id)
+        await save_chats(self.docker, state.sandbox_id)
         if ok:
             state.last_snapshot = time.time()
         return ok
@@ -435,3 +451,9 @@ class SandboxManager:
                     await self._snapshot(state)
                 except Exception as exc:  # noqa: BLE001
                     print(f"[manager] periodic snapshot of {state.sandbox_id} failed: {exc!r}")
+            if state.status == "ready":
+                # The gate may have been replaced under a sandbox that is in use.
+                try:
+                    await self.runtime.join_network(state.sandbox_id)
+                except DockerError as exc:
+                    print(f"[manager] could not rejoin the network of {state.sandbox_id}: {exc!r}")

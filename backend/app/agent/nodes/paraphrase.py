@@ -22,6 +22,7 @@ import re
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from app.config import settings
+from app.services.llm_errors import error_text
 
 logger = logging.getLogger("agent.paraphrase")
 
@@ -328,7 +329,7 @@ async def paraphrase_stream(ws, request_id: str, text: str, context: str | None,
             await ws.send_text(json.dumps({
                 "type": "paraphrase_error",
                 "request_id": request_id,
-                "message": "Paraphrasing failed. Please try again.",
+                "message": error_text(e, "Paraphrasing failed. Please try again."),
             }))
         except Exception:
             pass

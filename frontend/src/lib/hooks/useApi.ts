@@ -2,8 +2,8 @@
 
 import useSWR, { mutate } from "swr";
 import { getToken, clearToken } from "@/lib/auth";
+import { API_BASE } from "@/lib/env";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 async function fetcher(url: string) {
   const token = getToken();
