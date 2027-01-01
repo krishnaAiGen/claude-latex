@@ -8,10 +8,10 @@
  * showing it costs no extra round trip. When the patch cannot be trusted to
  * line up the file renders plainly rather than with a fabricated "before".
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { ChevronRight, Code2, FilePlus2, X } from "lucide-react";
 
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { searchKeymap } from "@codemirror/search";
@@ -22,6 +22,7 @@ import { tags as t } from "@lezer/highlight";
 import type { VcsFileDiff } from "@/lib/codeApi";
 
 import { originalFromPatch } from "./diffOriginal";
+import { suggestions } from "./suggest";
 
 export interface OpenTab {
   path: string;
@@ -49,13 +50,29 @@ interface Props {
   /** Settle a clash between unsaved edits and a newer file on disk. */
   onResolveConflict: (path: string, keepMine: boolean) => void;
   onNewFile: () => void;
+  /** Asks for a suggestion while typing. Null when they are turned off. */
+  suggest: ((path: string, before: string, after: string, signal: AbortSignal) => Promise<string>) | null;
   /** Rendered at the right of the tab strip. */
   actions?: React.ReactNode;
 }
 
-/** Language mode by extension. Loaded lazily — each pack is its own chunk. */
+/** Language modes already loaded, by file extension. */
+const languages = new Map<string, Extension>();
+const extensionOf = (path: string) => path.split(".").pop()?.toLowerCase() ?? "";
+
+/** Load a file's language before showing it, so it never appears uncoloured. */
+export async function loadLanguage(path: string): Promise<Extension> {
+  const ext = extensionOf(path);
+  const known = languages.get(ext);
+  if (known) return known;
+  const loaded = (await languageFor(path)) ?? [];
+  languages.set(ext, loaded);
+  return loaded;
+}
+
+/** Each pack is its own chunk, fetched the first time it is needed. */
 async function languageFor(path: string): Promise<Extension | null> {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  const ext = extensionOf(path);
   try {
     if (["ts", "tsx", "js", "jsx", "mjs", "cjs"].includes(ext)) {
       const { javascript } = await import("@codemirror/lang-javascript");
@@ -131,16 +148,26 @@ const theme = EditorView.theme({
   ".cm-deletedChunk .cm-changedText": {
     backgroundColor: "color-mix(in srgb, var(--c-del-ink) 22%, transparent)",
   },
+  ".cm-ghost": { color: "var(--c-faint)", opacity: "0.75", whiteSpace: "pre-wrap", pointerEvents: "none" },
+  ".cm-ghost kbd": {
+    marginLeft: "10px",
+    padding: "1px 5px",
+    borderRadius: "4px",
+    background: "var(--c-elev-2)",
+    color: "var(--c-dim)",
+    fontFamily: "var(--c-sans)",
+    fontSize: "10.5px",
+    verticalAlign: "1px",
+  },
   ".cm-merge-revert": { display: "none" },
 });
 
 export default function CodeEditorPane({
   tabs, activePath, diffs, showDiff, agentEditing,
-  readOnly = false, onSelect, onClose, onChange, onToggleDiff, onCursor, onResolveConflict, onNewFile, actions,
+  readOnly = false, onSelect, onClose, onChange, onToggleDiff, onCursor, onResolveConflict, onNewFile, suggest, actions,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const [langExt, setLangExt] = useState<Extension | null>(null);
 
   const active = tabs.find((tb) => tb.path === activePath) ?? null;
   const diff = activePath ? diffs.get(activePath) : undefined;
@@ -157,32 +184,36 @@ export default function CodeEditorPane({
     return originalFromPatch(onDisk, diff.patch);
   }, [showDiff, onDisk, diff]);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (!activePath) { setLangExt(null); return; }
-    void languageFor(activePath).then((ext) => { if (!cancelled) setLangExt(ext); });
-    return () => { cancelled = true; };
-  }, [activePath]);
-
   // Notify the status bar without making the callback a rebuild dependency.
   const cursorRef = useRef(onCursor);
   cursorRef.current = onCursor;
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
+  const suggestRef = useRef(suggest);
+  suggestRef.current = suggest;
 
   const pathRef = useRef(activePath);
   pathRef.current = activePath;
 
-  // The view is rebuilt when the file, language, or diff mode changes —
-  // extensions like unifiedMergeView cannot be reconfigured in place.
-  useEffect(() => {
+  // The view is rebuilt when the file or diff mode changes — extensions like
+  // unifiedMergeView cannot be reconfigured in place. Before paint, so the swap
+  // from one file to the next is never visible.
+  useLayoutEffect(() => {
     if (!hostRef.current || !active) {
       viewRef.current?.destroy();
       viewRef.current = null;
       return;
     }
 
+    const path = activePath ?? "";
+    const language = new Compartment();
+    const loaded = languages.get(extensionOf(path));
     const extensions: Extension[] = [
+      language.of(loaded ?? []),
+      suggestions(() => {
+        const ask = suggestRef.current;
+        return ask && ((before, after, signal) => ask(path, before, after, signal));
+      }),
       lineNumbers(),
       foldGutter(),
       history(),
@@ -204,7 +235,6 @@ export default function CodeEditorPane({
         }
       }),
     ];
-    if (langExt) extensions.push(langExt);
     if (readOnly) extensions.push(EditorState.readOnly.of(true));
     if (original != null) {
       extensions.push(
@@ -223,16 +253,22 @@ export default function CodeEditorPane({
       parent: hostRef.current,
     });
     viewRef.current = view;
+    // Usually loaded by now; a renamed file may bring a new one.
+    if (!loaded) {
+      void loadLanguage(path).then((ext) => {
+        if (viewRef.current === view) view.dispatch({ effects: language.reconfigure(ext) });
+      });
+    }
     return () => { view.destroy(); viewRef.current = null; };
     // `active.content` is intentionally excluded: it changes on every keystroke
     // and rebuilding the view would destroy the cursor. External content
     // changes are pushed in by the effect below. `hasDoc` is what fires the
     // build once a freshly-opened file's content arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePath, langExt, original, hasDoc, readOnly]);
+  }, [activePath, original, hasDoc, readOnly]);
 
   // Push external content changes (agent edits, a reload) into a live view.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || !active) return;
     const current = view.state.doc.toString();
@@ -266,7 +302,7 @@ export default function CodeEditorPane({
                 key={tab.path}
                 onClick={() => onSelect(tab.path)}
                 data-on={isActive}
-                className="c-tab c-fade group flex h-8 max-w-[240px] flex-none cursor-pointer items-center gap-2 pl-3 pr-1.5"
+                className="c-tab group flex h-8 max-w-[240px] flex-none cursor-pointer items-center gap-2 pl-3 pr-1.5"
               >
                 {(tab.dirty || tabDiff) && (
                   <span

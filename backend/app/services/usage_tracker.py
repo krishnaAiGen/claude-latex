@@ -499,6 +499,25 @@ async def check_quota(
         return True, round(remaining, 2), "", str(reservation.id), billed_user_id
 
 
+async def payer_with_credit(user_id: str, project_id: str) -> str | None:
+    """Who pays for a call on this project, or None if they are out of credits.
+
+    Reserves nothing, so it is only for calls costing a fraction of a credit,
+    made often. check_quota's hold would, for someone nearly out, refuse the
+    agent's next step because they happened to be typing.
+    """
+    async with AsyncSessionLocal() as db:
+        project = await db.get(Project, project_id)
+        payer = await db.get(User, project.user_id if project else user_id)
+        if payer is None:
+            return None
+        if payer.plan == "unlimited":
+            return str(payer.id)
+        used = await _cycle_usage(db, str(payer.id), payer.cycle_anchor or _EPOCH)
+        left = _spendable_remaining(payer.monthly_credit_grant, used, payer.bonus_credits)
+        return str(payer.id) if left > 0 else None
+
+
 async def void_reservation(reservation_id: str | None) -> None:
     """Delete a reservation row by id. Safe to call repeatedly or with None.
 

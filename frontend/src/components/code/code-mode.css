@@ -164,7 +164,7 @@
 .code-root textarea, .code-root input { outline: none !important; box-shadow: none !important; }
 .code-root ::placeholder { color: var(--c-faint); opacity: 1; }
 .code-root .c-field { background: var(--c-panel); border-color: var(--c-line-2); color: var(--c-ink); }
-.code-root .c-field:focus, .code-root .c-field:focus-within { border-color: var(--c-acc); }
+.code-root .c-field:focus, .code-root .c-field:focus-within { border-color: var(--c-acc) !important; }
 
 .code-root .c-composer {
   background: var(--c-bg);
@@ -259,3 +259,26 @@
 
 /* ── xterm fits the panel rather than the other way round ────────────────── */
 .code-root .xterm .xterm-viewport { background-color: transparent !important; }
+
+/* The terminal's caret: xterm's own fills the whole row and blinks hard on and
+   off. It is redrawn on every keystroke, so this one stays solid while typing. */
+.code-root .xterm .xterm-cursor.xterm-cursor-bar { position: relative; box-shadow: none !important; animation: none !important; }
+.code-root .xterm .xterm-cursor.xterm-cursor-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 15%;
+  bottom: 15%;
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--c-ink);
+  opacity: .4;
+}
+.code-root .xterm .xterm-focus .xterm-cursor.xterm-cursor-bar::before {
+  opacity: 1;
+  animation: c-caret 1.1s ease-in-out .45s infinite;
+}
+@keyframes c-caret { 0%, 100% { opacity: 1 } 50% { opacity: .1 } }
+@media (prefers-reduced-motion: reduce) {
+  .code-root .xterm .xterm-cursor.xterm-cursor-bar::before { animation: none !important; }
+}

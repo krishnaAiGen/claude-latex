@@ -14,8 +14,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import shlex
+import time
+import uuid
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -29,7 +33,6 @@ from app.services.sandbox_client import SandboxUnavailable
 MIRROR, CLOUD = "mirror", "cloud"
 
 _MAX_READ = 2 * 1024 * 1024  # same as the sandbox's own file viewer
-_STAGED = "/var/tmp/.sagitra-sync.tgz"
 _INBOX = ".sagitra-sync"  # inside the workspace; both sides ignore it
 _SCRIPT = base64.b64encode(zlib.compress(Path(files.__file__).read_bytes(), 9)).decode()
 
@@ -96,17 +99,41 @@ async def _run(client, sandbox_id: str, body: str) -> str:
 
 async def capture(client, sandbox_id: str, user_id: str, project_id: str) -> bytes:
     """Copy the sandbox's files out, and remember them."""
+    data = await fetch(client, sandbox_id)
+    await save(user_id, project_id, CLOUD, data)
+    return data
+
+
+async def fetch(client, sandbox_id: str) -> bytes:
+    """The sandbox's files, as an archive."""
+    staged = f"/var/tmp/.sagitra-{uuid.uuid4().hex}.tgz"  # two can be made at once
     size = int(await _run(client, sandbox_id, (
-        f"data,_=files.archive('.')\nopen('{_STAGED}','wb').write(data)\nprint(len(data))")))
+        f"data,_=files.archive('.')\nopen('{staged}','wb').write(data)\nprint(len(data))")))
     step, parts = 600_000, []  # a command's output is cut at 1 MB
     for start in range(0, size, step):
         parts.append(base64.b64decode(await _run(client, sandbox_id, (
-            f"f=open('{_STAGED}','rb')\nf.seek({start})\nprint(base64.b64encode(f.read({step})).decode())"))))
+            f"f=open('{staged}','rb')\nf.seek({start})\nprint(base64.b64encode(f.read({step})).decode())"))))
+    await _run(client, sandbox_id, f"import os\nos.remove('{staged}')")
     data = b"".join(parts)
     if len(data) != size:
         raise SandboxUnavailable("copy failed: the files arrived incomplete")
-    await save(user_id, project_id, CLOUD, data)
     return data
+
+
+def to_zip(data: bytes, folder: str) -> tuple[bytes, list[str]]:
+    """(a zip with everything inside `folder`, paths that were left out)."""
+    out, left_out = io.BytesIO(), []
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path, mode, mtime, content in files.entries(data):
+            if path == files.NOTE:
+                left_out = json.loads(content)
+                continue
+            # Zip can't hold dates before 1980.
+            info = zipfile.ZipInfo(f"{folder}/{path}", time.gmtime(max(mtime, 315532800))[:6])
+            info.external_attr = (0o100000 | mode) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            bundle.writestr(info, content)
+    return out.getvalue(), left_out
 
 
 async def restore(client, sandbox_id: str, user_id: str, project_id: str) -> None:

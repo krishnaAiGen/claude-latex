@@ -8,7 +8,7 @@
  * Folder open/closed state is local and keyed by path, which means a refresh
  * (the agent writing a file, say) does not collapse what the user expanded.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ChevronRight, CopyMinus, FilePlus2, FolderPlus,
   Folder, FolderOpen, Laptop, MoreHorizontal, RefreshCw, Search,
@@ -33,6 +33,8 @@ interface Props {
   changes: VcsFileStatus[];
   openPath: string | null;
   onOpen: (path: string) => void;
+  /** The pointer is resting on a file, so it will probably be opened next. */
+  onPeek: (path: string) => void;
   onNewFile: (dir?: string) => void;
   onNewFolder: (dir?: string) => void;
   onRename: (path: string) => void;
@@ -128,7 +130,7 @@ function formatBytes(n: number): string {
 }
 
 export default function CodeExplorer({
-  view, files, dirs, loaded, error, changes, openPath, onOpen,
+  view, files, dirs, loaded, error, changes, openPath, onOpen, onPeek,
   onNewFile, onNewFolder, onRename, onDelete, onRefresh, stats, sandboxStatus,
   computer, onUseComputer,
 }: Props) {
@@ -137,6 +139,7 @@ export default function CodeExplorer({
   const [pickedDir, setPickedDir] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
+  const peekTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const changeByPath = useMemo(
     () => new Map(changes.map((c) => [c.file, c])),
@@ -255,6 +258,11 @@ export default function CodeExplorer({
       <button
         key={node.path}
         onClick={() => { if (!gone) onOpen(node.path); }}
+        onPointerEnter={() => {
+          clearTimeout(peekTimer.current);
+          if (!gone) peekTimer.current = setTimeout(() => onPeek(node.path), 70);
+        }}
+        onPointerLeave={() => clearTimeout(peekTimer.current)}
         onContextMenu={(e) => { if (gone) e.preventDefault(); else openMenu(e, node); }}
         title={gone ? `${node.path} (deleted)` : node.path}
         data-on={active}

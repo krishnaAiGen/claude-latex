@@ -10,19 +10,25 @@
  * Approval cards are the load-bearing part: a mutating tool call blocks inside
  * the sandbox until one is answered, so an unanswered card is a stalled agent.
  */
-import { type CSSProperties, type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp, AtSign, Check, ChevronDown, ChevronRight, CircleAlert, CircleHelp, FileText, Globe,
+  ArrowUp, AtSign, BookOpen, Check, ChevronDown, ChevronRight, CircleAlert, CircleHelp, FileText, Globe,
   ListChecks, Loader2, type LucideIcon, PencilLine, Search, Square, SquareTerminal, Wrench, X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import ThinkingBlock from "@/components/ThinkingBlock";
-import type { AgentQuestion, AgentTodo, CodeFile, PermissionRequest } from "@/lib/codeApi";
+import { type AgentQuestion, type AgentTodo, type CodeFile, type PermissionRequest, errorText } from "@/lib/codeApi";
+import {
+  type AttachedPaper, type PaperChoice, addPaper, paperPrompts, splitPapers, uploadPaper, withPapers,
+} from "@/lib/codePapers";
 import type { ChatItem } from "@/lib/hooks/useCodeAgent";
 
+import PaperPicker from "./PaperPicker";
+
 interface Props {
+  projectId: string;
   /** The row of chats above the conversation. */
   tabs: ReactNode;
   items: ChatItem[];
@@ -50,6 +56,10 @@ interface Props {
   onAnswerQuestion: (requestId: string, answers: string[][] | null) => void;
   /** Open a file the agent touched, showing what changed. */
   onOpenFile: (path: string) => void;
+  onOpenPaper: (path: string) => void;
+  /** A paper was written into the project. */
+  onFilesChanged: () => void;
+  onError: (message: string) => void;
 }
 
 type ToolItem = Extract<ChatItem, { kind: "tool" }>;
@@ -251,14 +261,18 @@ const MODES = [
 ] as const;
 
 export default function CodeAgentPanel({
-  tabs, items, waitingMessages, draft, setDraft, permissions, questions, running, waiting,
+  projectId, tabs, items, waitingMessages, draft, setDraft, permissions, questions, running, waiting,
   connectionError, todos,
   files, ready, autonomous, onAutonomousChange, onSend, onStop, onUnqueue, onAnswer,
-  onAnswerQuestion, onOpenFile,
+  onAnswerQuestion, onOpenFile, onOpenPaper, onFilesChanged, onError,
 }: Props) {
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
   const [modeOpen, setModeOpen] = useState(false);
+  const [paperPickerOpen, setPaperPickerOpen] = useState(false);
+  /** Papers being fetched. */
+  const [adding, setAdding] = useState<{ id: string; title: string }[]>([]);
+  const { text: written, papers } = useMemo(() => splitPapers(draft), [draft]);
   const scrollRef = useRef<HTMLDivElement>(null);
   /** Following the conversation, until the user scrolls up to read. */
   const followRef = useRef(true);
@@ -290,20 +304,49 @@ export default function CodeAgentPanel({
   const stepRunning = items.some((item) => item.kind === "tool" && item.status === "running");
 
   const send = () => {
-    const text = draft.trim();
-    if (!text || !ready) return;
+    if (!written.trim() || !ready || adding.length) return;
+    const text = withPapers(written.trim(), papers);
     setDraft(() => "");
     followRef.current = true;
     // Give the text back if it didn't go, unless they have started another.
     void onSend(text).then((sent) => { if (!sent) setDraft((d) => d || text); });
   };
 
+  /** Change what is written, keeping the papers that go with it. */
+  const write = (update: (text: string) => string) => setDraft((d) => {
+    const now = splitPapers(d);
+    return withPapers(update(now.text), now.papers);
+  });
+  const changePapers = (update: (papers: AttachedPaper[]) => AttachedPaper[]) => setDraft((d) => {
+    const now = splitPapers(d);
+    return withPapers(now.text, update(now.papers));
+  });
+  const detach = (path: string) => changePapers((all) => all.filter((p) => p.path !== path));
+  const attach = (paper: AttachedPaper) =>
+    changePapers((all) => [...all.filter((p) => p.path !== paper.path), paper]);
+
+  const add = async (title: string, choice: PaperChoice | File) => {
+    const id = crypto.randomUUID();
+    setAdding((all) => [...all, { id, title }]);
+    inputRef.current?.focus();
+    try {
+      attach(await (choice instanceof File ? uploadPaper(projectId, choice) : addPaper(projectId, choice)));
+      onFilesChanged();
+    } catch (err) {
+      onError(`Couldn't add the paper. ${errorText(err)}`);
+    } finally {
+      setAdding((all) => all.filter((p) => p.id !== id));
+    }
+  };
+
   const insertFile = (path: string) => {
-    setDraft((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}@${path} `);
+    write((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}@${path} `);
     setFilePickerOpen(false);
     setFileQuery("");
     inputRef.current?.focus();
   };
+
+  const closePapers = useCallback(() => setPaperPickerOpen(false), []);
 
   const mode = MODES.find((m) => m.id === autonomous) ?? MODES[0];
 
@@ -329,10 +372,20 @@ export default function CodeAgentPanel({
               The agent can write files, run commands and fix errors in this project.
             </p>
             <div className="-mx-2 mt-4 space-y-0.5">
+              <button
+                onClick={() => setPaperPickerOpen(true)}
+                disabled={!ready}
+                data-paper-button
+                className="c-item group gap-3 px-2 py-2.5 text-[13.5px]"
+                style={{ color: "var(--c-dim)" }}
+              >
+                <span className="min-w-0 flex-1 group-hover:text-[var(--c-ink)]">Implement a research paper, or compare several</span>
+                <BookOpen className="h-3.5 w-3.5 flex-none opacity-50 group-hover:opacity-100" />
+              </button>
               {STARTERS.map((text) => (
                 <button
                   key={text}
-                  onClick={() => { setDraft(() => text); inputRef.current?.focus(); }}
+                  onClick={() => { write(() => text); inputRef.current?.focus(); }}
                   className="c-item group gap-3 px-2 py-2.5 text-[13.5px]"
                   style={{ color: "var(--c-dim)" }}
                 >
@@ -346,6 +399,7 @@ export default function CodeAgentPanel({
 
         {items.map((item) => {
           if (item.kind === "user") {
+            const message = splitPapers(item.text);
             return (
               <div
                 key={item.id}
@@ -353,8 +407,20 @@ export default function CodeAgentPanel({
                 style={{ background: "var(--c-elev-2)" }}
               >
                 <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed [overflow-wrap:anywhere] [text-wrap:pretty]">
-                  {item.text}
+                  {message.text}
                 </p>
+                {message.papers.map((p) => (
+                  <button
+                    key={p.path}
+                    onClick={() => onOpenPaper(p.path)}
+                    title="Open the text the agent reads"
+                    className="c-hover -mx-1.5 mt-1 flex max-w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[12.5px]"
+                    style={{ color: "var(--c-dim)" }}
+                  >
+                    <BookOpen className="h-3.5 w-3.5 flex-none" />
+                    <span className="truncate">{p.title}</span>
+                  </button>
+                ))}
                 {item.state === "queued" && (
                   <p className="mt-1 text-[12px]" style={{ color: "var(--c-faint)" }}>
                     Queued until the agent finishes
@@ -531,7 +597,7 @@ export default function CodeAgentPanel({
               {waitingMessages.map((m) => (
                 <li key={m.id} className="mt-1 flex items-start gap-2">
                   <span className="line-clamp-2 min-w-0 flex-1 text-[13px] leading-relaxed [overflow-wrap:anywhere]">
-                    {m.text}
+                    {splitPapers(m.text).text}
                   </span>
                   <button
                     onClick={() => onUnqueue(m.id)}
@@ -583,10 +649,55 @@ export default function CodeAgentPanel({
             </div>
           )}
 
+          {paperPickerOpen && (
+            <PaperPicker
+              projectId={projectId}
+              files={files}
+              attached={papers}
+              onToggle={(p) => (papers.some((a) => a.path === p.path) ? detach(p.path) : attach(p))}
+              onAdd={(title, choice) => void add(title, choice)}
+              onClose={closePapers}
+            />
+          )}
+
+          {(papers.length > 0 || adding.length > 0) && (
+            <ul className="space-y-0.5 px-2 pt-2" aria-label="Attached papers">
+              {papers.map((p) => (
+                <li key={p.path} className="flex items-center gap-2 rounded-lg py-1 pl-2 pr-1 text-[12.5px]" style={{ background: "var(--c-hover)" }}>
+                  <BookOpen className="h-3.5 w-3.5 flex-none" style={{ color: "var(--c-acc)" }} />
+                  <button className="min-w-0 flex-1 truncate text-left" title={p.title} onClick={() => onOpenPaper(p.path)}>{p.title}</button>
+                  <button onClick={() => detach(p.path)} aria-label={`Remove ${p.title}`} className="c-hover flex-none rounded p-1" style={{ color: "var(--c-dim)" }}>
+                    <X className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+              {adding.map((p) => (
+                <li key={p.id} role="status" className="flex items-center gap-2 rounded-lg px-2 py-1 text-[12.5px]" style={{ background: "var(--c-hover)", color: "var(--c-dim)" }}>
+                  <Loader2 className="h-3.5 w-3.5 flex-none animate-spin" />
+                  <span className="min-w-0 flex-1 truncate">Getting the full text of {p.title}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {papers.length > 0 && !written.trim() && (
+            <div className="flex flex-wrap gap-1.5 px-2 pt-2">
+              {paperPrompts(papers.length).map(({ label, text }) => (
+                <button
+                  key={label}
+                  className="c-btn"
+                  style={{ padding: "4px 10px", fontSize: 12.5 }}
+                  onClick={() => { write(() => text); inputRef.current?.focus(); }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
           <textarea
             ref={inputRef}
-            value={draft}
-            onChange={(e) => { const { value } = e.target; setDraft(() => value); }}
+            value={written}
+            onChange={(e) => { const { value } = e.target; write(() => value); }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -595,7 +706,7 @@ export default function CodeAgentPanel({
             }}
             disabled={!ready}
             rows={3}
-            placeholder={running ? "Add a message for when it finishes…" : "Ask the agent to build, fix or explain something…"}
+            placeholder={papers.length ? "What should the agent do with it?" : running ? "Add a message for when it finishes…" : "Ask the agent to build, fix or explain something…"}
             aria-label="Message the agent"
             className="block w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[13.5px] leading-relaxed outline-none disabled:opacity-50"
             style={{ color: "var(--c-ink)" }}
@@ -603,12 +714,23 @@ export default function CodeAgentPanel({
 
           <div className="flex items-center gap-1 px-2 pb-2">
             <button
-              onClick={() => setFilePickerOpen((v) => !v)}
+              onClick={() => { setPaperPickerOpen(false); setFilePickerOpen((v) => !v); }}
               className="c-hover flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px]"
               style={{ color: "var(--c-dim)" }}
               title="Mention a file"
             >
               <AtSign className="h-3.5 w-3.5" /> File
+            </button>
+            <button
+              onClick={() => { setFilePickerOpen(false); setPaperPickerOpen((v) => !v); }}
+              disabled={!ready}
+              data-paper-button
+              aria-expanded={paperPickerOpen}
+              className="c-hover flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] disabled:opacity-50"
+              style={{ color: "var(--c-dim)" }}
+              title="Give the agent a paper to work from"
+            >
+              <BookOpen className="h-3.5 w-3.5" /> Paper
             </button>
 
             <div ref={modeRef} className="relative ml-auto">
@@ -661,10 +783,10 @@ export default function CodeAgentPanel({
                 <Square className="h-2.5 w-2.5" fill="currentColor" /> Stop
               </button>
             )}
-            {(!running || draft.trim()) && (
+            {(!running || written.trim()) && (
               <button
                 onClick={send}
-                disabled={!draft.trim() || !ready}
+                disabled={!written.trim() || !ready || adding.length > 0}
                 className="c-btn-main ml-1"
                 style={{ padding: 0, height: 30, width: 30 }}
                 aria-label={running ? "Queue" : "Send"}

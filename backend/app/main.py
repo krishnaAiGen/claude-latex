@@ -29,7 +29,7 @@ if settings.sentry_dsn:
         send_default_pii=True,
     )
 
-from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream, skills, workshops, code, computers, llm_gateway
+from app.routers import document, compile, ws, files, auth, chat, projects, collaboration, review, venues, chat_attachments, usage, research, stats, waitlist, feedback, payments, support, chat_stream, skills, workshops, code, code_papers, computers, llm_gateway
 from app.services.sandbox_client import SandboxUnavailable
 from app.db import init_db, AsyncSessionLocal
 import app.models.collaboration  # noqa: F401 — registers tables with Base.metadata
@@ -115,6 +115,7 @@ app.include_router(support.router, prefix="/api")
 app.include_router(skills.router, prefix="/api")
 app.include_router(workshops.router, prefix="/api")
 app.include_router(code.router, prefix="/api")  # code mode (behind settings.code_mode)
+app.include_router(code_papers.router, prefix="/api")  # papers the coding agent can read
 app.include_router(computers.router, prefix="/api")  # code mode on the user's own computer
 # The LLM gateway is what sandboxes call instead of holding a provider key.
 # It authenticates with short-lived per-sandbox tokens, not user sessions.

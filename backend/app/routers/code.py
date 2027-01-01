@@ -19,6 +19,7 @@ import asyncio
 import codecs
 import contextlib
 import json
+import re
 import uuid
 from typing import Annotated, AsyncIterator
 from weakref import WeakValueDictionary
@@ -34,7 +35,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -48,7 +49,8 @@ from app.models.code import CodeSession, SandboxAuditLog
 from app.models.user import Project
 from app.services.auth import decode_token
 from app.services.collaboration import require_role
-from app.services import code_chats, code_sync
+from app.connector import files as connector_files
+from app.services import code_chats, code_complete, code_sync, usage_tracker
 from app.services.computers import computers, workspaces
 from app.services.sandbox_client import (
     SandboxNotRunning,
@@ -104,6 +106,12 @@ class WriteFileBody(BaseModel):
     content: str = Field(max_length=8_000_000)
     # Fail if the path already exists, instead of replacing it.
     create: bool = False
+
+
+class CompleteBody(BaseModel):
+    path: str = Field(min_length=1, max_length=1024)
+    before: str = Field(max_length=20_000)
+    after: str = Field(default="", max_length=20_000)
 
 
 class RenameBody(BaseModel):
@@ -556,6 +564,65 @@ async def rename_file(
     project = await _project_or_404(db, project_id)
     return await _supervisor(project, "fs/rename", method="POST",
                              json_body={"from": body.from_path, "to": body.to_path})
+
+
+@router.get("/projects/{project_id}/download")
+async def download(
+    project_id: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """The project's files as a zip. Installed packages, git history and very
+    large files stay behind; the header says how many files were too large."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    try:
+        data = await workspaces.archive(*_owner_scope(project))
+    except SandboxUnavailable as exc:
+        raise HTTPException(status_code=exc.status, detail="Couldn't collect the files. Please try again.")
+    if data is None:
+        raise HTTPException(status_code=404, detail="There's no copy of these files yet. Connect the computer first.")
+    folder = re.sub(r"[^A-Za-z0-9._-]+", "-", project.name).strip("-.") or "project"
+    bundle, left_out = await asyncio.to_thread(code_sync.to_zip, data, folder)
+    return Response(bundle, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{folder}.zip"',
+        "X-Left-Out": str(len(left_out)),
+        "Access-Control-Expose-Headers": "X-Left-Out",
+    })
+
+
+@router.post("/projects/{project_id}/complete")
+async def complete(
+    project_id: str,
+    body: CompleteBody,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("editor")),
+):
+    """A suggestion for what to type next. Empty whenever there isn't a good
+    one: nobody asked for it, so nothing here is worth an error message.
+
+    No `Depends(get_db)`: it would hold a connection during the model call."""
+    _require_enabled()
+    nothing = {"text": ""}
+    if connector_files.is_secret(body.path.rsplit("/", 1)[-1]):
+        return nothing  # passwords and keys are not sent to a model
+    payer = await usage_tracker.payer_with_credit(user["id"], project_id)
+    if not payer:
+        return nothing
+    try:
+        text, usage = await code_complete.suggest(body.path, body.before, body.after)
+    except (httpx.HTTPError, ValueError) as exc:
+        print(f"[code] suggestion failed: {exc!r}")
+        return nothing
+    try:
+        await usage_tracker.record_usage(
+            user_id=user["id"], project_id=project_id, billed_user_id=payer,
+            category="code", source="code_autocomplete", model=settings.code_complete_model,
+            input_tokens=usage.get("prompt_tokens", 0), output_tokens=usage.get("completion_tokens", 0))
+    except Exception as exc:  # noqa: BLE001 - billing must not lose the suggestion
+        sentry_sdk.capture_exception(exc)
+    return {"text": text}
 
 
 @router.get("/projects/{project_id}/sandbox/stats")
