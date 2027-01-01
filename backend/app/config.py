@@ -80,6 +80,8 @@ class Settings(BaseSettings):
         "google/gemini-3-flash-preview",
         "moonshotai/kimi-k2.6",
     ]
+    # Suggestions while typing: called on every pause, so it must be fast and cheap.
+    code_complete_model: str = "deepseek/deepseek-v4-flash-0731"
 
     # Local storage (temp files for compilation)
     storage_dir: Path = Path("./storage")

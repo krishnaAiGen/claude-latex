@@ -8,10 +8,10 @@
  * showing it costs no extra round trip. When the patch cannot be trusted to
  * line up the file renders plainly rather than with a fabricated "before".
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Code2, FilePlus2, X } from "lucide-react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { ChevronRight, Code2, Download, FilePlus2, X } from "lucide-react";
 
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { searchKeymap } from "@codemirror/search";
@@ -22,6 +22,9 @@ import { tags as t } from "@lezer/highlight";
 import type { VcsFileDiff } from "@/lib/codeApi";
 
 import { originalFromPatch } from "./diffOriginal";
+import FileIcon from "./FileIcon";
+import { suggestions } from "./suggest";
+import { type ViewProps, loadedView, viewOf } from "./views";
 
 export interface OpenTab {
   path: string;
@@ -31,6 +34,14 @@ export interface OpenTab {
   dirty: boolean;
   /** A newer version on disk that clashes with unsaved edits here. */
   conflict?: string;
+  /** Can be looked at, not edited: it isn't text, or there is too much of it. */
+  viewOnly?: boolean;
+  /** Its bytes, if it isn't text. */
+  blob?: Blob;
+  /** Show the text of a file that is normally shown as a page, table or picture. */
+  asCode?: boolean;
+  /** Which version of a `viewOnly` file this is. */
+  stamp?: string;
 }
 
 interface Props {
@@ -49,13 +60,32 @@ interface Props {
   /** Settle a clash between unsaved edits and a newer file on disk. */
   onResolveConflict: (path: string, keepMine: boolean) => void;
   onNewFile: () => void;
+  onAsCode: (path: string, asCode: boolean) => void;
+  readRaw: ViewProps["readRaw"];
+  onDownload: (path: string) => void;
+  /** Asks for a suggestion while typing. Null when they are turned off. */
+  suggest: ((path: string, before: string, after: string, signal: AbortSignal) => Promise<string>) | null;
   /** Rendered at the right of the tab strip. */
   actions?: React.ReactNode;
 }
 
-/** Language mode by extension. Loaded lazily — each pack is its own chunk. */
+/** Language modes already loaded, by file extension. */
+const languages = new Map<string, Extension>();
+const extensionOf = (path: string) => path.split(".").pop()?.toLowerCase() ?? "";
+
+/** Load a file's language before showing it, so it never appears uncoloured. */
+export async function loadLanguage(path: string): Promise<Extension> {
+  const ext = extensionOf(path);
+  const known = languages.get(ext);
+  if (known) return known;
+  const loaded = (await languageFor(path)) ?? [];
+  languages.set(ext, loaded);
+  return loaded;
+}
+
+/** Each pack is its own chunk, fetched the first time it is needed. */
 async function languageFor(path: string): Promise<Extension | null> {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  const ext = extensionOf(path);
   try {
     if (["ts", "tsx", "js", "jsx", "mjs", "cjs"].includes(ext)) {
       const { javascript } = await import("@codemirror/lang-javascript");
@@ -131,16 +161,30 @@ const theme = EditorView.theme({
   ".cm-deletedChunk .cm-changedText": {
     backgroundColor: "color-mix(in srgb, var(--c-del-ink) 22%, transparent)",
   },
+  ".cm-ghost": { color: "var(--c-faint)", opacity: "0.75", whiteSpace: "pre-wrap", pointerEvents: "none" },
+  ".cm-ghost kbd": {
+    marginLeft: "10px",
+    padding: "1px 5px",
+    borderRadius: "4px",
+    background: "var(--c-elev-2)",
+    color: "var(--c-dim)",
+    fontFamily: "var(--c-sans)",
+    fontSize: "10.5px",
+    verticalAlign: "1px",
+  },
   ".cm-merge-revert": { display: "none" },
 });
 
 export default function CodeEditorPane({
   tabs, activePath, diffs, showDiff, agentEditing,
-  readOnly = false, onSelect, onClose, onChange, onToggleDiff, onCursor, onResolveConflict, onNewFile, actions,
+  readOnly = false, onSelect, onClose, onChange, onToggleDiff, onCursor, onResolveConflict, onNewFile, onAsCode, readRaw, onDownload, suggest, actions,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const tabRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    tabRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activePath, tabs.length]);
   const viewRef = useRef<EditorView | null>(null);
-  const [langExt, setLangExt] = useState<Extension | null>(null);
 
   const active = tabs.find((tb) => tb.path === activePath) ?? null;
   const diff = activePath ? diffs.get(activePath) : undefined;
@@ -148,6 +192,9 @@ export default function CodeEditorPane({
   // yet when the path changes. The rebuild effect keys off this flip — without
   // it the view is never created once the content lands.
   const hasDoc = active !== null;
+  const kind = active ? viewOf(active.path) : null;
+  const preview = active !== null && (active.viewOnly || (kind !== null && !active.asCode));
+  const View = preview && kind ? loadedView(kind) : undefined;
 
   const onDisk = active?.saved;
   const original = useMemo(() => {
@@ -157,32 +204,36 @@ export default function CodeEditorPane({
     return originalFromPatch(onDisk, diff.patch);
   }, [showDiff, onDisk, diff]);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (!activePath) { setLangExt(null); return; }
-    void languageFor(activePath).then((ext) => { if (!cancelled) setLangExt(ext); });
-    return () => { cancelled = true; };
-  }, [activePath]);
-
   // Notify the status bar without making the callback a rebuild dependency.
   const cursorRef = useRef(onCursor);
   cursorRef.current = onCursor;
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
+  const suggestRef = useRef(suggest);
+  suggestRef.current = suggest;
 
   const pathRef = useRef(activePath);
   pathRef.current = activePath;
 
-  // The view is rebuilt when the file, language, or diff mode changes —
-  // extensions like unifiedMergeView cannot be reconfigured in place.
-  useEffect(() => {
-    if (!hostRef.current || !active) {
+  // The view is rebuilt when the file or diff mode changes — extensions like
+  // unifiedMergeView cannot be reconfigured in place. Before paint, so the swap
+  // from one file to the next is never visible.
+  useLayoutEffect(() => {
+    if (!hostRef.current || !active || active.viewOnly) {
       viewRef.current?.destroy();
       viewRef.current = null;
       return;
     }
 
+    const path = activePath ?? "";
+    const language = new Compartment();
+    const loaded = languages.get(extensionOf(path));
     const extensions: Extension[] = [
+      language.of(loaded ?? []),
+      suggestions(() => {
+        const ask = suggestRef.current;
+        return ask && ((before, after, signal) => ask(path, before, after, signal));
+      }),
       lineNumbers(),
       foldGutter(),
       history(),
@@ -204,7 +255,6 @@ export default function CodeEditorPane({
         }
       }),
     ];
-    if (langExt) extensions.push(langExt);
     if (readOnly) extensions.push(EditorState.readOnly.of(true));
     if (original != null) {
       extensions.push(
@@ -223,16 +273,22 @@ export default function CodeEditorPane({
       parent: hostRef.current,
     });
     viewRef.current = view;
+    // Usually loaded by now; a renamed file may bring a new one.
+    if (!loaded) {
+      void loadLanguage(path).then((ext) => {
+        if (viewRef.current === view) view.dispatch({ effects: language.reconfigure(ext) });
+      });
+    }
     return () => { view.destroy(); viewRef.current = null; };
     // `active.content` is intentionally excluded: it changes on every keystroke
     // and rebuilding the view would destroy the cursor. External content
     // changes are pushed in by the effect below. `hasDoc` is what fires the
     // build once a freshly-opened file's content arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePath, langExt, original, hasDoc, readOnly]);
+  }, [activePath, original, hasDoc, readOnly, active?.viewOnly]);
 
   // Push external content changes (agent edits, a reload) into a live view.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || !active) return;
     const current = view.state.doc.toString();
@@ -264,10 +320,12 @@ export default function CodeEditorPane({
             return (
               <div
                 key={tab.path}
+                ref={isActive ? tabRef : undefined}
                 onClick={() => onSelect(tab.path)}
                 data-on={isActive}
-                className="c-tab c-fade group flex h-8 max-w-[240px] flex-none cursor-pointer items-center gap-2 pl-3 pr-1.5"
+                className="c-tab group flex h-8 max-w-[240px] flex-none cursor-pointer items-center gap-2 pl-3 pr-1.5"
               >
+                <FileIcon path={tab.path} />
                 {(tab.dirty || tabDiff) && (
                   <span
                     className="h-1.5 w-1.5 flex-none rounded-full"
@@ -293,16 +351,34 @@ export default function CodeEditorPane({
         </div>
 
         <div className="flex flex-none items-center gap-1">
+          {active && kind && !active.viewOnly && (
+            <div role="group" aria-label="Show as" className="mr-1 flex rounded-lg p-0.5" style={{ background: "var(--c-hover)" }}>
+              {[{ label: "Preview", code: false }, { label: "Code", code: true }].map((o) => (
+                <button
+                  key={o.label}
+                  onClick={() => onAsCode(active.path, o.code)}
+                  aria-pressed={preview !== o.code}
+                  className="rounded-md px-2.5 py-1 text-[12.5px]"
+                  style={preview !== o.code ? { background: "var(--c-elev-2)", color: "var(--c-ink)" } : { color: "var(--c-dim)" }}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          )}
           <button
-            onClick={onToggleDiff}
-            disabled={!hasDiff}
+            onClick={() => {
+              if (preview && active) { onAsCode(active.path, true); if (showDiff) return; }
+              onToggleDiff();
+            }}
+            disabled={!hasDiff || active?.viewOnly}
             className="c-hover rounded-lg px-2.5 py-1.5 text-[12.5px] disabled:opacity-40"
             style={{
-              color: showDiff && hasDiff ? "var(--c-acc)" : "var(--c-dim)",
-              background: showDiff && hasDiff ? "var(--c-acc-dim)" : undefined,
+              color: showDiff && hasDiff && !preview ? "var(--c-acc)" : "var(--c-dim)",
+              background: showDiff && hasDiff && !preview ? "var(--c-acc-dim)" : undefined,
             }}
             title={hasDiff ? "Highlight what changed in this file" : "This file has no changes"}
-            aria-pressed={showDiff && hasDiff}
+            aria-pressed={showDiff && hasDiff && !preview}
           >
             Changes
           </button>
@@ -355,7 +431,22 @@ export default function CodeEditorPane({
       {/* surface */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {active ? (
-          <div ref={hostRef} className="h-full" />
+          <>
+            {View && <View path={active.path} content={active.content} blob={active.blob} readRaw={readRaw} />}
+            {preview && !View && (
+              <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
+                <FileIcon path={active.path} className="!h-10 !w-10" />
+                <p className="max-w-[300px] text-[13.5px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
+                  {`${active.path.split("/").pop()} can't be shown here.`}
+                </p>
+                <button onClick={() => onDownload(active.path)} className="c-btn">
+                  <Download className="h-3.5 w-3.5" /> Download
+                </button>
+              </div>
+            )}
+            {/* Hidden under a preview rather than removed, to keep its undo history. */}
+            <div ref={hostRef} className={preview ? "hidden" : "h-full"} />
+          </>
         ) : (
           <div className="c-fade flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
             <Code2 aria-hidden className="h-9 w-9" strokeWidth={1.25} style={{ color: "var(--c-faint)" }} />

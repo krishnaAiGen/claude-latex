@@ -62,6 +62,7 @@ class ExecRequest(BaseModel):
     command: str = Field(min_length=1, max_length=8000)
     cwd: str = ""
     timeout: int = 120
+    figures: bool = False  # keep what plt.show() would have shown
 
 
 # ── lifecycle ───────────────────────────────────────────────────────────────

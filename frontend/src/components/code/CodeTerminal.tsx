@@ -123,6 +123,10 @@ export default function CodeTerminal({ projectId, active }: Props) {
           lineHeight: 1.35,
           letterSpacing: 0,
           cursorBlink: true,
+          // Thin, like the editor's. Drawn and faded by code-mode.css.
+          cursorStyle: "bar",
+          cursorWidth: 2,
+          cursorInactiveStyle: "bar",
           convertEol: true,
           scrollback: 5000,
           theme: termTheme(hostRef.current),
@@ -189,6 +193,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
         const themeObserver = new MutationObserver(() => {
           term.options.theme = termTheme(host);
         });
+        term.options.theme = termTheme(host); // it may have changed while this was starting
         themeObserver.observe(document.documentElement, {
           attributes: true,
           attributeFilter: [CODE_THEME_ATTR],

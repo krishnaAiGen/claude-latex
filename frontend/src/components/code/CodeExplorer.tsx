@@ -8,17 +8,17 @@
  * Folder open/closed state is local and keyed by path, which means a refresh
  * (the agent writing a file, say) does not collapse what the user expanded.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ChevronRight, CopyMinus, FilePlus2, FolderPlus,
   Folder, FolderOpen, Laptop, MoreHorizontal, RefreshCw, Search,
-  FileCode2, FileJson2, FileText, FileTerminal, FileCog, FileType2, File as FileIcon,
-  type LucideIcon,
 } from "lucide-react";
 
 import type { CodeFile, SandboxState, SandboxStats, VcsFileStatus } from "@/lib/codeApi";
 
 import { isInside, parentDir } from "@/lib/codePaths";
+
+import FileIcon from "./FileIcon";
 
 import type { RailView } from "./CodeRail";
 
@@ -33,6 +33,8 @@ interface Props {
   changes: VcsFileStatus[];
   openPath: string | null;
   onOpen: (path: string) => void;
+  /** The pointer is resting on a file, so it will probably be opened next. */
+  onPeek: (path: string) => void;
   onNewFile: (dir?: string) => void;
   onNewFolder: (dir?: string) => void;
   onRename: (path: string) => void;
@@ -82,38 +84,6 @@ function sortedChildren(node: TreeNode): TreeNode[] {
   });
 }
 
-/** Per-language file icons, VS Code-style: a shaped glyph in the language's colour. */
-const FILE_ICONS: Record<string, { icon: LucideIcon; tint: string }> = {
-  ts: { icon: FileCode2, tint: "var(--c-acc)" },
-  tsx: { icon: FileCode2, tint: "var(--c-acc)" },
-  js: { icon: FileCode2, tint: "var(--c-amber)" },
-  jsx: { icon: FileCode2, tint: "var(--c-amber)" },
-  mjs: { icon: FileCode2, tint: "var(--c-amber)" },
-  cjs: { icon: FileCode2, tint: "var(--c-amber)" },
-  py: { icon: FileCode2, tint: "var(--c-green)" },
-  go: { icon: FileCode2, tint: "var(--c-blue)" },
-  rs: { icon: FileCode2, tint: "var(--c-orange)" },
-  css: { icon: FileType2, tint: "var(--c-violet)" },
-  html: { icon: FileCode2, tint: "var(--c-orange)" },
-  tex: { icon: FileType2, tint: "var(--c-violet)" },
-  json: { icon: FileJson2, tint: "var(--c-amber)" },
-  yml: { icon: FileCog, tint: "var(--c-blue)" },
-  yaml: { icon: FileCog, tint: "var(--c-blue)" },
-  toml: { icon: FileCog, tint: "var(--c-blue)" },
-  env: { icon: FileCog, tint: "var(--c-amber)" },
-  gitignore: { icon: FileCog, tint: "var(--c-dim)" },
-  md: { icon: FileText, tint: "var(--c-blue)" },
-  txt: { icon: FileText, tint: "var(--c-dim)" },
-  sh: { icon: FileTerminal, tint: "var(--c-green)" },
-  bash: { icon: FileTerminal, tint: "var(--c-green)" },
-};
-
-function iconFor(name: string): { icon: LucideIcon; tint: string } {
-  // ".env" / ".gitignore" style dotfiles key off their suffix too.
-  const ext = name.toLowerCase().split(".").pop() ?? "";
-  return FILE_ICONS[ext] ?? { icon: FileIcon, tint: "var(--c-dim)" };
-}
-
 const STATUS_BADGE_COLOR: Record<string, string> = {
   added: "var(--c-add-ink)",
   modified: "var(--c-acc)",
@@ -128,7 +98,7 @@ function formatBytes(n: number): string {
 }
 
 export default function CodeExplorer({
-  view, files, dirs, loaded, error, changes, openPath, onOpen,
+  view, files, dirs, loaded, error, changes, openPath, onOpen, onPeek,
   onNewFile, onNewFolder, onRename, onDelete, onRefresh, stats, sandboxStatus,
   computer, onUseComputer,
 }: Props) {
@@ -137,6 +107,7 @@ export default function CodeExplorer({
   const [pickedDir, setPickedDir] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
+  const peekTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const changeByPath = useMemo(
     () => new Map(changes.map((c) => [c.file, c])),
@@ -250,11 +221,15 @@ export default function CodeExplorer({
     const change = changeByPath.get(node.path);
     const gone = change?.status === "deleted" && !files.some((f) => f.path === node.path);
     const active = openPath === node.path;
-    const { icon: Icon, tint } = iconFor(node.name);
     return (
       <button
         key={node.path}
         onClick={() => { if (!gone) onOpen(node.path); }}
+        onPointerEnter={() => {
+          clearTimeout(peekTimer.current);
+          if (!gone) peekTimer.current = setTimeout(() => onPeek(node.path), 70);
+        }}
+        onPointerLeave={() => clearTimeout(peekTimer.current)}
         onContextMenu={(e) => { if (gone) e.preventDefault(); else openMenu(e, node); }}
         title={gone ? `${node.path} (deleted)` : node.path}
         data-on={active}
@@ -264,7 +239,7 @@ export default function CodeExplorer({
         {guides}
         {/* files sit one chevron-width deeper than their folder's name */}
         <span className="w-3.5 flex-none" />
-        <Icon className="mx-1 h-3.5 w-3.5 flex-none" style={{ color: tint }} />
+        <FileIcon path={node.path} className="mx-[3px]" />
         <span className={`truncate text-[13px] ${gone ? "line-through opacity-70" : ""}`}>{node.name}</span>
         {change && (
           <span

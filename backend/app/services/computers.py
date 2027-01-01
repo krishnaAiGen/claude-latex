@@ -488,6 +488,16 @@ class Workspaces(OrchestratorClient):
         await self._cloud_sandbox(user_id, project_id)
         return await code_sync.capture(super(), sandbox_id_for(user_id, project_id), user_id, project_id)
 
+    async def archive(self, user_id: str, project_id: str) -> bytes | None:
+        """The project's files as they are now, or as last copied if its computer is off."""
+        sandbox_id = sandbox_id_for(user_id, project_id)
+        if not await computers.is_linked(sandbox_id):
+            return await code_sync.fetch(super(), sandbox_id)
+        link = computers.link(sandbox_id) if computers.is_online(sandbox_id) else None
+        if link and link.syncs:
+            return (await link.request("connector", "export", timeout=120)).content
+        return await code_sync.load(user_id, project_id, code_sync.MIRROR)
+
     async def ensure_sandbox(self, user_id: str, project_id: str, *, model: str | None = None) -> dict:
         sandbox_id = sandbox_id_for(user_id, project_id)
         if await computers.is_linked(sandbox_id):
@@ -508,14 +518,15 @@ class Workspaces(OrchestratorClient):
             return (await self.call(sandbox_id, "connector", "stats")).json()
         return await super().sandbox_stats(sandbox_id)
 
-    async def exec(self, sandbox_id: str, command: str, *, cwd: str = "", timeout: int = 120) -> dict:
+    async def exec(self, sandbox_id: str, command: str, *, cwd: str = "", timeout: int = 120,
+                   figures: bool = False) -> dict:
         if await computers.is_linked(sandbox_id):
             resp = await computers.link(sandbox_id).request(
                 "supervisor", "exec", method="POST", timeout=timeout + 30,
-                json_body={"command": command, "cwd": cwd, "timeout": timeout},
+                json_body={"command": command, "cwd": cwd, "timeout": timeout, "figures": figures},
             )
             return resp.json()
-        return await super().exec(sandbox_id, command, cwd=cwd, timeout=timeout)
+        return await super().exec(sandbox_id, command, cwd=cwd, timeout=timeout, figures=figures)
 
     async def call(self, sandbox_id: str, target: str, path: str, *, method: str = "GET",
                    json_body: dict | None = None, params: dict | None = None,

@@ -164,7 +164,7 @@
 .code-root textarea, .code-root input { outline: none !important; box-shadow: none !important; }
 .code-root ::placeholder { color: var(--c-faint); opacity: 1; }
 .code-root .c-field { background: var(--c-panel); border-color: var(--c-line-2); color: var(--c-ink); }
-.code-root .c-field:focus, .code-root .c-field:focus-within { border-color: var(--c-acc); }
+.code-root .c-field:focus, .code-root .c-field:focus-within { border-color: var(--c-acc) !important; }
 
 .code-root .c-composer {
   background: var(--c-bg);
@@ -259,3 +259,75 @@
 
 /* ── xterm fits the panel rather than the other way round ────────────────── */
 .code-root .xterm .xterm-viewport { background-color: transparent !important; }
+
+/* The terminal's caret: xterm's own fills the whole row and blinks hard on and
+   off. It is redrawn on every keystroke, so this one stays solid while typing. */
+.code-root .xterm .xterm-cursor.xterm-cursor-bar { position: relative; box-shadow: none !important; animation: none !important; }
+.code-root .xterm .xterm-cursor.xterm-cursor-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 15%;
+  bottom: 15%;
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--c-ink);
+  opacity: .4;
+}
+.code-root .xterm .xterm-focus .xterm-cursor.xterm-cursor-bar::before {
+  opacity: 1;
+  animation: c-caret 1.1s ease-in-out .45s infinite;
+}
+@keyframes c-caret { 0%, 100% { opacity: 1 } 50% { opacity: .1 } }
+@media (prefers-reduced-motion: reduce) {
+  .code-root .xterm .xterm-cursor.xterm-cursor-bar::before { animation: none !important; }
+}
+
+/* ── files shown as what they are ─────────────────────────────────────────── */
+.code-root .c-view-foot { flex: none; padding: 5px 16px; font-size: 12px; color: var(--c-faint); font-variant-numeric: tabular-nums; }
+.code-root .c-checker {
+  background: repeating-conic-gradient(rgb(128 128 128 / .18) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+}
+.code-root .c-table { font-size: 12.5px; font-family: var(--c-mono); }
+.code-root .c-table span {
+  padding: 0 12px; line-height: 30px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.code-root .c-table [data-number="true"] { text-align: right; }
+.code-root .c-table-head { position: sticky; top: 0; z-index: 1; background: var(--c-elev); font-weight: 600; }
+.code-root .c-table-row { border-bottom: 1px solid var(--c-line); }
+.code-root .c-table-row:hover { background: var(--c-hover); }
+.code-root .c-table .c-table-number { color: var(--c-faint); text-align: right; }
+
+.code-root .c-code, .code-root .c-doc pre {
+  font: 12.5px/1.65 var(--c-mono); background: var(--c-elev); border-radius: 10px; padding: 10px 14px; overflow-x: auto;
+}
+.code-root .c-output { font: 12.5px/1.6 var(--c-mono); color: var(--c-dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; padding: 6px 2px; }
+
+.code-root .c-doc { font-size: 14.5px; line-height: 1.7; overflow-wrap: anywhere; }
+.code-root .c-doc > :first-child { margin-top: 0; }
+.code-root .c-doc :is(h1, h2, h3, h4) { font-weight: 650; line-height: 1.3; letter-spacing: -.01em; margin: 1.5em 0 .5em; text-wrap: balance; }
+.code-root .c-doc h1 { font-size: 1.75em; }
+.code-root .c-doc h2 { font-size: 1.35em; }
+.code-root .c-doc h3 { font-size: 1.12em; }
+.code-root .c-doc :is(p, ul, ol, pre, blockquote, table) { margin: 0 0 .9em; }
+.code-root .c-doc ul { list-style: disc; padding-left: 1.4em; }
+.code-root .c-doc ol { list-style: decimal; padding-left: 1.6em; }
+.code-root .c-doc li { margin: .2em 0; }
+.code-root .c-doc li:has(> input) { list-style: none; margin-left: -1.3em; }
+.code-root .c-doc a { color: var(--c-acc); text-decoration: underline; text-underline-offset: 2px; }
+.code-root .c-doc :not(pre) > code { font: .88em var(--c-mono); background: var(--c-elev-2); border-radius: 5px; padding: .12em .38em; }
+.code-root .c-doc blockquote { color: var(--c-dim); background: var(--c-elev); border-radius: 10px; padding: .6em 1em; }
+.code-root .c-doc blockquote > :last-child { margin-bottom: 0; }
+.code-root .c-doc img { max-width: 100%; border-radius: 6px; display: inline-block; }
+.code-root .c-doc hr { border: 0; border-top: 1px solid var(--c-line); margin: 1.6em 0; }
+.code-root .c-doc table { display: block; overflow-x: auto; border-collapse: collapse; font-size: .93em; }
+.code-root .c-doc :is(th, td) { border-bottom: 1px solid var(--c-line); padding: .4em .9em; text-align: left; }
+.code-root .c-doc th { font-weight: 600; }
+
+.code-root :is(.c-doc, .c-code) .tok-keyword { color: var(--c-violet); }
+.code-root :is(.c-doc, .c-code) :is(.tok-string, .tok-string2) { color: var(--c-orange); }
+.code-root :is(.c-doc, .c-code) .tok-comment { color: var(--c-green); font-style: italic; }
+.code-root :is(.c-doc, .c-code) :is(.tok-number, .tok-bool) { color: var(--c-amber); }
+.code-root :is(.c-doc, .c-code) :is(.tok-variableName, .tok-propertyName) { color: var(--c-blue); }
+.code-root :is(.c-doc, .c-code) :is(.tok-typeName, .tok-className) { color: var(--c-acc); }
+.code-root :is(.c-doc, .c-code) :is(.tok-operator, .tok-punctuation) { color: var(--c-dim); }

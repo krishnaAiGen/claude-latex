@@ -101,6 +101,16 @@ async function handle<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** For the other files that talk to code mode's endpoints. */
+export async function codeRequest<T>(
+  url: string, { json, ...init }: RequestInit & { json?: unknown } = {},
+): Promise<T> {
+  return handle<T>(await fetch(url, {
+    ...init, headers: headers(json !== undefined),
+    ...(json !== undefined && { body: JSON.stringify(json) }),
+  }));
+}
+
 const base = (projectId: string) => `${API_BASE}/api/code/projects/${projectId}`;
 
 export interface CodeProject {
@@ -160,6 +170,40 @@ export async function readFile(projectId: string, path: string): Promise<string>
   });
   const body = await handle<{ content: string }>(res);
   return body.content;
+}
+
+/** A file's bytes, for what isn't text. */
+export async function readRawFile(projectId: string, path: string): Promise<Blob> {
+  const res = await fetch(`${base(projectId)}/file/raw?path=${encodeURIComponent(path)}`, { headers: headers() });
+  if (!res.ok) await handle(res);
+  return res.blob();
+}
+
+/** What to type next, or "" when there is no good suggestion. */
+export async function suggestCode(
+  projectId: string, path: string, before: string, after: string, signal: AbortSignal,
+): Promise<string> {
+  const res = await fetch(`${base(projectId)}/complete`, {
+    method: "POST", headers: headers(true), signal, body: JSON.stringify({ path, before, after }),
+  });
+  return (await handle<{ text: string }>(res)).text;
+}
+
+export function saveBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** Save the whole project as a zip. Resolves to how many files were left out. */
+export async function downloadProject(projectId: string, name: string): Promise<number> {
+  const res = await fetch(`${base(projectId)}/download`, { headers: headers() });
+  if (!res.ok) await handle(res);
+  saveBlob(await res.blob(), `${name.replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[-.]+|[-.]+$/g, "") || "project"}.zip`);
+  return Number(res.headers.get("X-Left-Out")) || 0;
 }
 
 /** Save a file. With `create`, fails if the path is already taken. */
@@ -261,7 +305,8 @@ export async function execCommand(
   projectId: string, command: string, timeout = 120,
 ): Promise<ExecResult> {
   const res = await fetch(`${base(projectId)}/exec`, {
-    method: "POST", headers: headers(true), body: JSON.stringify({ command, timeout }),
+    method: "POST", headers: headers(true), // `figures`: keep what matplotlib would have shown in a window.
+    body: JSON.stringify({ command, timeout, figures: true }),
   });
   return handle<ExecResult>(res);
 }
