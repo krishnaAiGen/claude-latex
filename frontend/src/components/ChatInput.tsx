@@ -671,7 +671,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
             bottom: "calc(100% - 2px)",
             background: "var(--bg)",
             border: "1px solid var(--rule)",
-            borderRadius: 8,
+            borderRadius: 10,
             boxShadow: "0 8px 24px rgba(0,0,0,.12)",
             padding: 4,
             zIndex: 10,
@@ -700,7 +700,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
               style={{
                 width: "100%",
                 padding: "8px 10px",
-                borderRadius: 6,
+                borderRadius: 8,
                 border: "none",
                 background: "color-mix(in oklab, var(--accent) 10%, transparent)",
                 cursor: "pointer",
@@ -745,7 +745,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
                 style={{
                   width: "100%",
                   padding: "8px 10px",
-                  borderRadius: 6,
+                  borderRadius: 8,
                   border: "none",
                   background: i === researchIdx ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
                   cursor: "pointer",
@@ -787,7 +787,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
                 style={{
                   width: "100%",
                   padding: "8px 10px",
-                  borderRadius: 6,
+                  borderRadius: 8,
                   border: "none",
                   background: i === researchIdx ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
                   cursor: "pointer",
@@ -817,7 +817,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
           className="fadein"
           style={{
             position: "absolute", left: 12, right: 12, bottom: "calc(100% - 2px)",
-            background: "var(--bg)", border: "1px solid var(--rule)", borderRadius: 8,
+            background: "var(--bg)", border: "1px solid var(--rule)", borderRadius: 10,
             boxShadow: "0 8px 24px rgba(0,0,0,.12)", padding: 4, zIndex: 10,
             maxHeight: 280, overflowY: "auto",
           }}
@@ -834,7 +834,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
                 onClick={() => pickSkill(s)}
                 onMouseEnter={() => setSkillsIdx(i)}
                 style={{
-                  width: "100%", padding: "8px 10px", borderRadius: 6, border: "none",
+                  width: "100%", padding: "8px 10px", borderRadius: 8, border: "none",
                   background: i === skillsIdx ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
                   cursor: "pointer", display: "flex", alignItems: "center", gap: 10, textAlign: "left",
                 }}
@@ -873,7 +873,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
             bottom: "calc(100% - 2px)",
             background: "var(--bg)",
             border: "1px solid var(--rule)",
-            borderRadius: 8,
+            borderRadius: 10,
             boxShadow: "0 8px 24px rgba(0,0,0,.12)",
             padding: 4,
             zIndex: 10,
@@ -898,7 +898,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
               style={{
                 width: "100%",
                 padding: "8px 10px",
-                borderRadius: 6,
+                borderRadius: 8,
                 border: "none",
                 background: i === selectedToolIdx ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent",
                 cursor: "pointer",
@@ -1146,7 +1146,7 @@ export default function ChatInput({ onSend, onStop, disabled = false, disabledRe
 
           {configOpen && (
             <div
-              className="card animate-fadeIn"
+              className="card menu-pop from-bottom-right"
               style={{ position: "absolute", right: 0, bottom: "calc(100% + 6px)", width: 250, padding: 0, zIndex: 50, overflow: "hidden", fontFamily: "var(--font-ui)" }}
             >
               <ConfigSection label="Edit mode">

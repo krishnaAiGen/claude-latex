@@ -100,7 +100,7 @@ export default function PresenceStack({ onInvite }: Props) {
                     background: "var(--ink)",
                     color: "var(--bg)",
                     padding: "6px 10px",
-                    borderRadius: 8,
+                    borderRadius: 10,
                     fontSize: 11,
                     fontFamily: "var(--font-ui)",
                     boxShadow: "var(--shadow-2)",

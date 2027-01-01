@@ -23,7 +23,7 @@ export default function SeverityFilter({ filter, setFilter, findings }: Props) {
     <div style={{
       display: "flex", gap: 3,
       background: "var(--bg)", border: "1px solid var(--rule)",
-      borderRadius: 7, padding: 3,
+      borderRadius: 9, padding: 3,
     }}>
       {OPTS.map(({ id, label, color }) => {
         const on = filter === id;
@@ -34,13 +34,13 @@ export default function SeverityFilter({ filter, setFilter, findings }: Props) {
             onClick={() => setFilter(id)}
             style={{
               display: "flex", alignItems: "center", gap: 5,
-              padding: "3px 9px", borderRadius: 5, cursor: "pointer",
+              padding: "3px 9px", borderRadius: 7, cursor: "pointer",
               border: "none", fontSize: 11, fontWeight: 600,
               fontFamily: "var(--font-mono)",
               background: on ? "var(--bg-2)" : "transparent",
               color: on ? "var(--ink)" : "var(--ink-3)",
               boxShadow: on ? "0 0 0 1px var(--rule)" : "none",
-              transition: "all .12s",
+              transition: "var(--soft)",
             }}
           >
             {color && (

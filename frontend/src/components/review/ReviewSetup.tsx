@@ -69,7 +69,7 @@ export default function ReviewSetup() {
   const [cfg, setCfg] = useState<ReviewConfig>(reviewConfig ?? {
     venue: "",
     topic: paperTitle,
-    mode: "depth",
+    mode: "speed", // the one every plan includes
   });
 
   // Sync topic when paperTitle changes — unless user manually edited the field
@@ -94,6 +94,7 @@ export default function ReviewSetup() {
   const [customVenue, setCustomVenue] = useState("");
   const [showCustom, setShowCustom] = useState(false);
   const [startingReview, setStartingReview] = useState(false);
+  const [startError, setStartError] = useState("");
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Monthly review-cap status — drives the disabled Start button + notice for
@@ -234,8 +235,8 @@ export default function ReviewSetup() {
         </h2>
         <p style={{ color: "var(--ink-3)", fontSize: 14, maxWidth: 560, marginBottom: 28 }}>
           {setupPhase === "project"
-            ? "Select a project to review. We'll run specialist agents against your draft."
-            : "Pick a target venue. We'll fetch 20 recent papers from it, run four specialist agents — Novelty, Soundness, Rigor, Clarity — and a meta-reviewer in parallel against your draft."
+            ? "Select a project to review."
+            : "Pick a target venue. Your draft is checked for novelty, soundness, rigor and clarity, and judged as strictly as that venue would judge it."
           }
         </p>
 
@@ -248,14 +249,14 @@ export default function ReviewSetup() {
             {projectsLoading ? (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 8 }}>
                 {[1, 2, 3].map(i => (
-                  <div key={i} style={{ padding: 16, borderRadius: 8, border: "1px solid var(--rule)", background: "var(--bg-2)" }}>
+                  <div key={i} style={{ padding: 16, borderRadius: 10, border: "1px solid var(--rule)", background: "var(--bg-2)" }}>
                     <div className="skeleton" style={{ height: 14, width: "60%", marginBottom: 8 }} />
                     <div className="skeleton" style={{ height: 10, width: "40%" }} />
                   </div>
                 ))}
               </div>
             ) : projects.length === 0 ? (
-              <div style={{ padding: "40px 20px", textAlign: "center", border: "1px solid var(--rule)", borderRadius: 8 }}>
+              <div style={{ padding: "40px 20px", textAlign: "center", border: "1px solid var(--rule)", borderRadius: 10 }}>
                 <p style={{ color: "var(--ink-3)", fontSize: 13 }}>No projects found. Create a project first.</p>
               </div>
             ) : (
@@ -267,10 +268,10 @@ export default function ReviewSetup() {
                       key={p.id}
                       onClick={() => handleProjectSelect(p.id)}
                       style={{
-                        textAlign: "left", padding: "14px 16px", borderRadius: 8, cursor: "pointer",
+                        textAlign: "left", padding: "14px 16px", borderRadius: 10, cursor: "pointer",
                         background: isCurrent ? "color-mix(in oklab, var(--accent-3) 6%, var(--bg-2))" : "transparent",
                         border: `1px solid ${isCurrent ? "var(--accent-3)" : "var(--rule)"}`,
-                        transition: "all .14s",
+                        transition: "var(--soft)",
                       }}
                       onMouseEnter={e => { e.currentTarget.style.borderColor = "var(--accent-3)"; e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 3%, transparent)"; }}
                       onMouseLeave={e => { e.currentTarget.style.borderColor = isCurrent ? "var(--accent-3)" : "var(--rule)"; e.currentTarget.style.background = isCurrent ? "color-mix(in oklab, var(--accent-3) 6%, var(--bg-2))" : "transparent"; }}
@@ -279,7 +280,7 @@ export default function ReviewSetup() {
                         <FileText size={14} style={{ color: "var(--accent-3)", flexShrink: 0 }} />
                         <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>{p.name}</span>
                         {isCurrent && (
-                          <span style={{ fontSize: 9, fontFamily: "var(--font-mono)", padding: "2px 6px", borderRadius: 4, background: "color-mix(in oklab, var(--accent-3) 14%, transparent)", color: "var(--accent-3)" }}>
+                          <span style={{ fontSize: 9, fontFamily: "var(--font-mono)", padding: "2px 6px", borderRadius: 6, background: "color-mix(in oklab, var(--accent-3) 14%, transparent)", color: "var(--accent-3)" }}>
                             current
                           </span>
                         )}
@@ -324,10 +325,10 @@ export default function ReviewSetup() {
                   key={area}
                   onClick={() => handleAreaSelect(area)}
                   style={{
-                    textAlign: "left", padding: "10px 12px", borderRadius: 8, cursor: "pointer",
+                    textAlign: "left", padding: "10px 12px", borderRadius: 10, cursor: "pointer",
                     background: "transparent",
                     border: "1px solid var(--rule)",
-                    transition: "all .14s",
+                    transition: "var(--soft)",
                   }}
                   onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 3%, transparent)"; e.currentTarget.style.borderColor = "var(--ink-4)"; }}
                   onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = "var(--rule)"; }}
@@ -346,10 +347,10 @@ export default function ReviewSetup() {
                   key={t}
                   onClick={() => handleTypeSelect(t)}
                   style={{
-                    textAlign: "left", padding: "12px 14px", borderRadius: 8, cursor: "pointer",
+                    textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer",
                     background: "transparent",
                     border: "1px solid var(--rule)",
-                    transition: "all .14s",
+                    transition: "var(--soft)",
                   }}
                   onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 3%, transparent)"; e.currentTarget.style.borderColor = "var(--ink-4)"; }}
                   onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = "var(--rule)"; }}
@@ -361,10 +362,10 @@ export default function ReviewSetup() {
               <button
                 onClick={() => { setShowCustom(true); setVenueStep("search"); setSelectedType(""); }}
                 style={{
-                  textAlign: "left", padding: "12px 14px", borderRadius: 8, cursor: "pointer",
+                  textAlign: "left", padding: "12px 14px", borderRadius: 10, cursor: "pointer",
                   background: "transparent",
                   border: "1px dashed var(--rule)",
-                  transition: "all .14s",
+                  transition: "var(--soft)",
                 }}
                 onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 3%, transparent)"; }}
                 onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
@@ -393,7 +394,7 @@ export default function ReviewSetup() {
               </div>
 
               {/* Results list */}
-              <div style={{ maxHeight: 320, overflowY: "auto", border: "1px solid var(--rule)", borderRadius: 8 }}>
+              <div style={{ maxHeight: 320, overflowY: "auto", border: "1px solid var(--rule)", borderRadius: 10 }}>
                 {searchLoading && (
                   <div style={{ padding: 16, textAlign: "center", color: "var(--ink-4)", fontSize: 12 }}>Searching…</div>
                 )}
@@ -426,7 +427,7 @@ export default function ReviewSetup() {
                       {v.sjr_quartile && (
                         <span style={{
                           fontSize: 10, fontWeight: 700, fontFamily: "var(--font-mono)",
-                          padding: "2px 5px", borderRadius: 4,
+                          padding: "2px 5px", borderRadius: 6,
                           background: `color-mix(in oklab, ${QUARTILE_COLORS[v.sjr_quartile] || "var(--ink-4)"} 15%, transparent)`,
                           color: QUARTILE_COLORS[v.sjr_quartile] || "var(--ink-4)",
                         }}>
@@ -496,7 +497,7 @@ export default function ReviewSetup() {
                 flex: 1, padding: "10px 14px", background: "var(--bg-2)",
                 border: "1px solid var(--accent-3)",
                 boxShadow: "0 0 0 3px color-mix(in oklab, var(--accent-3) 12%, transparent)",
-                borderRadius: 8,
+                borderRadius: 10,
               }}>
                 <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>{cfg.venue}</span>
                 <span style={{ fontSize: 11, color: "var(--ink-3)", marginLeft: 8 }}>{selectedArea}{selectedType ? ` · ${typeLabel(selectedType)}` : ""}</span>
@@ -514,7 +515,7 @@ export default function ReviewSetup() {
         {/* ── Topic ──────────────────────────────────────────────── */}
         {docError && (
           <div style={{
-            padding: "8px 12px", marginBottom: 12, borderRadius: 6,
+            padding: "8px 12px", marginBottom: 12, borderRadius: 8,
             background: "color-mix(in oklab, oklch(65% 0.2 30) 10%, var(--bg-2))",
             border: "1px solid color-mix(in oklab, oklch(65% 0.2 30) 30%, transparent)",
             fontSize: 12, color: "oklch(65% 0.2 30)", lineHeight: 1.4,
@@ -527,7 +528,7 @@ export default function ReviewSetup() {
             Paper topic / claimed contribution
           </label>
           <p style={{ fontSize: 12, color: "var(--ink-4)", margin: "4px 0 8px" }}>
-            Used to pick the 20 most relevant papers from {venueName}. Be specific — one sentence.
+            {isDepthMode ? <>Used to find the most relevant papers from {venueName}.</> : "Tells the reviewers what you claim to contribute."} Be specific, in one sentence.
           </p>
           <textarea
             className="textarea"
@@ -554,13 +555,13 @@ export default function ReviewSetup() {
                   onClick={() => !disabled && setCfg({ ...cfg, mode: m.id as "speed" | "depth" })}
                   disabled={disabled}
                   style={{
-                    textAlign: "left", padding: "12px 14px", borderRadius: 8,
+                    textAlign: "left", padding: "12px 14px", borderRadius: 10,
                     cursor: disabled ? "not-allowed" : "pointer",
                     opacity: disabled ? 0.5 : 1,
                     background: active ? "color-mix(in oklab, var(--accent-3) 8%, var(--bg-2))" : "transparent",
                     border: `1px solid ${active ? "var(--accent-3)" : "var(--rule)"}`,
                     boxShadow: active ? "0 0 0 3px color-mix(in oklab, var(--accent-3) 10%, transparent)" : "none",
-                    transition: "all .14s",
+                    transition: "var(--soft)",
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 3 }}>
@@ -568,7 +569,7 @@ export default function ReviewSetup() {
                       <span>{m.icon}</span>{m.label}
                     </span>
                     {disabled ? (
-                      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--accent-2)", padding: "2px 6px", borderRadius: 4, background: "color-mix(in oklab, var(--accent-2) 12%, transparent)" }}>Coming soon</span>
+                      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--accent-2)", padding: "2px 6px", borderRadius: 6, background: "color-mix(in oklab, var(--accent-2) 12%, transparent)" }}>Coming soon</span>
                     ) : (
                       <span style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)" }}>{m.time}</span>
                     )}
@@ -583,25 +584,52 @@ export default function ReviewSetup() {
         {/* ── Summary card ──────��────────────────────────────────── */}
         <div className="card" style={{ padding: 14, background: "var(--bg-2)", marginBottom: 16, display: "flex", alignItems: "center", gap: 14, borderColor: "var(--rule)" }}>
           <div style={{ flex: 1, fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.55 }}>
-            Will run <b style={{ color: "var(--ink)" }}>4 specialist agents + meta-reviewer</b> against{" "}
-            <b style={{ color: "var(--ink)" }}>20 recent {venueName}</b> papers on{" "}
-            <i style={{ color: "var(--ink-3)" }}>
-              "{cfg.topic ? (cfg.topic.slice(0, 50) + (cfg.topic.length > 50 ? "…" : "")) : "your paper topic"}"
-            </i>. Estimated <b>{modeInfo?.time}</b>.
+            {isDepthMode ? (
+              <>
+                Runs <b style={{ color: "var(--ink)" }}>4 agents and a meta-reviewer</b> against{" "}
+                <b style={{ color: "var(--ink)" }}>recent {venueName} papers</b> on{" "}
+                <i style={{ color: "var(--ink-3)" }}>
+                  &quot;{cfg.topic ? (cfg.topic.slice(0, 50) + (cfg.topic.length > 50 ? "…" : "")) : "your paper topic"}&quot;
+                </i>.
+              </>
+            ) : (
+              <>
+                Runs <b style={{ color: "var(--ink)" }}>4 checks, 3 reviewers and a meta-review</b>, as strict as{" "}
+                <b style={{ color: "var(--ink)" }}>{venueName}</b>. It does not look up other papers; Deep review does.
+              </>
+            )}{" "}
+            Takes <b>{modeInfo?.time}</b>.
           </div>
         </div>
 
         {limitReached && (
           <div style={{
-            padding: "10px 14px", borderRadius: 8, marginBottom: 12,
+            padding: "10px 14px", borderRadius: 10, marginBottom: 12,
             background: "color-mix(in oklab, var(--accent-2) 8%, var(--bg-2))",
             border: "1px solid color-mix(in oklab, var(--accent-2) 30%, var(--rule))",
             fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5,
           }}>
-            Your <b style={{ color: "var(--ink)", textTransform: "capitalize" }}>{reviewUsage?.plan ?? "free"}</b> plan includes{" "}
-            <b style={{ color: "var(--ink)" }}>{reviewCap} {isDepthMode ? "Deep" : "Speed"} review{reviewCap === 1 ? "" : "s"}</b> per month — you've used{" "}
-            {reviewUsed}. The counter resets on the 1st.
+            Your <b style={{ color: "var(--ink)", textTransform: "capitalize" }}>{reviewUsage?.plan ?? "free"}</b> plan{" "}
+            {reviewCap === 0 ? (
+              <>does not include Deep review.</>
+            ) : (
+              <>
+                includes <b style={{ color: "var(--ink)" }}>{reviewCap} {isDepthMode ? "Deep" : "Speed"} review{reviewCap === 1 ? "" : "s"}</b> per month — you&apos;ve used{" "}
+                {reviewUsed}. The counter resets on the 1st.
+              </>
+            )}
             {reviewUsage?.plan === "free" && <> <a href="/billing" style={{ color: "var(--accent-3)", fontWeight: 600 }}>Upgrade</a> for more.</>}
+          </div>
+        )}
+
+        {startError && (
+          <div role="alert" style={{
+            padding: "10px 14px", borderRadius: 10, marginBottom: 12,
+            background: "color-mix(in oklab, var(--err) 8%, var(--bg-2))",
+            border: "1px solid color-mix(in oklab, var(--err) 30%, var(--rule))",
+            fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5,
+          }}>
+            {startError}
           </div>
         )}
 
@@ -619,7 +647,13 @@ export default function ReviewSetup() {
             title={limitReached ? "Monthly review limit reached for this plan" : undefined}
             onClick={async () => {
               setStartingReview(true);
-              await startReviewRun(selectedProjectId || currentProjectId || "", cfg);
+              setStartError("");
+              try {
+                await startReviewRun(selectedProjectId || currentProjectId || "", cfg);
+              } catch (err) {
+                setStartError(err instanceof Error ? err.message : "The review could not be started. Please try again.");
+                setStartingReview(false);
+              }
             }}
             style={{
               background: "var(--accent-3)", borderColor: "var(--accent-3)", padding: "8px 18px", gap: 6,

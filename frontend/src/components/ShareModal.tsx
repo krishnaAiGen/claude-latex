@@ -262,7 +262,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                 onChange={(e) => setRole(e.target.value as typeof role)}
                 style={{
                   padding: "10px 12px",
-                  borderRadius: 10,
+                  borderRadius: 12,
                   border: "1px solid var(--rule)",
                   background: "var(--bg)",
                   color: "var(--ink)",
@@ -286,7 +286,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                 style={{
                   marginTop: 10,
                   padding: "8px 10px",
-                  borderRadius: 8,
+                  borderRadius: 10,
                   background: "color-mix(in oklab, var(--warn) 10%, var(--bg-2))",
                   border: "1px dashed color-mix(in oklab, var(--warn) 40%, var(--rule))",
                   fontSize: 11,
@@ -303,7 +303,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                 style={{
                   marginTop: 10,
                   padding: "8px 10px",
-                  borderRadius: 8,
+                  borderRadius: 10,
                   background: "color-mix(in oklab, var(--accent) 10%, var(--bg-2))",
                   border: "1px dashed color-mix(in oklab, var(--accent) 40%, var(--rule))",
                   fontSize: 11,
@@ -318,7 +318,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                 style={{
                   marginTop: 10,
                   padding: "8px 10px",
-                  borderRadius: 8,
+                  borderRadius: 10,
                   background: "color-mix(in oklab, var(--warn) 10%, var(--bg-2))",
                   border: "1px dashed color-mix(in oklab, var(--warn) 40%, var(--rule))",
                   fontSize: 11,
@@ -333,7 +333,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                 style={{
                   marginTop: 10,
                   padding: "8px 10px",
-                  borderRadius: 8,
+                  borderRadius: 10,
                   background: "var(--bg-2)",
                   border: "1px dashed var(--rule)",
                   fontSize: 11,
@@ -376,7 +376,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                   alignItems: "center",
                   gap: 10,
                   padding: "6px 12px",
-                  borderRadius: 8,
+                  borderRadius: 10,
                 }}
               >
                 <div
@@ -445,7 +445,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                     alignItems: "center",
                     gap: 12,
                     padding: "8px 12px",
-                    borderRadius: 8,
+                    borderRadius: 10,
                     transition: "background .12s var(--ease)",
                   }}
                   onMouseEnter={(e) => (e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 5%, transparent)")}
@@ -498,7 +498,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
                       onChange={(e) => handleRoleChange(m.user_id, e.target.value)}
                       style={{
                         padding: "6px 10px",
-                        borderRadius: 8,
+                        borderRadius: 10,
                         border: "1px solid var(--rule)",
                         background: "transparent",
                         color: "var(--ink-2)",
@@ -557,7 +557,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
               onChange={(e) => setLinkAccess(e.target.value as typeof linkAccess)}
               style={{
                 padding: "6px 10px",
-                borderRadius: 8,
+                borderRadius: 10,
                 border: "1px solid var(--rule)",
                 background: "var(--bg)",
                 color: "var(--ink)",
@@ -577,7 +577,7 @@ export default function ShareModal({ projectId, projectName, onClose }: Props) {
               alignItems: "center",
               background: "var(--bg)",
               border: "1px solid var(--rule)",
-              borderRadius: 10,
+              borderRadius: 12,
               padding: "8px 10px",
             }}
           >

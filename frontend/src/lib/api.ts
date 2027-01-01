@@ -991,7 +991,11 @@ export async function startReview(projectId: string, config: ReviewConfig): Prom
     headers: jsonAuthHeaders(),
     body: JSON.stringify(config),
   });
-  check401(res); await check402(res); if (!res.ok) throw new Error("Failed to start review");
+  check401(res); await check402(res);
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : "The review could not be started. Please try again.");
+  }
   const data = await res.json();
   invalidateProjectReviews(projectId);
   return data;

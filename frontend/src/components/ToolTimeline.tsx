@@ -106,7 +106,7 @@ export default function ToolTimeline({ entries, isRunning }: Props) {
                   fontSize: 9, fontWeight: 700, letterSpacing: ".05em", textTransform: "uppercase",
                   color: e.color, fontFamily: "var(--font-mono)",
                   padding: "1px 5px", background: `color-mix(in oklab, ${e.color} 8%, transparent)`,
-                  borderRadius: 3, flexShrink: 0, marginTop: 1,
+                  borderRadius: 5, flexShrink: 0, marginTop: 1,
                 }}>
                   {e.label}
                 </span>

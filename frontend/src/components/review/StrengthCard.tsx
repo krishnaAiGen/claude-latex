@@ -49,7 +49,7 @@ export default function StrengthCard({ strength: s, benchmarks }: Props) {
     <div
       className="fadein"
       style={{
-        textAlign: "left", padding: "10px 12px", borderRadius: 7, width: "100%",
+        textAlign: "left", padding: "10px 12px", borderRadius: 9, width: "100%",
         background: "color-mix(in oklab, var(--ok) 3%, var(--bg-2))",
         border: "1px solid color-mix(in oklab, var(--ok) 20%, var(--rule))",
         display: "flex", flexDirection: "column", gap: 5,
@@ -59,13 +59,13 @@ export default function StrengthCard({ strength: s, benchmarks }: Props) {
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
         <span style={{
           fontSize: 10, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase",
-          color: sig.color, padding: "1px 6px", borderRadius: 3,
+          color: sig.color, padding: "1px 6px", borderRadius: 5,
           background: `color-mix(in oklab, ${sig.color} 12%, transparent)`,
         }}>
           {sig.label}
         </span>
         {s.agent && (
-          <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--ink-3)", padding: "1px 6px", borderRadius: 3, background: "var(--bg-2)" }}>
+          <span style={{ fontSize: 10.5, fontWeight: 600, color: "var(--ink-3)", padding: "1px 6px", borderRadius: 5, background: "var(--bg-2)" }}>
             {s.agent}
           </span>
         )}

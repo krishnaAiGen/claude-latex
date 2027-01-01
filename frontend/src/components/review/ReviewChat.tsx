@@ -41,7 +41,7 @@ function MentionChip({ id, label, color }: { id: string; label: string; color: s
         display: "inline-flex", alignItems: "baseline", padding: "1px 6px", margin: "0 1px",
         fontFamily: "var(--font-mono)", fontSize: 11.5, fontWeight: 600,
         background: `color-mix(in oklab, ${color} 12%, transparent)`,
-        color, borderRadius: 4, verticalAlign: "baseline",
+        color, borderRadius: 6, verticalAlign: "baseline",
         border: `1px solid color-mix(in oklab, ${color} 25%, transparent)`,
         whiteSpace: "nowrap", cursor: "pointer",
       }}
@@ -76,7 +76,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
         display: "flex", alignItems: "center", justifyContent: "space-between",
         padding: "4px 10px", fontSize: 10, fontFamily: "var(--font-mono)",
         color: "var(--ink-4)", background: "color-mix(in oklab, var(--ink) 8%, var(--bg-2))",
-        borderRadius: "8px 8px 0 0", border: "1px solid var(--rule)", borderBottom: "none",
+        borderRadius: "10px 10px 0 0", border: "1px solid var(--rule)", borderBottom: "none",
         letterSpacing: ".04em", textTransform: "uppercase",
       }}>
         <span>{lang || "code"}</span>
@@ -93,7 +93,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
       </div>
       <pre style={{
         margin: 0, padding: "10px 12px",
-        borderRadius: "0 0 8px 8px",
+        borderRadius: "0 0 10px 10px",
         background: "color-mix(in oklab, var(--ink) 5%, var(--bg-2))",
         border: "1px solid var(--rule)", borderTop: "none",
         overflowX: "auto",
@@ -103,7 +103,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
         </code>
       </pre>
       {showInsertMsg && (
-        <div className="fadein" style={{ padding: "4px 10px", fontSize: 11, color: "var(--accent-2)", fontFamily: "var(--font-mono)", background: "color-mix(in oklab, var(--accent-2) 6%, transparent)", borderRadius: "0 0 8px 8px" }}>
+        <div className="fadein" style={{ padding: "4px 10px", fontSize: 11, color: "var(--accent-2)", fontFamily: "var(--font-mono)", background: "color-mix(in oklab, var(--accent-2) 6%, transparent)", borderRadius: "0 0 10px 10px" }}>
           Coming soon — for now, use the Copy button and paste into your editor.
         </div>
       )}
@@ -160,7 +160,7 @@ function ReviewChatMessage({ m, findings, benchmarks, feedbackContext }: {
     >
       <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
         <div style={{
-          width: 22, height: 22, borderRadius: 6, flexShrink: 0,
+          width: 22, height: 22, borderRadius: 8, flexShrink: 0,
           display: "grid", placeItems: "center", color: "white", fontSize: 11, fontWeight: 700,
           background: m.who === "me"
             ? "var(--ink)"
@@ -176,7 +176,7 @@ function ReviewChatMessage({ m, findings, benchmarks, feedbackContext }: {
             <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
               {m.contextChips.map((c, i) => (
                 <span key={i} style={{
-                  fontSize: 11, padding: "3px 8px", borderRadius: 4,
+                  fontSize: 11, padding: "3px 8px", borderRadius: 6,
                   background: "color-mix(in oklab, var(--accent-3) 10%, transparent)",
                   color: "var(--accent-3)", fontFamily: "var(--font-mono)",
                   border: "1px solid color-mix(in oklab, var(--accent-3) 30%, transparent)",
@@ -247,10 +247,10 @@ function ReviewChatMessage({ m, findings, benchmarks, feedbackContext }: {
 
 const QUICK_ASKS = [
   "Why is @F1 critical?",
-  "Show how @B12 handled client drift",
+  "What should I fix first?",
   "Draft rebuttal for @F4",
-  "Which 3 benchmarks are closest to my approach?",
 ];
+const BENCHMARK_ASK = "Which 3 benchmarks are closest to my approach?";
 
 export default function ReviewChat() {
   const {
@@ -280,7 +280,9 @@ export default function ReviewChat() {
   const messages: ChatMsg[] = useMemo(() => {
     const welcome: ChatMsg = {
       id: 0, who: "ai",
-      body: "I have full context on your review — findings, benchmark papers, and your draft. Ask about a finding, a benchmark paper, or a paper section.\n\nTip: Use **@F1** to reference a finding, **@B3** to reference a benchmark paper, or **@section** to reference a paper section.",
+      body: reviewBenchmarkPapers.length > 0
+        ? "I have full context on your review — findings, benchmark papers, and your draft. Ask about a finding, a benchmark paper, or a paper section.\n\nTip: Use **@F1** to reference a finding, **@B3** to reference a benchmark paper, or **@section** to reference a paper section."
+        : "I have full context on your review and your draft. Ask about a finding, a reviewer's report, or a paper section.\n\nTip: Use **@F1** to reference a finding, or **@section** to reference a paper section.",
       contextChips: [{ label: "Review assistant", sub: `${reviewFindings.length || 0} findings · ${reviewBenchmarkPapers.length || 0} benchmarks` }],
     };
     const mapped: ChatMsg[] = chatMessages.map((m, i) => ({
@@ -380,9 +382,7 @@ export default function ReviewChat() {
     <aside style={{ display: "flex", flexDirection: "row", minWidth: 0, background: "var(--bg)", height: "100%", width: panelWidth }}>
       {/* Resize handle (left edge) */}
       <div
-        style={{ width: 4, cursor: "col-resize", background: "transparent", flexShrink: 0, zIndex: 10 }}
-        onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--accent-3) 30%, transparent)"; }}
-        onMouseLeave={e => { if (!resizingRef.current) e.currentTarget.style.background = "transparent"; }}
+        className="panel-handle"
         onMouseDown={e => {
           e.preventDefault();
           resizingRef.current = true;
@@ -401,13 +401,13 @@ export default function ReviewChat() {
           document.addEventListener("mouseup", onUp);
         }}
       />
-      <div style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0 }}>
+      <div className="panel-card" style={{ display: "flex", flexDirection: "column", flex: 1, minWidth: 0 }}>
       {/* Header */}
       <div style={{ padding: "10px 12px 8px", borderBottom: "1px solid var(--rule)", background: "var(--bg-2)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div>
           <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>Review assistant</div>
           <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginTop: 1 }}>
-            {isAgentProcessing ? "thinking…" : "knows your review + benchmarks"}
+            {isAgentProcessing ? "thinking…" : reviewBenchmarkPapers.length > 0 ? "knows your review + benchmarks" : "knows your review"}
           </div>
         </div>
         <div style={{ display: "flex", gap: 4 }}>
@@ -450,7 +450,7 @@ export default function ReviewChat() {
         {isAgentProcessing && (
           <div className="fadein" style={{ padding: "12px 14px", borderBottom: "1px solid var(--rule)" }}>
             <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-              <div style={{ width: 22, height: 22, borderRadius: 6, background: "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))", flexShrink: 0, display: "grid", placeItems: "center", color: "white" }}>
+              <div style={{ width: 22, height: 22, borderRadius: 8, background: "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))", flexShrink: 0, display: "grid", placeItems: "center", color: "white" }}>
                 <Sparkles size={12} />
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -481,7 +481,7 @@ export default function ReviewChat() {
       {messages.length < 3 && !isAgentProcessing && (
         <div style={{ padding: "8px 12px", borderTop: "1px solid var(--rule)", display: "flex", flexDirection: "column", gap: 4 }}>
           <div style={{ fontSize: 10, color: "var(--ink-4)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>try asking</div>
-          {QUICK_ASKS.map((q, i) => (
+          {[...QUICK_ASKS, ...(reviewBenchmarkPapers.length > 0 ? [BENCHMARK_ASK] : [])].map((q, i) => (
             <button
               key={i}
               onClick={() => setInput(q)}
@@ -507,7 +507,7 @@ export default function ReviewChat() {
         {mention && mentionOptions.length > 0 && (
           <div className="fadein" style={{
             position: "absolute", left: 12, right: 12, bottom: "calc(100% - 2px)",
-            background: "var(--bg)", border: "1px solid var(--rule)", borderRadius: 8,
+            background: "var(--bg)", border: "1px solid var(--rule)", borderRadius: 10,
             boxShadow: "0 8px 24px rgba(0,0,0,.08)", padding: 4,
             maxHeight: 260, overflow: "auto", zIndex: 10,
           }}>
@@ -523,7 +523,7 @@ export default function ReviewChat() {
                 <button
                   key={opt.id}
                   onClick={() => insertMention(opt)}
-                  style={{ width: "100%", padding: "6px 8px", borderRadius: 5, border: "none", background: "transparent", cursor: "pointer", display: "flex", alignItems: "center", gap: 8, textAlign: "left" }}
+                  style={{ width: "100%", padding: "6px 8px", borderRadius: 7, border: "none", background: "transparent", cursor: "pointer", display: "flex", alignItems: "center", gap: 8, textAlign: "left" }}
                   onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 4%, transparent)"; }}
                   onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
                 >

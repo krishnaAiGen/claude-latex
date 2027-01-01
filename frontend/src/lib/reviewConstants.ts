@@ -17,11 +17,14 @@ export const REVIEW_AGENTS: ReviewAgent[] = [
 export const FALLBACK_AGENT: ReviewAgent = { id: "merged" as any, label: "Merged", blurb: "deduplicated", color: "var(--ink-3)" };
 
 export const REVIEW_MODES = [
-  { id: "speed",    label: "Speed review",  time: "~4 min",  icon: "⚡", blurb: "Fast triage — surfaces the top 10 issues across all four dimensions. Ideal for a quick sanity check.", comingSoon: false },
-  { id: "depth",    label: "In-depth",      time: "~12 min", icon: "🔬", blurb: "Full benchmark fetch, deep proof checking, and meta-reviewer synthesis. Closest to a real referee report.", comingSoon: true },
+  { id: "speed",    label: "Speed review",  time: "under a minute", icon: "⚡", blurb: "Your whole paper read once: four checks, three reviewers and a meta-review, held to your venue's bar.", comingSoon: false },
+  { id: "depth",    label: "Deep review",   time: "4–12 min", icon: "🔬", blurb: "Finds recent papers from your venue, then four separate agents and a meta-reviewer compare yours against them.", comingSoon: false },
   { id: "novelty",  label: "Novelty-only",  time: "~5 min",  icon: "✦",  blurb: "Focused novelty audit — compares your contribution against the 20 benchmark papers only.", comingSoon: true },
   { id: "rebuttal", label: "Rebuttal prep", time: "~8 min",  icon: "↩",  blurb: "Anticipates objections from all four angles and drafts a structured response outline.", comingSoon: true },
 ];
+
+/** What a mode is called where there is no room for its card. */
+export const modeLabel = (mode?: string) => REVIEW_MODES.find(m => m.id === mode)?.label ?? mode ?? "Review";
 
 export const PAPER_SECTIONS = [
   { id: "abstract",     label: "Abstract" },

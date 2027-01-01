@@ -81,7 +81,7 @@ export default function SourceControlPanel({ projectId }: Props) {
             padding: "6px 8px",
             background: "var(--bg)",
             border: "1px solid var(--rule)",
-            borderRadius: 8,
+            borderRadius: 10,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -135,7 +135,7 @@ export default function SourceControlPanel({ projectId }: Props) {
                   style={{
                     width: 14,
                     height: 14,
-                    borderRadius: 3,
+                    borderRadius: 5,
                     display: "grid",
                     placeItems: "center",
                     fontSize: 9,
@@ -228,7 +228,7 @@ export default function SourceControlPanel({ projectId }: Props) {
                     key={v.id}
                     onClick={() => setSelectedVersion(v)}
                     className="tree-row"
-                    style={{ cursor: "pointer", padding: "4px 0", borderRadius: 6, display: "flex", gap: 10, position: "relative" }}
+                    style={{ cursor: "pointer", padding: "4px 0", borderRadius: 8, display: "flex", gap: 10, position: "relative" }}
                   >
                     {/* Dot on the line */}
                     <div style={{

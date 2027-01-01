@@ -30,13 +30,13 @@ export default function ReasoningStream({ text, isRunning, agentColor }: Props) 
       onClick={() => !isRunning && setExpanded(e => !e)}
       style={{
         marginTop: 8,
-        borderRadius: 6,
+        borderRadius: 8,
         border: `1px solid color-mix(in oklab, ${agentColor} 20%, var(--rule))`,
         borderLeft: `3px solid ${agentColor}`,
         background: "color-mix(in oklab, var(--ink) 3%, var(--bg))",
         overflow: "hidden",
         cursor: isRunning ? "default" : "pointer",
-        transition: "all .15s",
+        transition: "var(--soft)",
       }}
     >
       {/* Header */}

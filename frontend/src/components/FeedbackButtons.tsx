@@ -109,7 +109,7 @@ export default function FeedbackButtons({
               fontSize: 12,
               padding: "6px 8px",
               border: "1px solid var(--rule)",
-              borderRadius: 6,
+              borderRadius: 8,
               background: "var(--paper)",
               color: "var(--ink)",
               resize: "vertical",
@@ -124,7 +124,7 @@ export default function FeedbackButtons({
               style={{
                 appearance: "none",
                 border: "1px solid var(--rule)",
-                borderRadius: 6,
+                borderRadius: 8,
                 background: "var(--ink)",
                 color: "var(--bg)",
                 cursor: submitting ? "default" : "pointer",
@@ -141,7 +141,7 @@ export default function FeedbackButtons({
               style={{
                 appearance: "none",
                 border: "1px solid var(--rule)",
-                borderRadius: 6,
+                borderRadius: 8,
                 background: "transparent",
                 color: "var(--ink-3)",
                 cursor: "pointer",
@@ -162,7 +162,7 @@ function btn(active: boolean, activeColor: string): React.CSSProperties {
   return {
     appearance: "none",
     border: "1px solid var(--rule)",
-    borderRadius: 6,
+    borderRadius: 8,
     background: "var(--paper)",
     cursor: "pointer",
     padding: "3px 6px",

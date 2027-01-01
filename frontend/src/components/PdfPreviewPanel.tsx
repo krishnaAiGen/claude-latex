@@ -768,7 +768,7 @@ export default function PdfPreviewPanel() {
               zIndex: 1000,
               background: "var(--bg)",
               border: "1px solid var(--rule)",
-              borderRadius: 8,
+              borderRadius: 10,
               boxShadow: "0 4px 16px rgba(0,0,0,.18)",
               padding: 4,
               minWidth: 160,
@@ -786,7 +786,7 @@ export default function PdfPreviewPanel() {
                 color: "var(--ink)",
                 background: "transparent",
                 border: "none",
-                borderRadius: 6,
+                borderRadius: 8,
                 cursor: "pointer",
                 textAlign: "left",
               }}
@@ -809,7 +809,7 @@ export default function PdfPreviewPanel() {
                   color: "var(--ink)",
                   background: "transparent",
                   border: "none",
-                  borderRadius: 6,
+                  borderRadius: 8,
                   cursor: "pointer",
                   textAlign: "left",
                 }}
@@ -832,7 +832,7 @@ export default function PdfPreviewPanel() {
                 color: "var(--ink)",
                 background: "transparent",
                 border: "none",
-                borderRadius: 6,
+                borderRadius: 8,
                 cursor: "pointer",
                 textAlign: "left",
               }}
@@ -854,7 +854,7 @@ export default function PdfPreviewPanel() {
                 color: "var(--ink)",
                 background: "transparent",
                 border: "none",
-                borderRadius: 6,
+                borderRadius: 8,
                 cursor: "pointer",
                 textAlign: "left",
               }}

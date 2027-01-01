@@ -136,7 +136,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
               style={{
                 width: 30,
                 height: 30,
-                borderRadius: 8,
+                borderRadius: 10,
                 background: "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), var(--accent))",
                 flexShrink: 0,
               }}
@@ -193,7 +193,7 @@ export default function PushModal({ projectId, onClose, onPushed }: Props) {
                 style={{
                   width: 14,
                   height: 14,
-                  borderRadius: 3,
+                  borderRadius: 5,
                   display: "grid",
                   placeItems: "center",
                   fontSize: 9,

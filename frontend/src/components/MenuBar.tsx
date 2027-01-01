@@ -82,7 +82,7 @@ function MenuRow({
       className="w-full flex items-center gap-2"
       style={{
         background: lit ? "color-mix(in oklab, var(--ink) 7%, transparent)" : "transparent",
-        border: "none", borderRadius: 5, color,
+        border: "none", borderRadius: 7, color,
         cursor: busy ? "progress" : disabled ? "not-allowed" : "pointer",
         textAlign: "left", whiteSpace: "nowrap", padding: "5px 8px",
         fontSize: 12, opacity: disabled ? 0.5 : 1, transition: "background .1s",
@@ -107,7 +107,7 @@ function MenuRow({
 function MenuPanel({ items, onSelect }: { items: MenuNode[]; onSelect: (node: MenuNode) => void }) {
   const [openSub, setOpenSub] = useState<string | null>(null);
   return (
-    <div className="card animate-fadeIn" style={{ minWidth: 190, padding: 4 }}>
+    <div className="card menu-pop" style={{ minWidth: 190, padding: 4 }}>
       {items.map((node, i) => {
         if (node.kind === "separator") {
           return <div key={`sep-${i}`} style={{ height: 1, background: "var(--rule)", margin: "4px 6px" }} />;
@@ -344,7 +344,7 @@ export default function MenuBar() {
                   background: bg,
                   color: open || hovered ? "var(--ink)" : "var(--ink-2)",
                   fontSize: 12.5, fontWeight: 500, padding: "4px 9px",
-                  borderRadius: 6, lineHeight: 1.4, transition: "background .12s, color .12s",
+                  borderRadius: 8, lineHeight: 1.4, transition: "background .12s, color .12s",
                 }}
               >
                 {menu.label}

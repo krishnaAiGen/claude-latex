@@ -131,7 +131,7 @@ export default function VersionDetailModal({ projectId, version, onClose, onRest
               style={{
                 width: 30,
                 height: 30,
-                borderRadius: 8,
+                borderRadius: 10,
                 background: "var(--accent)",
                 display: "grid",
                 placeItems: "center",
@@ -196,7 +196,7 @@ export default function VersionDetailModal({ projectId, version, onClose, onRest
                 style={{
                   width: 14,
                   height: 14,
-                  borderRadius: 3,
+                  borderRadius: 5,
                   display: "grid",
                   placeItems: "center",
                   fontSize: 9,

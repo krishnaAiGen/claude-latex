@@ -15,6 +15,7 @@ class AtomicFinding(BaseModel):
     auto_fix_possible: bool = False
     fix_category: str | None = None      # "paraphrase"|"equation"|"citation"|"section_expand"|"formatting"
     fixability: str = "moderate"         # "easy"|"moderate"|"hard"
+    quote: str = ""                      # the paper's own words, checked to be in it (speed review)
 
 
 class AtomicStrength(BaseModel):
@@ -31,6 +32,18 @@ class DimensionScore(BaseModel):
     label: str
 
 
+class ReviewerReport(BaseModel):
+    """One of the three reviewers of a speed review."""
+    id: str                              # "R1", "R2", "R3"
+    role: str
+    score: float
+    confidence: float
+    summary: str
+    accept_because: str = ""
+    reject_because: str = ""
+    questions: list[str] = Field(default_factory=list)
+
+
 class MetaRecommendation(BaseModel):
     verdict: str
     confidence: float
@@ -40,6 +53,8 @@ class MetaRecommendation(BaseModel):
     weaknesses: list[str] = Field(default_factory=list)
     actionPlan: list[dict] = Field(default_factory=list)  # [{label, items: [finding_id]}]
     acceptance_criteria: list[str] = Field(default_factory=list)  # 2-7 actionable items to get accepted
+    reviewers: list[ReviewerReport] = Field(default_factory=list)  # speed review only
+    venue_expects: str = ""              # what this venue asks of such a paper (speed review)
 
 
 class BenchmarkPaper(BaseModel):

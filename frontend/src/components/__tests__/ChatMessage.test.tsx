@@ -28,9 +28,9 @@ it("still converts TeX outside code, and leaves inline and unclosed code alone",
 
 it("keeps thinking closed until it is opened", () => {
   show("The answer.", { reasoning: "Wait, let me re-read." });
-  expect(screen.queryByText("Wait, let me re-read.")).toBeNull();
+  expect(screen.getByText("Wait, let me re-read.").closest("[inert]")).not.toBeNull();
   fireEvent.click(screen.getByText("Thinking"));
-  expect(screen.getByText("Wait, let me re-read.")).toBeTruthy();
+  expect(screen.getByText("Wait, let me re-read.").closest("[inert]")).toBeNull();
 });
 
 it("shows the compiled picture and no other data URL", () => {

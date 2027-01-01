@@ -48,7 +48,7 @@ const labelStyle: React.CSSProperties = {
 const selectStyle: React.CSSProperties = {
   fontSize: 12,
   padding: "4px 6px",
-  borderRadius: 6,
+  borderRadius: 8,
   border: "1px solid var(--rule)",
   background: "var(--paper)",
   color: "var(--ink)",
@@ -90,7 +90,7 @@ export default function EditorSettingsMenu() {
 
       {open && (
         <div
-          className="card absolute right-0 top-full mt-1 z-50 animate-fadeIn"
+          className="card absolute right-0 top-full mt-1 z-50 menu-pop from-right"
           style={{ width: 268, padding: 0, overflow: "hidden" }}
         >
           <div style={{ padding: "9px 12px", borderBottom: "1px solid var(--rule)" }}>

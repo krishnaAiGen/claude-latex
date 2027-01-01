@@ -40,8 +40,8 @@ const SECTIONS: Section[] = [
     title: "Usage & limits",
     rows: [
       { feature: "Monthly AI credits", desc: "1,000 credits ≈ 100 conversations.", free: "250 (one-time)", plus: "6,000 / mo", pro: "13,000 / mo" },
-      { feature: "Speed Reviews", desc: "~5-min reviewer-style pass on your paper.", free: "1 / mo", plus: "5 / mo", pro: "Unlimited" },
-      { feature: "Deep Reviews", desc: "~10-min in-depth review with larger context.", free: false, plus: "2 / mo", pro: "Unlimited" },
+      { feature: "Speed Reviews", desc: "Three reviewers and a meta-review, in under a minute.", free: "1 / mo", plus: "5 / mo", pro: "Unlimited" },
+      { feature: "Deep Reviews", desc: "Compared against recent papers from your venue, in 4–12 min.", free: false, plus: "2 / mo", pro: "Unlimited" },
       { feature: "Projects", desc: "How many projects you can own.", free: "4", plus: "10", pro: "Unlimited" },
       { feature: "Collaborators", desc: "People you can invite per project.", free: "1", plus: "2", pro: "5" },
     ],

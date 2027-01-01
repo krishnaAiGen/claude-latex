@@ -102,7 +102,7 @@ export default function WritingPaperIndexPanel({ projectId }: Props) {
               paddingTop: 5,
               paddingBottom: 5,
               fontSize: 11.5,
-              borderRadius: 6,
+              borderRadius: 8,
               border: "1px solid var(--rule)",
               background: "var(--paper)",
               color: "var(--ink)",
@@ -122,7 +122,7 @@ export default function WritingPaperIndexPanel({ projectId }: Props) {
               No papers indexed yet.
             </p>
             <p style={{ fontSize: 11, color: "var(--ink-4)", marginTop: 4 }}>
-              Use <code style={{ fontSize: 10, background: "var(--bg-3)", padding: "1px 4px", borderRadius: 3 }}>@scholar</code> in chat to find and index papers automatically.
+              Use <code style={{ fontSize: 10, background: "var(--bg-3)", padding: "1px 4px", borderRadius: 5 }}>@scholar</code> in chat to find and index papers automatically.
             </p>
           </div>
         )}

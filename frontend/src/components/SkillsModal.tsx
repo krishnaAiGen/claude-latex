@@ -444,10 +444,10 @@ function SkillRow({
   // selecting (e.g. the "No skill" entry). The radio always selects.
   const bodyClick = onToggleExpand ?? onSelect;
   return (
-    <div style={{ borderRadius: 8, background: selected ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent" }}>
+    <div style={{ borderRadius: 10, background: selected ? "color-mix(in oklab, var(--accent) 10%, transparent)" : "transparent" }}>
       <div
         style={{
-          display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", borderRadius: 8,
+          display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", borderRadius: 10,
           cursor: "pointer", transition: "background .12s var(--ease)",
         }}
         onClick={bodyClick}
@@ -467,7 +467,7 @@ function SkillRow({
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)", display: "flex", alignItems: "center", gap: 6 }}>
             {title}
-            {badge && <span style={{ fontSize: 9, color: "var(--accent)", fontFamily: "var(--font-mono)", textTransform: "uppercase", border: "1px solid var(--accent)", borderRadius: 4, padding: "0 4px" }}>{badge}</span>}
+            {badge && <span style={{ fontSize: 9, color: "var(--accent)", fontFamily: "var(--font-mono)", textTransform: "uppercase", border: "1px solid var(--accent)", borderRadius: 6, padding: "0 4px" }}>{badge}</span>}
           </div>
           {subtitle && <div style={{ fontSize: 11, color: "var(--ink-4)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{subtitle}</div>}
         </div>

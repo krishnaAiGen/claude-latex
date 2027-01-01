@@ -189,7 +189,7 @@ export default function EditorPage() {
   return (
     <WebSocketProvider>
       {appMode === "research" ? (
-      <div className="h-screen flex flex-col">
+      <div className="editor-ui h-screen flex flex-col">
         <Toolbar />
         <div className="flex-1 flex overflow-hidden">
           {canUseCollections ? (
@@ -211,7 +211,7 @@ export default function EditorPage() {
         </div>
       </div>
       ) : (
-    <div className="h-screen flex flex-col">
+    <div className="editor-ui h-screen flex flex-col">
       <Toolbar />
 
       <div className="flex-1 flex overflow-hidden">
@@ -219,7 +219,6 @@ export default function EditorPage() {
         <aside
           style={{
             display: "flex",
-            borderRight: "1px solid var(--rule)",
             background: "var(--bg-2)",
             overflow: "hidden",
             minWidth: 0,
@@ -261,9 +260,7 @@ export default function EditorPage() {
               </div>
               {/* Resize handle */}
               <div
-                style={{ width: 4, cursor: "col-resize", flexShrink: 0, background: "transparent" }}
-                onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--accent) 30%, transparent)"; }}
-                onMouseLeave={e => { if (!sidebarResizing.current) e.currentTarget.style.background = "transparent"; }}
+                className="panel-handle"
                 onMouseDown={e => {
                   e.preventDefault();
                   sidebarResizing.current = true;
@@ -281,9 +278,11 @@ export default function EditorPage() {
 
         {appMode === "review" ? (
           /* Review layout: ReviewModeWrapper + ReviewChat */
-          <div style={{ flex: 1, display: "flex", overflow: "hidden" }}>
-            <ReviewModeWrapper projectId={projectId} />
-            <div style={{ borderLeft: "1px solid var(--rule)", flexShrink: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+          <div className="panel-area" style={{ flex: 1, display: "flex", overflow: "hidden" }}>
+            <div className="panel-card" style={{ flex: 1, minWidth: 0, display: "flex" }}>
+              <ReviewModeWrapper projectId={projectId} />
+            </div>
+            <div style={{ flexShrink: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
               <ReviewChat />
             </div>
           </div>
@@ -291,28 +290,22 @@ export default function EditorPage() {
           /* Writing layout: Editor + PDF + Chat */
           <div className="flex-1 flex flex-col overflow-hidden">
             <PullBanner projectId={projectId} />
-            <div className="flex-1 overflow-hidden">
+            <div className="panel-area flex-1 overflow-hidden">
               <Group orientation="horizontal">
                 <Panel defaultSize={35} minSize={20}>
-                  <EditorPanel />
+                  <div className="panel-card"><EditorPanel /></div>
                 </Panel>
 
-                <Separator
-                  className="w-1 transition-colors hover:bg-[var(--accent)]"
-                  style={{ backgroundColor: "var(--rule)" }}
-                />
+                <Separator className="panel-handle" />
 
                 <Panel defaultSize={35} minSize={20}>
-                  <PdfPreviewPanel />
+                  <div className="panel-card"><PdfPreviewPanel /></div>
                 </Panel>
 
-                <Separator
-                  className="w-1 transition-colors hover:bg-[var(--accent)]"
-                  style={{ backgroundColor: "var(--rule)" }}
-                />
+                <Separator className="panel-handle" />
 
                 <Panel defaultSize={30} minSize={20}>
-                  <ChatPanel />
+                  <div className="panel-card"><ChatPanel /></div>
                 </Panel>
               </Group>
             </div>

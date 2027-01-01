@@ -313,8 +313,8 @@ const SECTIONS: DocSection[] = [
       { text: "Switch to Review mode from the top navigation." },
       { text: "Click Start Review." },
       { text: "Select your target venue — NeurIPS, ICML, ICLR, ACL, EMNLP, and more." },
-      { text: "Choose review depth: Speed (fast high-level overview) or Depth (full multi-agent analysis with benchmarks)." },
-      { text: "Click Run — four agents start in parallel immediately." },
+      { text: "Choose the mode. Speed review reads your whole paper once and gives you four checks, three reviewers and a meta-review in under a minute. Deep review also finds recent papers from your venue and compares yours against them (4–12 minutes)." },
+      { text: "Click Start review." },
     ],
   },
   {
@@ -322,12 +322,12 @@ const SECTIONS: DocSection[] = [
     title: "4 Specialist Agents",
     description: "Novelty, Soundness, Rigor, and Clarity each read your full paper independently and draft findings against your target venue's acceptance criteria.",
     steps: [
-      { text: "Novelty — checks originality against recent papers from the target venue." },
+      { text: "Novelty — checks what is new. Deep review compares it with recent papers from the target venue." },
       { text: "Soundness — validates assumptions, proofs, and experimental design." },
       { text: "Rigor — checks statistical significance, baselines, and ablation completeness." },
       { text: "Clarity — flags unclear notation, missing definitions, and structural issues." },
-      { text: "Each agent runs independently — no shared state between them." },
-      { text: "Progress bars show each agent's status in real-time; the full review appears when all four finish." },
+      { text: "In a Deep review each agent runs on its own. In a Speed review one pass does all four, then three reviewers who may disagree." },
+      { text: "Progress bars show each agent's status in real-time; the full review appears when the meta-review is done." },
     ],
   },
   {
@@ -346,11 +346,11 @@ const SECTIONS: DocSection[] = [
     title: "Benchmark Papers",
     description: "Papers the agents compared yours against — recent accepted papers from your target venue used as the quality bar.",
     steps: [
-      { text: "Open the Benchmarks panel after the review completes." },
+      { text: "Open the Benchmarks panel after a Deep review completes." },
       { text: "Each benchmark shows title, authors, venue, year, and abstract preview." },
       { text: "Click any benchmark to open its full abstract and citation link." },
       { text: "A benchmark's strength becomes direct context when an agent identifies a gap in your paper." },
-      { text: "Depth reviews pull more benchmarks than Speed reviews for a higher-confidence comparison." },
+      { text: "Speed reviews have no benchmark papers: they judge your paper on its own, against the venue's bar." },
     ],
   },
   {

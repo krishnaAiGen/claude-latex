@@ -150,7 +150,7 @@ export default function SupportModal({ onClose }: Props) {
                 <button
                   className="btn ghost sm"
                   onClick={() => fileInputRef.current?.click()}
-                  style={{ gap: 6, width: "100%", justifyContent: "center", padding: "10px 12px", border: "1px dashed var(--rule)", borderRadius: 8 }}
+                  style={{ gap: 6, width: "100%", justifyContent: "center", padding: "10px 12px", border: "1px dashed var(--rule)", borderRadius: 10 }}
                 >
                   {file ? <FileText size={14} style={{ color: "var(--accent)" }} /> : <Upload size={14} />}
                   <span style={{ fontSize: 13, color: file ? "var(--ink)" : "var(--ink-3)" }}>

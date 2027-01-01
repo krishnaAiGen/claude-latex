@@ -449,6 +449,8 @@ export interface ReviewFinding {
   relatedBenchmarks: string[];
   confidence: number;
   fixability?: "easy" | "moderate" | "hard";
+  /** The paper's own words, checked to be in it. Speed review only. */
+  quote?: string;
 }
 
 export interface ReviewStrength {
@@ -474,6 +476,20 @@ export interface MetaRecommendation {
   weaknesses: string[];
   actionPlan: { label: string; items: string[] }[];
   acceptance_criteria?: string[];
+  /** Speed review only. */
+  reviewers?: ReviewerReport[];
+  venue_expects?: string;
+}
+
+export interface ReviewerReport {
+  id: string;
+  role: string;
+  score: number;
+  confidence: number;
+  summary: string;
+  accept_because: string;
+  reject_because: string;
+  questions: string[];
 }
 
 export interface BenchmarkPaper {
