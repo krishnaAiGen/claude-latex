@@ -3,12 +3,12 @@
 import { useState } from "react";
 import { Search } from "lucide-react";
 import { useEditorStore } from "@/store/editorStore";
-import { REVIEW_AGENTS } from "@/lib/reviewConstants";
+import { REVIEW_AGENTS, modeLabel } from "@/lib/reviewConstants";
 import type { ReviewFinding } from "@/lib/types";
 
 // ─── Agents Panel ─────────────────────────────────────────────────────────────
 export function ReviewAgentsPanel() {
-  const { reviewFindings, reviewDimensionScores, reviewMetaRecommendation } = useEditorStore();
+  const { reviewFindings, reviewDimensionScores, reviewMetaRecommendation, reviewConfig } = useEditorStore();
   const meta = reviewMetaRecommendation;
 
   return (
@@ -18,7 +18,7 @@ export function ReviewAgentsPanel() {
           Agents
         </div>
         <div style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)", marginTop: 2 }}>
-          last run · 4m ago · in-depth
+          {meta ? [modeLabel(reviewConfig?.mode), reviewConfig?.venue].filter(Boolean).join(" · ") : "no review open"}
         </div>
       </div>
 
@@ -27,7 +27,7 @@ export function ReviewAgentsPanel() {
           const s = reviewDimensionScores[a.id];
           const count = reviewFindings.filter(f => f.agent === a.id).length;
           return (
-            <div key={a.id} style={{ padding: "9px 11px", border: "1px solid var(--rule)", borderRadius: 7, background: "var(--bg-2)" }}>
+            <div key={a.id} style={{ padding: "9px 11px", border: "1px solid var(--rule)", borderRadius: 9, background: "var(--bg-2)" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 5 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: "var(--ink)" }}>
                   <span style={{ width: 7, height: 7, borderRadius: 2, background: a.color }} />
@@ -41,7 +41,7 @@ export function ReviewAgentsPanel() {
                 <div style={{ flex: 1, height: 3, borderRadius: 2, background: "var(--rule)", overflow: "hidden" }}>
                   {s && <div style={{ width: `${(s.score / s.of) * 100}%`, height: "100%", background: a.color }} />}
                 </div>
-                <span style={{ fontSize: 10.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{count} findings</span>
+                <span style={{ fontSize: 10.5, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>{count} finding{count === 1 ? "" : "s"}</span>
               </div>
             </div>
           );
@@ -49,11 +49,11 @@ export function ReviewAgentsPanel() {
 
         {/* Meta-reviewer */}
         {meta && (
-          <div style={{ padding: "9px 11px", border: "1px dashed var(--rule)", borderRadius: 7, background: "var(--bg-2)", marginTop: 2 }}>
+          <div style={{ padding: "9px 11px", border: "1px dashed var(--rule)", borderRadius: 9, background: "var(--bg-2)", marginTop: 2 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: "var(--ink)" }}>
                 <span style={{
-                  width: 14, height: 14, borderRadius: 3,
+                  width: 14, height: 14, borderRadius: 5,
                   background: "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), #7C6CF6, var(--accent))",
                   display: "grid", placeItems: "center", color: "white", fontSize: 9, fontWeight: 700,
                 }}>Σ</span>
@@ -63,7 +63,7 @@ export function ReviewAgentsPanel() {
                 {meta.overall.toFixed(1)}/5
               </span>
             </div>
-            <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 4, lineHeight: 1.4 }}>{meta.verdict}</div>
+            <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 4, lineHeight: 1.4 }}>{meta.verdict.replace(/_/g, " ")}</div>
           </div>
         )}
       </div>
@@ -132,7 +132,7 @@ export function ReviewFindingsPanel() {
                 setReviewOutputTab("meta");
               }}
               style={{
-                width: "100%", textAlign: "left", padding: "7px 9px", borderRadius: 6,
+                width: "100%", textAlign: "left", padding: "7px 9px", borderRadius: 8,
                 border: `1px solid ${isActive ? agent.color : "var(--rule)"}`,
                 background: isActive ? `color-mix(in oklab, ${agent.color} 6%, var(--bg-2))` : "var(--bg-2)",
                 cursor: "pointer", display: "flex", flexDirection: "column", gap: 3,
@@ -189,7 +189,7 @@ export function ReviewBenchmarksPanel() {
             onChange={e => setQ(e.target.value)}
             style={{
               width: "100%", padding: "5px 8px 5px 28px", fontSize: 12,
-              background: "var(--bg-2)", border: "1px solid var(--rule)", borderRadius: 6,
+              background: "var(--bg-2)", border: "1px solid var(--rule)", borderRadius: 8,
               color: "var(--ink)", outline: "none", fontFamily: "var(--font-ui)",
             }}
           />
@@ -200,7 +200,7 @@ export function ReviewBenchmarksPanel() {
         {list.map(p => (
           <button
             key={p.id}
-            style={{ width: "100%", textAlign: "left", padding: "7px 9px", borderRadius: 6, border: "none", background: "transparent", cursor: "pointer" }}
+            style={{ width: "100%", textAlign: "left", padding: "7px 9px", borderRadius: 8, border: "none", background: "transparent", cursor: "pointer" }}
             onMouseEnter={e => { e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 4%, transparent)"; }}
             onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
           >
@@ -215,7 +215,9 @@ export function ReviewBenchmarksPanel() {
         ))}
         {list.length === 0 && (
           <div style={{ padding: "20px", textAlign: "center", fontSize: 12, color: "var(--ink-4)" }}>
-            No papers match
+            {reviewBenchmarkPapers.length > 0
+              ? "No papers match"
+              : "No papers to compare with. A Deep review finds recent ones from your venue."}
           </div>
         )}
       </div>

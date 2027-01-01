@@ -184,6 +184,7 @@ class Settings(BaseSettings):
     # Leave off in prod to avoid disk fill.
     debug_log: bool = False
     semantic_scholar_api_key: str = ""  # Optional: get free key from semanticscholar.org/product/api
+    speed_review_model: str = "deepseek/deepseek-v4-flash-0731"  # Speed review: the whole committee in one call
     openalex_api_key: str = ""         # Optional: get free key from openalex.org
 
     # Research mode — per-session paper cap. Legacy ReAct pause trigger; NO LONGER a

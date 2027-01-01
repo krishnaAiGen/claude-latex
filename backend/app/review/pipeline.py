@@ -20,6 +20,7 @@ from app.review.agents.rigor import run_rigor_agent
 from app.review.agents.clarity import run_clarity_agent
 from app.review.agents.meta_reviewer import run_meta_reviewer
 from app.review.review_logger import ReviewLogger
+from app.review.speed_review import run_speed_review
 from app.review.agents.base import TokenTracker, digest_benchmarks, format_context_for_agent, deduplicate_findings, calibrate_score
 
 logger = logging.getLogger("review.pipeline")
@@ -94,6 +95,25 @@ async def run_review_pipeline(
 
         # Wait for frontend WebSocket to connect before streaming events
         await asyncio.sleep(1.5)
+
+        if mode == "speed":
+            await publish_event({"type": "pipeline", "stage": "start", "pct": 5,
+                                 "message": f"Reading the paper against the bar for {venue}…"})
+            result = await run_speed_review(latex, venue, topic, publish_event, tracker, _verdict_from_score)
+            meta = result.meta
+            await publish_event({
+                "type": "meta_done", "stage": "meta_review", "pct": 96,
+                "verdict": meta.verdict, "overall": meta.overall,
+                "message": f"Meta-review complete: {VERDICT_LABELS[meta.verdict]} ({meta.overall:.1f}/5)",
+            })
+            # After the last progress event: each one marks the review as running.
+            await _save_result(review_id, result.findings, result.strengths, result.scores, meta, [])
+            await _build_chat_index(review_id, latex, result.findings, result.strengths, [], meta, venue, topic)
+            rlog.log_pipeline_complete(len(result.findings), meta.verdict, meta.overall, time.monotonic() - pipeline_t0)
+            rlog.log_token_summary(tracker)
+            await publish_event({"type": "done", "stage": "done", "pct": 100,
+                                 "message": f"Review complete — {len(result.findings)} findings, verdict: {meta.verdict}"})
+            return
 
         # ── Check cache ──────────────────────────────────────────────────
         cache_slug = _cache_slug(topic, venue)
@@ -408,6 +428,9 @@ async def run_review_pipeline(
             "message": f"Deduplicated: {len(all_strengths)} unique strengths + {len(all_findings)} unique weaknesses",
         })
 
+        # The meta-reviewer's action plan names findings by id, so they need their final ids now.
+        all_findings = _assign_ids_and_sort(all_findings)
+
         # ── Stage 6: scoring + meta-reviewer (80 → 90%) ──────────────────
         await publish_event({
             "type": "meta_start", "stage": "meta_review", "pct": 82,
@@ -451,20 +474,7 @@ async def run_review_pipeline(
             "message": "Sorting and assigning finding IDs…",
         })
         final_findings = _assign_ids_and_sort(all_findings)
-
-        # Persist to DB
-        async with AsyncSessionLocal() as db:
-            review = await db.get(Review, review_id)
-            if review:
-                review.status = "done"
-                review.progress_pct = 100
-                review.completed_at = datetime.utcnow()
-                review.findings_json = json.dumps([f.model_dump() for f in final_findings])
-                review.strengths_json = json.dumps([s.model_dump() for s in all_strengths])
-                review.scores_json = json.dumps({k: v.model_dump() for k, v in dimension_scores.items()})
-                review.meta_json = json.dumps(meta.model_dump())
-                review.benchmarks_json = json.dumps([b.model_dump() for b in benchmarks])
-                await db.commit()
+        await _save_result(review_id, final_findings, all_strengths, dimension_scores, meta, benchmarks)
 
         pipeline_elapsed = int((time.monotonic() - pipeline_t0) * 1000)
         logger.info("[review:%s] pipeline completed: %d findings, verdict=%s in %.1fs",
@@ -472,27 +482,7 @@ async def run_review_pipeline(
         rlog.log_pipeline_complete(len(final_findings), meta.verdict, meta.overall, pipeline_elapsed / 1000)
         rlog.log_token_summary(tracker)
 
-        # ── Build knowledge base for review chatbot ──────────────────────
-        try:
-            from app.review.knowledge_base import build_knowledge_base
-            kb = await build_knowledge_base(
-                latex=latex,
-                findings_json=json.dumps([f.model_dump() for f in final_findings]),
-                strengths_json=json.dumps([s.model_dump() for s in all_strengths]),
-                benchmarks_json=json.dumps([b.model_dump() for b in benchmarks]),
-                meta_json=json.dumps(meta.model_dump()),
-                venue=venue,
-                topic=topic,
-            )
-            async with AsyncSessionLocal() as db:
-                review = await db.get(Review, review_id)
-                if review:
-                    review.knowledge_base_json = json.dumps(kb)
-                    await db.commit()
-            print(f"[pipeline] Knowledge base built: {kb.get('chunk_count', 0)} chunks")
-        except Exception as kb_err:
-            logger.warning("[review:%s] Knowledge base build failed: %s", review_id, kb_err)
-            print(f"[pipeline] Knowledge base build failed: {kb_err}")
+        await _build_chat_index(review_id, latex, final_findings, all_strengths, benchmarks, meta, venue, topic)
 
         # ── Save to cache ────────────────────────────────────────────────
         try:
@@ -562,6 +552,44 @@ async def run_review_pipeline(
 
         rlog.close()
         await redis.aclose()
+
+
+async def _save_result(review_id, findings, strengths, scores, meta, benchmarks) -> None:
+    async with AsyncSessionLocal() as db:
+        review = await db.get(Review, review_id)
+        if review:
+            review.status = "done"
+            review.progress_pct = 100
+            review.completed_at = datetime.utcnow()
+            review.findings_json = json.dumps([f.model_dump() for f in findings])
+            review.strengths_json = json.dumps([s.model_dump() for s in strengths])
+            review.scores_json = json.dumps({k: v.model_dump() for k, v in scores.items()})
+            review.meta_json = json.dumps(meta.model_dump())
+            review.benchmarks_json = json.dumps([b.model_dump() for b in benchmarks])
+            await db.commit()
+
+
+async def _build_chat_index(review_id, latex, findings, strengths, benchmarks, meta, venue, topic) -> None:
+    """What the review chat searches. The review stands without it."""
+    try:
+        from app.review.knowledge_base import build_knowledge_base
+        kb = await build_knowledge_base(
+            latex=latex,
+            findings_json=json.dumps([f.model_dump() for f in findings]),
+            strengths_json=json.dumps([s.model_dump() for s in strengths]),
+            benchmarks_json=json.dumps([b.model_dump() for b in benchmarks]),
+            meta_json=json.dumps(meta.model_dump()),
+            venue=venue,
+            topic=topic,
+        )
+        async with AsyncSessionLocal() as db:
+            review = await db.get(Review, review_id)
+            if review:
+                review.knowledge_base_json = json.dumps(kb)
+                await db.commit()
+        print(f"[pipeline] Knowledge base built: {kb.get('chunk_count', 0)} chunks")
+    except Exception as kb_err:
+        logger.warning("[review:%s] Knowledge base build failed: %s", review_id, kb_err)
 
 
 # ── Helpers ─────────────────────────────────────────────────────────────────

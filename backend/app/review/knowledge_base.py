@@ -319,6 +319,14 @@ def _collect_meta_chunks(meta_json: str | None) -> list[dict]:
             "type": "meta",
             "text": text,
         })
+    for r in meta.get("reviewers") or []:
+        chunks.append({
+            "id": f"meta:{r['id']}",
+            "type": "meta",
+            "text": f"Reviewer {r['id']} ({r['role']}), score {r['score']}/5: {r['summary']} "
+                    f"For: {r['accept_because']} Against: {r['reject_because']} "
+                    f"Questions: {' | '.join(r['questions'])}",
+        })
     return chunks
 
 
@@ -381,6 +389,8 @@ def _build_review_summary(
 
     if meta.get("summary"):
         summary += f"Summary: {meta['summary']}\n"
+    for r in meta.get("reviewers") or []:
+        summary += f"Reviewer {r['id']}, {r['role']}: {r['score']}/5. Against: {r['reject_because']}\n"
 
     summary += "\nFINDINGS INDEX:\n"
     for f in findings:

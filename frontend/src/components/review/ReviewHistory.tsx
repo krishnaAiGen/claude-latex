@@ -5,6 +5,7 @@ import { Plus, Clock, CheckCircle, AlertCircle, Loader2, FileText } from "lucide
 import { getReview } from "@/lib/api";
 import { useProjectReviews } from "@/lib/hooks/useApi";
 import { useEditorStore } from "@/store/editorStore";
+import { modeLabel } from "@/lib/reviewConstants";
 import type { ReviewSummary, ReviewConfig } from "@/lib/types";
 
 const VERDICT_COLORS: Record<string, string> = {
@@ -25,13 +26,6 @@ const VERDICT_LABELS: Record<string, string> = {
   major_revision: "Major Revision",
   weak_reject: "Weak Reject",
   strong_reject: "Strong Reject",
-};
-
-const MODE_LABELS: Record<string, string> = {
-  speed: "Speed",
-  depth: "In-depth",
-  novelty: "Novelty-only",
-  rebuttal: "Rebuttal prep",
 };
 
 function timeAgo(iso: string): string {
@@ -148,7 +142,7 @@ export default function ReviewHistory({ projectId }: Props) {
           {notice && (
             <div style={{
               display: "flex", alignItems: "center", gap: 8,
-              padding: "10px 14px", borderRadius: 8,
+              padding: "10px 14px", borderRadius: 10,
               background: "color-mix(in oklab, var(--warn) 8%, var(--bg-2))",
               border: "1px solid color-mix(in oklab, var(--warn) 30%, var(--rule))",
               fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5,
@@ -180,7 +174,7 @@ export default function ReviewHistory({ projectId }: Props) {
                   cursor: isError ? "default" : "pointer",
                   opacity: isError ? 0.6 : 1,
                   borderColor: isLoading ? "var(--accent-3)" : "var(--rule)",
-                  transition: "all .15s",
+                  transition: "var(--soft)",
                 }}
                 onMouseEnter={e => { if (!isError) e.currentTarget.style.borderColor = "var(--accent-3)"; }}
                 onMouseLeave={e => { if (!isError && !isLoading) e.currentTarget.style.borderColor = "var(--rule)"; }}
@@ -191,17 +185,17 @@ export default function ReviewHistory({ projectId }: Props) {
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       <span style={{
                         fontSize: 10, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase",
-                        padding: "2px 8px", borderRadius: 4,
+                        padding: "2px 8px", borderRadius: 6,
                         background: "color-mix(in oklab, var(--accent-3) 12%, transparent)",
                         color: "var(--accent-3)",
                       }}>
                         {r.venue}
                       </span>
                       <span style={{
-                        fontSize: 10, fontWeight: 600, padding: "2px 6px", borderRadius: 3,
+                        fontSize: 10, fontWeight: 600, padding: "2px 6px", borderRadius: 5,
                         background: "var(--bg-2)", color: "var(--ink-3)",
                       }}>
-                        {MODE_LABELS[r.mode] || r.mode}
+                        {modeLabel(r.mode)}
                       </span>
                       {isDone && r.meta_verdict && (
                         <span style={{

@@ -33,6 +33,7 @@ export default function ReviewRunning({ projectId }: Props) {
   // Use the project ID that was used to start the review (not the editor's URL project)
   const effectiveProjectId = reviewProjectId || projectId;
   const venueName = reviewConfig?.venue || "Custom venue";
+  const isSpeed = reviewConfig?.mode === "speed";
 
   const initState = () =>
     REVIEW_AGENTS.reduce<Record<string, AgentState>>((a, g) => ({
@@ -47,6 +48,9 @@ export default function ReviewRunning({ projectId }: Props) {
   const [log, setLog] = useState<LogEntry[]>([]);
   const [pipelinePct, setPipelinePct] = useState(0);
   const [benchmarkCount, setBenchmarkCount] = useState(0);
+  // The three reviewers of a speed review: null until they start, [] while they write.
+  const [reviewers, setReviewers] = useState<{ role: string; score: number }[] | null>(null);
+  const [failed, setFailed] = useState("");
   const completedRef = useRef(false);
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<HTMLDivElement>(null);
@@ -201,6 +205,16 @@ export default function ReviewRunning({ projectId }: Props) {
             setLog(L => [...L, { t: data.agent, m: data.message }]);
             break;
 
+          case "reviewers_start":
+            setReviewers([]);
+            setLog(L => [...L, { t: "pipeline", m: data.message }]);
+            break;
+
+          case "reviewers_done":
+            setReviewers(data.reviewers || []);
+            setLog(L => [...L, { t: "pipeline", m: data.message }]);
+            break;
+
           case "meta_start":
             setMetaState({ progress: 20, sub: data.message });
             setLog(L => [...L, { t: "pipeline", m: data.message }]);
@@ -246,6 +260,9 @@ export default function ReviewRunning({ projectId }: Props) {
 
           case "error":
             setLog(L => [...L, { t: "pipeline", m: `ERROR: ${data.message}` }]);
+            setFailed(data.message || "The review could not be completed.");
+            setAgentState(prev => Object.fromEntries(Object.entries(prev).map(([id, s]) =>
+              [id, s.status === "running" ? { ...s, status: "error" as const, sub: "stopped" } : s])));
             // Refresh lists so the review's error status is reflected without a
             // hard refresh (matches the "done" handler).
             invalidateProjectReviews(useEditorStore.getState().reviewProjectId || projectId);
@@ -265,7 +282,6 @@ export default function ReviewRunning({ projectId }: Props) {
   }, [reviewId]);
 
   const totalFindings = Object.values(agentState).reduce((a, s) => a + s.findingsDone, 0);
-  const displayBenchmarks = benchmarkCount > 0 ? benchmarkCount : 20;
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
@@ -276,25 +292,26 @@ export default function ReviewRunning({ projectId }: Props) {
             reviewing against
           </div>
           <div style={{ fontSize: 15, fontWeight: 600, color: "var(--ink)", marginTop: 1 }}>
-            {venueName} · {displayBenchmarks} benchmark papers
+            {venueName}
+            {isSpeed ? " · Speed review" : benchmarkCount > 0 ? ` · ${benchmarkCount} benchmark papers` : " · finding benchmark papers"}
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
           <div style={{ textAlign: "right" }}>
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--ink-3)" }}>{totalFindings} findings drafted</div>
+            <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--ink-3)" }}>{totalFindings} finding{totalFindings === 1 ? "" : "s"} drafted</div>
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--ink-4)" }}>{(t * 0.22).toFixed(1)}s elapsed</div>
           </div>
           <button
             className="btn sm"
-            style={{ background: "var(--err)", color: "white", borderColor: "var(--err)" }}
+            style={failed ? undefined : { background: "var(--err)", color: "white", borderColor: "var(--err)" }}
             onClick={() => {
-              if (reviewId && effectiveProjectId) {
+              if (!failed && reviewId && effectiveProjectId) {
                 cancelReview(effectiveProjectId, reviewId).catch(console.error);
               }
               setReviewPhase("setup");
             }}
           >
-            ■ Cancel
+            {failed ? "Back to setup" : "■ Cancel"}
           </button>
         </div>
       </div>
@@ -303,8 +320,17 @@ export default function ReviewRunning({ projectId }: Props) {
         {/* Left: agents + meta */}
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 2 }}>
-            4 agents + meta · running in parallel
+            {isSpeed ? "4 checks · 3 reviewers · meta-review" : "4 agents + meta · running in parallel"}
           </div>
+          {failed && (
+            <div role="alert" style={{
+              padding: "10px 14px", borderRadius: 12, fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5,
+              background: "color-mix(in oklab, var(--err) 8%, var(--bg-2))",
+              border: "1px solid color-mix(in oklab, var(--err) 30%, var(--rule))",
+            }}>
+              {failed}
+            </div>
+          )}
           {REVIEW_AGENTS.map(a => {
             const s = agentState[a.id];
             const done = s.status === "done";
@@ -354,7 +380,7 @@ export default function ReviewRunning({ projectId }: Props) {
                   </div>
                   <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: done ? a.color : "var(--ink-3)", fontWeight: 600 }}>
                     {done
-                      ? `${s.findingsDone} findings`
+                      ? `${s.findingsDone} finding${s.findingsDone === 1 ? "" : "s"}`
                       : hasError
                       ? "failed"
                       : s.status === "running"
@@ -373,11 +399,28 @@ export default function ReviewRunning({ projectId }: Props) {
             );
           })}
 
+          {/* The three reviewers, who only exist in a speed review */}
+          {isSpeed && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+              {["Domain expert", "Methods reviewer", "Broad reader"].map((role, i) => {
+                const r = reviewers?.[i];
+                return (
+                  <div key={role} className="card" style={{ padding: 12, background: "var(--bg-2)", opacity: reviewers ? 1 : 0.55, transition: "opacity .25s var(--ease)" }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink)" }}>{r?.role || role}</div>
+                    <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginTop: 3 }}>
+                      {r ? `${r.score.toFixed(1)}/5` : failed ? "—" : reviewers ? "writing…" : "waiting…"}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {/* Meta-reviewer */}
           <div className="card" style={{ padding: 14, borderColor: "var(--ink-3)", background: "var(--bg-2)", marginTop: 6, borderStyle: "dashed" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <div style={{
-                width: 26, height: 26, borderRadius: 6,
+                width: 26, height: 26, borderRadius: 8,
                 background: "conic-gradient(from 200deg, var(--accent), var(--accent-2), var(--accent-3), #7C6CF6, var(--accent))",
                 opacity: metaState.progress > 0 ? 1 : 0.3,
                 display: "grid", placeItems: "center", color: "white", fontWeight: 700, fontSize: 11, flexShrink: 0,
@@ -386,7 +429,7 @@ export default function ReviewRunning({ projectId }: Props) {
                 <div style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>
                   Meta-reviewer{" "}
                   <span style={{ color: "var(--ink-4)", fontWeight: 400, fontSize: 11, fontFamily: "var(--font-mono)", marginLeft: 4 }}>
-                    synthesizes the four into a recommendation
+                    {isSpeed ? "weighs the three reviews into a decision" : "synthesizes the four into a recommendation"}
                   </span>
                 </div>
                 <div style={{ fontSize: 11, color: "var(--ink-3)", marginTop: 2, fontFamily: "var(--font-mono)" }}>{metaState.sub}</div>
@@ -414,7 +457,7 @@ export default function ReviewRunning({ projectId }: Props) {
                   isSubItem: e.m.startsWith("  "),
                 };
               })}
-              isRunning={!completedRef.current}
+              isRunning={!completedRef.current && !failed}
             />
           </div>
         </div>

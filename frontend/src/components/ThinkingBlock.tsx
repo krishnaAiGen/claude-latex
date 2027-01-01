@@ -14,6 +14,7 @@ export default function ThinkingBlock({ text, live = false, label }: {
 }) {
   const [open, setOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const shown = open || live;
 
   // Follow the newest line, unless the box was opened to read.
   useLayoutEffect(() => {
@@ -23,26 +24,28 @@ export default function ThinkingBlock({ text, live = false, label }: {
 
   if (!text.trim()) return null;
   return (
-    <div style={{ width: "100%", marginBottom: 6, border: LINE, borderRadius: 2, background: "var(--c-elev, var(--bg-2))", color: DIM }}>
+    <div style={{ width: "100%", marginBottom: 6, border: LINE, borderRadius: 12, overflow: "hidden", background: "var(--c-elev, var(--bg-2))", color: DIM }}>
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         className="flex w-full items-center gap-1.5 text-xs"
-        style={{ color: "inherit", background: "none", border: "none", padding: "5px 8px", cursor: "pointer", textAlign: "left" }}
+        style={{ color: "inherit", background: "none", border: "none", padding: "7px 11px", cursor: "pointer", textAlign: "left" }}
       >
-        <ChevronRight size={12} style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : undefined, transition: "transform .15s" }} />
+        <ChevronRight size={12} style={{ flexShrink: 0, transform: open ? "rotate(90deg)" : undefined, transition: "transform .2s var(--ease-out)" }} />
         {live ? "Thinking…" : label || "Thinking"}
       </button>
-      {(open || live) && (
-        <div
-          ref={bodyRef}
-          className={`whitespace-pre-wrap text-xs ${open ? "overflow-y-auto" : "overflow-hidden"}`}
-          style={{ maxHeight: open ? 320 : 88, margin: "0 8px 7px", lineHeight: "18px", overflowWrap: "anywhere" }}
-        >
-          {text.trim()}
+      <div className={`think-fold ${shown ? "open" : ""}`} inert={!shown}>
+        <div>
+          <div
+            ref={bodyRef}
+            className={`whitespace-pre-wrap text-xs ${open ? "overflow-y-auto" : "overflow-hidden"}`}
+            style={{ maxHeight: open ? 320 : 88, margin: "0 11px 10px", lineHeight: "18px", overflowWrap: "anywhere", transition: "max-height .22s var(--ease-out)" }}
+          >
+            {text.trim()}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 }

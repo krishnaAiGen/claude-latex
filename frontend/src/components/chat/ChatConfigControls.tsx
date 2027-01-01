@@ -6,11 +6,11 @@
 
 export const footerBtnStyle: React.CSSProperties = {
   cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: 11,
-  padding: "3px 8px", borderRadius: 4, border: "1px solid var(--rule)", background: "var(--bg-3)", color: "var(--ink-2)",
+  padding: "3px 8px", borderRadius: 6, border: "1px solid var(--rule)", background: "var(--bg-3)", color: "var(--ink-2)",
 };
 export const insertBtnStyle: React.CSSProperties = {
   cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: 11,
-  padding: "4px 8px", borderRadius: 4, border: "1px solid var(--rule)", background: "var(--bg-3)", color: "var(--ink-2)",
+  padding: "4px 8px", borderRadius: 6, border: "1px solid var(--rule)", background: "var(--bg-3)", color: "var(--ink-2)",
 };
 
 export function ConfigSection({ label, last, children }: { label: string; last?: boolean; children: React.ReactNode }) {
@@ -30,7 +30,7 @@ export function Segmented({ options, value, onChange }: {
   onChange: (v: string) => void;
 }) {
   return (
-    <div style={{ display: "flex", gap: 4, background: "var(--bg-2)", borderRadius: 6, padding: 2 }}>
+    <div style={{ display: "flex", gap: 4, background: "var(--bg-2)", borderRadius: 8, padding: 2 }}>
       {options.map((o) => {
         const active = o.v === value;
         return (
@@ -42,7 +42,7 @@ export function Segmented({ options, value, onChange }: {
             className={o.disabled ? undefined : "hover:opacity-90"}
             style={{
               flex: 1, cursor: o.disabled ? "not-allowed" : "pointer", fontSize: 11, fontWeight: active ? 600 : 400,
-              padding: "4px 6px", borderRadius: 4, border: "none",
+              padding: "4px 6px", borderRadius: 6, border: "none",
               background: active ? "var(--accent)" : "transparent",
               color: active ? "#fff" : "var(--ink-2)",
               opacity: o.disabled ? 0.45 : 1,
@@ -51,7 +51,7 @@ export function Segmented({ options, value, onChange }: {
           >
             {o.label}
             {o.badge && (
-              <span style={{ fontSize: 8, textTransform: "uppercase", letterSpacing: ".04em", padding: "1px 3px", borderRadius: 3, background: active ? "rgba(255,255,255,.22)" : "color-mix(in oklab, var(--accent) 16%, transparent)", color: active ? "#fff" : "var(--accent)" }}>{o.badge}</span>
+              <span style={{ fontSize: 8, textTransform: "uppercase", letterSpacing: ".04em", padding: "1px 3px", borderRadius: 5, background: active ? "rgba(255,255,255,.22)" : "color-mix(in oklab, var(--accent) 16%, transparent)", color: active ? "#fff" : "var(--accent)" }}>{o.badge}</span>
             )}
           </button>
         );

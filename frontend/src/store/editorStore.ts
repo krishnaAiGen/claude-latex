@@ -725,6 +725,7 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
       set({ reviewId: review_id, reviewPhase: "running" });
     } catch (err) {
       console.error("Failed to start review:", err);
+      throw err; // the setup screen shows why
     }
   },
   setReviewPhase: (phase) => set({ reviewPhase: phase }),

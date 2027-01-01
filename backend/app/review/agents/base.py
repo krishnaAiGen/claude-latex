@@ -13,13 +13,16 @@ from app.config import settings
 AgentEventCallback = Callable[[dict], Awaitable[None]]
 
 
-def get_llm(model: str | None = None, max_tokens: int = 4096) -> ChatOpenAI:
+def get_llm(model: str | None = None, max_tokens: int = 8192) -> ChatOpenAI:
     resolved = model or settings.agent_model
     kwargs: dict = {
         "model": resolved,
         "api_key": settings.openrouter_api_key,
         "base_url": settings.openrouter_base_url,
         "max_tokens": max_tokens,
+        # These models think out of sight by default, and the thinking counts against
+        # max_tokens: replies came back empty or cut off mid-JSON.
+        "extra_body": {"reasoning": {"enabled": False}},
     }
     return ChatOpenAI(**kwargs)
 
@@ -111,8 +114,8 @@ async def stream_llm(
 
     # Validate JSON — if parsing fails, retry with fallback model
     parsed = safe_parse_json(full_text, expect_array=False)
-    if not parsed and full_text.strip():
-        print(f"[{agent_name}] Primary model returned invalid JSON — retrying with fallback (Sonnet 5)")
+    if not parsed:
+        print(f"[{agent_name}] Primary model returned no usable JSON — retrying with fallback (Sonnet 5)")
         if on_event:
             await on_event({
                 "type": "agent_reasoning",
@@ -573,6 +576,10 @@ class TokenTracker:
             "prompt_tokens": usage.get("prompt_tokens", 0),
             "completion_tokens": usage.get("completion_tokens", 0),
         })
+
+    def add(self, source: str, model: str, prompt_tokens: int, completion_tokens: int) -> None:
+        self.calls.append({"source": source, "model": model,
+                           "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens})
 
     def _cost(self, model: str, prompt_tokens: int, completion_tokens: int) -> float:
         pricing = self.MODEL_PRICING.get(model)

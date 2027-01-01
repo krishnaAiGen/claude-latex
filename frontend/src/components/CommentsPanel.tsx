@@ -388,11 +388,11 @@ function CommentCard({
       style={{
         background: "var(--bg)",
         border: `1px solid var(--rule)`,
-        borderRadius: 10,
+        borderRadius: 12,
         padding: 10,
         marginTop: 10,
         opacity: comment.resolved ? 0.62 : 1,
-        transition: "all .18s var(--ease)",
+        transition: "var(--soft)",
         cursor: comment.lineNumber != null ? "pointer" : "default",
       }}
       onClick={() => {

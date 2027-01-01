@@ -32,7 +32,7 @@ function renderWithResearchMentions(text: string): React.ReactNode[] {
           fontFamily: "var(--font-mono)",
           fontSize: "0.92em",
           padding: "0 4px",
-          borderRadius: 4,
+          borderRadius: 6,
           background: "color-mix(in oklab, var(--accent) 18%, transparent)",
           color: "var(--accent)",
         }}
@@ -70,7 +70,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
 
   return (
     <div className="my-2">
-      <div style={{ borderRadius: "6px 6px 0 0", borderBottom: "none", overflow: "hidden", border: "1px solid var(--rule)" }}>
+      <div style={{ borderRadius: "10px 10px 0 0", borderBottom: "none", overflow: "hidden", border: "1px solid var(--rule)" }}>
         {lang && (
           <div style={{ padding: "3px 10px", background: "var(--bg-3)", fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--ink-3)", textTransform: "uppercase", letterSpacing: ".04em", borderBottom: "1px solid var(--rule)" }}>
             {lang}
@@ -80,10 +80,10 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
           <code>{code}</code>
         </pre>
       </div>
-      <div style={{ border: "1px solid var(--rule)", borderTop: "none", borderRadius: "0 0 6px 6px", padding: "4px 8px", background: "var(--bg-2)", display: "flex" }}>
+      <div style={{ border: "1px solid var(--rule)", borderTop: "none", borderRadius: "0 0 10px 10px", padding: "4px 8px", background: "var(--bg-2)", display: "flex" }}>
         <button
           onClick={handleCopy}
-          style={{ appearance: "none", border: "1px solid var(--rule)", borderRadius: 6, background: "var(--paper)", cursor: "pointer", padding: "3px 7px", display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: copied ? "var(--ok)" : "var(--ink-3)", transition: "color .15s" }}
+          style={{ appearance: "none", border: "1px solid var(--rule)", borderRadius: 8, background: "var(--paper)", cursor: "pointer", padding: "3px 7px", display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: copied ? "var(--ok)" : "var(--ink-3)", transition: "color .15s" }}
         >
           {copied ? <Check size={11} /> : <Copy size={11} />}
           {copied ? "Copied" : "Copy"}
@@ -456,7 +456,7 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
             style={{
               background: "var(--bg-3)",
               border: "1px solid var(--rule)",
-              borderRadius: 8,
+              borderRadius: 10,
               padding: 8,
               color: "var(--ink-3)",
               maxWidth: "min(360px, 90%)",
@@ -544,7 +544,7 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
               style={{
                 appearance: "none",
                 border: "1px solid var(--rule)",
-                borderRadius: 6,
+                borderRadius: 8,
                 background: "var(--paper)",
                 cursor: isRewinding ? "default" : "pointer",
                 padding: "2px 6px",
@@ -569,7 +569,7 @@ export default function ChatMessage({ message, priorMessages, model, projectId, 
               style={{
                 appearance: "none",
                 border: "1px solid var(--rule)",
-                borderRadius: 6,
+                borderRadius: 8,
                 background: "var(--paper)",
                 cursor: "pointer",
                 padding: "2px 6px",

@@ -78,12 +78,12 @@ export default function FindingCard({ finding: f, active, onClick, compact, benc
       onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
       className="fadein"
       style={{
-        textAlign: "left", padding: "10px 12px", borderRadius: 7, cursor: "pointer", width: "100%",
+        textAlign: "left", padding: "10px 12px", borderRadius: 9, cursor: "pointer", width: "100%",
         background: active ? "var(--bg-2)" : "transparent",
         border: `1px solid ${active ? agent.color : "var(--rule)"}`,
         boxShadow: active ? `0 0 0 3px color-mix(in oklab, ${agent.color} 12%, transparent)` : "none",
         display: "flex", flexDirection: "column", gap: 5,
-        transition: "all .14s",
+        transition: "var(--soft)",
       }}
       onMouseEnter={e => { if (!active) e.currentTarget.style.background = "color-mix(in oklab, var(--ink) 3%, transparent)"; }}
       onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
@@ -95,13 +95,13 @@ export default function FindingCard({ finding: f, active, onClick, compact, benc
         </span>
         <span style={{
           fontSize: 10, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase",
-          color: sev.color, padding: "1px 6px", borderRadius: 3,
+          color: sev.color, padding: "1px 6px", borderRadius: 5,
           background: `color-mix(in oklab, ${sev.color} 12%, transparent)`,
         }}>
           {sev.label}
         </span>
         <span style={{
-          fontSize: 10.5, fontWeight: 600, color: agent.color, padding: "1px 6px", borderRadius: 3,
+          fontSize: 10.5, fontWeight: 600, color: agent.color, padding: "1px 6px", borderRadius: 5,
           background: `color-mix(in oklab, ${agent.color} 10%, transparent)`,
         }}>
           {agent.label}
@@ -125,6 +125,15 @@ export default function FindingCard({ finding: f, active, onClick, compact, benc
           <div style={{ fontSize: 12, color: "var(--ink-3)", lineHeight: 1.45 }}>
             <CitedText text={f.body} benchmarks={benchmarks} />
           </div>
+
+          {f.quote && (
+            <div style={{
+              fontSize: 12, color: "var(--ink-3)", fontStyle: "italic", lineHeight: 1.45, overflowWrap: "anywhere",
+              padding: "6px 10px", borderRadius: 10, background: "color-mix(in oklab, var(--ink) 4%, transparent)",
+            }}>
+              “{f.quote}”
+            </div>
+          )}
 
           {/* Expanded: fix + actions */}
           {active && (

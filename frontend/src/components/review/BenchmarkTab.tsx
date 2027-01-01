@@ -45,7 +45,7 @@ export default function BenchmarkTab({ benchmarks, scores }: Props) {
   return (
     <div style={{ maxWidth: 1200, margin: "0 auto" }}>
       {/* Sub-tab selector */}
-      <div style={{ display: "flex", gap: 3, background: "var(--bg-2)", border: "1px solid var(--rule)", borderRadius: 7, padding: 3, marginBottom: 16, width: "fit-content" }}>
+      <div style={{ display: "flex", gap: 3, background: "var(--bg-2)", border: "1px solid var(--rule)", borderRadius: 9, padding: 3, marginBottom: 16, width: "fit-content" }}>
         {([
           { id: "references" as SubTab, label: "References" },
           { id: "category" as SubTab, label: "By Category" },
@@ -54,7 +54,7 @@ export default function BenchmarkTab({ benchmarks, scores }: Props) {
           const on = subTab === t.id;
           return (
             <button key={t.id} onClick={() => setSubTab(t.id)} style={{
-              padding: "6px 14px", borderRadius: 5, border: "none", cursor: "pointer",
+              padding: "6px 14px", borderRadius: 7, border: "none", cursor: "pointer",
               fontSize: 12, fontWeight: 600,
               background: on ? "var(--bg)" : "transparent",
               color: on ? "var(--ink)" : "var(--ink-3)",
@@ -73,12 +73,12 @@ export default function BenchmarkTab({ benchmarks, scores }: Props) {
             <h3 style={{ margin: 0, fontFamily: "var(--font-serif)", fontSize: 24, letterSpacing: "-0.01em" }}>
               {benchmarks.length} benchmark papers
             </h3>
-            <div style={{ display: "flex", gap: 3, background: "var(--bg-2)", border: "1px solid var(--rule)", borderRadius: 7, padding: 3 }}>
+            <div style={{ display: "flex", gap: 3, background: "var(--bg-2)", border: "1px solid var(--rule)", borderRadius: 9, padding: 3 }}>
               {(["citations", "similarity", "year"] as SortKey[]).map(id => {
                 const on = sort === id;
                 return (
                   <button key={id} onClick={() => setSort(id)} style={{
-                    padding: "4px 10px", borderRadius: 5, border: "none", cursor: "pointer",
+                    padding: "4px 10px", borderRadius: 7, border: "none", cursor: "pointer",
                     fontSize: 11, fontFamily: "var(--font-mono)", fontWeight: 600,
                     background: on ? "var(--bg)" : "transparent",
                     color: on ? "var(--ink)" : "var(--ink-3)",
@@ -102,7 +102,7 @@ export default function BenchmarkTab({ benchmarks, scores }: Props) {
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 3, flexWrap: "wrap" }}>
-                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: ctx?.color || "var(--ink-4)", fontWeight: 700, padding: "1px 5px", borderRadius: 3, background: `color-mix(in oklab, ${ctx?.color || "var(--ink-4)"} 12%, transparent)` }}>
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: ctx?.color || "var(--ink-4)", fontWeight: 700, padding: "1px 5px", borderRadius: 5, background: `color-mix(in oklab, ${ctx?.color || "var(--ink-4)"} 12%, transparent)` }}>
                         {p.id}
                       </span>
                       <span style={{ fontSize: 11, color: "var(--ink-2)", fontFamily: "var(--font-mono)" }}>{p.venue} · {p.year}</span>
@@ -191,7 +191,7 @@ export default function BenchmarkTab({ benchmarks, scores }: Props) {
                       {delta >= 0 ? "+" : ""}{delta.toFixed(1)}
                     </div>
                   </div>
-                  <div style={{ position: "relative", height: 30, background: "var(--bg)", borderRadius: 4, border: "1px solid var(--rule)", overflow: "hidden" }}>
+                  <div style={{ position: "relative", height: 30, background: "var(--bg)", borderRadius: 6, border: "1px solid var(--rule)", overflow: "hidden" }}>
                     <div style={{ position: "absolute", left: `${Math.max(0, pctField - 15)}%`, width: "30%", top: 0, bottom: 0, background: `color-mix(in oklab, ${a.color} 15%, transparent)` }} />
                     <div style={{ position: "absolute", left: `${pctField}%`, top: 0, bottom: 0, width: 1, background: "var(--ink-3)" }} />
                     <div style={{ position: "absolute", left: `${pctYou}%`, top: 0, bottom: 0, width: 3, background: a.color, transform: "translateX(-50%)", boxShadow: `0 0 0 3px color-mix(in oklab, ${a.color} 25%, transparent)`, borderRadius: 2 }} />

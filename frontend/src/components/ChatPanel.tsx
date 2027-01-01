@@ -206,7 +206,7 @@ export default function ChatPanel() {
           <div className="px-4 pt-2 animate-fadeIn" style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
             <div className="w-6 h-6 flex-shrink-0" />
             <div style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)" }}>
-              <div style={{ padding: "7px 10px", borderRadius: 8, background: "color-mix(in oklab, var(--accent) 8%, var(--paper))", border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))", fontSize: 11.5, color: "var(--ink-2)", lineHeight: 1.45 }}>
+              <div style={{ padding: "7px 10px", borderRadius: 10, background: "color-mix(in oklab, var(--accent) 8%, var(--paper))", border: "1px solid color-mix(in oklab, var(--accent) 25%, var(--rule))", fontSize: 11.5, color: "var(--ink-2)", lineHeight: 1.45 }}>
                 <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--ink-3)", marginBottom: 3 }}>
                   queued · delivered at the agent&apos;s next step
                 </div>
@@ -228,7 +228,7 @@ export default function ChatPanel() {
               <Sparkles size={14} color="white" />
             </div>
             <div style={{ flex: 1, minWidth: 0, maxWidth: "calc(100% - 36px)" }}>
-              <div style={{ padding: "10px 12px", borderRadius: 10, background: "var(--paper)", border: "1px solid var(--rule)" }}>
+              <div style={{ padding: "10px 12px", borderRadius: 12, background: "var(--paper)", border: "1px solid var(--rule)" }}>
                 <div style={{ fontSize: 10.5, color: "var(--ink-3)", fontFamily: "var(--font-mono)", marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
                   🔍 <span>tool activity · {toolSteps.length} step{toolSteps.length !== 1 ? "s" : ""}</span>
                 </div>

@@ -107,7 +107,7 @@ export default function TokenUsageDropdown() {
 
       {open && (
         <div
-          className="card absolute right-0 top-full mt-1 z-50 animate-fadeIn"
+          className="card absolute right-0 top-full mt-1 z-50 menu-pop from-right"
           style={{ width: 260, padding: 0 }}
         >
           {/* Header */}
@@ -138,7 +138,7 @@ export default function TokenUsageDropdown() {
             <div
               style={{
                 height: 8,
-                borderRadius: 4,
+                borderRadius: 6,
                 background: "var(--bg-3)",
                 overflow: "hidden",
                 display: "flex",
@@ -214,7 +214,7 @@ export default function TokenUsageDropdown() {
                 style={{
                   marginTop: 12,
                   padding: "8px 0",
-                  borderRadius: 6,
+                  borderRadius: 8,
                   border: "none",
                   background: "var(--accent)",
                   color: "white",

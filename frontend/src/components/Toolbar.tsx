@@ -162,7 +162,7 @@ export default function Toolbar() {
 
         {/* Brand mark */}
         <div className="mark">
-          <div className="mark-glyph" style={{ width: 22, height: 22, borderRadius: 6, fontSize: 15 }}>
+          <div className="mark-glyph" style={{ width: 22, height: 22, borderRadius: 8, fontSize: 15 }}>
             <span>C</span>
           </div>
           <span style={{ fontFamily: "var(--font-serif)", fontSize: 15, color: "var(--ink-2)" }}>
@@ -178,16 +178,16 @@ export default function Toolbar() {
         <div className="w-px h-4 mx-1" style={{ background: "var(--rule)" }} />
 
         {/* Writing / Review mode toggle (hidden in research mode) */}
-        {appMode !== "research" && <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 8, overflow: "hidden", padding: 2, gap: 2, background: "var(--bg)" }}>
+        {appMode !== "research" && <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 10, overflow: "hidden", padding: 2, gap: 2, background: "var(--bg)" }}>
           <button
             onClick={() => setAppMode("writing")}
             style={{
-              padding: "3px 10px", borderRadius: 6, border: "none", cursor: "pointer",
+              padding: "3px 10px", borderRadius: 8, border: "none", cursor: "pointer",
               fontSize: 12, fontWeight: 600,
               background: appMode !== "review" ? "var(--bg-2)" : "transparent",
               color: appMode !== "review" ? "var(--ink)" : "var(--ink-3)",
               boxShadow: appMode !== "review" ? "0 1px 2px rgba(0,0,0,.06)" : "none",
-              transition: "all .12s",
+              transition: "var(--soft)",
             }}
           >
             Writing
@@ -195,12 +195,12 @@ export default function Toolbar() {
           <button
             onClick={() => setAppMode("review")}
             style={{
-              padding: "3px 10px", borderRadius: 6, border: "none", cursor: "pointer",
+              padding: "3px 10px", borderRadius: 8, border: "none", cursor: "pointer",
               fontSize: 12, fontWeight: 600, display: "flex", alignItems: "center", gap: 5,
               background: appMode === "review" ? "color-mix(in oklab, var(--accent-3) 15%, var(--bg-2))" : "transparent",
               color: appMode === "review" ? "var(--accent-3)" : "var(--ink-3)",
               boxShadow: appMode === "review" ? "0 1px 2px rgba(0,0,0,.06)" : "none",
-              transition: "all .12s",
+              transition: "var(--soft)",
             }}
           >
             <FlaskConical size={12} />
@@ -277,7 +277,7 @@ export default function Toolbar() {
 
           {canUseAI && modelDropdownOpen && (
             <div
-              className="card absolute right-0 top-full mt-1 w-96 z-50 animate-fadeIn overflow-hidden"
+              className="card absolute right-0 top-full mt-1 w-96 z-50 menu-pop from-right overflow-hidden"
               style={{ padding: 0 }}
             >
               {/* Header: legend (what the two per-row gauges mean) + the sort
@@ -292,7 +292,7 @@ export default function Toolbar() {
                     <Zap size={11} /> Speed
                   </span>
                 </div>
-                <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 7, overflow: "hidden", padding: 2, gap: 2, background: "var(--bg)" }}>
+                <div style={{ display: "flex", border: "1px solid var(--rule)", borderRadius: 9, overflow: "hidden", padding: 2, gap: 2, background: "var(--bg)" }}>
                   {SORT_OPTIONS.map(({ key, label, Icon, title }) => {
                     const active = modelSort === key;
                     return (
@@ -303,12 +303,12 @@ export default function Toolbar() {
                         title={title}
                         style={{
                           flex: 1, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 4,
-                          padding: "4px 6px", borderRadius: 5, border: "none", cursor: "pointer",
+                          padding: "4px 6px", borderRadius: 7, border: "none", cursor: "pointer",
                           fontSize: 11, fontWeight: 600, whiteSpace: "nowrap",
                           background: active ? "var(--bg-2)" : "transparent",
                           color: active ? "var(--ink)" : "var(--ink-3)",
                           boxShadow: active ? "0 1px 2px rgba(0,0,0,.06)" : "none",
-                          transition: "all .12s",
+                          transition: "var(--soft)",
                         }}
                       >
                         <Icon size={11} /> {label}
@@ -568,7 +568,7 @@ export default function Toolbar() {
 
             {userMenuOpen && (
               <div
-                className="card absolute right-0 top-full mt-1 z-50 animate-fadeIn"
+                className="card absolute right-0 top-full mt-1 z-50 menu-pop from-right"
                 style={{ width: 220, padding: 0 }}
               >
                 {/* User info */}
@@ -585,7 +585,7 @@ export default function Toolbar() {
                         textTransform: "uppercase",
                         fontFamily: "var(--font-mono)",
                         padding: "2px 6px",
-                        borderRadius: 4,
+                        borderRadius: 6,
                         flexShrink: 0,
                         color: (user.plan ?? "free") === "free" ? "var(--ink-3)" : "var(--accent)",
                         background: (user.plan ?? "free") === "free"

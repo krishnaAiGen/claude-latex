@@ -4,6 +4,7 @@ import json
 import logging
 from pathlib import Path
 from uuid import uuid4
+from xml.sax.saxutils import escape, quoteattr
 
 import re
 import redis.asyncio as aioredis
@@ -21,9 +22,10 @@ from app.middleware.auth import get_current_user
 from app.models.review import Review
 from app.models.user import Project, User
 from app.review.pipeline import run_review_pipeline
+from app.review.speed_review import has_text
 from app.services import entitlements
 from app.review.schemas import ReviewResult, DimensionScore, MetaRecommendation
-from app.services.document_store import aread_document
+from app.services.document_store import aread_whole_paper
 from app.services.s3_store import write_file_text
 from app.services.pdf_extract import extract_text_from_pdf
 
@@ -304,7 +306,16 @@ async def start_review(
                 detail="Deep Review requires a paid plan. Upgrade to Plus or Pro to unlock venue-specific RAG reviews.",
             )
 
-    # Check quota FIRST — bills against the project owner (caller == owner here).
+    # Before the quota hold and the lock below: a paper in many files is many reads.
+    latex = await aread_whole_paper(user["id"], project_id)
+    if not has_text(latex):
+        raise HTTPException(
+            status_code=422,
+            detail="There is too little text in this project to review. Check that main.tex holds the paper, "
+                   "or brings it in with \\input.",
+        )
+
+    # Check quota next — bills against the project owner (caller == owner here).
     # Done BEFORE acquiring the review_start advisory lock below, so this request
     # never holds an advisory lock while check_quota opens a SECOND pool connection:
     # that "lock held across a second-connection acquire" pattern can exhaust the
@@ -378,8 +389,6 @@ async def start_review(
                         f"The counter resets on the 1st."
                     ),
                 )
-
-    latex, _ = await aread_document(user["id"], project_id)
 
     review = Review(
         id=str(uuid4()),
@@ -576,7 +585,7 @@ async def export_review_pdf(
             pid = m.group(1)
             num = ref_map.get(pid)
             return f"[{num}]" if num else f"[{pid}]"
-        return re.sub(r"\[((?:PL|PG|PM|NL|B|F|V)\d+)\]", _replace, text)
+        return re.sub(r"\[((?:PL|PG|PM|NL|B|F|V)\d+)\]", _replace, escape(text))
 
     # Build PDF
     buf = BytesIO()
@@ -598,7 +607,7 @@ async def export_review_pdf(
     verdict_label = meta.get("verdict", "borderline").replace("_", " ").title()
     overall = meta.get("overall", 2.5)
     story.append(Paragraph("Paper Review Report", styles["Title2"]))
-    story.append(Paragraph(f"Venue: {review.venue} &nbsp;|&nbsp; Mode: {review.mode} &nbsp;|&nbsp; Score: {overall:.1f}/5 — {verdict_label}", styles["Subtitle"]))
+    story.append(Paragraph(f"Venue: {escape(review.venue)} &nbsp;|&nbsp; Mode: {review.mode} &nbsp;|&nbsp; Score: {overall:.1f}/5 — {verdict_label}", styles["Subtitle"]))
     story.append(HRFlowable(width="100%", thickness=1, color=HexColor("#CCCCCC"), spaceAfter=12))
 
     # Meta Summary
@@ -611,6 +620,18 @@ async def export_review_pdf(
         story.append(Paragraph("What's Needed to Get Accepted", styles["SectionHead"]))
         for i, c in enumerate(criteria, 1):
             story.append(Paragraph(f"<b>{i}.</b> {cite(c)}", styles["BulletItem"]))
+
+    # The three reviewers of a speed review
+    reviewers = meta.get("reviewers") or []
+    if reviewers:
+        story.append(Paragraph("Reviewer Reports", styles["SectionHead"]))
+        for r in reviewers:
+            story.append(Paragraph(escape(f"{r['id']} — {r['role']}: {r['score']:.1f}/5"), styles["SubHead"]))
+            story.append(Paragraph(escape(r["summary"]), styles["Body"]))
+            for label, said in (("For", r["accept_because"]), ("Against", r["reject_because"]),
+                                *(("Question", q) for q in r["questions"])):
+                if said:
+                    story.append(Paragraph(f"<b>{label}:</b> {escape(said)}", styles["BulletItem"]))
 
     # Dimension Scores
     story.append(Paragraph("Dimension Scores", styles["SectionHead"]))
@@ -627,7 +648,7 @@ async def export_review_pdf(
             if group:
                 story.append(Paragraph(f"{sev.capitalize()}", styles["SubHead"]))
                 for s in group:
-                    story.append(Paragraph(f"<b>{s.get('title', '')}</b>", styles["Body"]))
+                    story.append(Paragraph(f"<b>{escape(s.get('title', ''))}</b>", styles["Body"]))
                     story.append(Paragraph(cite(s.get("body", "")), styles["BulletItem"]))
 
     # Weaknesses
@@ -638,7 +659,7 @@ async def export_review_pdf(
             if group:
                 story.append(Paragraph(f"{sev.capitalize()}", styles["SubHead"]))
                 for f in group:
-                    story.append(Paragraph(f"<b>{f.get('id', '')} — {f.get('title', '')}</b>", styles["Body"]))
+                    story.append(Paragraph(f"<b>{f.get('id', '')} — {escape(f.get('title', ''))}</b>", styles["Body"]))
                     story.append(Paragraph(cite(f.get("body", "")), styles["BulletItem"]))
                     if f.get("fix"):
                         story.append(Paragraph(f"<i>Fix: {cite(f.get('fix', ''))}</i>", styles["BulletItem"]))
@@ -651,14 +672,14 @@ async def export_review_pdf(
     if sections:
         story.append(Paragraph("By Section", styles["SectionHead"]))
         for sec, items in sorted(sections.items()):
-            story.append(Paragraph(f"{sec} ({len(items)} findings)", styles["SubHead"]))
+            story.append(Paragraph(f"{escape(sec)} ({len(items)} findings)", styles["SubHead"]))
             for f in items:
                 sev = f.get('severity', '').upper()
                 fix_label = f.get('fixability', '')
                 label = f"<b>[{sev}]</b>"
                 if fix_label:
                     label += f" <i>({fix_label})</i>"
-                story.append(Paragraph(f"{label} {f.get('title', '')}", styles["BulletItem"]))
+                story.append(Paragraph(f"{label} {escape(f.get('title', ''))}", styles["BulletItem"]))
                 if f.get("body"):
                     story.append(Paragraph(cite(f["body"]), styles["Body"]))
                 if f.get("fix"):
@@ -674,13 +695,14 @@ async def export_review_pdf(
             story.append(Paragraph(f"<b>{i}.</b> {cite(c)}", styles["BulletItem"]))
 
     # References
-    story.append(Spacer(1, 12))
-    story.append(HRFlowable(width="100%", thickness=1, color=HexColor("#CCCCCC"), spaceAfter=12))
-    story.append(Paragraph("References", styles["SectionHead"]))
+    if benchmarks:
+        story.append(Spacer(1, 12))
+        story.append(HRFlowable(width="100%", thickness=1, color=HexColor("#CCCCCC"), spaceAfter=12))
+        story.append(Paragraph("References", styles["SectionHead"]))
     for i, b in enumerate(benchmarks, 1):
-        ref_text = f"[{i}] {b.get('title', '')}. {b.get('authors', '')}. {b.get('venue', '')} ({b.get('year', '')})."
+        ref_text = escape(f"[{i}] {b.get('title', '')}. {b.get('authors', '')}. {b.get('venue', '')} ({b.get('year', '')}).")
         if b.get("link"):
-            ref_text += f" <link href='{b['link']}'>{b['link']}</link>"
+            ref_text += f" <link href={quoteattr(b['link'])}>{escape(b['link'])}</link>"
         story.append(Paragraph(ref_text, styles["RefStyle"]))
 
     doc.build(story)

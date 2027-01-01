@@ -8,6 +8,7 @@ import MetaReviewTab from "./MetaReviewTab";
 import BySectionTab from "./BySectionTab";
 import BenchmarkTab from "./BenchmarkTab";
 import type { ReviewFinding } from "@/lib/types";
+import { modeLabel } from "@/lib/reviewConstants";
 
 type Severity = "all" | ReviewFinding["severity"];
 
@@ -37,9 +38,11 @@ export default function ReviewOutput() {
   const TABS: { id: typeof reviewOutputTab; label: string }[] = [
     { id: "meta",      label: "Meta review" },
     { id: "sections",  label: "By section" },
-    { id: "benchmark", label: "Benchmark comparison" },
+    // A speed review looks up no other papers.
+    ...(reviewBenchmarkPapers.length > 0 ? [{ id: "benchmark" as const, label: "Benchmark comparison" }] : []),
   ];
 
+  const openTab = TABS.some(t => t.id === reviewOutputTab) ? reviewOutputTab : "meta";
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
       {/* Header */}
@@ -47,10 +50,10 @@ export default function ReviewOutput() {
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
           <div>
             <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
-              review · {reviewConfig?.venue ?? "unknown venue"} · {reviewConfig?.mode ?? "speed"} · finished
+              review · {reviewConfig?.venue ?? "unknown venue"} · {modeLabel(reviewConfig?.mode)} · finished
             </div>
             <div style={{ fontSize: 18, fontFamily: "var(--font-serif)", letterSpacing: "-0.01em", marginTop: 2, color: "var(--ink)" }}>
-              {meta.verdict}{" "}
+              {meta.verdict.replace(/_/g, " ").replace(/^./, c => c.toUpperCase())}{" "}
               <span style={{ color: "var(--ink-3)" }}>· confidence {meta.confidence.toFixed(2)}</span>
             </div>
           </div>
@@ -85,15 +88,15 @@ export default function ReviewOutput() {
         {/* Tab bar + filter */}
         <div style={{ display: "flex", gap: 2, marginTop: 14, alignItems: "center" }}>
           {TABS.map(({ id, label }) => {
-            const on = reviewOutputTab === id;
+            const on = openTab === id;
             return (
               <button key={id} onClick={() => setReviewOutputTab(id)} style={{
-                padding: "7px 14px", borderRadius: 7, border: "none", cursor: "pointer",
+                padding: "7px 14px", borderRadius: 9, border: "none", cursor: "pointer",
                 fontSize: 13, fontWeight: 600,
                 background: on ? "var(--bg)" : "transparent",
                 color: on ? "var(--ink)" : "var(--ink-3)",
                 boxShadow: on ? "0 1px 2px rgba(0,0,0,.06), 0 0 0 1px var(--rule)" : "none",
-                transition: "all .12s",
+                transition: "var(--soft)",
               }}>
                 {label}
               </button>
@@ -106,7 +109,7 @@ export default function ReviewOutput() {
 
       {/* Content */}
       <div style={{ flex: 1, overflow: "auto", padding: "20px 22px" }}>
-        {reviewOutputTab === "meta" && (
+        {openTab === "meta" && (
           <MetaReviewTab
             findings={filtered}
             all={reviewFindings}
@@ -118,14 +121,14 @@ export default function ReviewOutput() {
             strengths={reviewStrengths}
           />
         )}
-        {reviewOutputTab === "sections" && (
+        {openTab === "sections" && (
           <BySectionTab
             findings={filtered}
             active={activeReviewFinding}
             setActive={setActiveReviewFinding}
           />
         )}
-        {reviewOutputTab === "benchmark" && (
+        {openTab === "benchmark" && (
           <BenchmarkTab
             benchmarks={reviewBenchmarkPapers}
             scores={reviewDimensionScores}

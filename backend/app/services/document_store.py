@@ -1,4 +1,6 @@
 import asyncio
+import posixpath
+import re
 from datetime import datetime, timezone
 
 from app.services.s3_store import read_file_text, write_file_text, list_files
@@ -81,6 +83,39 @@ def read_primary_document(
     return content, now, path
 
 
+_INPUT = re.compile(r"\\(?:input|include|subfile)\s*\{([^}]+)\}")
+_COMMENT = re.compile(r"(?<!\\)%")
+
+
+def read_whole_paper(user_id: str, project_id: str) -> str:
+    """The primary .tex with every \\input, \\include and \\subfile put in its place.
+    A file that can't be read leaves its command as it was."""
+    def expand(text: str, above: tuple[str, ...]) -> str:
+        def put(m: re.Match) -> str:
+            name = m[1].strip()
+            name = name if name.endswith(".tex") else name + ".tex"
+            # LaTeX looks from the root file; \\subfile projects also write paths from the file itself.
+            for near in dict.fromkeys((above[0], above[-1])):
+                path = posixpath.normpath(posixpath.join(posixpath.dirname(near), name))
+                if path in above or path.startswith(("..", "/")):
+                    continue
+                try:
+                    return expand(read_file_text(user_id, project_id, path), (*above, path))
+                except Exception:
+                    continue
+            return m[0]
+
+        lines = []
+        for line in text.split("\n"):
+            comment = _COMMENT.search(line)
+            live = line[:comment.start()] if comment else line
+            lines.append(_INPUT.sub(put, live) + line[len(live):])
+        return "\n".join(lines)
+
+    text, _, root = read_primary_document(user_id, project_id)
+    return expand(text, (root,))
+
+
 def write_document(user_id: str, project_id: str, content: str) -> str:
     write_file_text(user_id, project_id, "main.tex", content)
     now = datetime.now(timezone.utc).isoformat()
@@ -91,6 +126,10 @@ def write_document(user_id: str, project_id: str, content: str) -> str:
 # callers in async code don't block the event loop.
 async def aread_document(user_id: str, project_id: str) -> tuple[str, str]:
     return await asyncio.to_thread(read_document, user_id, project_id)
+
+
+async def aread_whole_paper(user_id: str, project_id: str) -> str:
+    return await asyncio.to_thread(read_whole_paper, user_id, project_id)
 
 
 async def aread_primary_document(

@@ -23,7 +23,7 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
       <div>
         {/* Overall score + verdict */}
         <div className="card" style={{ padding: 18, marginBottom: 16, background: "var(--bg-2)" }}>
-          <div style={{ display: "flex", alignItems: "flex-end", gap: 20 }}>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 20 }}>
             <div>
               <div style={{ fontSize: 11, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".08em", textTransform: "uppercase" }}>
                 overall score
@@ -44,9 +44,44 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
               <div style={{ fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55 }}>
                 {meta.summary}
               </div>
+              {meta.venue_expects && (
+                <div style={{ fontSize: 12, color: "var(--ink-3)", lineHeight: 1.5, marginTop: 8 }}>
+                  <b style={{ color: "var(--ink-2)" }}>The bar here:</b> {meta.venue_expects}
+                </div>
+              )}
             </div>
           </div>
         </div>
+
+        {/* The three reviewers of a speed review */}
+        {meta.reviewers && meta.reviewers.length > 0 && (
+          <div style={{ marginBottom: 22 }}>
+            <h3 style={{ margin: "0 0 10px", fontSize: 13, fontWeight: 600, color: "var(--ink-3)", fontFamily: "var(--font-mono)", letterSpacing: ".06em", textTransform: "uppercase" }}>
+              Reviewer reports
+            </h3>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {meta.reviewers.map(r => (
+                <div key={r.id} className="card" style={{ padding: 14, fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.55 }}>
+                  <div style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 4 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ink)" }}>{r.role}</span>
+                    <span style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>confidence {r.confidence.toFixed(2)}</span>
+                    <span style={{ marginLeft: "auto", fontFamily: "var(--font-serif)", fontSize: 22, lineHeight: 1, color: "var(--ink)" }}>
+                      {r.score.toFixed(1)}<span style={{ color: "var(--ink-4)", fontSize: 12 }}>/5</span>
+                    </span>
+                  </div>
+                  <div>{r.summary}</div>
+                  {r.accept_because && <div style={{ marginTop: 6 }}><b style={{ color: "var(--ok)" }}>For:</b> {r.accept_because}</div>}
+                  {r.reject_because && <div style={{ marginTop: 4 }}><b style={{ color: "var(--err)" }}>Against:</b> {r.reject_because}</div>}
+                  {r.questions.length > 0 && (
+                    <ul style={{ margin: "6px 0 0", paddingLeft: 18, listStyle: "disc", color: "var(--ink-3)" }}>
+                      {r.questions.map((q, i) => <li key={i}>{q}</li>)}
+                    </ul>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Acceptance Criteria */}
         {meta.acceptance_criteria && meta.acceptance_criteria.length > 0 && (
@@ -84,14 +119,14 @@ export default function MetaReviewTab({ findings, all, meta, scores, active, set
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <span style={{ width: 8, height: 8, borderRadius: 2, background: a.color }} />
                     <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--ink)" }}>{a.label}</span>
-                    <span style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>· {count} findings</span>
+                    <span style={{ fontSize: 11, color: "var(--ink-4)", fontFamily: "var(--font-mono)" }}>· {count} finding{count === 1 ? "" : "s"}</span>
                   </div>
                   <span style={{ fontFamily: "var(--font-serif)", fontSize: 22, color: "var(--ink)" }}>
                     {s.score.toFixed(1)}<span style={{ color: "var(--ink-4)", fontSize: 12 }}>/{s.of}</span>
                   </span>
                 </div>
-                <div style={{ height: 5, background: "var(--bg-2)", borderRadius: 3, overflow: "hidden", marginBottom: 6 }}>
-                  <div style={{ height: "100%", width: `${(s.score / s.of) * 100}%`, background: a.color, borderRadius: 3 }} />
+                <div style={{ height: 5, background: "var(--bg-2)", borderRadius: 5, overflow: "hidden", marginBottom: 6 }}>
+                  <div style={{ height: "100%", width: `${(s.score / s.of) * 100}%`, background: a.color, borderRadius: 5 }} />
                 </div>
                 <div style={{ fontSize: 12, color: "var(--ink-3)", lineHeight: 1.4 }}>{s.label}</div>
               </div>
