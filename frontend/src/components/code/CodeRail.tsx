@@ -22,8 +22,7 @@ const ITEMS: { id: RailView; icon: LucideIcon; title: string }[] = [
 export default function CodeRail({ view, onChange, changeCount }: Props) {
   return (
     <nav
-      className="flex w-[45px] flex-none flex-col items-center border-r pt-1.5"
-      style={{ background: "var(--c-panel)", borderColor: "var(--c-line)" }}
+      className="flex w-[52px] flex-none flex-col items-center gap-1 pt-1"
     >
       {ITEMS.map((item) => {
         const active = view === item.id;
@@ -34,20 +33,14 @@ export default function CodeRail({ view, onChange, changeCount }: Props) {
             title={item.title}
             aria-label={item.title}
             aria-pressed={active}
-            className="c-hover relative flex h-11 w-full items-center justify-center"
-            style={{ color: active ? "var(--c-ink)" : "var(--c-faint)" }}
+            data-on={active}
+            className="c-tab relative flex h-9 w-9 items-center justify-center"
           >
-            {active && (
-              <span
-                className="absolute left-0 top-1/2 h-5 w-[2px] -translate-y-1/2"
-                style={{ background: "var(--c-acc)" }}
-              />
-            )}
             <item.icon className="h-[18px] w-[18px]" strokeWidth={1.75} />
             {item.id === "git" && changeCount > 0 && (
               <span
-                className="c-mono absolute right-[4px] top-[3px] flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-[3px] text-[10px] font-semibold leading-none"
-                style={{ background: "var(--c-acc)", color: "#fff" }}
+                className="absolute -right-[3px] -top-[3px] flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-[3px] text-[10px] font-semibold leading-none"
+                style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
               >
                 {changeCount > 99 ? "99+" : changeCount}
               </span>
@@ -56,7 +49,7 @@ export default function CodeRail({ view, onChange, changeCount }: Props) {
         );
       })}
 
-      <div className="mt-auto pb-2">
+      <div className="mt-auto flex flex-col gap-1 pb-1">
         {[
           { href: "/dashboard", label: "All projects", icon: Home },
           { href: "/settings", label: "Settings", icon: Settings },
@@ -66,8 +59,7 @@ export default function CodeRail({ view, onChange, changeCount }: Props) {
             href={href}
             title={label}
             aria-label={label}
-            className="c-hover flex h-10 w-[45px] items-center justify-center"
-            style={{ color: "var(--c-faint)" }}
+            className="c-tab flex h-9 w-9 items-center justify-center"
           >
             <Icon className="h-[17px] w-[17px]" strokeWidth={1.75} />
           </Link>

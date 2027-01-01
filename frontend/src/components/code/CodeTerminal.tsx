@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 
 import { createPty, errorText, ptySocketUrl, resizePty } from "@/lib/codeApi";
+import { CODE_THEME_ATTR } from "@/lib/codeTheme";
 
 interface Props {
   projectId: string;
@@ -56,8 +57,8 @@ function termFont(host: HTMLElement): string {
 
 function termTheme(host: HTMLElement): Record<string, string> {
   const fallback: Record<string, string> = {
-    background: "#181818", foreground: "#d6d6d6", cursor: "#d6d6d6",
-    selectionBackground: "#16334d", brightBlack: "#6e6e6e",
+    background: "#16181c", foreground: "#e8eaed", cursor: "#e8eaed",
+    selectionBackground: "#1a3550", brightBlack: "#828a95",
   };
   if (typeof window === "undefined") return fallback;
   const css = getComputedStyle(host);
@@ -190,7 +191,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
         });
         themeObserver.observe(document.documentElement, {
           attributes: true,
-          attributeFilter: ["data-theme"],
+          attributeFilter: [CODE_THEME_ATTR],
         });
 
         cleanupRef.current = () => {
@@ -230,7 +231,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
           </button>
         </div>
       )}
-      <div ref={hostRef} className="h-full w-full px-3.5 py-2" />
+      <div ref={hostRef} className="h-full w-full px-4 pb-3 pt-1" />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Explorer panel: branch chip, a VS Code-style file tree (folder + per-type
+ * Explorer panel: a VS Code-style file tree (folder + per-type
  * file icons, indent guides, git badges), and live sandbox resource meters.
  *
  * The supervisor returns a flat path list, so the tree is assembled here.
@@ -24,8 +24,6 @@ import type { RailView } from "./CodeRail";
 
 interface Props {
   view: RailView;
-  projectName: string;
-  branch: string | null;
   files: CodeFile[];
   dirs: string[];
   /** The list has been fetched at least once, so "empty" can be believed. */
@@ -130,7 +128,7 @@ function formatBytes(n: number): string {
 }
 
 export default function CodeExplorer({
-  view, projectName, branch, files, dirs, loaded, error, changes, openPath, onOpen,
+  view, files, dirs, loaded, error, changes, openPath, onOpen,
   onNewFile, onNewFolder, onRename, onDelete, onRefresh, stats, sandboxStatus,
   computer, onUseComputer,
 }: Props) {
@@ -259,11 +257,9 @@ export default function CodeExplorer({
         onClick={() => { if (!gone) onOpen(node.path); }}
         onContextMenu={(e) => { if (gone) e.preventDefault(); else openMenu(e, node); }}
         title={gone ? `${node.path} (deleted)` : node.path}
+        data-on={active}
         className="c-tree-row group flex w-full items-center pr-1 text-left"
-        style={{
-          background: active ? "var(--c-elev-2)" : undefined,
-          color: active ? "var(--c-ink)" : "var(--c-dim)",
-        }}
+        style={{ color: active ? "var(--c-ink)" : "var(--c-dim)" }}
       >
         {guides}
         {/* files sit one chevron-width deeper than their folder's name */}
@@ -272,7 +268,7 @@ export default function CodeExplorer({
         <span className={`truncate text-[13px] ${gone ? "line-through opacity-70" : ""}`}>{node.name}</span>
         {change && (
           <span
-            className="c-mono ml-auto flex-none pl-1.5 text-[11px]"
+            className="ml-auto flex-none pl-1.5 text-[11.5px] tabular-nums"
             style={{ color: STATUS_BADGE_COLOR[change.status] }}
           >
             {change.additions > 0
@@ -292,15 +288,13 @@ export default function CodeExplorer({
 
   return (
     <aside
-      className="flex h-full min-h-0 flex-col border-r"
-      style={{ background: "var(--c-panel)", borderColor: "var(--c-line)" }}
+      className="flex h-full min-h-0 flex-col"
     >
-      <div className="flex items-center justify-between py-2 pl-3 pr-1.5">
+      <div className="flex h-11 flex-none items-center justify-between pl-2.5">
         <span
-          className="text-[12px] font-semibold uppercase tracking-[0.08em]"
-          style={{ color: "var(--c-dim)" }}
+          className="text-[13px] font-semibold"
         >
-          {view === "git" ? "Changes" : view === "search" ? "Search" : "Explorer"}
+          {view === "git" ? "Changes" : view === "search" ? "Search" : "Files"}
         </span>
         <div className="flex items-center">
           <HeaderIcon title="New file" onClick={() => onNewFile(activeDir)}>
@@ -318,11 +312,10 @@ export default function CodeExplorer({
         </div>
       </div>
 
-      {view === "search" ? (
-        <div className="px-3 pb-2">
+      {view === "search" && (
+        <div className="px-1 pb-2">
           <div
-            className="flex items-center gap-2 rounded border px-2 py-1.5"
-            style={{ borderColor: "var(--c-line-2)", background: "var(--c-bg)" }}
+            className="c-field flex items-center gap-2 rounded-lg border px-2.5 py-2"
           >
             <Search className="h-3 w-3 flex-none" style={{ color: "var(--c-faint)" }} />
             <input
@@ -330,52 +323,37 @@ export default function CodeExplorer({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Find a file by name…"
               autoFocus
-              className="c-mono w-full bg-transparent text-[12.5px] outline-none"
+              className="w-full min-w-0 bg-transparent text-[13px] outline-none"
               style={{ color: "var(--c-ink)" }}
             />
           </div>
         </div>
-      ) : (
-        <div className="px-3 pb-2">
-          <div
-            className="flex items-center gap-2 rounded border px-2.5 py-1.5"
-            style={{ borderColor: "var(--c-line-2)", background: "var(--c-bg)" }}
-          >
-            <span className="c-mono flex-none text-[12px]" style={{ color: "var(--c-acc)" }}>
-              {branch ?? "—"}
-            </span>
-            <span className="c-mono truncate text-[12px]" style={{ color: "var(--c-faint)" }}>
-              {projectName}
-            </span>
-          </div>
-        </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2 pl-1.5">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
         {error && (
-          <div className="mx-1.5 mb-2 rounded-md px-2.5 py-2 text-[12.5px]" style={{ background: "var(--c-del)" }}>
+          <div className="mx-1 mb-2 rounded-lg px-3 py-2.5 text-[12.5px]" style={{ background: "var(--c-del)" }}>
             Couldn&apos;t load your files. {error}{" "}
             <button onClick={onRefresh} className="font-medium underline">Try again</button>
           </div>
         )}
         {!loaded && !error && (
-          <p className="px-3 py-2 text-[12.5px]" style={{ color: "var(--c-faint)" }}>Loading files…</p>
+          <p className="px-2.5 py-2 text-[13px]" style={{ color: "var(--c-faint)" }}>Loading files…</p>
         )}
         {loaded && tree.children.size === 0 && (
           view === "files" ? (
-            <div className="px-3 py-2 text-[12.5px] leading-relaxed" style={{ color: "var(--c-faint)" }}>
+            <div className="px-2.5 py-2 text-[13px] leading-relaxed" style={{ color: "var(--c-faint)" }}>
               <p>No files yet.</p>
               <button
                 onClick={() => onNewFile()}
-                className="c-hover mt-2 flex items-center gap-1.5 rounded-md border px-2.5 py-1.5"
-                style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+                className="c-btn mt-2.5"
               >
                 <FilePlus2 className="h-3.5 w-3.5" /> Create a file
               </button>
-              <p className="mt-2">or ask the agent to build something.</p>
+              <p className="mt-2.5">or ask the agent to build something.</p>
             </div>
           ) : (
-            <p className="px-3 py-2 text-[12.5px]" style={{ color: "var(--c-faint)" }}>
+            <p className="px-2.5 py-2 text-[13px]" style={{ color: "var(--c-faint)" }}>
               {view === "git" ? "No changes yet." : `No file names match “${query}”.`}
             </p>
           )
@@ -387,8 +365,8 @@ export default function CodeExplorer({
         <div
           role="menu"
           onMouseDown={(e) => e.stopPropagation()}
-          className="fixed z-[60] w-[180px] rounded-lg border p-1 shadow-2xl"
-          style={{ left: menu.x, top: menu.y, background: "var(--c-elev)", borderColor: "var(--c-line-2)" }}
+          className="c-pop fixed z-[60] w-[184px] p-1.5"
+          style={{ left: menu.x, top: menu.y }}
         >
           {[
             ...(menu.node.isDir ? [
@@ -403,7 +381,7 @@ export default function CodeExplorer({
               key={item.label}
               role="menuitem"
               onClick={() => { setMenu(null); item.run(); }}
-              className="c-hover block w-full rounded px-2.5 py-1.5 text-left text-[13px]"
+              className="c-item px-2.5 py-1.5 text-[13px]"
               style={{ color: "danger" in item ? "var(--c-red)" : "var(--c-ink)" }}
             >
               {item.label}
@@ -413,24 +391,18 @@ export default function CodeExplorer({
       )}
 
       {/* sandbox meters */}
-      <div className="border-t px-3 py-2.5" style={{ borderColor: "var(--c-line)" }}>
-        <div className="mb-2 flex items-center justify-between">
-          <span
-            className="text-[11.5px] font-semibold uppercase tracking-[0.08em]"
-            style={{ color: "var(--c-faint)" }}
-          >
+      <div className="flex-none px-2.5 pb-1 pt-3">
+        <div className="mb-2 flex items-center justify-between text-[12.5px]">
+          <span className="font-medium">
             {computer ? "Your computer" : "Sandbox"}
           </span>
-          <span
-            className="text-[11.5px]"
-            style={{ color: sandboxStatus === "ready" ? "var(--c-acc)" : "var(--c-faint)" }}
-          >
+          <span style={{ color: sandboxStatus === "ready" ? "var(--c-add-ink)" : "var(--c-faint)" }}>
             {sandboxStatus === "ready" ? (computer ? "connected" : "running") : sandboxStatus}
           </span>
         </div>
         {computer ? (
           <p
-            className="mb-2 truncate text-[12px]"
+            className="mb-3 truncate text-[12.5px]"
             style={{ color: "var(--c-dim)" }}
             title={`${computer.name}${computer.system ? ` (${computer.system})` : ""}\n${computer.folder}`}
           >
@@ -439,20 +411,19 @@ export default function CodeExplorer({
         ) : (
           <button
             onClick={onUseComputer}
-            className="c-hover mb-2 flex w-full items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-[12.5px]"
-            style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+            className="c-btn mb-3 w-full"
           >
             <Laptop className="h-3.5 w-3.5" /> Use my computer
           </button>
         )}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-4">
           <Meter
             label="CPU"
             value={cpuPct == null ? null : `${cpuPct.toFixed(0)}%`}
             ratio={cpuPct == null ? 0 : Math.min(cpuPct / Math.max(cpuLimit, 1), 1)}
           />
           <Meter
-            label="MEM"
+            label="Memory"
             value={memUsed == null ? null : formatBytes(memUsed)}
             ratio={memUsed == null || !memLimit ? 0 : Math.min(memUsed / memLimit, 1)}
             tint="var(--c-amber)"
@@ -485,8 +456,9 @@ function HeaderIcon({
     <button
       title={title}
       onClick={onClick}
-      className="flex h-[22px] w-[22px] items-center justify-center rounded hover:bg-[var(--c-elev-2)]"
-      style={{ color: "var(--c-dim)" }}
+      aria-label={title}
+      className="c-icon"
+      style={{ height: 26, width: 26 }}
     >
       {children}
     </button>
@@ -497,15 +469,12 @@ function Meter({
   label, value, ratio, tint,
 }: { label: string; value: string | null; ratio: number; tint?: string }) {
   return (
-    <div
-      className="rounded border px-2 py-1.5"
-      style={{ borderColor: "var(--c-line-2)", background: "var(--c-bg)" }}
-    >
-      <div className="mb-1.5 flex items-baseline justify-between gap-1">
-        <span className="c-mono text-[10.5px] tracking-wide" style={{ color: "var(--c-faint)" }}>
+    <div>
+      <div className="mb-1.5 flex items-baseline justify-between gap-1 text-[12px] tabular-nums">
+        <span style={{ color: "var(--c-faint)" }}>
           {label}
         </span>
-        <span className="c-mono truncate text-[10.5px]" style={{ color: "var(--c-dim)" }}>
+        <span className="truncate" style={{ color: "var(--c-dim)" }}>
           {value ?? "—"}
         </span>
       </div>

@@ -27,7 +27,7 @@ export function CopyableCommand({ command, label }: { command: string; label: st
     return () => clearTimeout(timer);
   }, [copied]);
   return (
-    <div className="c-field flex items-start gap-2 rounded-md border p-2.5 text-left">
+    <div className="c-field flex items-start gap-2 rounded-lg border p-2.5 text-left">
       <code className="c-mono min-w-0 flex-1 select-all text-[12px] leading-relaxed [overflow-wrap:anywhere]">
         {command}
       </code>
@@ -35,8 +35,7 @@ export function CopyableCommand({ command, label }: { command: string; label: st
         type="button"
         aria-label={label}
         onClick={() => void navigator.clipboard?.writeText(command).then(() => setCopied(true))}
-        className="c-hover flex flex-none items-center gap-1 rounded border px-2 py-1 text-[12px]"
-        style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+        className="c-btn"
       >
         {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
         {copied ? "Copied" : "Copy"}
@@ -101,15 +100,14 @@ export default function CodeConnectDialog({ projectId, pairedAt, onConnected, on
 
   return (
     <div
-      className="absolute inset-0 z-[70] flex items-start justify-center overflow-y-auto bg-black/50 px-4 py-[8vh]"
+      className="absolute inset-0 z-[70] flex items-start justify-center overflow-y-auto c-scrim px-4 py-[8vh]"
       onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Connect your computer"
-        className="w-full max-w-[520px] rounded-lg border p-5 text-left shadow-2xl"
-        style={{ background: "var(--c-elev)", borderColor: "var(--c-line-2)" }}
+        className="c-pop w-full max-w-[520px] p-5 text-left"
       >
         <h2 className="text-[15px] font-semibold">Connect your computer</h2>
         <p className="mt-1.5 text-[13px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
@@ -149,8 +147,8 @@ export default function CodeConnectDialog({ projectId, pairedAt, onConnected, on
         </ol>
 
         <div
-          className="mt-4 rounded-md border px-3 py-2.5 text-[12.5px] leading-relaxed"
-          style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
+          className="mt-5 rounded-lg px-3.5 py-3 text-[12.5px] leading-relaxed"
+          style={{ background: "var(--c-hover)", color: "var(--c-dim)" }}
         >
           <p>
             <b style={{ color: "var(--c-ink)" }}>Commands run on your real computer.</b> The agent asks
@@ -173,8 +171,7 @@ export default function CodeConnectDialog({ projectId, pairedAt, onConnected, on
             type="button"
             autoFocus
             onClick={onClose}
-            className="c-hover rounded-md border px-3 py-1.5 text-[13px]"
-            style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+            className="c-btn"
           >
             Cancel
           </button>

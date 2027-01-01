@@ -1,96 +1,192 @@
 /*
- * Code mode's palette, scoped to .code-root.
+ * Code mode's palette and primitives, scoped to .code-root.
  *
- * Deliberately its own token set rather than the app's. Code mode is an IDE:
- * it wants dense, low-chroma, editor-grade surfaces, and its defaults are dark
- * where the rest of the app defaults to light. Reusing the app's tokens would
- * mean fighting them on every surface — and the names collide anyway (the
- * app's `--bg`/`--ink` mean different things).
+ * Its own token set rather than the app's: an IDE wants quieter, denser
+ * surfaces, and the app's `--bg`/`--ink` mean different things. Everything is
+ * `--c-` prefixed so nothing leaks either way.
  *
- * It still honours the user's theme choice: the app writes `data-theme` on
- * <html>, so the light variant keys off the themes that are actually light.
- * Everything is `--c-` prefixed so nothing here can leak into or be shadowed
- * by the app's own variables.
+ * The layout is two surfaces, not a grid of boxes. --c-panel is one continuous
+ * backdrop behind the top bar, sidebar, agent and status bar; --c-bg is the
+ * single raised sheet holding the editor and terminal. Separation comes from
+ * tone and space, so reach for a border only where something floats.
  */
 
-/* Dark: VS Code "Dark Modern" territory — near-black chrome, slightly lifted
-   editor surface — rather than the grey-on-grey of classic Dark+. */
 .code-root {
-  --c-bg: #181818;
-  --c-panel: #131313;
-  --c-elev: #1e1e1e;
-  --c-elev-2: #2a2a2a;
-  --c-line: #242424;
-  --c-line-2: #3a3a3a;
-  --c-ink: #e4e4e4;
+  color-scheme: dark;
+  --c-bg: #16181c;
+  --c-panel: #0d0e11;
+  --c-elev: #1b1e23;
+  --c-elev-2: #262a31;
+  --c-line: #20242a;
+  --c-line-2: #2f343c;
+  --c-ink: #e8eaed;
   /* Text on accent- or danger-coloured buttons. */
-  --c-on-acc: #0f1419;
-  --c-dim: #b3b7bc;
-  --c-faint: #8d9298;
-  --c-acc: #4a9eda;
-  --c-acc-dim: #16334d;
-  --c-amber: #dcdcaa;
-  --c-red: #d16969;
-  --c-blue: #9cdcfe;
-  --c-violet: #c586c0;
-  --c-green: #6a9955;
-  --c-orange: #ce9178;
-  --c-folder: #90a4ae;
-  --c-add: #142b1d;
-  --c-del: #331f1f;
-  --c-add-ink: #6a9955;
-  --c-del-ink: #d16969;
+  --c-on-acc: #07131f;
+  --c-dim: #adb4bd;
+  --c-faint: #828a95;
+  --c-acc: #6ab2f8;
+  --c-acc-dim: #1a3550;
+  --c-amber: #e5c07b;
+  --c-red: #ec7d84;
+  --c-blue: #93cdfb;
+  --c-violet: #c9a0f2;
+  --c-green: #86c28b;
+  --c-orange: #e3a780;
+  --c-folder: #8c9db0;
+  --c-add: #14291f;
+  --c-del: #331b20;
+  --c-add-ink: #74cf95;
+  --c-del-ink: #ec7d84;
+  --c-pop: #1b1e23;
+  --c-hover: rgb(255 255 255 / .055);
+  --c-sheet-shadow: 0 0 0 1px rgb(255 255 255 / .035), 0 8px 28px -14px rgb(0 0 0 / .7);
+  --c-pop-shadow: 0 0 0 1px rgb(255 255 255 / .08), 0 18px 48px -12px rgb(0 0 0 / .75);
 
   --c-sans: var(--font-plex-sans), "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
   --c-mono: var(--font-plex-mono), "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --c-ease: cubic-bezier(.2, .8, .2, 1);
 
   font-family: var(--c-sans);
-  background: var(--c-bg);
+  background: var(--c-panel);
   color: var(--c-ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
 
-/* The app's light-ish themes. `light` is written as an empty attribute value,
-   and the attribute is absent entirely before hydration. */
-html:not([data-theme]) .code-root,
-[data-theme=""] .code-root,
-[data-theme="parchment"] .code-root,
-[data-theme="slate"] .code-root,
-[data-theme="paper"] .code-root {
+[data-code-theme="light"] .code-root {
+  color-scheme: light;
   --c-bg: #ffffff;
-  --c-panel: #f3f3f3;
-  --c-elev: #ececec;
-  --c-elev-2: #e0e0e0;
-  --c-line: #e0e0e0;
-  --c-line-2: #cecece;
-  --c-ink: #1f1f1f;
+  --c-panel: #f1f3f6;
+  --c-elev: #ffffff;
+  --c-elev-2: #e3e7ec;
+  --c-line: #e6e9ee;
+  --c-line-2: #d3d8df;
+  --c-ink: #1b1f24;
   --c-on-acc: #ffffff;
-  --c-dim: #4a4e53;
-  --c-faint: #63676c;
-  --c-acc: #0066b8;
-  --c-acc-dim: #cfe3f5;
-  --c-amber: #8a6b0a;
-  --c-red: #a1260d;
+  --c-dim: #474e58;
+  --c-faint: #626a75;
+  --c-acc: #0a66b7;
+  --c-acc-dim: #d3e6f8;
+  --c-amber: #85610a;
+  --c-red: #b3261e;
   --c-blue: #0451a5;
-  --c-violet: #af00db;
-  --c-green: #098658;
-  --c-orange: #a31515;
-  --c-folder: #6d7d8a;
-  --c-add: #e2f3e8;
-  --c-del: #f8e3e0;
-  --c-add-ink: #098658;
-  --c-del-ink: #a1260d;
+  --c-violet: #8a2bc2;
+  --c-green: #0b7a4b;
+  --c-orange: #a5401c;
+  --c-folder: #66778a;
+  --c-add: #e1f4e8;
+  --c-del: #fae5e4;
+  --c-add-ink: #0b7a4b;
+  --c-del-ink: #b3261e;
+  --c-pop: #ffffff;
+  --c-hover: rgb(20 30 45 / .06);
+  --c-sheet-shadow: 0 0 0 1px rgb(20 30 45 / .06), 0 8px 24px -16px rgb(20 30 45 / .25);
+  --c-pop-shadow: 0 0 0 1px rgb(20 30 45 / .09), 0 18px 44px -14px rgb(20 30 45 / .3);
 }
 
-/* ── primitives ──────────────────────────────────────────────────────────── */
+/* ── surfaces ────────────────────────────────────────────────────────────── */
+.code-root .c-sheet {
+  background: var(--c-bg);
+  border-radius: 12px;
+  box-shadow: var(--c-sheet-shadow);
+  overflow: hidden;
+}
+/* Everything that floats: menus, pickers, dialogs. */
+.code-root .c-pop {
+  background: var(--c-pop);
+  border-radius: 12px;
+  box-shadow: var(--c-pop-shadow);
+  animation: c-pop .14s var(--c-ease);
+}
+.code-root .c-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  border-radius: 8px;
+  text-align: left;
+}
+.code-root .c-item:hover:not(:disabled) { background: var(--c-hover); }
+.code-root .c-scrim { background: rgb(0 0 0 / .5); animation: c-fade .14s ease-out; }
+
+/* ── controls ────────────────────────────────────────────────────────────── */
+.code-root :is(button, a, .c-tree-row, .c-composer, .c-field) {
+  transition: background-color .14s ease, color .14s ease, opacity .14s ease, box-shadow .14s ease, border-color .14s ease;
+}
+.code-root button { cursor: pointer; }
+.code-root button:disabled { cursor: default; }
+.code-root button:focus-visible, .code-root a:focus-visible {
+  outline: 2px solid var(--c-acc);
+  outline-offset: -2px;
+}
+.code-root .c-hover:hover:not(:disabled) { background: var(--c-hover); }
+
+.code-root .c-btn, .code-root .c-btn-main {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.code-root .c-btn { background: var(--c-hover); color: var(--c-ink); }
+.code-root .c-btn:hover:not(:disabled) { background: var(--c-elev-2); }
+.code-root .c-btn-main { background: var(--c-acc); color: var(--c-on-acc); font-weight: 600; }
+.code-root .c-btn-main:hover:not(:disabled) { background: color-mix(in srgb, var(--c-acc) 88%, var(--c-ink)); }
+.code-root .c-btn-main.c-danger { background: var(--c-red); }
+.code-root :is(.c-btn, .c-btn-main):disabled { opacity: .4; }
+
+.code-root .c-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  width: 28px;
+  border-radius: 8px;
+  color: var(--c-faint);
+}
+.code-root .c-icon:hover:not(:disabled) { background: var(--c-hover); color: var(--c-ink); }
+.code-root .c-icon:disabled { opacity: .4; }
+
+/* Tabs, for files, chats and the terminal dock alike. */
+.code-root .c-tab { border-radius: 8px; color: var(--c-faint); }
+.code-root .c-tab:hover { background: var(--c-hover); color: var(--c-dim); }
+.code-root .c-tab[data-on="true"] { background: var(--c-elev-2); color: var(--c-ink); }
+
+/* The app's global focus ring draws a second, green box around text fields that
+   already sit in a bordered container here. */
+.code-root textarea, .code-root input { outline: none !important; box-shadow: none !important; }
+.code-root ::placeholder { color: var(--c-faint); opacity: 1; }
+.code-root .c-field { background: var(--c-panel); border-color: var(--c-line-2); color: var(--c-ink); }
+.code-root .c-field:focus, .code-root .c-field:focus-within { border-color: var(--c-acc); }
+
+.code-root .c-composer {
+  background: var(--c-bg);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--c-line-2);
+}
+.code-root .c-composer:focus-within {
+  box-shadow: 0 0 0 1px var(--c-acc), 0 0 0 4px color-mix(in srgb, var(--c-acc) 14%, transparent);
+}
+/* Grows with the message, up to a limit. Browsers without this keep `rows`. */
+.code-root .c-composer textarea { field-sizing: content; min-height: 62px; max-height: 220px; }
+
+/* Text fades out under the tabs instead of being cut off by them. */
+.code-root .c-scroll { mask-image: linear-gradient(transparent, #000 14px); }
+
+/* ── text ────────────────────────────────────────────────────────────────── */
 .code-root .c-mono {
   font-family: var(--c-mono);
   font-variant-ligatures: none;
 }
 
-/* Scrollbars sized for dense panels; the OS default is too heavy here. */
+/* ── scrollbars: sized for dense panels ──────────────────────────────────── */
 .code-root ::-webkit-scrollbar { width: 10px; height: 10px; }
 .code-root ::-webkit-scrollbar-track { background: transparent; }
 .code-root ::-webkit-scrollbar-thumb {
@@ -101,53 +197,47 @@ html:not([data-theme]) .code-root,
 }
 .code-root ::-webkit-scrollbar-thumb:hover { background-clip: padding-box; }
 .code-root ::-webkit-scrollbar-corner { background: transparent; }
-
-/* The app's global focus ring draws a second, green box around text fields that
-   already sit in a bordered container here. */
-.code-root textarea, .code-root input { outline: none !important; box-shadow: none !important; }
-.code-root button:focus-visible, .code-root a:focus-visible {
-  outline: 2px solid var(--c-acc);
-  outline-offset: -2px;
-}
-.code-root .c-field { background: var(--c-bg); border-color: var(--c-line-2); color: var(--c-ink); }
-.code-root .c-field:focus { border-color: var(--c-acc); }
-.code-root .c-hover:hover:not(:disabled) { background: var(--c-elev-2); }
 .code-root .c-noscroll { scrollbar-width: none; }
 .code-root .c-noscroll::-webkit-scrollbar { display: none; }
-.code-root button { cursor: pointer; }
-.code-root button:disabled { cursor: default; }
 
-.code-root .c-composer { border-color: var(--c-line-2); }
-.code-root .c-composer:focus-within { border-color: var(--c-acc); }
-
-/* ── animations from the mockup ──────────────────────────────────────────── */
-@keyframes c-pulse { 0%, 100% { opacity: 1 } 50% { opacity: .25 } }
-@keyframes c-blink { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
-
-.code-root .c-pulse { animation: c-pulse 1.4s ease-in-out infinite; }
-.code-root .c-blink { animation: c-blink 1s step-end infinite; }
+/* ── motion ──────────────────────────────────────────────────────────────── */
+@keyframes c-pulse { 0%, 100% { opacity: 1 } 50% { opacity: .3 } }
+@keyframes c-pop { from { opacity: 0; transform: translateY(-4px) scale(.985) } }
+@keyframes c-fade { from { opacity: 0 } }
+@keyframes c-rise { from { opacity: 0; transform: translateY(5px) } }
+.code-root .c-pulse { animation: c-pulse 1.5s ease-in-out infinite; }
+.code-root .c-fade { animation: c-fade .2s ease-out; }
+.code-root .c-rise { animation: c-rise .22s var(--c-ease); }
+@media (prefers-reduced-motion: reduce) {
+  .code-root, .code-root * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  /* Spinners and the working dot say something is going on, so they stay. */
+  .code-root .animate-spin { animation-duration: 1.5s !important; }
+  .code-root .c-pulse { animation-duration: 1.5s !important; }
+}
 
 /* ── meters ──────────────────────────────────────────────────────────────── */
 .code-root .c-meter {
-  height: 3px;
-  background: var(--c-line);
+  height: 4px;
+  background: var(--c-elev-2);
   border-radius: 2px;
   overflow: hidden;
 }
 .code-root .c-meter > span {
   display: block;
   height: 100%;
+  border-radius: 2px;
   background: var(--c-acc);
   transition: width .6s cubic-bezier(.4, 0, .2, 1);
 }
 
 /* ── explorer tree ───────────────────────────────────────────────────────── */
 .code-root .c-tree-row {
-  height: 26px;
-  padding-left: 8px;
-  border-radius: 4px;
+  height: 28px;
+  padding-left: 6px;
+  border-radius: 7px;
 }
-.code-root .c-tree-row:hover { background: var(--c-elev); }
+.code-root .c-tree-row:hover { background: var(--c-hover); }
+.code-root .c-tree-row[data-on="true"] { background: var(--c-elev-2); }
 
 /* Indent guides: one per depth level, drawn so the lines run continuously
    through consecutive rows, as an IDE tree does. */
@@ -161,9 +251,11 @@ html:not([data-theme]) .code-root,
 }
 
 /* ── pane resizers ───────────────────────────────────────────────────────── */
-.code-root .c-resizer:hover .c-resizer-line {
-  background: color-mix(in srgb, var(--c-acc) 45%, transparent);
-}
+.code-root .c-resizer-line { background: transparent; border-radius: 2px; transition: background-color .14s ease; }
+/* The editor and terminal share one sheet, so this one line always shows. */
+.code-root .c-resizer[data-row="true"] .c-resizer-line { inset: 3.5px 0; border-radius: 0; background: var(--c-line); }
+.code-root .c-resizer:hover .c-resizer-line, .code-root .c-resizer[data-row="true"]:hover .c-resizer-line { background: var(--c-line-2); }
+.code-root .c-resizer[data-dragging="true"][data-dragging] .c-resizer-line { background: var(--c-acc); }
 
 /* ── xterm fits the panel rather than the other way round ────────────────── */
 .code-root .xterm .xterm-viewport { background-color: transparent !important; }

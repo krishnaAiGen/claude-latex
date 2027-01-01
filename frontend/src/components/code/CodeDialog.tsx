@@ -63,7 +63,7 @@ export default function CodeDialog({
 
   return (
     <div
-      className="absolute inset-0 z-[70] flex items-start justify-center bg-black/50 px-4 pt-[18vh]"
+      className="absolute inset-0 z-[70] flex items-start justify-center c-scrim px-4 pt-[18vh]"
       onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}
       onKeyDown={(e) => { if (e.key === "Escape" && !busy) { e.stopPropagation(); onClose(); } }}
     >
@@ -72,8 +72,7 @@ export default function CodeDialog({
         aria-modal="true"
         aria-label={request.title}
         onSubmit={submit}
-        className="w-full max-w-[400px] rounded-lg border p-4 shadow-2xl"
-        style={{ background: "var(--c-elev)", borderColor: "var(--c-line-2)" }}
+        className="c-pop w-full max-w-[400px] p-5"
       >
         <h2 className="text-[14px] font-semibold">{request.title}</h2>
         {request.body && (
@@ -92,7 +91,7 @@ export default function CodeDialog({
               placeholder={request.input.placeholder}
               spellCheck={false}
               autoComplete="off"
-              className="c-mono c-field mt-3 w-full rounded-md border px-2.5 py-2 text-[13px]"
+              className="c-mono c-field mt-3 w-full rounded-lg border px-2.5 py-2 text-[13px]"
             />
             {request.input.hint && !error && (
               <p className="mt-1.5 text-[12px]" style={{ color: "var(--c-faint)" }}>{request.input.hint}</p>
@@ -107,8 +106,7 @@ export default function CodeDialog({
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="c-hover rounded-md border px-3 py-1.5 text-[13px]"
-            style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+            className="c-btn"
           >
             Cancel
           </button>
@@ -116,8 +114,7 @@ export default function CodeDialog({
             ref={confirmRef}
             type="submit"
             disabled={busy || (request.input != null && !value.trim())}
-            className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[13px] font-semibold disabled:opacity-40"
-            style={{ background: request.danger ? "var(--c-red)" : "var(--c-acc)", color: "var(--c-on-acc)" }}
+            className={`c-btn-main ${request.danger ? "c-danger" : ""}`}
           >
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {request.confirmLabel}
