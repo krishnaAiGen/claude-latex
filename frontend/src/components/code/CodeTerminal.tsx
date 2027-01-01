@@ -193,6 +193,7 @@ export default function CodeTerminal({ projectId, active }: Props) {
         const themeObserver = new MutationObserver(() => {
           term.options.theme = termTheme(host);
         });
+        term.options.theme = termTheme(host); // it may have changed while this was starting
         themeObserver.observe(document.documentElement, {
           attributes: true,
           attributeFilter: [CODE_THEME_ATTR],

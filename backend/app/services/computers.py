@@ -518,14 +518,15 @@ class Workspaces(OrchestratorClient):
             return (await self.call(sandbox_id, "connector", "stats")).json()
         return await super().sandbox_stats(sandbox_id)
 
-    async def exec(self, sandbox_id: str, command: str, *, cwd: str = "", timeout: int = 120) -> dict:
+    async def exec(self, sandbox_id: str, command: str, *, cwd: str = "", timeout: int = 120,
+                   figures: bool = False) -> dict:
         if await computers.is_linked(sandbox_id):
             resp = await computers.link(sandbox_id).request(
                 "supervisor", "exec", method="POST", timeout=timeout + 30,
-                json_body={"command": command, "cwd": cwd, "timeout": timeout},
+                json_body={"command": command, "cwd": cwd, "timeout": timeout, "figures": figures},
             )
             return resp.json()
-        return await super().exec(sandbox_id, command, cwd=cwd, timeout=timeout)
+        return await super().exec(sandbox_id, command, cwd=cwd, timeout=timeout, figures=figures)
 
     async def call(self, sandbox_id: str, target: str, path: str, *, method: str = "GET",
                    json_body: dict | None = None, params: dict | None = None,

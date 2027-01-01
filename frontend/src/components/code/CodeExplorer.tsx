@@ -12,13 +12,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ChevronRight, CopyMinus, FilePlus2, FolderPlus,
   Folder, FolderOpen, Laptop, MoreHorizontal, RefreshCw, Search,
-  FileCode2, FileJson2, FileText, FileTerminal, FileCog, FileType2, File as FileIcon,
-  type LucideIcon,
 } from "lucide-react";
 
 import type { CodeFile, SandboxState, SandboxStats, VcsFileStatus } from "@/lib/codeApi";
 
 import { isInside, parentDir } from "@/lib/codePaths";
+
+import FileIcon from "./FileIcon";
 
 import type { RailView } from "./CodeRail";
 
@@ -82,38 +82,6 @@ function sortedChildren(node: TreeNode): TreeNode[] {
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
-}
-
-/** Per-language file icons, VS Code-style: a shaped glyph in the language's colour. */
-const FILE_ICONS: Record<string, { icon: LucideIcon; tint: string }> = {
-  ts: { icon: FileCode2, tint: "var(--c-acc)" },
-  tsx: { icon: FileCode2, tint: "var(--c-acc)" },
-  js: { icon: FileCode2, tint: "var(--c-amber)" },
-  jsx: { icon: FileCode2, tint: "var(--c-amber)" },
-  mjs: { icon: FileCode2, tint: "var(--c-amber)" },
-  cjs: { icon: FileCode2, tint: "var(--c-amber)" },
-  py: { icon: FileCode2, tint: "var(--c-green)" },
-  go: { icon: FileCode2, tint: "var(--c-blue)" },
-  rs: { icon: FileCode2, tint: "var(--c-orange)" },
-  css: { icon: FileType2, tint: "var(--c-violet)" },
-  html: { icon: FileCode2, tint: "var(--c-orange)" },
-  tex: { icon: FileType2, tint: "var(--c-violet)" },
-  json: { icon: FileJson2, tint: "var(--c-amber)" },
-  yml: { icon: FileCog, tint: "var(--c-blue)" },
-  yaml: { icon: FileCog, tint: "var(--c-blue)" },
-  toml: { icon: FileCog, tint: "var(--c-blue)" },
-  env: { icon: FileCog, tint: "var(--c-amber)" },
-  gitignore: { icon: FileCog, tint: "var(--c-dim)" },
-  md: { icon: FileText, tint: "var(--c-blue)" },
-  txt: { icon: FileText, tint: "var(--c-dim)" },
-  sh: { icon: FileTerminal, tint: "var(--c-green)" },
-  bash: { icon: FileTerminal, tint: "var(--c-green)" },
-};
-
-function iconFor(name: string): { icon: LucideIcon; tint: string } {
-  // ".env" / ".gitignore" style dotfiles key off their suffix too.
-  const ext = name.toLowerCase().split(".").pop() ?? "";
-  return FILE_ICONS[ext] ?? { icon: FileIcon, tint: "var(--c-dim)" };
 }
 
 const STATUS_BADGE_COLOR: Record<string, string> = {
@@ -253,7 +221,6 @@ export default function CodeExplorer({
     const change = changeByPath.get(node.path);
     const gone = change?.status === "deleted" && !files.some((f) => f.path === node.path);
     const active = openPath === node.path;
-    const { icon: Icon, tint } = iconFor(node.name);
     return (
       <button
         key={node.path}
@@ -272,7 +239,7 @@ export default function CodeExplorer({
         {guides}
         {/* files sit one chevron-width deeper than their folder's name */}
         <span className="w-3.5 flex-none" />
-        <Icon className="mx-1 h-3.5 w-3.5 flex-none" style={{ color: tint }} />
+        <FileIcon path={node.path} className="mx-[3px]" />
         <span className={`truncate text-[13px] ${gone ? "line-through opacity-70" : ""}`}>{node.name}</span>
         {change && (
           <span

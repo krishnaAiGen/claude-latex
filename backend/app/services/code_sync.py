@@ -86,6 +86,11 @@ def read(data: bytes, wanted: str) -> tuple[str | None, str | None]:
     return None, "not found"
 
 
+def read_raw(data: bytes, wanted: str) -> bytes | None:
+    return next((content for path, _, _, content in files.entries(data)
+                 if path == wanted and path != files.NOTE), None)
+
+
 # ── moving files in and out of a sandbox ─────────────────────────────────────
 async def _run(client, sandbox_id: str, body: str) -> str:
     """Run Python in the sandbox, with `files` available to it."""

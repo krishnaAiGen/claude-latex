@@ -216,11 +216,12 @@ class OrchestratorClient:
             params={"delete_workspace": str(delete_workspace).lower()},
         )
 
-    async def exec(self, sandbox_id: str, command: str, *, cwd: str = "", timeout: int = 120) -> dict:
+    async def exec(self, sandbox_id: str, command: str, *, cwd: str = "", timeout: int = 120,
+                   figures: bool = False) -> dict:
         try:
             resp = await self._http().post(
                 f"/sandboxes/{sandbox_id}/exec",
-                json={"command": command, "cwd": cwd, "timeout": timeout},
+                json={"command": command, "cwd": cwd, "timeout": timeout, "figures": figures},
                 timeout=httpx.Timeout(timeout + 30),
             )
         except httpx.HTTPError as exc:

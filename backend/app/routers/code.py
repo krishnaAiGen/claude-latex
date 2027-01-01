@@ -99,6 +99,8 @@ class ExecBody(BaseModel):
     command: str = Field(min_length=1, max_length=8000)
     cwd: str = ""
     timeout: int = Field(default=120, ge=1, le=900)
+    # Save what plt.show() would have shown, since there is no screen.
+    figures: bool = False
 
 
 class WriteFileBody(BaseModel):
@@ -504,6 +506,38 @@ async def read_file(
     return await _supervisor(project, "fs/read", params={"path": path})
 
 
+@router.get("/projects/{project_id}/file/raw")
+async def read_raw_file(
+    project_id: str,
+    path: str,
+    user: dict = Depends(get_current_user),
+    _role: str = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """A file's bytes, for what isn't text: pictures, PDFs, sound."""
+    _require_enabled()
+    project = await _project_or_404(db, project_id)
+    if (copy := await _computer_copy(project)) is not None:
+        content = await asyncio.to_thread(code_sync.read_raw, copy, path)
+        if content is None:
+            raise HTTPException(status_code=404, detail="not found")
+    else:
+        resp = await workspaces.call(_sandbox_id(project), "supervisor", "fs/raw", params={"path": path})
+        if resp.status_code >= 400:
+            try:
+                detail = resp.json().get("error") or "sandbox error"
+            except ValueError:
+                detail = "sandbox error"
+            if detail == "no such route":  # a connector downloaded before this existed
+                detail = ("The program on your computer is an older version. Use “Connect my computer” "
+                          "again to get the new one, then this file can be shown.")
+            raise HTTPException(status_code=resp.status_code, detail=detail)
+        content = resp.content
+    # Never a type the browser would open as a page on this address.
+    return Response(content, media_type="application/octet-stream", headers={
+        "Content-Disposition": "attachment", "X-Content-Type-Options": "nosniff"})
+
+
 @router.put("/projects/{project_id}/file")
 async def write_file(
     project_id: str,
@@ -762,7 +796,7 @@ async def exec_command(
     await _audit(user["id"], project_id, "exec", body.command)
     try:
         return await workspaces.exec(
-            _sandbox_id(project), body.command, cwd=body.cwd, timeout=body.timeout
+            _sandbox_id(project), body.command, cwd=body.cwd, timeout=body.timeout, figures=body.figures
         )
     except SandboxUnavailable as exc:
         if exc.status == 409:

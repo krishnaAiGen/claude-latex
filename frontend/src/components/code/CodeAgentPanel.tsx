@@ -25,6 +25,7 @@ import {
 } from "@/lib/codePapers";
 import type { ChatItem } from "@/lib/hooks/useCodeAgent";
 
+import FileIcon from "./FileIcon";
 import PaperPicker from "./PaperPicker";
 
 interface Props {
@@ -640,9 +641,10 @@ export default function CodeAgentPanel({
                 <button
                   key={f.path}
                   onClick={() => insertFile(f.path)}
-                  className="c-item px-2.5 py-1.5"
+                  className="c-item gap-2 px-2.5 py-1.5"
                   style={{ color: "var(--c-dim)" }}
                 >
+                  <FileIcon path={f.path} />
                   <span className="c-mono truncate text-[12.5px]">{f.path}</span>
                 </button>
               ))}

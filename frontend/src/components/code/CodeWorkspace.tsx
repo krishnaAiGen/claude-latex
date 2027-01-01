@@ -39,6 +39,8 @@ import {
   listFiles,
   listModels,
   readFile,
+  readRawFile,
+  saveBlob,
   renameFile,
   sandboxStats,
   setAgentMode,
@@ -59,6 +61,7 @@ import CodeBottomPanel, { type BottomSection } from "./CodeBottomPanel";
 import CodeConnectDialog, { CopyableCommand, RECONNECT_COMMAND } from "./CodeConnectDialog";
 import CodeDialog, { type DialogRequest } from "./CodeDialog";
 import CodeEditorPane, { type OpenTab, languageLabel, loadLanguage } from "./CodeEditorPane";
+import { isBinary, isPicture, loadView, viewOf } from "./views";
 import CodeExplorer from "./CodeExplorer";
 import CodeMenuBar, { type Menu } from "./CodeMenuBar";
 import CodeRail, { type RailView } from "./CodeRail";
@@ -134,7 +137,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   /** A file that was clicked and is still loading. */
   const [opening, setOpening] = useState<string | null>(null);
   const wantedRef = useRef<string | null>(null);
-  const peeked = useRef(new Map<string, { at: number; content: Promise<string> }>());
+  const peeked = useRef(new Map<string, { at: number; content: Promise<LoadedFile> }>());
   // Off by default: most opens are "read the file", and the inline diff makes
   // first-time users think the agent broke their file. One click brings it back.
   const [showDiff, setShowDiff] = useState(false);
@@ -144,6 +147,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   const [bottomCollapsed, setBottomCollapsed] = useState(false);
   const [bottomSection, setBottomSection] = useState<BottomSection>("terminal");
   const [output, setOutput] = useState("");
+  const [figures, setFigures] = useState<{ path: string; stamp: string }[]>([]);
   const [programRunning, setProgramRunning] = useState(false);
   const [dialog, setDialog] = useState<DialogRequest | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -382,7 +386,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   const fetchFile = useCallback((path: string) => {
     const known = peeked.current.get(path);
     if (known && Date.now() - known.at < PEEK_MS) return known.content;
-    const content = readFile(projectId, path);
+    const content = loadFile(projectId, path);
     peeked.current.set(path, { at: Date.now(), content });
     content.catch(() => peeked.current.delete(path));
     return content;
@@ -393,6 +397,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
     if (size > PEEK_BYTES || tabsRef.current.some((t) => t.path === path)) return;
     fetchFile(path).catch(() => { /* said if it is really opened */ });
     void loadLanguage(path);
+    void loadView(path);
   }, [fetchFile]);
 
   const showTab = useCallback((path: string) => {
@@ -401,34 +406,46 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
     setActivePath(path);
   }, []);
 
+  const showAsCode = useCallback((path: string, asCode: boolean) => {
+    setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, asCode } : t)));
+  }, []);
+  const readRaw = useCallback((path: string) => readRawFile(projectId, path), [projectId]);
+  const downloadOne = useCallback((path: string) => {
+    readRaw(path)
+      .then((blob) => saveBlob(blob, path.split("/").pop() ?? "file"))
+      .catch((err) => setToast(`Couldn't download it. ${errorText(err)}`));
+  }, [readRaw]);
+
   // What is on screen stays until the next file is ready to replace it.
   // Switching first left an empty editor there for a moment.
-  const openFile = useCallback(async (rawPath: string, withChanges = false) => {
+  const openFile = useCallback(async (rawPath: string, withChanges = false, asCode = withChanges) => {
     const path = toProjectPath(rawPath, filesRef.current);
     const show = () => {
       if (withChanges) setShowDiff(true);
+      if (asCode) showAsCode(path, true);
       showTab(path);
     };
     if (tabsRef.current.some((t) => t.path === path)) { show(); return; }
     wantedRef.current = path;
     setOpening(path);
     try {
-      const [content] = await Promise.all([fetchFile(path), loadLanguage(path)]);
+      const [file] = await Promise.all([fetchFile(path), loadLanguage(path), loadView(path)]);
       setTabs((prev) =>
         prev.some((t) => t.path === path)
-          ? prev : [...prev, { path, content, saved: content, dirty: false }]);
+          ? prev : [...prev, {
+            path, ...file, saved: file.content, dirty: false, stamp: stampOf(filesRef.current, path),
+          }]);
       if (wantedRef.current === path) show(); // unless another was clicked since
     } catch (err) {
       const message = errorText(err);
       const name = path.split("/").pop();
       setToast(
-        message === "binary file" ? `${name} isn't a text file, so it can't be shown here.`
-          : message === "file too large" ? `${name} is too large to open here.`
-            : message === "not found" ? `${name} no longer exists.`
+        message === "file too large" ? `${name} is too large to open here.`
+          : message === "not found" ? `${name} no longer exists.`
               : message);
       if (wantedRef.current === path) { wantedRef.current = null; setOpening(null); }
     }
-  }, [fetchFile, showTab]);
+  }, [fetchFile, showTab, showAsCode]);
 
   const openPaper = useCallback((path: string) => {
     setShowDiff(false); // a new file is all "added"
@@ -465,7 +482,8 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
-    for (const { path } of tabsRef.current) {
+    for (const { path, viewOnly } of tabsRef.current) {
+      if (viewOnly) continue;
       void readFile(projectId, path).then((disk) => {
         if (cancelled) return;
         setTabs((prev) => prev.map((t) => {
@@ -483,6 +501,20 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
     }
     return () => { cancelled = true; };
   }, [filesVersion, settledTools, projectId, ready, dropTab]);
+
+  // The same for pictures and the like, which are only fetched again if changed.
+  useEffect(() => {
+    if (!ready || !filesLoaded) return;
+    for (const { path, viewOnly, stamp } of tabsRef.current) {
+      if (!viewOnly) continue;
+      const latest = stampOf(files, path);
+      if (latest === stamp) continue;
+      if (!latest) { dropTab(path); continue; }
+      void loadFile(projectId, path).then((file) => {
+        setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, ...file, saved: file.content, stamp: latest } : t)));
+      }).catch(() => { /* tried again at the next change */ });
+    }
+  }, [files, filesLoaded, projectId, ready, dropTab]);
 
   const resolveConflict = useCallback((path: string, keepMine: boolean) => {
     setTabs((prev) => prev.map((t) => {
@@ -594,7 +626,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
       const path = cleanPath(name);
       await writeFile(projectId, path, "", true);
       void refreshTree();
-      void openFile(path);
+      void openFile(path, false, true); // empty: nothing to preview yet
     },
   }), [projectId, refreshTree, openFile]);
 
@@ -653,10 +685,18 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
     // Run what is on the screen, not what was last saved.
     if (activeTab?.dirty && !(await saveTabs([activeTab]))) return;
     setOutput(`$ ${command}\n`);
+    setFigures([]);
     setProgramRunning(true);
+    const before = filesRef.current;
     try {
       const result = await execCommand(projectId, command, RUN_TIMEOUT_SECONDS);
       const printed = `${result.stdout}${result.stderr}`;
+      const made = await listFiles(projectId).then((r) => r.files, () => []);
+      setFigures(made
+        .filter((f) => isPicture(f.path)
+          && (stampOf(made, f.path) !== stampOf(before, f.path) || printed.includes(`Saved figure to ${f.path}\n`)))
+        .slice(0, 12)
+        .map((f) => ({ path: f.path, stamp: `${stampOf(made, f.path)} ${Date.now()}` })));
       setOutput(
         `$ ${command}\n${printed}${printed && !printed.endsWith("\n") ? "\n" : ""}` +
         (result.timed_out
@@ -1037,6 +1077,9 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
               onCursor={setCursor}
               onResolveConflict={resolveConflict}
               onNewFile={() => newFile()}
+              onAsCode={showAsCode}
+              readRaw={readRaw}
+              onDownload={downloadOne}
               suggest={suggesting === "on" && ready ? suggest : null}
               actions={
                 <>
@@ -1049,7 +1092,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
                   >
                     <Save className="h-3.5 w-3.5" /> Save
                   </button>
-                  <button
+                  {!(activePath && viewOf(activePath)) && <button
                     onClick={() => void run()}
                     disabled={!activePath || programRunning || !ready}
                     className="c-btn-main ml-1"
@@ -1059,7 +1102,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
                       ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       : <Play className="h-3.5 w-3.5" />}
                     {programRunning ? "Running" : "Run"}
-                  </button>
+                  </button>}
                 </>
               }
             />
@@ -1072,6 +1115,9 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
             projectId={projectId}
             ready={ready}
             output={output}
+            figures={figures}
+            onOpenFile={openFile}
+            readRaw={readRaw}
             running={programRunning}
             section={bottomSection}
             onSection={setBottomSection}
@@ -1165,6 +1211,30 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
 const RUN_TIMEOUT_SECONDS = 120;
 
 /** How to run a file, by extension. Unknown types get no run command. */
+type LoadedFile = Pick<OpenTab, "content" | "blob" | "viewOnly">;
+
+/** A file in the form it will be shown in. */
+async function loadFile(projectId: string, path: string): Promise<LoadedFile> {
+  if (isBinary(path)) return { content: "", blob: await readRawFile(projectId, path), viewOnly: true };
+  try {
+    return { content: await readFile(projectId, path) };
+  } catch (err) {
+    const problem = errorText(err);
+    if (problem === "binary file") return { content: "", viewOnly: true };
+    // Too much to edit, but a table or a notebook can still be looked at.
+    if (problem === "file too large" && ["table", "notebook"].includes(viewOf(path) ?? "")) {
+      return { content: await (await readRawFile(projectId, path)).text(), viewOnly: true };
+    }
+    throw err;
+  }
+}
+
+/** Changes when the file does. */
+function stampOf(files: CodeFile[], path: string): string | undefined {
+  const file = files.find((f) => f.path === path);
+  return file && `${file.size}:${file.mtime}`;
+}
+
 function commandFor(path: string): string | null {
   const quoted = `'${path.replace(/'/g, "'\\''")}'`;
   if (path.endsWith(".py")) return `python3 ${quoted}`;

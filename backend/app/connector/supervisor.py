@@ -24,6 +24,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -39,6 +40,7 @@ HOST = os.environ.get("SUPERVISOR_HOST", "0.0.0.0")
 # supervisor or blow the orchestrator's memory by streaming a 2 GB "text" file.
 MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_WRITE_BYTES = 8 * 1024 * 1024
+MAX_RAW_BYTES = 30 * 1024 * 1024  # a picture, a PDF, a data file
 MAX_TREE_ENTRIES = 20_000
 DEFAULT_EXEC_TIMEOUT = 120
 MAX_EXEC_TIMEOUT = 900
@@ -119,7 +121,59 @@ def workspace_version() -> str:
     return digest.hexdigest()
 
 
-def run_command(cmd: str, cwd_rel: str = "", timeout: int = DEFAULT_EXEC_TIMEOUT) -> dict:
+# Nothing here has a screen, so matplotlib's `plt.show()` would do nothing. This
+# is a matplotlib backend that saves each open figure into the project instead.
+# Python only looks at it if the program uses matplotlib, and a program that
+# picks its own backend keeps it.
+_FIGURES_BACKEND = """
+import os, re, sys
+from matplotlib.backend_bases import FigureManagerBase
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib._pylab_helpers import Gcf
+
+FigureCanvas, FigureManager = FigureCanvasAgg, FigureManagerBase
+_shown = 0
+
+def new_figure_manager_given_figure(num, figure):
+    return FigureManagerBase(FigureCanvasAgg(figure), num)
+
+def new_figure_manager(num, *args, FigureClass=None, **kwargs):
+    from matplotlib.figure import Figure
+    return new_figure_manager_given_figure(num, (FigureClass or Figure)(*args, **kwargs))
+
+def draw_if_interactive():
+    pass
+
+def show(*args, **kwargs):
+    global _shown
+    name = os.path.splitext(os.path.basename(sys.argv[0] or ""))[0]
+    name = re.sub(r"[^\\w-]+", "-", name).strip("-") or "figure"
+    for manager in Gcf.get_all_fig_managers():
+        _shown += 1
+        path = f"figures/{name}-{_shown}.png"
+        os.makedirs("figures", exist_ok=True)
+        manager.canvas.figure.savefig(path, dpi=150, bbox_inches="tight")
+        print(f"Saved figure to {path}", flush=True)
+    Gcf.destroy_all()
+"""
+_figures_dir = None
+
+
+def figures_env() -> dict:
+    global _figures_dir
+    env = dict(os.environ)
+    if env.get("MPLBACKEND"):
+        return env
+    if not _figures_dir or not os.path.isdir(_figures_dir):
+        _figures_dir = tempfile.mkdtemp(prefix="sagitra-")
+        with open(os.path.join(_figures_dir, "sagitra_figures.py"), "w", encoding="utf-8") as fh:
+            fh.write(_FIGURES_BACKEND)
+    env["MPLBACKEND"] = "module://sagitra_figures"
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (_figures_dir, env.get("PYTHONPATH")) if p)
+    return env
+
+
+def run_command(cmd: str, cwd_rel: str = "", timeout: int = DEFAULT_EXEC_TIMEOUT, figures: bool = False) -> dict:
     cwd = resolve(cwd_rel) if cwd_rel else WORKSPACE
     if not os.path.isdir(cwd):
         cwd = WORKSPACE
@@ -127,6 +181,7 @@ def run_command(cmd: str, cwd_rel: str = "", timeout: int = DEFAULT_EXEC_TIMEOUT
     proc = subprocess.Popen(
         ["/bin/bash", "-lc", cmd],
         cwd=cwd,
+        env=figures_env() if figures else None,
         # Nobody can type into this; without it `input()` waits out the timeout.
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -179,6 +234,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_bytes(self, body: bytes):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _authed(self) -> bool:
         if not TOKEN:
             return True
@@ -219,6 +281,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(415, {"error": "binary file", "size": size})
                 with open(path, "r", encoding="utf-8", errors="replace") as fh:
                     return self._send(200, {"path": rel, "content": fh.read(), "size": size})
+            if url.path == "/fs/raw":
+                path = resolve((parse_qs(url.query).get("path") or [""])[0])
+                if not os.path.isfile(path):
+                    return self._send(404, {"error": "not found"})
+                if os.path.getsize(path) > MAX_RAW_BYTES:
+                    return self._send(413, {"error": "file too large"})
+                with open(path, "rb") as fh:
+                    return self._send_bytes(fh.read(MAX_RAW_BYTES))
             if url.path == "/git/status":
                 return self._send(200, git_status())
             return self._send(404, {"error": "no such route"})
@@ -237,7 +307,8 @@ class Handler(BaseHTTPRequestHandler):
                 cmd = body.get("command") or ""
                 if not cmd.strip():
                     return self._send(400, {"error": "command required"})
-                return self._send(200, run_command(cmd, body.get("cwd", ""), body.get("timeout", DEFAULT_EXEC_TIMEOUT)))
+                return self._send(200, run_command(cmd, body.get("cwd", ""), body.get("timeout", DEFAULT_EXEC_TIMEOUT),
+                                                   bool(body.get("figures"))))
             if url.path == "/fs/write":
                 path = resolve(body.get("path", ""))
                 content = body.get("content", "")

@@ -35,6 +35,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode, urlsplit
 
 import files
+import term
+from term import say
 from websocket import Closed, Refused, WebSocket, tls_context
 
 HOME = os.path.join(os.path.expanduser("~"), ".sagitra")
@@ -59,12 +61,6 @@ _AGENT_SETTINGS = ("opencode.json", "opencode.jsonc", ".opencode")
 
 class Problem(Exception):
     """Something to tell the user, without a traceback."""
-
-
-def say(message: str = "") -> None:
-    # Names and commands come from the web. Control characters in them could
-    # rewrite the terminal, hiding what was really run.
-    print("".join(c if c.isprintable() or c == "\n" else "?" for c in message), flush=True)
 
 
 # ── talking to Sagitra ───────────────────────────────────────────────────────
@@ -158,7 +154,7 @@ def default_folder(project_id: str, project: str) -> str:
 
 
 def ask_folder(default: str) -> str:
-    say(f"Project folder: {default}")
+    term.pairs([("Project folder", default)])
     while True:
         answer = ask("Press Enter to use it, or type the full path of another folder: ")
         if answer.lower() in ("", "y", "yes", "ok"):
@@ -168,7 +164,7 @@ def ask_folder(default: str) -> str:
                 raise Problem("Type a full path, starting with / or ~")
             return check_folder(answer)
         except Problem as err:
-            say(str(err))
+            term.marked("warn", str(err))
 
 
 def git_root(folder: str) -> str | None:
@@ -256,23 +252,26 @@ def fetch_files(link: dict) -> bytes:
 
 def copy_from_cloud(link: dict) -> None:
     """Fill the folder with the project's files, once, when it is connected."""
-    say("Copying the project's files here…")
     try:
-        data = fetch_files(link)
+        with term.working("Getting the project's files") as step:
+            data = fetch_files(link)
+            step.done("Got the project's files" if data else "The project has no files yet")
     except Problem as err:
-        say(str(err))
+        term.marked("warn", str(err))
         if ask("Connect without them? They stay in the cloud. [y/N] ").lower() not in ("y", "yes"):
             raise Problem("Not connected. Run the same command to try again.")
         data = b""
     if data:
         report = files.apply(link["folder"], data, last_copy(link), True, _AGENT_SETTINGS)
         remember_copy(link, files.manifest(data))
-        say(f"  {len(report['written'])} files copied" + (
-            f", {len(report['removed'])} removed" if report["removed"] else ""))
+        count = len(report["written"])
+        if count or report["removed"]:
+            term.marked("ok", f"{count} {'file' if count == 1 else 'files'} copied here" + (
+                f", {len(report['removed'])} removed" if report["removed"] else ""))
         for path in report["both"]:
-            say(f"  yours was different, so the cloud version is saved as {path}")
+            term.marked("warn", f"yours was different, so the cloud version is saved as {path}")
         for path in report["refused"]:
-            say(f"  not copied: {path}")
+            term.marked("note", f"not copied: {path}")
     link["copied"] = True
     save_link(link)
 
@@ -306,20 +305,25 @@ def ensure_opencode() -> str:
         return target
     name = platform_name()
     url = f"https://registry.npmjs.org/opencode-{name}/-/opencode-{name}-{OPENCODE_VERSION}.tgz"
-    say("Downloading the coding agent (first time only)…")
     os.makedirs(os.path.dirname(target), exist_ok=True)
+    with term.working("Downloading the coding agent (first time only)") as step:
+        _download_opencode(name, url, target, step)
+        step.done("Coding agent installed")
+    return target
+
+
+def _download_opencode(name: str, url: str, target: str, step) -> None:
     archive = f"{target}.{os.getpid()}.tgz"
     try:
         digest = hashlib.sha512()
         with urllib.request.urlopen(url, timeout=60, context=tls_context()) as resp, open(archive, "wb") as out:
-            total, done, shown = int(resp.headers.get("Content-Length") or 0), 0, 0
+            total, done = int(resp.headers.get("Content-Length") or 0), 0
             while chunk := resp.read(256 * 1024):
                 digest.update(chunk)
                 out.write(chunk)
                 done += len(chunk)
-                if total and done * 10 // total > shown:
-                    shown = done * 10 // total
-                    say(f"  {shown * 10}% of {total // 1_000_000} MB")
+                if total:
+                    step.progress(done / total, f"{done // 1_000_000} of {total // 1_000_000} MB")
         if base64.b64encode(digest.digest()).decode() != OPENCODE_BUILDS[name]:
             raise Problem("The download doesn't match the version we tested, so it was not installed. Please try again.")
         with tarfile.open(archive) as tar:
@@ -335,7 +339,6 @@ def ensure_opencode() -> str:
         for leftover in (archive, f"{archive}.bin"):
             if os.path.exists(leftover):
                 os.remove(leftover)
-    return target
 
 
 def agent_config(gateway_url: str, gateway_key: str, models: list, model: str) -> dict:
@@ -508,11 +511,11 @@ class Services:
         while not self.stopping:
             time.sleep(3)
             if self._agent and self._agent.poll() is not None and not self.stopping:
-                say("The coding agent stopped. Starting it again…")
+                term.marked("warn", "The coding agent stopped. Starting it again…")
                 try:
                     self.start_agent()
                 except Problem as err:
-                    say(str(err))
+                    term.marked("bad", str(err))
                     time.sleep(20)
 
     def stop(self) -> None:
@@ -568,7 +571,7 @@ class Services:
         self._exported = files.manifest(data)
         if new := [path for path in left_out if path not in self._left_out]:
             shown = ", ".join(new[:5]) + (f" and {len(new) - 5} more" if len(new) > 5 else "")
-            say(f"  only here (too large or private to copy): {shown}")
+            term.marked("note", f"only here (too large or private to copy): {shown}")
         self._left_out = left_out
         return data
 
@@ -745,16 +748,18 @@ class Session:
     def _announce(self, target: str, method: str, path: str, body: dict) -> None:
         """Show here what the page is having this computer do."""
         if target == "supervisor" and path == "exec":
-            say(f"  ran       {body.get('command', '')}")
+            term.activity("ran", body.get("command", ""))
         elif target == "supervisor" and path == "fs/delete":
-            say(f"  deleted   {body.get('path', '')}")
+            term.activity("deleted", body.get("path", ""), "warn")
         elif target == "opencode" and method == "POST" and path == "api/pty":
-            say("  opened a terminal")
+            term.activity("opened", "a terminal", "violet")
         elif match := re.fullmatch(r"(api/session/[\w-]+/permission/[\w-]+)/reply", path):
             status, raw = self._services.fetch("opencode", "GET", match[1])
             request = (json.loads(raw).get("data") or {}) if status == 200 else {}
-            verb = "declined " if body.get("reply") == "reject" else "approved "
-            say(f"  {verb} {request.get('action', 'request')}: {', '.join(request.get('resources') or [])}")
+            declined = body.get("reply") == "reject"
+            term.activity("declined" if declined else "approved",
+                          f"{request.get('action', 'request')}: {', '.join(request.get('resources') or [])}",
+                          "bad" if declined else "ok")
 
     def _terminal(self, stream: Stream, frame: dict) -> None:
         if not re.fullmatch(r"[\w-]+", frame["pty_id"]):
@@ -804,7 +809,7 @@ def describe_system() -> str:
 
 def ask(question: str) -> str:
     try:
-        return input(question).strip()
+        return term.ask(question)
     except EOFError:
         raise Problem("This needs to be run in a terminal, so you can answer its questions.")
 
@@ -812,13 +817,15 @@ def ask(question: str) -> str:
 def connect_new(server: str) -> dict:
     code = ask("Enter the code shown on the web page: ")
     found = api(server, "check", {"code": code})
-    say(f"\nProject:  {found['project']}")
-    say(f"Account:  {found['account']}")
-    say("\nWhoever is signed in to that account will be able to run commands and use files")
-    say("on this computer while this program is running. Only continue if it's yours.\n")
+    say()
+    term.pairs([("Project", found["project"]), ("Account", found["account"])])
+    say()
+    term.marked("warn", "Whoever is signed in to that account will be able to run commands and use files\n"
+                        "on this computer while this program is running. Only continue if it's yours.")
+    say()
     folder = ask_folder(default_folder(found["project_id"], found["project"]))
     if os.path.isdir(folder) and os.listdir(folder):
-        say("That folder already has files. They will be kept, and combined with the project's.")
+        term.marked("note", "That folder already has files. They will be kept, and combined with the project's.")
     if ask(f"Connect {folder}? [y/N] ").lower() not in ("y", "yes"):
         raise Problem("Nothing was connected.")
     prepare_folder(folder)
@@ -849,8 +856,17 @@ def stay_connected(link: dict, services: Services) -> None:
             ws = WebSocket(url, {"Authorization": f"Bearer {link['token']}"})
             ws.send(hello)
             session = Session(services, ws)
-            say("Connected again." if was_connected else
-                f"Connected. Go back to the web page to work in {link['folder']}\nPress Ctrl-C to stop.\n")
+            if was_connected:
+                term.marked("ok", "Connected again")
+            else:
+                term.marked("ok", "Connected. Go back to the web page to work on this project.")
+                say()
+                term.pairs([("Project", link["project"]), ("Folder", link["folder"]),
+                            ("Computer", f"{computer_name()} ({describe_system()})")])
+                say()
+                say("  What the web page does here is listed below. Press Ctrl-C to stop.", "dim")
+                say()
+            term.connected(link["project"])
             wait, was_connected = 1, True
             session.run()
             if session.unlinked:
@@ -863,8 +879,9 @@ def stay_connected(link: dict, services: Services) -> None:
             reason = str(err)
         except (OSError, ValueError) as err:
             reason = str(err) or type(err).__name__
-        say(f"Not connected ({reason}). Trying again in {wait}s…")
-        time.sleep(wait)
+        if wait == 1:
+            term.marked("warn", "The connection was lost" if was_connected else "Couldn't connect yet")
+        term.waiting(reason, wait)
         wait = min(wait * 2, 30)
 
 
@@ -874,12 +891,13 @@ def main() -> None:
     parser.add_argument("--forget", action="store_true", help="remove saved connections from this computer")
     args = parser.parse_args()
 
+    term.banner()
     if hasattr(os, "geteuid") and os.geteuid() == 0 and getpass.getuser() == "root" and sys.stdin.isatty():
-        say("Warning: running as root lets the agent change anything on this computer.")
+        term.marked("warn", "Running as root lets the agent change anything on this computer.")
     if args.forget:
         for link in saved_links():
             forget_link(link)
-        say("Saved connections removed. Your project files were not touched.")
+        term.marked("ok", "Saved connections removed. Your project files were not touched.")
         return
     if not shutil.which("git"):
         raise Problem("Git is needed. On a Mac, run: xcode-select --install")
@@ -888,7 +906,8 @@ def main() -> None:
     if args.server:
         link = connect_new(args.server.rstrip("/"))
         copy = keep_a_copy()
-        say(f"\nTo reconnect later, run: python3 {copy}\n")
+        say()
+        term.marked("note", f"To reconnect later, run: python3 {copy}")
     elif links := saved_links():
         link = choose_link(links)
         # A folder that was deleted is filled again, not taken as "all deleted".
@@ -901,9 +920,11 @@ def main() -> None:
         copy_from_cloud(link)
     services = Services(link, ensure_opencode())
     try:
-        settings = api(link["server"], "models", {})
-        services.models, services.model = settings["models"], settings["default"]
-        services.start_agent()
+        with term.working("Starting the coding agent") as step:
+            settings = api(link["server"], "models", {})
+            services.models, services.model = settings["models"], settings["default"]
+            services.start_agent()
+            step.done("Coding agent ready")
         threading.Thread(target=services.watch_agent, daemon=True).start()
         stay_connected(link, services)
     finally:
@@ -921,7 +942,11 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        say("\nStopped. The web page can no longer use this computer.")
+        term.quiet()
+        say()
+        term.marked("ok", "Stopped. The web page can no longer use this computer.")
     except Problem as err:
-        say(f"\n{err}")
+        term.quiet()
+        say()
+        term.marked("bad", str(err))
         sys.exit(1)

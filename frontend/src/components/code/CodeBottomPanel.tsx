@@ -6,15 +6,20 @@
  * Every terminal stays mounted once opened — unmounting would drop the shell,
  * losing scrollback and any foreground process.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Plus, SquareTerminal, X } from "lucide-react";
 
 import CodeTerminal from "./CodeTerminal";
+import { mimeOf } from "./views";
 
 interface Props {
   projectId: string;
   ready: boolean;
   output: string;
+  /** Pictures the last program made, with the version of each. */
+  figures: { path: string; stamp: string }[];
+  onOpenFile: (path: string) => void;
+  readRaw: (path: string) => Promise<Blob>;
   /** A program started with Run is still going. */
   running: boolean;
   section: BottomSection;
@@ -26,7 +31,7 @@ interface Props {
 export type BottomSection = "terminal" | "output";
 
 export default function CodeBottomPanel({
-  projectId, ready, output, running, section, onSection: setSection,
+  projectId, ready, output, figures, onOpenFile, readRaw, running, section, onSection: setSection,
   collapsed, onToggleCollapsed,
 }: Props) {
   const [terminals, setTerminals] = useState<number[]>([1]);
@@ -130,15 +135,47 @@ export default function CodeBottomPanel({
             </div>
           ))}
           {section === "output" && (
-            <pre
-              className="c-mono h-full overflow-auto px-5 pb-3 pt-1 text-[13px] leading-[1.6]"
-              style={{ color: "var(--c-dim)" }}
-            >
-              {output || "Press Run on an open file to see its output here."}
-            </pre>
+            <div className="c-scroll h-full overflow-auto px-5 pb-3 pt-1">
+              <pre className="c-mono text-[13px] leading-[1.6]" style={{ color: "var(--c-dim)" }}>
+                {output || "Press Run on an open file to see its output here."}
+              </pre>
+              {figures.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-3">
+                  {figures.map((f) => (
+                    <Figure key={`${f.path} ${f.stamp}`} path={f.path} readRaw={readRaw} onOpen={onOpenFile} />
+                  ))}
+                </div>
+              )}
+            </div>
           )}
       </div>
     </section>
+  );
+}
+
+function Figure({ path, readRaw, onOpen }: {
+  path: string; readRaw: (path: string) => Promise<Blob>; onOpen: (path: string) => void;
+}) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    let made: string | undefined;
+    let gone = false;
+    readRaw(path).then((blob) => {
+      if (gone) return;
+      made = URL.createObjectURL(new Blob([blob], { type: mimeOf(path) }));
+      setUrl(made);
+    }).catch(() => { /* gone again already */ });
+    return () => { gone = true; if (made) URL.revokeObjectURL(made); };
+  }, [path, readRaw]);
+  return (
+    <button onClick={() => onOpen(path)} title={`Open ${path}`} className="c-rise block text-left">
+      <span className="flex h-44 min-w-44 items-center justify-center overflow-hidden rounded-lg bg-white">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        {url && <img src={url} alt={path} className="h-full w-auto object-contain"
+          onLoad={(e) => e.currentTarget.closest("button")?.scrollIntoView({ block: "nearest", behavior: "smooth" })} />}
+      </span>
+      <span className="c-mono mt-1 block max-w-64 truncate text-[12px]" style={{ color: "var(--c-dim)" }}>{path}</span>
+    </button>
   );
 }
 
