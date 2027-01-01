@@ -13,7 +13,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Play, Save } from "lucide-react";
+import { CircleAlert, Loader2, Play, Save } from "lucide-react";
 
 import { getStoredUser } from "@/lib/auth";
 import {
@@ -49,7 +49,7 @@ import {
 } from "@/lib/codeApi";
 import { useCodeAgent } from "@/lib/hooks/useCodeAgent";
 import { cleanPath, isInside, movedPath, toProjectPath } from "@/lib/codePaths";
-import { useEditorStore } from "@/store/editorStore";
+import { setCodeTheme, useCodeTheme } from "@/lib/codeTheme";
 
 import CodeAgentPanel from "./CodeAgentPanel";
 import CodeChatTabs, { type ChatTab } from "./CodeChatTabs";
@@ -61,8 +61,8 @@ import CodeExplorer from "./CodeExplorer";
 import CodeMenuBar, { type Menu } from "./CodeMenuBar";
 import CodeRail, { type RailView } from "./CodeRail";
 import CodeStatusBar from "./CodeStatusBar";
-import CodeTopBar, { DARK_SET, DARK_THEME, LIGHT_THEME } from "./CodeTopBar";
-import PaneResizer, { usePaneSize } from "./PaneResizer";
+import CodeTopBar from "./CodeTopBar";
+import PaneResizer, { Pane } from "./PaneResizer";
 import "./code-mode.css";
 
 interface Props {
@@ -140,12 +140,8 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   const [toast, setToast] = useState<string | null>(null);
 
   // Pane sizes, persisted per browser. Double-clicking a divider resets.
-  const [explorerW, setExplorerW] = usePaneSize("code.pane.explorer", 240, 170, 440);
-  const [agentW, setAgentW] = usePaneSize("code.pane.agent", 431, 300, 680);
-  const [bottomH, setBottomH] = usePaneSize("code.pane.bottom", 240, 110, 520);
 
-  const theme = useEditorStore((s) => s.theme);
-  const setTheme = useEditorStore((s) => s.setTheme);
+  const isDark = useCodeTheme() === "dark";
 
   const [projects, setProjects] = useState<CodeProject[]>([]);
   const [models, setModels] = useState<{ id: string; label: string }[]>([]);
@@ -645,7 +641,6 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   }), [projectId, onMoved]);
 
   // ── menu bar ────────────────────────────────────────────────────────────
-  const isDark = DARK_SET.has(theme);
   const menus: Menu[] = useMemo(() => [
     {
       name: "File",
@@ -668,7 +663,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
         { label: bottomCollapsed ? "Show Terminal" : "Hide Terminal", onSelect: () => setBottomCollapsed((v) => !v) },
         { label: showDiff ? "Hide Changes in Editor" : "Show Changes in Editor", onSelect: () => setShowDiff((v) => !v) },
         "divider",
-        { label: isDark ? "Switch to Light Theme" : "Switch to Dark Theme", onSelect: () => setTheme(isDark ? LIGHT_THEME : DARK_THEME) },
+        { label: isDark ? "Switch to Light Theme" : "Switch to Dark Theme", onSelect: () => setCodeTheme(isDark ? "light" : "dark") },
       ],
     },
     {
@@ -689,7 +684,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   ], [
     activeTab?.dirty, anyDirty, tabs, activePath, bottomCollapsed, showDiff, isDark,
     programRunning, newFile, newFolder, save, saveTabs, renamePath, deletePath,
-    closeTab, setTheme, run, restartSandbox, stopSandboxNow, computer,
+    closeTab, run, restartSandbox, stopSandboxNow, computer,
     connectComputer, switchToCloud,
   ]);
 
@@ -826,9 +821,9 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
   if (booting) {
     return (
       <div className="code-root flex h-full items-center justify-center">
-        <div className="text-center">
+        <div className="c-fade text-center">
           <Loader2 className="mx-auto h-5 w-5 animate-spin" style={{ color: "var(--c-acc)" }} />
-          <p className="mt-3 text-[13.5px]" style={{ color: "var(--c-ink)" }}>
+          <p className="mt-4 text-[14px] font-medium">
             {computer ? "Connecting…" : "Starting your sandbox…"}
           </p>
           <p className="mt-1 text-[12.5px]" style={{ color: "var(--c-faint)" }}>
@@ -853,22 +848,19 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
           <div className="mt-4 flex justify-center gap-2">
             <button
               onClick={() => void boot()}
-              className="rounded-md px-3.5 py-2 text-[13px] font-semibold"
-              style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
+              className="c-btn-main"
             >
               {bootError ? "Try again" : "Start sandbox"}
             </button>
             <button
               onClick={() => setConnecting(true)}
-              className="c-hover rounded-md border px-3.5 py-2 text-[13px]"
-              style={{ borderColor: "var(--c-line-2)" }}
+              className="c-btn"
             >
               Use my computer
             </button>
             <button
               onClick={() => router.push("/dashboard")}
-              className="c-hover rounded-md border px-3.5 py-2 text-[13px]"
-              style={{ borderColor: "var(--c-line-2)" }}
+              className="c-btn"
             >
               All projects
             </button>
@@ -887,6 +879,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
         agentRunning={chatTabs.some((c) => c.running)}
         needsApproval={chatTabs.some((c) => c.asking)}
         elapsedLabel={elapsedLabel}
+        menus={<CodeMenuBar menus={menus} />}
         models={models}
         model={model}
         onModelChange={setModel}
@@ -894,13 +887,11 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
         userInitials={userInitials}
       />
 
-      <CodeMenuBar menus={menus} />
-
       {offline && (
         <div
           role="status"
-          className="flex flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-2.5 text-[13px]"
-          style={{ background: "var(--c-elev)", borderColor: "var(--c-line-2)" }}
+          className="c-rise mx-3 mb-2 flex flex-none flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-4 py-3 text-[13px]"
+          style={{ background: "var(--c-elev)" }}
         >
           <div className="min-w-[240px] flex-1">
             <p className="font-semibold">{computer?.name ?? "Your computer"} isn&apos;t connected</p>
@@ -913,15 +904,13 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
           </div>
           <button
             onClick={() => setConnecting(true)}
-            className="c-hover rounded-md border px-3 py-1.5"
-            style={{ borderColor: "var(--c-line-2)" }}
+            className="c-btn"
           >
             Connect with a code
           </button>
           <button
             onClick={switchToCloud}
-            className="c-hover rounded-md border px-3 py-1.5"
-            style={{ borderColor: "var(--c-line-2)" }}
+            className="c-btn"
           >
             Use the cloud instead
           </button>
@@ -931,11 +920,9 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
       <div className="flex min-h-0 flex-1">
         <CodeRail view={railView} onChange={setRailView} changeCount={changes.length} />
 
-        <div className="min-h-0 flex-none" style={{ width: explorerW }}>
+        <Pane name="explorer" className="min-h-0">
           <CodeExplorer
             view={railView}
-            projectName={projectName ?? "workspace"}
-            branch={branch}
             files={files}
             dirs={dirs}
             loaded={filesLoaded}
@@ -953,11 +940,11 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
             computer={computer}
             onUseComputer={() => void connectComputer()}
           />
-        </div>
+        </Pane>
 
-        <PaneResizer direction="col" size={explorerW} onSize={setExplorerW} resetTo={240} />
+        <PaneResizer pane="explorer" />
 
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main className="c-sheet flex min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1 flex-col">
             <CodeEditorPane
               tabs={tabs}
@@ -972,13 +959,14 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
               onToggleDiff={() => setShowDiff((v) => !v)}
               onCursor={setCursor}
               onResolveConflict={resolveConflict}
+              onNewFile={() => newFile()}
               actions={
                 <>
                   <button
                     onClick={() => void save()}
                     disabled={!activeTab?.dirty || !ready}
-                    className="c-hover flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] disabled:opacity-40"
-                    style={{ color: "var(--c-ink)" }}
+                    className="c-hover flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] disabled:opacity-40"
+                    style={{ color: "var(--c-dim)" }}
                     title="Save (⌘S)"
                   >
                     <Save className="h-3.5 w-3.5" /> Save
@@ -986,8 +974,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
                   <button
                     onClick={() => void run()}
                     disabled={!activePath || programRunning || !ready}
-                    className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12.5px] font-semibold disabled:opacity-40"
-                    style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
+                    className="c-btn-main ml-1"
                     title="Run this file"
                   >
                     {programRunning
@@ -1001,9 +988,9 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
           </div>
 
           {!bottomCollapsed && !offline && (
-            <PaneResizer direction="row" size={bottomH} onSize={setBottomH} invert resetTo={240} />
+            <PaneResizer pane="bottom" invert />
           )}
-          {!offline && <CodeBottomPanel
+          {!offline && <Pane name="bottom" collapsed={bottomCollapsed ? 44 : undefined}><CodeBottomPanel
             projectId={projectId}
             ready={ready}
             output={output}
@@ -1012,13 +999,12 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
             onSection={setBottomSection}
             collapsed={bottomCollapsed}
             onToggleCollapsed={() => setBottomCollapsed((v) => !v)}
-            height={bottomH}
-          />}
+          /></Pane>}
         </main>
 
-        <PaneResizer direction="col" size={agentW} onSize={setAgentW} invert resetTo={431} />
+        <PaneResizer pane="agent" invert />
 
-        <div className="min-h-0 flex-none" style={{ width: agentW }}>
+        <Pane name="agent" className="min-h-0 pr-2">
           <CodeAgentPanel
             key={chatId}
             tabs={(
@@ -1056,7 +1042,7 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
             }}
             onOpenFile={openChange}
           />
-        </div>
+        </Pane>
       </div>
 
       <CodeStatusBar
@@ -1074,9 +1060,9 @@ function Workspace({ projectId, projectName, onMoved }: Props & { onMoved: () =>
       {toast && (
         <div
           role="alert"
-          className="fixed bottom-10 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-3 py-2 text-[13px] shadow-xl"
-          style={{ background: "var(--c-elev)", borderColor: "var(--c-red)", color: "var(--c-ink)" }}
+          className="c-pop fixed inset-x-0 bottom-12 z-50 mx-auto flex w-fit max-w-[min(560px,90vw)] items-center gap-2.5 px-4 py-2.5 text-[13px]"
         >
+          <CircleAlert className="h-4 w-4 flex-none" style={{ color: "var(--c-red)" }} />
           {toast}
         </div>
       )}

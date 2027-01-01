@@ -1,18 +1,19 @@
 "use client";
 
 /**
- * The agent column: transcript, tool cards, plan, approvals, composer.
+ * The agent column: transcript, steps, plan, approvals, composer.
  *
- * Every card here is built from real event data — `tool.called` carries the
+ * Everything here is built from real event data — `tool.called` carries the
  * structured arguments, `tool.success` the output, and the plan comes from the
  * agent's own todo list. Nothing is placeholder.
  *
  * Approval cards are the load-bearing part: a mutating tool call blocks inside
  * the sandbox until one is answered, so an unanswered card is a stalled agent.
  */
-import { type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  AtSign, Check, ChevronDown, ChevronRight, CircleAlert, CircleHelp, Loader2, Square, X,
+  ArrowUp, AtSign, Check, ChevronDown, ChevronRight, CircleAlert, CircleHelp, FileText, Globe,
+  ListChecks, Loader2, type LucideIcon, PencilLine, Search, Square, SquareTerminal, Wrench, X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -64,32 +65,16 @@ const ACTION_VERB: Record<string, string> = {
 const EDIT_TOOLS = new Set(["edit", "write", "patch", "apply_patch", "applypatch", "apply-patch"]);
 const FILE_TOOLS = new Set([...EDIT_TOOLS, "read", "view"]);
 
-/**
- * Tools get a solid coloured chip, as in the mockup: BASH on accent, EDIT on
- * blue, quieter tools on the elevated grey.
- */
-function chipFor(name: string): { label: string; bg: string; fg: string } {
+/** What kind of step it was, as a small icon at the start of its row. */
+function iconFor(name: string): { icon: LucideIcon; color: string } {
   const n = name.toLowerCase();
-  if (n === "bash" || n === "shell") {
-    return { label: "BASH", bg: "var(--c-acc)", fg: "var(--c-bg)" };
-  }
-  if (EDIT_TOOLS.has(n)) {
-    return { label: "EDIT", bg: "var(--c-blue)", fg: "var(--c-bg)" };
-  }
-  if (n === "read" || n === "view") {
-    return { label: "READ", bg: "var(--c-elev-2)", fg: "var(--c-dim)" };
-  }
-  if (["grep", "glob", "list", "ls", "find"].includes(n)) {
-    return { label: "FIND", bg: "var(--c-elev-2)", fg: "var(--c-dim)" };
-  }
-  if (n === "todowrite") {
-    return { label: "PLAN", bg: "var(--c-elev-2)", fg: "var(--c-amber)" };
-  }
-  return {
-    label: (name || "TOOL").slice(0, 8).toUpperCase(),
-    bg: "var(--c-elev-2)",
-    fg: "var(--c-dim)",
-  };
+  if (n === "bash" || n === "shell") return { icon: SquareTerminal, color: "var(--c-acc)" };
+  if (EDIT_TOOLS.has(n)) return { icon: PencilLine, color: "var(--c-add-ink)" };
+  if (n === "read" || n === "view") return { icon: FileText, color: "var(--c-faint)" };
+  if (["grep", "glob", "list", "ls", "find"].includes(n)) return { icon: Search, color: "var(--c-faint)" };
+  if (n === "todowrite") return { icon: ListChecks, color: "var(--c-faint)" };
+  if (n === "webfetch" || n === "websearch") return { icon: Globe, color: "var(--c-faint)" };
+  return { icon: Wrench, color: "var(--c-faint)" };
 }
 
 /**
@@ -159,7 +144,7 @@ function diffOf(
   const push = (sign: "+" | "-", text: string) => lines.push({ sign, text });
   const splitPush = (sign: "+" | "-", block: unknown) => {
     if (typeof block !== "string" || !block) return;
-    for (const line of block.split("\n")) push(sign, line);
+    for (const line of block.replace(/\n$/, "").split("\n")) push(sign, line);
   };
 
   if (["apply_patch", "applypatch", "apply-patch", "patch"].includes(n)) {
@@ -208,8 +193,8 @@ const MARKDOWN = {
   ),
   pre: (props: React.ComponentProps<"pre">) => (
     <pre
-      className="c-mono mb-2 max-h-56 overflow-auto rounded p-2 text-[12px]"
-      style={{ background: "var(--c-bg)", border: "1px solid var(--c-line-2)" }}
+      className="c-mono mb-2 max-h-56 overflow-auto rounded-[10px] p-3 text-[12px] [&_code]:!bg-transparent [&_code]:!p-0 [&_code]:!text-[color:inherit]"
+      style={{ background: "var(--c-bg)" }}
       {...props}
     />
   ),
@@ -219,20 +204,20 @@ const MARKDOWN = {
   // GFM tables: without these (and remark-gfm) a status table renders as a
   // wall of pipe characters.
   table: (props: React.ComponentProps<"table">) => (
-    <div className="mb-2 overflow-x-auto rounded border" style={{ borderColor: "var(--c-line-2)" }}>
+    <div className="mb-2 overflow-x-auto rounded-[10px]" style={{ background: "var(--c-bg)" }}>
       <table className="w-full border-collapse text-[12.5px]" {...props} />
     </div>
   ),
   th: (props: React.ComponentProps<"th">) => (
     <th
-      className="border-b px-2 py-1 text-left font-semibold"
-      style={{ borderColor: "var(--c-line-2)", background: "var(--c-elev)" }}
+      className="border-b px-3 py-1.5 text-left font-semibold"
+      style={{ borderColor: "var(--c-line-2)" }}
       {...props}
     />
   ),
   td: (props: React.ComponentProps<"td">) => (
     <td
-      className="border-b px-2 py-1 align-top last:border-b-0"
+      className="border-b px-3 py-1.5 align-top"
       style={{ borderColor: "var(--c-line)" }}
       {...props}
     />
@@ -250,6 +235,9 @@ function thoughtLabel(ms?: number): string | null {
   const secs = Math.max(1, Math.round(ms / 1000));
   return `Thought for ${secs}s`;
 }
+
+/** The shared thinking box, without its outline. */
+const THINKING_STYLE = { "--c-line-2": "transparent" } as CSSProperties;
 
 const STARTERS = [
   "Create a Python script that plots a sine wave and saves it as a PNG",
@@ -298,15 +286,8 @@ export default function CodeAgentPanel({
     return pool.slice(0, 40);
   }, [files, fileQuery]);
 
-  // The live status line names what the agent is actually doing right now
-  // rather than a generic "Working…" — mirrors the mockup's "Rewriting X…".
-  const runningTool = useMemo(() => {
-    for (let i = items.length - 1; i >= 0; i--) {
-      const item = items[i];
-      if (item.kind === "tool" && item.status === "running") return item;
-    }
-    return null;
-  }, [items]);
+  // A running step shows its own spinner; this line covers the gaps between.
+  const stepRunning = items.some((item) => item.kind === "tool" && item.status === "running");
 
   const send = () => {
     const text = draft.trim();
@@ -328,8 +309,7 @@ export default function CodeAgentPanel({
 
   return (
     <aside
-      className="flex h-full min-h-0 flex-col border-l"
-      style={{ background: "var(--c-panel)", borderColor: "var(--c-line)" }}
+      className="flex h-full min-h-0 flex-col"
     >
       {tabs}
 
@@ -340,23 +320,24 @@ export default function CodeAgentPanel({
           const box = e.currentTarget;
           followRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
         }}
-        className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-3.5"
+        className="c-scroll min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-2 pb-3 pt-2"
       >
         {items.length === 0 && !running && (
-          <div className="px-1 pt-6">
-            <p className="text-[14px] font-semibold">What should we build?</p>
-            <p className="mt-1 text-[13px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
+          <div className="c-rise flex min-h-full flex-col justify-end px-2 pb-2">
+            <p className="text-[20px] font-semibold tracking-[-0.01em] [text-wrap:balance]">What should we build?</p>
+            <p className="mt-1.5 text-[13.5px] leading-relaxed" style={{ color: "var(--c-dim)" }}>
               The agent can write files, run commands and fix errors in this project.
             </p>
-            <div className="mt-4 space-y-2">
+            <div className="-mx-2 mt-4 space-y-0.5">
               {STARTERS.map((text) => (
                 <button
                   key={text}
                   onClick={() => { setDraft(() => text); inputRef.current?.focus(); }}
-                  className="c-hover block w-full rounded-lg border px-3 py-2.5 text-left text-[13px]"
-                  style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+                  className="c-item group gap-3 px-2 py-2.5 text-[13.5px]"
+                  style={{ color: "var(--c-dim)" }}
                 >
-                  {text}
+                  <span className="min-w-0 flex-1 group-hover:text-[var(--c-ink)]">{text}</span>
+                  <ArrowUp className="h-3.5 w-3.5 flex-none rotate-45 opacity-50 group-hover:opacity-100" />
                 </button>
               ))}
             </div>
@@ -368,10 +349,10 @@ export default function CodeAgentPanel({
             return (
               <div
                 key={item.id}
-                className="ml-auto w-fit max-w-[92%] rounded-[10px] rounded-br-[4px] border px-3 py-2.5"
-                style={{ background: "var(--c-elev-2)", borderColor: "var(--c-line-2)" }}
+                className="c-rise ml-auto mr-1 w-fit max-w-[88%] rounded-2xl rounded-br-md px-3.5 py-2.5"
+                style={{ background: "var(--c-elev-2)" }}
               >
-                <p className="whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere] [text-wrap:pretty]">
+                <p className="whitespace-pre-wrap text-[13.5px] leading-relaxed [overflow-wrap:anywhere] [text-wrap:pretty]">
                   {item.text}
                 </p>
                 {item.state === "queued" && (
@@ -386,12 +367,13 @@ export default function CodeAgentPanel({
           if (item.kind === "reasoning") {
             if (!item.text.trim()) return null;
             return (
-              <ThinkingBlock
-                key={item.id}
-                text={item.text}
-                live={running && !item.done && item === items[items.length - 1]}
-                label={thoughtLabel(item.ms)}
-              />
+              <div key={item.id} style={THINKING_STYLE}>
+                <ThinkingBlock
+                  text={item.text}
+                  live={running && !item.done && item === items[items.length - 1]}
+                  label={thoughtLabel(item.ms)}
+                />
+              </div>
             );
           }
 
@@ -403,7 +385,7 @@ export default function CodeAgentPanel({
 
           if (item.kind === "note") {
             return (
-              <p key={item.id} className="px-1 text-[13px]" style={{ color: "var(--c-faint)" }}>
+              <p key={item.id} className="px-2 text-[13px]" style={{ color: "var(--c-faint)" }}>
                 {item.text}
               </p>
             );
@@ -412,7 +394,7 @@ export default function CodeAgentPanel({
           return (
             <div
               key={item.id}
-              className="flex items-start gap-2 rounded-lg px-3 py-2.5"
+              className="flex items-start gap-2.5 rounded-xl px-3.5 py-3"
               style={{ background: "var(--c-del)" }}
             >
               <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" style={{ color: "var(--c-red)" }} />
@@ -424,20 +406,15 @@ export default function CodeAgentPanel({
         })}
 
         {todos.length > 0 && (
-          <div
-            className="rounded-[9px] border px-3 py-2.5"
-            style={{ borderColor: "var(--c-acc-dim)", background: "var(--c-add)" }}
-          >
-            <div className="mb-2 flex items-baseline gap-2">
-              <span
-                className="c-mono text-[10.5px] font-semibold tracking-[0.08em]"
-                style={{ color: "var(--c-acc)" }}
-              >
-                PLAN
-              </span>
-              <span className="c-mono text-[11.5px]" style={{ color: "var(--c-dim)" }}>
+          <div className="c-rise rounded-xl px-3.5 py-3" style={{ background: "var(--c-elev)" }}>
+            <div className="mb-2.5 flex items-baseline justify-between gap-2 text-[13px]">
+              <span className="font-medium">Plan</span>
+              <span className="text-[12px] tabular-nums" style={{ color: "var(--c-faint)" }}>
                 {planDone} of {todos.length} done
               </span>
+            </div>
+            <div className="c-meter mb-3">
+              <span style={{ width: `${(planDone / todos.length) * 100}%` }} />
             </div>
             <ul className="space-y-1.5">
               {todos.map((todo, i) => {
@@ -445,14 +422,14 @@ export default function CodeAgentPanel({
                 const active = todo.status === "in_progress";
                 return (
                   <li key={`${todo.content}-${i}`} className="flex items-start gap-2">
-                    <span className="mt-[2px] flex-none">
+                    <span className="mt-[2px] flex h-3.5 w-3.5 flex-none items-center justify-center">
                       {done ? (
                         <Check className="h-3 w-3" style={{ color: "var(--c-acc)" }} />
                       ) : active ? (
                         <ChevronRight className="h-3 w-3" style={{ color: "var(--c-acc)" }} />
                       ) : (
                         <span
-                          className="ml-[3px] mt-[3px] block h-1.5 w-1.5 rounded-full border"
+                          className="block h-1.5 w-1.5 rounded-full border"
                           style={{ borderColor: "var(--c-faint)" }}
                         />
                       )}
@@ -461,8 +438,7 @@ export default function CodeAgentPanel({
                       className="text-[13px] leading-snug"
                       style={{
                         color: done ? "var(--c-dim)" : active ? "var(--c-ink)" : "var(--c-faint)",
-                        textDecoration: done ? "line-through" : "none",
-                      }}
+                                              }}
                     >
                       {todo.content}
                     </span>
@@ -473,21 +449,11 @@ export default function CodeAgentPanel({
           </div>
         )}
 
-        {running && !permissions.length && !questions.length && (
-          <div role="status" className="flex items-center gap-2.5 px-1">
-            <Loader2 className="h-3.5 w-3.5 flex-none animate-spin" style={{ color: "var(--c-acc)" }} />
+        {running && !stepRunning && !permissions.length && !questions.length && (
+          <div role="status" className="c-fade flex items-center gap-2.5 px-2">
+            <Loader2 className="h-4 w-4 flex-none animate-spin" style={{ color: "var(--c-acc)" }} />
             <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--c-dim)" }}>
-              {runningTool ? (
-                <>
-                  Running{" "}
-                  <span className="c-mono text-[12.5px]" style={{ color: "var(--c-ink)" }}>
-                    {summarise(runningTool.name, argsOf(runningTool)) || runningTool.name}
-                  </span>
-                  …
-                </>
-              ) : (
-                waiting ?? "Thinking…"
-              )}
+              {waiting ?? "Thinking…"}
             </span>
           </div>
         )}
@@ -495,8 +461,8 @@ export default function CodeAgentPanel({
         {permissions.map((request) => (
           <div
             key={request.id}
-            className="rounded-[9px] border px-3 py-3"
-            style={{ borderColor: "var(--c-amber)", background: "var(--c-elev)" }}
+            className="c-rise rounded-xl border px-3.5 py-3"
+            style={{ borderColor: "color-mix(in srgb, var(--c-amber) 55%, transparent)", background: "var(--c-elev)" }}
           >
             <p className="text-[13px] font-medium [text-wrap:pretty]" style={{ color: "var(--c-ink)" }}>
               The agent {ACTION_VERB[request.action] ?? `wants to use ${request.action}`}:
@@ -512,25 +478,23 @@ export default function CodeAgentPanel({
                 </li>
               ))}
             </ul>
-            <div className="mt-3 flex flex-wrap gap-1.5">
+            <div className="mt-3 flex flex-wrap gap-2">
               <button
                 onClick={() => onAnswer(request.id, "once")}
-                className="rounded-[5px] px-2.5 py-1.5 text-[12px] font-semibold"
-                style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
+                className="c-btn-main"
               >
                 Allow once
               </button>
               <button
                 onClick={() => onAnswer(request.id, "always")}
-                className="rounded-[5px] border px-2.5 py-1.5 text-[12px] font-medium"
-                style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
+                className="c-btn"
               >
                 Always allow this
               </button>
               <button
                 onClick={() => onAnswer(request.id, "reject")}
-                className="rounded-[5px] border px-2.5 py-1.5 text-[12px] font-medium"
-                style={{ borderColor: "var(--c-line-2)", color: "var(--c-red)" }}
+                className="c-btn"
+                style={{ color: "var(--c-red)" }}
               >
                 Deny
               </button>
@@ -554,11 +518,11 @@ export default function CodeAgentPanel({
       )}
 
       {/* composer */}
-      <div className="flex-none px-3 pb-3 pt-2">
+      <div className="flex-none px-1 pb-1 pt-2">
         {waitingMessages.length > 0 && (
           <div
-            className="mb-2 max-h-40 overflow-y-auto rounded-[10px] border px-3 py-2"
-            style={{ borderColor: "var(--c-line-2)", background: "var(--c-elev-2)" }}
+            className="c-rise mb-2 max-h-40 overflow-y-auto rounded-xl px-3.5 py-2.5"
+            style={{ background: "var(--c-elev)" }}
           >
             <p className="text-[12px]" style={{ color: "var(--c-dim)" }}>
               Sent when the agent finishes
@@ -585,25 +549,20 @@ export default function CodeAgentPanel({
           </div>
         )}
         <div
-          className="c-composer relative rounded-[10px] border"
-          style={{
-            background: "var(--c-elev)",
-          }}
+          className="c-composer relative"
         >
           {filePickerOpen && (
             <div
-              className="absolute bottom-[calc(100%+6px)] left-0 z-50 max-h-64 w-full overflow-y-auto rounded-lg border py-1 shadow-xl"
-              style={{ background: "var(--c-elev)", borderColor: "var(--c-line-2)" }}
+              className="c-pop absolute bottom-[calc(100%+8px)] left-0 z-50 max-h-64 w-full overflow-y-auto p-1.5"
             >
-              <div className="px-2 pb-1 pt-1">
+              <div className="pb-1.5">
                 <input
                   autoFocus
                   value={fileQuery}
                   onChange={(e) => setFileQuery(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Escape") setFilePickerOpen(false); }}
                   placeholder="Find a file…"
-                  className="c-mono w-full rounded border bg-transparent px-2 py-1 text-[12.5px] outline-none"
-                  style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+                  className="c-field w-full rounded-lg border px-2.5 py-1.5 text-[13px] outline-none"
                 />
               </div>
               {matchingFiles.length === 0 && (
@@ -615,10 +574,10 @@ export default function CodeAgentPanel({
                 <button
                   key={f.path}
                   onClick={() => insertFile(f.path)}
-                  className="block w-full truncate px-3 py-1 text-left"
+                  className="c-item px-2.5 py-1.5"
                   style={{ color: "var(--c-dim)" }}
                 >
-                  <span className="c-mono text-[12.5px]">{f.path}</span>
+                  <span className="c-mono truncate text-[12.5px]">{f.path}</span>
                 </button>
               ))}
             </div>
@@ -638,58 +597,44 @@ export default function CodeAgentPanel({
             rows={3}
             placeholder={running ? "Add a message for when it finishes…" : "Ask the agent to build, fix or explain something…"}
             aria-label="Message the agent"
-            className="w-full resize-none bg-transparent px-3 py-2.5 text-[13px] outline-none disabled:opacity-50"
+            className="block w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[13.5px] leading-relaxed outline-none disabled:opacity-50"
             style={{ color: "var(--c-ink)" }}
           />
 
-          <div className="flex items-center gap-1.5 px-2 pb-2">
+          <div className="flex items-center gap-1 px-2 pb-2">
             <button
               onClick={() => setFilePickerOpen((v) => !v)}
-              className="c-hover flex items-center gap-1 rounded-[5px] border px-2 py-1.5 text-[11.5px]"
-              style={{ borderColor: "var(--c-line-2)", color: "var(--c-faint)" }}
+              className="c-hover flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px]"
+              style={{ color: "var(--c-dim)" }}
               title="Mention a file"
             >
-              <AtSign className="h-3 w-3" /> File
+              <AtSign className="h-3.5 w-3.5" /> File
             </button>
 
             <div ref={modeRef} className="relative ml-auto">
               <button
                 onClick={() => setModeOpen((v) => !v)}
-                className="c-hover flex items-center gap-1.5 rounded-[5px] border px-2 py-1.5 text-[12px] font-medium"
-                style={{ borderColor: "var(--c-line-2)", color: "var(--c-ink)" }}
+                className="c-hover flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px]"
+                style={{ color: "var(--c-dim)" }}
                 title="Agent mode"
               >
-                <span className="h-[5px] w-[5px] rounded-full" style={{ background: "var(--c-acc)" }} />
                 {mode.name} mode
                 <ChevronDown
-                  className="h-2.5 w-2.5"
+                  className="h-3.5 w-3.5"
                   style={{ color: "var(--c-faint)", transform: "rotate(180deg)" }}
                 />
               </button>
               {modeOpen && (
                 <div
-                  className="absolute bottom-[calc(100%+8px)] right-0 z-50 w-[262px] rounded-[9px] border p-1.5 shadow-xl"
-                  style={{ background: "var(--c-panel)", borderColor: "var(--c-line-2)" }}
+                  className="c-pop absolute bottom-[calc(100%+8px)] right-0 z-50 w-[290px] p-1.5"
                 >
-                  <p
-                    className="c-mono px-2 pb-1.5 pt-1 text-[10.5px] font-semibold tracking-[0.1em]"
-                    style={{ color: "var(--c-faint)" }}
-                  >
-                    How it works
-                  </p>
                   {MODES.map((m) => (
                     <button
                       key={m.name}
                       onClick={() => { onAutonomousChange(m.id); setModeOpen(false); }}
-                      className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left"
+                      className="c-item gap-3 px-2.5 py-2"
                     >
-                      <span
-                        className="c-mono w-3 flex-none pt-[1px] text-[12px]"
-                        style={{ color: "var(--c-acc)" }}
-                      >
-                        {m.id === autonomous ? "✓" : ""}
-                      </span>
-                      <span className="min-w-0">
+                      <span className="min-w-0 flex-1">
                         <span className="block text-[13px] font-medium" style={{ color: "var(--c-ink)" }}>
                           {m.name}
                         </span>
@@ -697,6 +642,9 @@ export default function CodeAgentPanel({
                           {m.note}
                         </span>
                       </span>
+                      {m.id === autonomous && (
+                        <Check className="h-3.5 w-3.5 flex-none" style={{ color: "var(--c-acc)" }} />
+                      )}
                     </button>
                   ))}
                 </div>
@@ -706,8 +654,8 @@ export default function CodeAgentPanel({
             {running && (
               <button
                 onClick={onStop}
-                className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12.5px] font-semibold"
-                style={{ background: "var(--c-red)", color: "var(--c-on-acc)" }}
+                className="c-btn ml-1"
+                style={{ padding: "5px 10px", background: "var(--c-del)", color: "var(--c-red)" }}
                 title="Stop the agent"
               >
                 <Square className="h-2.5 w-2.5" fill="currentColor" /> Stop
@@ -717,10 +665,12 @@ export default function CodeAgentPanel({
               <button
                 onClick={send}
                 disabled={!draft.trim() || !ready}
-                className="rounded-md px-3 py-1.5 text-[12.5px] font-semibold disabled:opacity-30"
-                style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
+                className="c-btn-main ml-1"
+                style={{ padding: 0, height: 30, width: 30 }}
+                aria-label={running ? "Queue" : "Send"}
+                title={running ? "Send when the agent finishes" : "Send"}
               >
-                {running ? "Queue" : "Send"}
+                <ArrowUp className="h-4 w-4" strokeWidth={2.25} />
               </button>
             )}
           </div>
@@ -735,7 +685,7 @@ const AssistantText = memo(function AssistantText({ text }: { text: string }) {
   // The agent writes markdown; rendering it raw leaves ** and backticks
   // littered through the transcript.
   return (
-    <div className="px-1 text-[13.5px] leading-relaxed [overflow-wrap:anywhere]">
+    <div className="px-2 text-[14px] leading-[1.65] [overflow-wrap:anywhere]">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN}>{text}</ReactMarkdown>
     </div>
   );
@@ -763,8 +713,8 @@ function QuestionCard({
   return (
     <form
       onSubmit={(e) => { e.preventDefault(); if (complete) onAnswer(request.id, answers); }}
-      className="space-y-3 rounded-[9px] border px-3 py-3"
-      style={{ borderColor: "var(--c-acc)", background: "var(--c-elev)" }}
+      className="c-rise space-y-3 rounded-xl border px-3.5 py-3"
+      style={{ borderColor: "color-mix(in srgb, var(--c-acc) 50%, transparent)", background: "var(--c-elev)" }}
     >
       {request.questions.map((q, i) => (
         <fieldset key={i}>
@@ -781,7 +731,7 @@ function QuestionCard({
                   type="button"
                   aria-pressed={on}
                   onClick={() => toggle(i, option.label, q.multiple)}
-                  className="c-hover block w-full rounded-md border px-2.5 py-2 text-left"
+                  className="c-hover block w-full rounded-lg border px-3 py-2 text-left"
                   style={{
                     borderColor: on ? "var(--c-acc)" : "var(--c-line-2)",
                     background: on ? "var(--c-acc-dim)" : undefined,
@@ -806,7 +756,7 @@ function QuestionCard({
                 }}
                 placeholder="Or type your own answer"
                 aria-label={`Your answer: ${q.question}`}
-                className="c-field w-full rounded-md border px-2.5 py-2 text-[13px]"
+                className="c-field w-full rounded-lg border px-3 py-2 text-[13px]"
               />
             )}
           </div>
@@ -816,16 +766,14 @@ function QuestionCard({
         <button
           type="submit"
           disabled={!complete}
-          className="rounded-md px-3 py-1.5 text-[12.5px] font-semibold disabled:opacity-40"
-          style={{ background: "var(--c-acc)", color: "var(--c-on-acc)" }}
+          className="c-btn-main"
         >
           Answer
         </button>
         <button
           type="button"
           onClick={() => onAnswer(request.id, null)}
-          className="c-hover rounded-md border px-3 py-1.5 text-[12.5px]"
-          style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
+          className="c-btn"
         >
           Skip
         </button>
@@ -838,7 +786,7 @@ function ToolCard({
   item, onOpenFile,
 }: { item: ToolItem; onOpenFile: (path: string) => void }) {
   const name = item.name.toLowerCase();
-  const chip = chipFor(item.name);
+  const { icon: Icon, color } = iconFor(item.name);
   const args = argsOf(item);
   const title = summarise(item.name, args);
   const ms = duration(item.ms);
@@ -853,64 +801,59 @@ function ToolCard({
     : null;
   const command = typeof args.command === "string" ? args.command : "";
 
-  // BASH and EDIT cards show their substance by default, as in the mockup;
-  // quieter tools (READ, FIND) stay a single collapsed row.
+  // Commands and edits show their substance by default; quieter steps
+  // (reading, finding) stay a single row.
   const [open, setOpen] = useState(isBash || isEdit);
   const hasBody = Boolean(command || item.output || diff || item.inputText);
 
+  const failed = item.status === "failed";
+
   return (
-    <div
-      className="overflow-hidden rounded-[9px] border"
-      style={{ borderColor: "var(--c-line)", background: "var(--c-elev)" }}
-    >
+    <div>
       <button
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-2 px-2.5 py-2 text-left"
+        aria-expanded={hasBody ? open : undefined}
+        className="c-item gap-2.5 px-2 py-1.5"
         disabled={!hasBody}
       >
+        {item.status === "running"
+          ? <Loader2 className="h-4 w-4 flex-none animate-spin" style={{ color: "var(--c-acc)" }} />
+          : <Icon className="h-4 w-4 flex-none" strokeWidth={1.75} style={{ color: failed ? "var(--c-red)" : color }} />}
         <span
-          className="c-mono flex-none rounded-[3px] px-[5px] py-[3px] text-[10.5px] font-semibold"
-          style={{
-            background: item.status === "failed" ? "var(--c-del)" : chip.bg,
-            color: item.status === "failed" ? "var(--c-red)" : chip.fg,
-          }}
-        >
-          {chip.label}
-        </span>
-        <span
-          className={`min-w-0 flex-1 truncate text-[13px] ${filePath || isBash ? "c-mono text-[12.5px]" : ""}`}
-          style={{ color: "var(--c-ink)" }}
+          className={`min-w-0 flex-1 truncate ${filePath ? "c-mono text-[12.5px]" : "text-[13px]"}`}
+          style={{ color: failed ? "var(--c-red)" : "var(--c-dim)" }}
         >
           {title || item.name}
         </span>
-        {item.status === "running" ? (
-          <Loader2 className="h-3 w-3 flex-none animate-spin" style={{ color: "var(--c-acc)" }} />
-        ) : diff ? (
-          <span className="c-mono flex-none text-[11px] font-medium">
-            <span style={{ color: "var(--c-acc)" }}>+{diff.adds}</span>{" "}
-            <span style={{ color: "var(--c-red)" }}>−{diff.dels}</span>
+        {item.status !== "running" && (diff ? (
+          <span className="flex-none text-[12px] font-medium tabular-nums">
+            <span style={{ color: "var(--c-add-ink)" }}>+{diff.adds}</span>{" "}
+            <span style={{ color: "var(--c-del-ink)" }}>−{diff.dels}</span>
           </span>
         ) : ms ? (
-          <span className="c-mono flex-none text-[11px]" style={{ color: "var(--c-faint)" }}>{ms}</span>
-        ) : null}
+          <span className="flex-none text-[12px] tabular-nums" style={{ color: "var(--c-faint)" }}>{ms}</span>
+        ) : null)}
+        {hasBody && (
+          <ChevronRight
+            className="h-3.5 w-3.5 flex-none transition-transform duration-200"
+            style={{ color: "var(--c-faint)", transform: open ? "rotate(90deg)" : undefined }}
+          />
+        )}
       </button>
 
-      {item.status === "failed" && item.error && (
-        <p
-          className="c-mono border-t px-2.5 py-1.5 text-[11.5px]"
-          style={{ borderColor: "var(--c-line)", color: "var(--c-red)" }}
-        >
+      {failed && item.error && (
+        <p className="c-mono px-2 pb-1 pl-[34px] text-[12px] [overflow-wrap:anywhere]" style={{ color: "var(--c-red)" }}>
           {item.error}
         </p>
       )}
 
       {open && diff && (
-        <>
-          <div className="c-mono border-t py-1.5 text-[11.5px] leading-[17px]" style={{ borderColor: "var(--c-line)" }}>
+        <Well>
+          <div className="c-mono py-2 text-[12px] leading-[19px]">
             {diff.preview.map((line, i) => (
               <div
                 key={i}
-                className="truncate px-2.5"
+                className="truncate px-3"
                 style={{
                   background: line.sign === "+" ? "var(--c-add)" : "var(--c-del)",
                   color: line.sign === "+" ? "var(--c-ink)" : "var(--c-dim)",
@@ -920,65 +863,61 @@ function ToolCard({
               </div>
             ))}
             {diff.adds + diff.dels > diff.preview.length && (
-              <div className="px-2.5" style={{ color: "var(--c-faint)" }}>
-                … {diff.adds + diff.dels - diff.preview.length} more lines
+              <div className="px-3 pt-1" style={{ color: "var(--c-faint)" }}>
+                {diff.adds + diff.dels - diff.preview.length} more
               </div>
             )}
           </div>
           {filePath && item.status !== "running" && (
-            <div className="flex gap-1.5 border-t px-2.5 py-2" style={{ borderColor: "var(--c-line)" }}>
-              <button
-                onClick={() => onOpenFile(filePath)}
-                className="c-mono rounded-[5px] border px-2 py-1 text-[11.5px] font-medium"
-                style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
-              >
-                View changes
-              </button>
-            </div>
+            <WellLink onClick={() => onOpenFile(filePath)}>View changes</WellLink>
           )}
-        </>
+        </Well>
       )}
 
       {open && !diff && (command || item.inputText || item.output) && (
-        <div className="border-t" style={{ borderColor: "var(--c-line)" }}>
-          {command
-            ? <IoRow label="IN" text={command} />
-            : item.inputText && !FILE_TOOLS.has(name)
-              ? <IoRow label="IN" text={title || item.inputText} />
-              : null}
-          {item.status !== "running" && (
-            item.output
-              ? <IoRow label="OUT" text={item.output} dim />
-              : isBash && <IoRow label="OUT" text="(no output)" dim />
-          )}
-          {filePath && (
-            <div className="flex gap-1.5 px-2.5 pb-2">
-              <button
-                onClick={() => onOpenFile(filePath)}
-                className="c-mono rounded-[5px] border px-2 py-1 text-[11.5px] font-medium"
-                style={{ borderColor: "var(--c-line-2)", color: "var(--c-dim)" }}
-              >
-                Open file
-              </button>
-            </div>
-          )}
-        </div>
+        <Well>
+          <div className="c-mono space-y-1.5 px-3 py-2.5 text-[12px] leading-relaxed">
+            {command
+              ? <Io text={command} prompt />
+              : item.inputText && !FILE_TOOLS.has(name)
+                ? <Io text={title || item.inputText} />
+                : null}
+            {item.status !== "running" && (
+              item.output
+                ? <Io text={item.output} dim />
+                : isBash && <Io text="(no output)" dim />
+            )}
+          </div>
+          {filePath && <WellLink onClick={() => onOpenFile(filePath)}>Open file</WellLink>}
+        </Well>
       )}
     </div>
   );
 }
 
-function IoRow({ label, text, dim }: { label: string; text: string; dim?: boolean }) {
+/** The detail under a step: what was run and what came back. */
+function Well({ children }: { children: ReactNode }) {
   return (
-    <div className="flex gap-2 px-2.5 py-1.5">
-      <span
-        className="c-mono w-7 flex-none pt-[1px] text-[10.5px]"
-        style={{ color: "var(--c-faint)" }}
-      >
-        {label}
-      </span>
+    <div className="c-fade mb-1 ml-[34px] mt-0.5 overflow-hidden rounded-[10px]" style={{ background: "var(--c-bg)" }}>
+      {children}
+    </div>
+  );
+}
+
+function WellLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button onClick={onClick} className="c-hover w-full px-3 py-2 text-left text-[12.5px]" style={{ color: "var(--c-acc)" }}>
+      {children}
+    </button>
+  );
+}
+
+function Io({ text, dim, prompt }: { text: string; dim?: boolean; prompt?: boolean }) {
+  return (
+    <div className="flex gap-2">
+      {prompt && <span aria-hidden className="select-none" style={{ color: "var(--c-acc)" }}>$</span>}
       <pre
-        className="c-mono max-h-40 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words text-[11.5px] leading-relaxed"
+        className="max-h-40 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-[inherit]"
         style={{ color: dim ? "var(--c-dim)" : "var(--c-ink)" }}
       >
         {text.length > 4000 ? `${text.slice(0, 4000)}\n…` : text}

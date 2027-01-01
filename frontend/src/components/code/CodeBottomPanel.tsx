@@ -3,10 +3,6 @@
 /**
  * Bottom dock: terminals and run output.
  *
- * The mockup also shows PROBLEMS and PORTS tabs. There is no language server
- * and no port detection behind code mode yet, so those are left out rather
- * than rendered with nothing in them.
- *
  * Every terminal stays mounted once opened — unmounting would drop the shell,
  * losing scrollback and any foreground process.
  */
@@ -25,15 +21,13 @@ interface Props {
   onSection: (section: BottomSection) => void;
   collapsed: boolean;
   onToggleCollapsed: () => void;
-  /** Expanded height, driven by the pane resizer above the dock. */
-  height: number;
 }
 
 export type BottomSection = "terminal" | "output";
 
 export default function CodeBottomPanel({
   projectId, ready, output, running, section, onSection: setSection,
-  collapsed, onToggleCollapsed, height,
+  collapsed, onToggleCollapsed,
 }: Props) {
   const [terminals, setTerminals] = useState<number[]>([1]);
   const [activeShell, setActiveShell] = useState(1);
@@ -58,17 +52,9 @@ export default function CodeBottomPanel({
   };
 
   return (
-    <section
-      className="flex flex-none flex-col border-t"
-      style={{
-        height: collapsed ? 33 : height,
-        background: "var(--c-bg)",
-        borderColor: "var(--c-line)",
-      }}
-    >
+    <section className="flex h-full flex-col">
       <div
-        className="flex h-[33px] flex-none items-center gap-0.5 border-b px-3"
-        style={{ borderColor: "var(--c-line)", background: "var(--c-panel)" }}
+        className="flex h-11 flex-none items-center gap-1 px-2"
       >
         <SectionTab
           label="Terminal"
@@ -81,22 +67,18 @@ export default function CodeBottomPanel({
           onClick={() => { setSection("output"); expand(); }}
         />
 
-        <div className="ml-auto flex min-w-0 items-center gap-1.5">
+        <div className="ml-auto flex min-w-0 items-center gap-1">
           {terminals.map((id, i) => {
             const active = section === "terminal" && activeShell === id;
             return (
               <button
                 key={id}
                 onClick={() => { setSection("terminal"); setActiveShell(id); }}
-                className="group flex items-center gap-1.5 rounded-[4px] border px-1.5 py-[5px]"
-                style={{
-                  borderColor: active ? "var(--c-acc-dim)" : "var(--c-line-2)",
-                  background: active ? "var(--c-elev-2)" : "transparent",
-                  color: active ? "var(--c-acc)" : "var(--c-dim)",
-                }}
+                data-on={active}
+                className={`c-tab group h-7 items-center gap-1.5 px-2.5 ${terminals.length > 1 ? "flex" : "hidden"}`}
               >
                 <SquareTerminal className="h-3 w-3 flex-none" />
-                <span className="c-mono text-[11px] leading-none">
+                <span className="text-[12.5px] leading-none">
                   {i === 0 ? "bash" : `bash ${i + 1}`}
                 </span>
                 {terminals.length > 1 && (
@@ -117,20 +99,20 @@ export default function CodeBottomPanel({
           <button
             onClick={addTerminal}
             title="New terminal"
-            className="flex items-center rounded-[4px] border px-1.5 py-[5px] hover:text-[var(--c-ink)]"
-            style={{ borderColor: "var(--c-line-2)", color: "var(--c-faint)" }}
+            aria-label="New terminal"
+            className="c-icon"
           >
-            <Plus className="h-3 w-3" />
+            <Plus className="h-4 w-4" />
           </button>
 
           <button
             onClick={onToggleCollapsed}
             title={collapsed ? "Expand panel" : "Collapse panel"}
-            className="ml-0.5 rounded p-1 hover:bg-[var(--c-elev-2)]"
-            style={{ color: "var(--c-faint)" }}
+            aria-label={collapsed ? "Expand panel" : "Collapse panel"}
+            className="c-icon"
           >
             <ChevronDown
-              className="h-3.5 w-3.5 transition-transform"
+              className="h-4 w-4 transition-transform duration-200"
               style={{ transform: collapsed ? "rotate(180deg)" : "none" }}
             />
           </button>
@@ -149,7 +131,7 @@ export default function CodeBottomPanel({
           ))}
           {section === "output" && (
             <pre
-              className="c-mono h-full overflow-auto px-4 py-3 text-[13px] leading-[1.6]"
+              className="c-mono h-full overflow-auto px-5 pb-3 pt-1 text-[13px] leading-[1.6]"
               style={{ color: "var(--c-dim)" }}
             >
               {output || "Press Run on an open file to see its output here."}
@@ -166,18 +148,10 @@ function SectionTab({
   return (
     <button
       onClick={onClick}
-      className="relative px-2 py-[9px]"
-      style={{ color: active ? "var(--c-ink)" : "var(--c-faint)" }}
+      data-on={active}
+      className="c-tab h-7 px-3 text-[12.5px] font-medium leading-none"
     >
-      <span className="text-[12.5px] font-medium leading-none">
-        {label}
-      </span>
-      {active && (
-        <span
-          className="absolute inset-x-2 bottom-0 h-[2px] rounded-full"
-          style={{ background: "var(--c-acc)" }}
-        />
-      )}
+      {label}
     </button>
   );
 }

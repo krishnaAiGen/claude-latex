@@ -6,6 +6,8 @@ import { Loader2 } from "lucide-react";
 
 import CodeWorkspace from "@/components/code/CodeWorkspace";
 import { type CodeProject, fetchProjectMeta } from "@/lib/codeApi";
+// Loaded here too, so the screens before the workspace match it.
+import "@/components/code/code-mode.css";
 
 /**
  * Code mode lives on its own route rather than inside the LaTeX editor shell.
@@ -43,13 +45,13 @@ export default function CodeProjectPage() {
 
   if (error) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[var(--bg)] p-6">
+      <div className="code-root flex h-screen items-center justify-center p-6">
         <div className="text-center">
-          <p className="text-sm font-semibold text-[var(--ink)]">Couldn&apos;t open this project</p>
-          <p className="mt-2 text-xs text-[var(--ink-3)]">{error}</p>
+          <p className="text-[15px] font-semibold">Couldn&apos;t open this project</p>
+          <p className="mt-2 text-[13px]" style={{ color: "var(--c-dim)" }}>{error}</p>
           <button
             onClick={() => router.push("/dashboard")}
-            className="mt-4 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white"
+            className="c-btn-main mt-4"
           >
             Back to dashboard
           </button>
@@ -60,8 +62,8 @@ export default function CodeProjectPage() {
 
   if (!project) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[var(--bg)]">
-        <Loader2 className="h-5 w-5 animate-spin text-[var(--ink-3)]" />
+      <div className="code-root flex h-screen items-center justify-center">
+        <Loader2 className="h-5 w-5 animate-spin" style={{ color: "var(--c-acc)" }} />
       </div>
     );
   }

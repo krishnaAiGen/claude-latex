@@ -78,15 +78,17 @@ export const metadata: Metadata = {
 // is exactly the window the flash lives in.
 //
 // Reads the same localStorage key the store reads, and falls back to the same
-// default (obsidian). Previously every page carried its own copy of this line —
+// default (light). Coding mode has its own setting, dark by default: see
+// lib/codeTheme.ts. Previously every page carried its own copy of this line —
 // and the dashboard and code mode carried none, so they rendered in whatever
 // theme the last page happened to leave on the element.
 const THEME_BOOTSTRAP = `(function(){try{
   var t = localStorage.getItem('theme');
   if (t === 'dark') t = 'obsidian';
-  if (t !== 'light' && t !== 'obsidian' && t !== 'parchment' && t !== 'slate' && t !== 'dusk') t = 'obsidian';
+  if (t !== 'obsidian' && t !== 'parchment' && t !== 'slate' && t !== 'dusk') t = 'light';
   document.documentElement.setAttribute('data-theme', t === 'light' ? '' : t);
-}catch(e){document.documentElement.setAttribute('data-theme','obsidian');}})();`;
+  if (localStorage.getItem('code.theme') === 'light') document.documentElement.setAttribute('data-code-theme', 'light');
+}catch(e){document.documentElement.setAttribute('data-theme','');}})();`;
 
 export default function RootLayout({
   children,

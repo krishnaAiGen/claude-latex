@@ -1,20 +1,16 @@
 "use client";
 
 /**
- * Top bar: product mark, the user's code projects as tabs, model picker,
- * theme toggle, avatar.
- *
- * The mockup shows per-tab agent state ("3m", "needs you"). We only stream the
- * project that is open, so only the active tab carries live state; the others
- * get a neutral dot rather than an invented one.
+ * Top bar: where you are (product / project), the menus, and the settings that
+ * apply to the whole workspace. One row, so the work starts right below it.
  */
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, ChevronDown, Moon, Plus, Sun } from "lucide-react";
+import { Check, ChevronsUpDown, ChevronDown, Moon, Plus, Sun } from "lucide-react";
 
-import { useEditorStore } from "@/store/editorStore";
 import { modelName } from "@/lib/codePaths";
+import { setCodeTheme, useCodeTheme } from "@/lib/codeTheme";
 
 export interface ProjectTab {
   id: string;
@@ -24,10 +20,11 @@ export interface ProjectTab {
 interface Props {
   projects: ProjectTab[];
   activeId: string;
-  /** Live state for the active tab only. */
+  /** State of the open project's agents; the others aren't streamed. */
   agentRunning: boolean;
   needsApproval: boolean;
   elapsedLabel?: string;
+  menus: ReactNode;
   models: { id: string; label: string }[];
   model: string;
   onModelChange: (id: string) => void;
@@ -35,171 +32,108 @@ interface Props {
   userInitials: string;
 }
 
-// The app's themes, split by luminance. Code mode defaults to dark, so the
-// toggle flips to whichever side the user is not on. Exported so the View
-// menu's theme toggle stays in lockstep with this button.
-export const DARK_THEME = "obsidian" as const;
-export const LIGHT_THEME = "light" as const;
-export const DARK_SET = new Set(["obsidian", "dusk", "dark"]);
-
 export default function CodeTopBar({
-  projects, activeId, agentRunning, needsApproval, elapsedLabel,
+  projects, activeId, agentRunning, needsApproval, elapsedLabel, menus,
   models, model, onModelChange, onNewProject, userInitials,
 }: Props) {
   const router = useRouter();
-  const theme = useEditorStore((s) => s.theme);
-  const setTheme = useEditorStore((s) => s.setTheme);
-  const isDark = DARK_SET.has(theme);
-  const [modelOpen, setModelOpen] = useState(false);
-  const modelRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!modelOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (!modelRef.current?.contains(e.target as Node)) setModelOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [modelOpen]);
-
-  const activeTabRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ inline: "nearest", block: "nearest" });
-  }, [activeId, projects.length]);
-
+  const isDark = useCodeTheme() === "dark";
   const activeModel = models.find((m) => m.id === model);
+  const name = projects.find((p) => p.id === activeId)?.name ?? "Project";
 
   return (
-    <header
-      className="flex h-[45px] flex-none items-stretch border-b"
-      style={{ background: "var(--c-panel)", borderColor: "var(--c-line)" }}
-    >
-      {/* mark */}
-      <Link href="/dashboard" title="All projects" className="flex flex-none items-center gap-2.5 pl-4 pr-3.5">
-        <div
-          className="h-4 w-4 rounded"
-          style={{ background: "var(--c-acc)", boxShadow: "0 0 0 3px var(--c-acc-dim)" }}
-        />
-        <span className="text-[13.5px] font-semibold leading-none tracking-[0.01em]">Sagitra</span>
+    <header className="relative z-30 flex h-12 flex-none items-center gap-1 px-3">
+      <Link href="/dashboard" title="All projects" className="c-hover flex flex-none items-center gap-2.5 rounded-lg px-2 py-1.5">
         <span
-          className="c-mono rounded border px-[5px] py-[3px] text-[11px] font-medium leading-none"
-          style={{ color: "var(--c-faint)", borderColor: "var(--c-line-2)" }}
+          aria-hidden
+          className="flex h-6 w-6 items-center justify-center rounded-[7px] text-[16px] leading-none"
+          style={{ background: "var(--c-acc)", color: "var(--c-on-acc)", fontFamily: "var(--font-serif)" }}
         >
-          CODE
+          S
         </span>
+        <span className="text-[17px] leading-none" style={{ fontFamily: "var(--font-serif)" }}>Sagitra</span>
       </Link>
 
-      {/* project tabs */}
-      <div className="flex c-noscroll min-w-0 flex-1 items-stretch gap-px overflow-x-auto">
-        {projects.map((p) => {
-          const active = p.id === activeId;
-          return (
-            <button
-              key={p.id}
-              ref={active ? activeTabRef : undefined}
-              title={p.name}
-              onClick={() => { if (!active) router.push(`/code/${p.id}`); }}
-              className="c-hover flex max-w-[220px] min-w-[96px] flex-none items-center gap-2 px-3.5 text-left"
-              style={{
-                background: active ? "var(--c-bg)" : "transparent",
-                borderTop: `2px solid ${active ? "var(--c-acc)" : "transparent"}`,
-              }}
-            >
-              <span
-                className={`h-1.5 w-1.5 flex-none rounded-full ${active && agentRunning ? "c-pulse" : ""}`}
-                style={{
-                  background: active
-                    ? (needsApproval ? "var(--c-amber)" : "var(--c-acc)")
-                    : "var(--c-faint)",
-                }}
-              />
-              <span
-                className="truncate text-[13px] leading-normal"
-                style={{
-                  color: active ? "var(--c-ink)" : "var(--c-dim)",
-                  fontWeight: active ? 500 : 400,
-                }}
-              >
-                {p.name}
-              </span>
-              {active && needsApproval && (
-                <span className="c-mono flex-none text-[11px] leading-none" style={{ color: "var(--c-amber)" }}>
-                  needs you
-                </span>
-              )}
-              {active && !needsApproval && elapsedLabel && (
-                <span className="c-mono flex-none text-[11px] leading-none" style={{ color: "var(--c-acc)" }}>
-                  {elapsedLabel}
-                </span>
-              )}
-            </button>
-          );
-        })}
-        <button
-          onClick={onNewProject}
-          title="New code project"
-          className="flex flex-none items-center px-3"
-          style={{ color: "var(--c-faint)" }}
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      <span aria-hidden className="text-[15px]" style={{ color: "var(--c-line-2)" }}>/</span>
 
-      {/* right cluster */}
-      <div className="flex flex-none items-center gap-2 pr-3.5 pl-3">
-        <div ref={modelRef} className="relative">
-          <button
-            onClick={() => setModelOpen((v) => !v)}
-            title="Model the agent uses"
-            aria-expanded={modelOpen}
-            className="flex items-center gap-2 rounded border px-2.5 py-1.5"
-            style={{ borderColor: "var(--c-line-2)", background: "var(--c-bg)" }}
-          >
-            <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--c-acc)" }} />
-            <span className="whitespace-nowrap text-[12.5px] leading-none" style={{ color: "var(--c-ink)" }}>
-              {activeModel ? modelName(activeModel.id) : "Model"}
-            </span>
-            <ChevronDown className="h-3 w-3" style={{ color: "var(--c-faint)" }} />
-          </button>
-          {modelOpen && (
-            <div
-              className="absolute right-0 top-[calc(100%+4px)] z-50 min-w-[220px] overflow-hidden rounded border py-1 shadow-lg"
-              style={{ background: "var(--c-elev)", borderColor: "var(--c-line-2)" }}
-            >
-              {models.map((m) => (
-                <button
-                  key={m.id}
-                  onClick={() => { onModelChange(m.id); setModelOpen(false); }}
-                  className="c-hover flex w-full items-center gap-2 px-3 py-2 text-left"
-                  style={{ color: m.id === model ? "var(--c-ink)" : "var(--c-dim)" }}
+      <Dropdown
+        label="Switch project"
+        className="min-w-0"
+        menuClass="left-0 w-[280px]"
+        button={(
+          <>
+            <span className="truncate text-[13.5px] font-medium">{name}</span>
+            {(needsApproval || agentRunning) && (
+              <span
+                className="flex flex-none items-center gap-1.5 text-[12px]"
+                style={{ color: needsApproval ? "var(--c-amber)" : "var(--c-acc)" }}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full bg-current ${needsApproval ? "" : "c-pulse"}`} />
+                {needsApproval ? "needs you" : elapsedLabel}
+              </span>
+            )}
+            <ChevronsUpDown className="h-3.5 w-3.5 flex-none" style={{ color: "var(--c-faint)" }} />
+          </>
+        )}
+      >
+        {(close) => (
+          <>
+            <div className="max-h-[50vh] overflow-y-auto">
+              {projects.map((p) => (
+                <Option
+                  key={p.id}
+                  on={p.id === activeId}
+                  onClick={() => { close(); if (p.id !== activeId) router.push(`/code/${p.id}`); }}
                 >
-                  <Check
-                    className="h-3 w-3 flex-none"
-                    style={{ opacity: m.id === model ? 1 : 0, color: "var(--c-acc)" }}
-                  />
-                  <span className="truncate text-[13px]">{modelName(m.id)}</span>
-                </button>
+                  {p.name}
+                </Option>
               ))}
             </div>
+            <div className="mx-2 my-1 h-px" style={{ background: "var(--c-line-2)" }} />
+            <button
+              role="menuitem"
+              onClick={() => { close(); onNewProject(); }}
+              className="c-item gap-2 px-2.5 py-2 text-[13px]"
+            >
+              <Plus className="h-3.5 w-3.5 flex-none" style={{ color: "var(--c-dim)" }} /> New code project
+            </button>
+          </>
+        )}
+      </Dropdown>
+
+      <div className="ml-2 flex-none">{menus}</div>
+
+      <div className="ml-auto flex flex-none items-center gap-1">
+        <Dropdown
+          label="Model the agent uses"
+          menuClass="right-0 w-[240px]"
+          button={(
+            <>
+              <span className="whitespace-nowrap text-[13px]" style={{ color: "var(--c-dim)" }}>
+                {activeModel ? modelName(activeModel.id) : "Model"}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5" style={{ color: "var(--c-faint)" }} />
+            </>
           )}
-        </div>
+        >
+          {(close) => models.map((m) => (
+            <Option key={m.id} on={m.id === model} onClick={() => { close(); onModelChange(m.id); }}>
+              {modelName(m.id)}
+            </Option>
+          ))}
+        </Dropdown>
 
         <button
-          onClick={() => setTheme(isDark ? LIGHT_THEME : DARK_THEME)}
-          className="flex items-center gap-1.5 rounded border px-2.5 py-1.5"
-          style={{ borderColor: "var(--c-line-2)", background: "var(--c-bg)" }}
+          onClick={() => setCodeTheme(isDark ? "light" : "dark")}
+          className="c-icon"
           title={isDark ? "Switch to light" : "Switch to dark"}
+          aria-label={isDark ? "Switch to light" : "Switch to dark"}
         >
-          {isDark
-            ? <Moon className="h-3 w-3" style={{ color: "var(--c-dim)" }} />
-            : <Sun className="h-3 w-3" style={{ color: "var(--c-dim)" }} />}
-          <span className="c-mono text-[12px] leading-none" style={{ color: "var(--c-dim)" }}>
-            {isDark ? "dark" : "light"}
-          </span>
+          {isDark ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
         </button>
 
         <div
-          className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-semibold"
+          className="ml-1.5 flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-semibold"
           style={{ background: "var(--c-elev-2)", color: "var(--c-dim)" }}
           title="Account"
         >
@@ -207,5 +141,67 @@ export default function CodeTopBar({
         </div>
       </div>
     </header>
+  );
+}
+
+function Dropdown({
+  label, button, menuClass, className = "", children,
+}: {
+  label: string;
+  button: ReactNode;
+  menuClass: string;
+  className?: string;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={rootRef} className={`relative ${className}`}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className="c-hover flex max-w-full items-center gap-2 rounded-lg px-2.5 py-1.5"
+        style={{ background: open ? "var(--c-hover)" : undefined }}
+      >
+        {button}
+      </button>
+      {open && (
+        <div role="menu" aria-label={label} className={`c-pop absolute top-[calc(100%+6px)] z-50 p-1.5 ${menuClass}`}>
+          {children(() => setOpen(false))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Option({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      role="menuitemradio"
+      aria-checked={on}
+      onClick={onClick}
+      className="c-item gap-2 px-2.5 py-2 text-[13px]"
+      style={{ color: on ? "var(--c-ink)" : "var(--c-dim)", fontWeight: on ? 500 : 400 }}
+    >
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {on && <Check className="h-3.5 w-3.5 flex-none" style={{ color: "var(--c-acc)" }} />}
+    </button>
   );
 }

@@ -1053,18 +1053,15 @@ export const useEditorStore = create<EditorStore>((set, get) => ({
   fileTree: [],
   activeFilePath: "main.tex",
 
-  // Default DARK (obsidian). An explicit choice already in localStorage always
-  // wins, so nobody who picked a theme gets overridden — this only changes what
-  // a new visitor sees first. `light` is still one click away in the theme menu.
-  //
-  // Note the SSR branch must match the client's default or the first paint
-  // flashes the wrong theme before hydration corrects it.
+  // Light unless the user has picked a theme. Coding mode is dark by default and
+  // keeps its own setting (lib/codeTheme.ts). The SSR branch must match the
+  // client's default, or the first paint flashes the wrong theme.
   theme: (() => {
-    if (typeof window === "undefined") return "obsidian";
+    if (typeof window === "undefined") return "light";
     const saved = localStorage.getItem("theme");
-    if (saved === "light" || saved === "obsidian" || saved === "parchment" || saved === "slate" || saved === "dusk") return saved;
+    if (saved === "obsidian" || saved === "parchment" || saved === "slate" || saved === "dusk") return saved;
     if (saved === "dark") return "obsidian"; // migrate old value
-    return "obsidian";
+    return "light";
   })() as "light" | "obsidian" | "parchment" | "slate" | "dusk",
 
   wsConnected: false,
